@@ -798,7 +798,7 @@ export function classifyEventTimestampCoverage(
   return 'unavailable';
 }
 
-export function classifyToolOutcomeCounts(counts: {
+function classifyToolOutcomeCounts(counts: {
   toolCalls: number;
   recordedOutcomes: number;
   unrecordedResults: number;
@@ -917,6 +917,104 @@ function deriveEventToolOutcomeCoverage(
   return classifyEventToolOutcomeAccumulator(acc);
 }
 
+export interface SessionItemToolOutcomeInput {
+  kind: string;
+  status?: string | null;
+  source_item_id?: string | null;
+  call_id?: string | null;
+  tool_use_id?: string | null;
+  outcome?: string | null;
+  otel_event_name?: string | null;
+  item_type?: string | null;
+  tool_name?: string | null;
+}
+
+function extractSessionItemCallId(item: SessionItemToolOutcomeInput): string | null {
+  if (typeof item.call_id === 'string' && item.call_id.length > 0) return item.call_id;
+  if (typeof item.tool_use_id === 'string' && item.tool_use_id.length > 0) return item.tool_use_id;
+  const sourceId = typeof item.source_item_id === 'string' && item.source_item_id.length > 0
+    ? item.source_item_id
+    : null;
+  if (!sourceId) return null;
+  if (sourceId.endsWith(':decision') || sourceId.endsWith(':result')) {
+    const stripped = sourceId.replace(/:(?:decision|result)$/, '');
+    return stripped.length > 0 ? stripped : null;
+  }
+  if (item.otel_event_name === 'codex.tool_decision' || item.otel_event_name === 'codex.tool_result') {
+    return null;
+  }
+  if (typeof item.item_type === 'string' && item.item_type.length > 0) {
+    return null;
+  }
+  if (item.kind === 'tool_result' && typeof item.tool_name === 'string' && item.tool_name.length > 0) {
+    return null;
+  }
+  if (sourceId.startsWith('codex-event:') || /:item:\d+$/.test(sourceId)) {
+    return null;
+  }
+  return sourceId;
+}
+
+export function deriveSessionItemToolOutcomeCoverage(
+  items: readonly SessionItemToolOutcomeInput[],
+): TraceQualityToolOutcomeCoverage {
+  const callIds = new Set<string>();
+  const keyedResultStatus = new Map<string, 'recorded' | 'unrecorded'>();
+  let keyedTotalCalls = 0;
+  let keyedRecordedCount = 0;
+  let keyedUnrecordedCount = 0;
+  let unkeyedCalls = 0;
+  let unkeyedResults = 0;
+  let unkeyedRecordedOutcomes = 0;
+  let unkeyedUnrecordedResults = 0;
+
+  for (const item of items) {
+    if (item.kind === 'tool_call' || item.kind === 'command_execution') {
+      const callId = extractSessionItemCallId(item);
+      if (callId) {
+        if (!callIds.has(callId)) {
+          callIds.add(callId);
+          if (!keyedResultStatus.has(callId)) keyedTotalCalls += 1;
+        }
+      } else {
+        unkeyedCalls += 1;
+      }
+      continue;
+    }
+
+    if (item.kind !== 'tool_result') continue;
+    const outcomeRecorded = (item.status === 'success' || item.status === 'error')
+      && item.outcome !== 'unrecorded';
+    const callId = extractSessionItemCallId(item);
+    if (callId) {
+      const prev = keyedResultStatus.get(callId);
+      if (prev === undefined) {
+        if (!callIds.has(callId)) keyedTotalCalls += 1;
+        if (outcomeRecorded) {
+          keyedResultStatus.set(callId, 'recorded');
+          keyedRecordedCount += 1;
+        } else {
+          keyedResultStatus.set(callId, 'unrecorded');
+          keyedUnrecordedCount += 1;
+        }
+      } else if (prev === 'unrecorded' && outcomeRecorded) {
+        keyedResultStatus.set(callId, 'recorded');
+        keyedUnrecordedCount -= 1;
+        keyedRecordedCount += 1;
+      }
+    } else {
+      unkeyedResults += 1;
+      if (outcomeRecorded) unkeyedRecordedOutcomes += 1;
+      else unkeyedUnrecordedResults += 1;
+    }
+  }
+
+  const toolCalls = keyedTotalCalls + Math.max(unkeyedCalls, unkeyedResults);
+  const recordedOutcomes = keyedRecordedCount + unkeyedRecordedOutcomes;
+  const unrecordedResults = keyedUnrecordedCount + unkeyedUnrecordedResults;
+  return classifyToolOutcomeCounts({ toolCalls, recordedOutcomes, unrecordedResults });
+}
+
 function deriveTimestampCoverageFromList(statuses: readonly TraceQualityTimestampCoverage[]): TraceQualityTimestampCoverage {
   if (statuses.length === 0) return 'unavailable';
   let exact = 0;
@@ -1017,19 +1115,19 @@ function coverageForItems(
   );
   const confidence = confidenceForBrowsingSession(browsingSession);
 
-  let toolCalls = 0;
-  let recordedOutcomes = 0;
-  let unrecordedResults = 0;
-  for (const { item, payload } of parsedPayloads) {
-    if (item.kind === 'tool_call' || item.kind === 'command_execution') {
-      toolCalls += 1;
-    } else if (item.kind === 'tool_result') {
-      const outcomeRecorded = (item.status === 'success' || item.status === 'error')
-        && payload?.outcome !== 'unrecorded';
-      if (outcomeRecorded) recordedOutcomes += 1;
-      else unrecordedResults += 1;
-    }
-  }
+  const toolOutcomeCoverage = deriveSessionItemToolOutcomeCoverage(
+    parsedPayloads.map(({ item, payload }) => ({
+      kind: item.kind,
+      status: item.status,
+      source_item_id: item.source_item_id,
+      call_id: typeof payload?.call_id === 'string' ? payload.call_id : null,
+      tool_use_id: typeof payload?.tool_use_id === 'string' ? payload.tool_use_id : null,
+      outcome: typeof payload?.outcome === 'string' ? payload.outcome : null,
+      otel_event_name: typeof payload?.otel_event_name === 'string' ? payload.otel_event_name : null,
+      item_type: typeof payload?.item_type === 'string' ? payload.item_type : null,
+      tool_name: typeof payload?.tool_name === 'string' ? payload.tool_name : null,
+    })),
+  );
 
   const timestampCoverage = items.length > 0
     ? deriveTimestampCoverageFromList(items.map(item => (item.created_at ? 'exact' : 'unavailable')))
@@ -1049,7 +1147,7 @@ function coverageForItems(
     cost_coverage: 'unavailable',
     cost_provenance: 'unavailable',
     timestamp_coverage: timestampCoverage,
-    tool_outcome_coverage: classifyToolOutcomeCounts({ toolCalls, recordedOutcomes, unrecordedResults }),
+    tool_outcome_coverage: toolOutcomeCoverage,
     projection_source: source,
     projection_confidence: confidence === 'unknown' ? 'medium' : confidence,
   };

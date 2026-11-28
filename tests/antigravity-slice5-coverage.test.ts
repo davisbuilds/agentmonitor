@@ -1224,3 +1224,140 @@ test('incremental codex tool outcome updates stay O(1) without rescanning sessio
   assert.equal(coldStored.tool_outcome_coverage, 'complete');
   assert.equal(deriveSessionTraceSummary(coldSessionId, db).coverage.tool_outcome_coverage, 'complete');
 });
+
+test('deriveSessionTraceSummary pairs session_items by call_id so mismatched Codex OTEL decision and result stay partial', async () => {
+  const mismatchId = 'codex-otel-mismatch-001';
+  const dupResultId = 'codex-otel-dup-result-001';
+  const matchedId = 'codex-otel-matched-001';
+  const db = getDb();
+
+  await postOtelLogs({
+    resourceLogs: [{
+      resource: {
+        attributes: [
+          { key: 'service.name', value: { stringValue: 'codex_cli_rs' } },
+          { key: 'gen_ai.session.id', value: { stringValue: mismatchId } },
+        ],
+      },
+      scopeLogs: [{
+        logRecords: [
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:00:00Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_decision' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'call-A' } },
+              { key: 'decision', value: { stringValue: 'approved' } },
+            ],
+          },
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:00:05Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_result' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'call-B' } },
+              { key: 'success', value: { boolValue: true } },
+            ],
+          },
+        ],
+      }],
+    }],
+  });
+
+  const mismatchIncremental = JSON.parse(
+    (db.prepare('SELECT coverage_json FROM session_trace_summary WHERE session_id = ?').get(mismatchId) as { coverage_json: string }).coverage_json,
+  ) as { tool_outcome_coverage?: string };
+  assert.equal(mismatchIncremental.tool_outcome_coverage, 'partial');
+  assert.equal(deriveSessionTraceSummary(mismatchId, db).coverage.tool_outcome_coverage, 'partial');
+  maintainSessionTraceSummary(mismatchId, db);
+  const mismatchAfterMaintain = JSON.parse(
+    (db.prepare('SELECT coverage_json FROM session_trace_summary WHERE session_id = ?').get(mismatchId) as { coverage_json: string }).coverage_json,
+  ) as { tool_outcome_coverage?: string };
+  assert.equal(mismatchAfterMaintain.tool_outcome_coverage, 'partial');
+
+  await postOtelLogs({
+    resourceLogs: [{
+      resource: {
+        attributes: [
+          { key: 'service.name', value: { stringValue: 'codex_cli_rs' } },
+          { key: 'gen_ai.session.id', value: { stringValue: dupResultId } },
+        ],
+      },
+      scopeLogs: [{
+        logRecords: [
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:01:00Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_decision' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'dup-A' } },
+              { key: 'decision', value: { stringValue: 'approved' } },
+            ],
+          },
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:01:01Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_decision' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'dup-B' } },
+              { key: 'decision', value: { stringValue: 'approved' } },
+            ],
+          },
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:01:02Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_result' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'dup-A' } },
+              { key: 'success', value: { boolValue: true } },
+            ],
+          },
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:01:03Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_result' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'dup-A' } },
+              { key: 'success', value: { boolValue: true } },
+            ],
+          },
+        ],
+      }],
+    }],
+  });
+  assert.equal(deriveSessionTraceSummary(dupResultId, db).coverage.tool_outcome_coverage, 'partial');
+
+  await postOtelLogs({
+    resourceLogs: [{
+      resource: {
+        attributes: [
+          { key: 'service.name', value: { stringValue: 'codex_cli_rs' } },
+          { key: 'gen_ai.session.id', value: { stringValue: matchedId } },
+        ],
+      },
+      scopeLogs: [{
+        logRecords: [
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:02:00Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_decision' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'ok-A' } },
+              { key: 'decision', value: { stringValue: 'approved' } },
+            ],
+          },
+          {
+            timeUnixNano: String(Date.parse('2026-11-27T13:02:05Z') * 1_000_000),
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.tool_result' } },
+              { key: 'tool_name', value: { stringValue: 'shell' } },
+              { key: 'call_id', value: { stringValue: 'ok-A' } },
+              { key: 'success', value: { boolValue: true } },
+            ],
+          },
+        ],
+      }],
+    }],
+  });
+  assert.equal(deriveSessionTraceSummary(matchedId, db).coverage.tool_outcome_coverage, 'complete');
+});

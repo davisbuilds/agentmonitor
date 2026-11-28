@@ -17,9 +17,9 @@ import {
   applyEventToToolOutcomeAccumulator,
   classifyEventTimestampCoverage,
   classifyEventToolOutcomeAccumulator,
-  classifyToolOutcomeCounts,
   coverageForEvents,
   createEventToolOutcomeAccumulator,
+  deriveSessionItemToolOutcomeCoverage,
   isMeasuredUsageEvent,
   projectTraceQuality,
   type EventCoverageInput,
@@ -27,6 +27,7 @@ import {
   type EventToolOutcomeAccumulator,
   type ProjectedTraceQualityObservation,
   type ProjectedTraceQualityTrace,
+  type SessionItemToolOutcomeInput,
 } from './projection.js';
 import { readTraceQualityProjectionInputForSession } from './source-readers.js';
 import type {
@@ -331,36 +332,27 @@ function readEventSessionMetadata(db: Database, sessionId: string): SessionMetad
   };
 }
 
-function readSessionItemToolOutcomeCounts(db: Database, sessionId: string): {
-  toolCalls: number;
-  recordedOutcomes: number;
-  unrecordedResults: number;
-} {
-  const row = db.prepare(`
+function readSessionItemToolOutcomeCoverage(
+  db: Database,
+  sessionId: string,
+): TraceQualityToolOutcomeCoverage | null {
+  const rows = db.prepare(`
     SELECT
-      COALESCE(SUM(CASE WHEN kind IN ('tool_call', 'command_execution') THEN 1 ELSE 0 END), 0) AS tool_calls,
-      COALESCE(SUM(CASE
-        WHEN kind = 'tool_result'
-          AND status IN ('success', 'error')
-          AND COALESCE(json_extract(payload_json, '$.outcome'), '') != 'unrecorded'
-        THEN 1 ELSE 0 END), 0) AS recorded_outcomes,
-      COALESCE(SUM(CASE
-        WHEN kind = 'tool_result'
-          AND (COALESCE(status, '') NOT IN ('success', 'error')
-            OR json_extract(payload_json, '$.outcome') = 'unrecorded')
-        THEN 1 ELSE 0 END), 0) AS unrecorded_results
+      kind,
+      status,
+      source_item_id,
+      json_extract(payload_json, '$.call_id') AS call_id,
+      json_extract(payload_json, '$.tool_use_id') AS tool_use_id,
+      json_extract(payload_json, '$.outcome') AS outcome,
+      json_extract(payload_json, '$.otel_event_name') AS otel_event_name,
+      json_extract(payload_json, '$.item_type') AS item_type,
+      json_extract(payload_json, '$.tool_name') AS tool_name
     FROM session_items
     WHERE session_id = ?
-  `).get(sessionId) as {
-    tool_calls: number;
-    recorded_outcomes: number;
-    unrecorded_results: number;
-  };
-  return {
-    toolCalls: row.tool_calls,
-    recordedOutcomes: row.recorded_outcomes,
-    unrecordedResults: row.unrecorded_results,
-  };
+      AND kind IN ('tool_call', 'command_execution', 'tool_result')
+  `).all(sessionId) as SessionItemToolOutcomeInput[];
+  if (rows.length === 0) return null;
+  return deriveSessionItemToolOutcomeCoverage(rows);
 }
 
 export function deriveSessionTraceSummary(sessionId: string, db: Database = getDb()): SessionTraceSummary {
@@ -379,10 +371,10 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
     if (metadata.browsingSession?.fidelity === 'full') {
       rollup.coverage.has_full_transcript = true;
     }
-    const itemToolCounts = readSessionItemToolOutcomeCounts(db, sessionId);
-    if (itemToolCounts.toolCalls > 0 || itemToolCounts.recordedOutcomes > 0 || itemToolCounts.unrecordedResults > 0) {
+    const itemToolOutcomeCoverage = readSessionItemToolOutcomeCoverage(db, sessionId);
+    if (itemToolOutcomeCoverage !== null) {
       rollup.coverage.has_tool_details = true;
-      rollup.coverage.tool_outcome_coverage = classifyToolOutcomeCounts(itemToolCounts);
+      rollup.coverage.tool_outcome_coverage = itemToolOutcomeCoverage;
     }
   } else {
     const input = readTraceQualityProjectionInputForSession(sessionId);
