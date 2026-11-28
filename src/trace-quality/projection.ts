@@ -811,57 +811,110 @@ export function classifyToolOutcomeCounts(counts: {
   return 'complete';
 }
 
-export function deriveEventToolOutcomeCoverage(events: readonly EventCoverageInput[]): TraceQualityToolOutcomeCoverage {
-  let otherToolCalls = 0;
-  let recordedOutcomes = 0;
-  let unrecordedResults = 0;
-  const decisionCallIds = new Set<string>();
-  const keyedResultStatus = new Map<string, 'recorded' | 'unrecorded'>();
-  let unkeyedDecisions = 0;
-  let unkeyedResults = 0;
+export interface EventToolOutcomeAccumulator {
+  otherToolCalls: number;
+  otherRecordedOutcomes: number;
+  otherUnrecordedResults: number;
+  decisionCallIds: Set<string>;
+  keyedResultStatus: Map<string, 'recorded' | 'unrecorded'>;
+  keyedTotalCalls: number;
+  keyedRecordedCount: number;
+  keyedUnrecordedCount: number;
+  unkeyedDecisions: number;
+  unkeyedResults: number;
+  unkeyedRecordedOutcomes: number;
+  unkeyedUnrecordedResults: number;
+}
 
-  for (const event of events) {
-    if (event.event_type !== 'tool_use' && event.event_type !== 'file_change') continue;
-    const metadata = parseJsonRecord(event.metadata);
-    const otelEventName = typeof metadata?.otel_event_name === 'string' ? metadata.otel_event_name : null;
-    const callId = typeof metadata?.call_id === 'string' && metadata.call_id.length > 0 ? metadata.call_id : null;
+export function createEventToolOutcomeAccumulator(): EventToolOutcomeAccumulator {
+  return {
+    otherToolCalls: 0,
+    otherRecordedOutcomes: 0,
+    otherUnrecordedResults: 0,
+    decisionCallIds: new Set<string>(),
+    keyedResultStatus: new Map<string, 'recorded' | 'unrecorded'>(),
+    keyedTotalCalls: 0,
+    keyedRecordedCount: 0,
+    keyedUnrecordedCount: 0,
+    unkeyedDecisions: 0,
+    unkeyedResults: 0,
+    unkeyedRecordedOutcomes: 0,
+    unkeyedUnrecordedResults: 0,
+  };
+}
 
-    if (otelEventName === 'codex.tool_decision') {
-      if (callId) decisionCallIds.add(callId);
-      else unkeyedDecisions += 1;
-      continue;
-    }
+export function applyEventToToolOutcomeAccumulator(
+  acc: EventToolOutcomeAccumulator,
+  event: Pick<EventCoverageInput, 'event_type' | 'status' | 'metadata'>,
+): boolean {
+  if (event.event_type !== 'tool_use' && event.event_type !== 'file_change') return false;
+  const metadata = parseJsonRecord(event.metadata);
+  const otelEventName = typeof metadata?.otel_event_name === 'string' ? metadata.otel_event_name : null;
+  const callId = typeof metadata?.call_id === 'string' && metadata.call_id.length > 0 ? metadata.call_id : null;
 
-    const isUnrecorded = metadata?.outcome === 'unrecorded'
-      || (event.status !== 'success' && event.status !== 'error');
-
-    if (otelEventName === 'codex.tool_result') {
-      if (callId) {
-        if (keyedResultStatus.get(callId) !== 'recorded') {
-          keyedResultStatus.set(callId, isUnrecorded ? 'unrecorded' : 'recorded');
-        }
-      } else {
-        unkeyedResults += 1;
-        if (isUnrecorded) unrecordedResults += 1;
-        else recordedOutcomes += 1;
+  if (otelEventName === 'codex.tool_decision') {
+    if (callId) {
+      if (!acc.decisionCallIds.has(callId)) {
+        acc.decisionCallIds.add(callId);
+        if (!acc.keyedResultStatus.has(callId)) acc.keyedTotalCalls += 1;
       }
-      continue;
+    } else {
+      acc.unkeyedDecisions += 1;
     }
-
-    otherToolCalls += 1;
-    if (isUnrecorded) unrecordedResults += 1;
-    else recordedOutcomes += 1;
+    return true;
   }
 
-  const keyedCodexCalls = new Set<string>(decisionCallIds);
-  for (const [callId, status] of keyedResultStatus.entries()) {
-    keyedCodexCalls.add(callId);
-    if (status === 'recorded') recordedOutcomes += 1;
-    else unrecordedResults += 1;
+  const isUnrecorded = metadata?.outcome === 'unrecorded'
+    || (event.status !== 'success' && event.status !== 'error');
+
+  if (otelEventName === 'codex.tool_result') {
+    if (callId) {
+      const prev = acc.keyedResultStatus.get(callId);
+      if (prev === undefined) {
+        if (!acc.decisionCallIds.has(callId)) acc.keyedTotalCalls += 1;
+        if (isUnrecorded) {
+          acc.keyedResultStatus.set(callId, 'unrecorded');
+          acc.keyedUnrecordedCount += 1;
+        } else {
+          acc.keyedResultStatus.set(callId, 'recorded');
+          acc.keyedRecordedCount += 1;
+        }
+      } else if (prev === 'unrecorded' && !isUnrecorded) {
+        acc.keyedResultStatus.set(callId, 'recorded');
+        acc.keyedUnrecordedCount -= 1;
+        acc.keyedRecordedCount += 1;
+      }
+    } else {
+      acc.unkeyedResults += 1;
+      if (isUnrecorded) acc.unkeyedUnrecordedResults += 1;
+      else acc.unkeyedRecordedOutcomes += 1;
+    }
+    return true;
   }
 
-  const toolCalls = otherToolCalls + keyedCodexCalls.size + Math.max(unkeyedDecisions, unkeyedResults);
+  acc.otherToolCalls += 1;
+  if (isUnrecorded) acc.otherUnrecordedResults += 1;
+  else acc.otherRecordedOutcomes += 1;
+  return true;
+}
+
+export function classifyEventToolOutcomeAccumulator(
+  acc: EventToolOutcomeAccumulator,
+): TraceQualityToolOutcomeCoverage {
+  const toolCalls = acc.otherToolCalls + acc.keyedTotalCalls + Math.max(acc.unkeyedDecisions, acc.unkeyedResults);
+  const recordedOutcomes = acc.otherRecordedOutcomes + acc.keyedRecordedCount + acc.unkeyedRecordedOutcomes;
+  const unrecordedResults = acc.otherUnrecordedResults + acc.keyedUnrecordedCount + acc.unkeyedUnrecordedResults;
   return classifyToolOutcomeCounts({ toolCalls, recordedOutcomes, unrecordedResults });
+}
+
+function deriveEventToolOutcomeCoverage(
+  events: readonly Pick<EventCoverageInput, 'event_type' | 'status' | 'metadata'>[],
+): TraceQualityToolOutcomeCoverage {
+  const acc = createEventToolOutcomeAccumulator();
+  for (const event of events) {
+    applyEventToToolOutcomeAccumulator(acc, event);
+  }
+  return classifyEventToolOutcomeAccumulator(acc);
 }
 
 function deriveTimestampCoverageFromList(statuses: readonly TraceQualityTimestampCoverage[]): TraceQualityTimestampCoverage {

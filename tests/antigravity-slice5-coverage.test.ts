@@ -17,6 +17,7 @@ import type { recalculateEventCosts as recalcFn } from '../src/pricing/recalc.js
 import type {
   bumpSessionTraceSummaryForEvent as bumpSummaryFn,
   deriveSessionTraceSummary as deriveSummaryFn,
+  invalidateToolOutcomeCache as invalidateToolOutcomeCacheFn,
   maintainSessionTraceSummary as maintainSummaryFn,
   sessionTraceId as sessionTraceIdFn,
 } from '../src/trace-quality/summary.js';
@@ -155,6 +156,7 @@ let recalculateEventCosts: typeof recalcFn;
 let deriveSessionTraceSummary: typeof deriveSummaryFn;
 let maintainSessionTraceSummary: typeof maintainSummaryFn;
 let bumpSessionTraceSummaryForEvent: typeof bumpSummaryFn;
+let invalidateToolOutcomeCache: typeof invalidateToolOutcomeCacheFn;
 let sessionTraceId: typeof sessionTraceIdFn;
 let listWarehouseSessionTraceSummaries: typeof listWarehouseFn;
 let mapSummaryToRunRow: typeof mapSummaryToRunRowFn;
@@ -199,6 +201,7 @@ before(async () => {
   ({
     bumpSessionTraceSummaryForEvent,
     deriveSessionTraceSummary,
+    invalidateToolOutcomeCache,
     maintainSessionTraceSummary,
     sessionTraceId,
   } = await import('../src/trace-quality/summary.js'));
@@ -1071,4 +1074,153 @@ test('codex.tool_decision without codex.tool_result reports unrecorded/partial t
   ) as { tool_outcome_coverage?: string };
   assert.equal(partialStored.tool_outcome_coverage, 'partial');
   assert.equal(deriveSessionTraceSummary(partialId, db).coverage.tool_outcome_coverage, 'partial');
+});
+
+test('incremental codex tool outcome updates stay O(1) without rescanning session events per ingest', () => {
+  const sessionId = 'codex-o1-scale-001';
+  const db = getDb();
+  const insertEventRow = db.prepare(`
+    INSERT INTO events (
+      event_id, session_id, agent_type, event_type, tool_name, status,
+      tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
+      source, client_timestamp, metadata
+    ) VALUES (?, ?, 'codex', 'tool_use', 'shell', ?, 0, 0, 0, 0, 'otel', ?, ?)
+  `);
+
+  let sessionEventRescans = 0;
+  const originalPrepare = db.prepare.bind(db);
+  db.prepare = ((sql: string) => {
+    if (sql.includes('FROM events') && sql.includes('session_id = ?')) {
+      sessionEventRescans += 1;
+    }
+    return originalPrepare(sql);
+  }) as typeof db.prepare;
+
+  try {
+    const pairCount = 500;
+    for (let i = 0; i < pairCount; i += 1) {
+      const callId = `scale-call-${i}`;
+      const dec = insertEventRow.run(
+        `cdx-scale-dec-${i}`,
+        sessionId,
+        'success',
+        '2026-11-27T12:00:00.000Z',
+        JSON.stringify({ otel_event_name: 'codex.tool_decision', call_id: callId, decision: 'approved' }),
+      );
+      bumpSessionTraceSummaryForEvent(Number(dec.lastInsertRowid));
+
+      const res = insertEventRow.run(
+        `cdx-scale-res-${i}`,
+        sessionId,
+        'success',
+        '2026-11-27T12:00:01.000Z',
+        JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: callId, success: true }),
+      );
+      bumpSessionTraceSummaryForEvent(Number(res.lastInsertRowid));
+    }
+
+    const mixedOther = insertEventRow.run(
+      'cdx-scale-other-1',
+      sessionId,
+      'timeout',
+      '2026-11-27T12:00:02.000Z',
+      JSON.stringify({ otel_event_name: 'codex.other_tool' }),
+    );
+    bumpSessionTraceSummaryForEvent(Number(mixedOther.lastInsertRowid));
+  } finally {
+    db.prepare = originalPrepare;
+  }
+
+  assert.equal(sessionEventRescans, 0, `expected 0 full-session event rescans during warm incremental ingest, got ${sessionEventRescans}`);
+  const stored = JSON.parse(
+    (db.prepare('SELECT coverage_json FROM session_trace_summary WHERE session_id = ?').get(sessionId) as { coverage_json: string }).coverage_json,
+  ) as { tool_outcome_coverage?: string };
+  assert.equal(stored.tool_outcome_coverage, 'partial');
+  assert.equal(deriveSessionTraceSummary(sessionId, db).coverage.tool_outcome_coverage, 'partial');
+
+  const coldSessionId = 'codex-o1-cold-restart-001';
+  const r1 = insertEventRow.run(
+    'cdx-cold-dec-1',
+    coldSessionId,
+    'success',
+    '2026-11-27T12:10:00.000Z',
+    JSON.stringify({ otel_event_name: 'codex.tool_decision', call_id: 'cold-1', decision: 'approved' }),
+  );
+  bumpSessionTraceSummaryForEvent(Number(r1.lastInsertRowid));
+  const r2 = insertEventRow.run(
+    'cdx-cold-res-1',
+    coldSessionId,
+    'success',
+    '2026-11-27T12:10:01.000Z',
+    JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'cold-1', success: true }),
+  );
+  bumpSessionTraceSummaryForEvent(Number(r2.lastInsertRowid));
+
+  invalidateToolOutcomeCache(db, coldSessionId);
+
+  let coldRescans = 0;
+  db.prepare = ((sql: string) => {
+    if (sql.includes('FROM events') && sql.includes('session_id = ?')) {
+      coldRescans += 1;
+    }
+    return originalPrepare(sql);
+  }) as typeof db.prepare;
+
+  try {
+    const oooRes = insertEventRow.run(
+      'cdx-cold-ooo-res',
+      coldSessionId,
+      'success',
+      '2026-11-27T12:10:05.000Z',
+      JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'cold-2', success: true }),
+    );
+    bumpSessionTraceSummaryForEvent(Number(oooRes.lastInsertRowid));
+
+    const oooDec = insertEventRow.run(
+      'cdx-cold-ooo-dec',
+      coldSessionId,
+      'success',
+      '2026-11-27T12:10:04.000Z',
+      JSON.stringify({ otel_event_name: 'codex.tool_decision', call_id: 'cold-2', decision: 'approved' }),
+    );
+    bumpSessionTraceSummaryForEvent(Number(oooDec.lastInsertRowid));
+
+    const dupRes = insertEventRow.run(
+      'cdx-cold-dup-res',
+      coldSessionId,
+      'success',
+      '2026-11-27T12:10:06.000Z',
+      JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'cold-2', success: true }),
+    );
+    bumpSessionTraceSummaryForEvent(Number(dupRes.lastInsertRowid));
+
+    for (let i = 0; i < 50; i += 1) {
+      const cid = `cold-post-${i}`;
+      const d = insertEventRow.run(
+        `cdx-cold-d-${i}`,
+        coldSessionId,
+        'success',
+        '2026-11-27T12:11:00.000Z',
+        JSON.stringify({ otel_event_name: 'codex.tool_decision', call_id: cid, decision: 'approved' }),
+      );
+      bumpSessionTraceSummaryForEvent(Number(d.lastInsertRowid));
+      const r = insertEventRow.run(
+        `cdx-cold-r-${i}`,
+        coldSessionId,
+        'success',
+        '2026-11-27T12:11:01.000Z',
+        JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: cid, success: true }),
+      );
+      bumpSessionTraceSummaryForEvent(Number(r.lastInsertRowid));
+    }
+  } finally {
+    db.prepare = originalPrepare;
+  }
+
+  assert.equal(coldRescans, 1, `expected exactly 1 cold-start hydration scan, got ${coldRescans}`);
+  const coldStored = JSON.parse(
+    (db.prepare('SELECT coverage_json FROM session_trace_summary WHERE session_id = ?').get(coldSessionId) as { coverage_json: string }).coverage_json,
+  ) as { tool_outcome_coverage?: string };
+  assert.equal(coldStored.tool_outcome_coverage, 'complete');
+  assert.equal(deriveSessionTraceSummary(coldSessionId, db).coverage.tool_outcome_coverage, 'complete');
 });

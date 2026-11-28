@@ -14,14 +14,17 @@ import type { Database } from 'better-sqlite3';
 
 import { getDb } from '../db/connection.js';
 import {
+  applyEventToToolOutcomeAccumulator,
   classifyEventTimestampCoverage,
+  classifyEventToolOutcomeAccumulator,
   classifyToolOutcomeCounts,
   coverageForEvents,
-  deriveEventToolOutcomeCoverage,
+  createEventToolOutcomeAccumulator,
   isMeasuredUsageEvent,
   projectTraceQuality,
   type EventCoverageInput,
   type EventProjectionSource,
+  type EventToolOutcomeAccumulator,
   type ProjectedTraceQualityObservation,
   type ProjectedTraceQualityTrace,
 } from './projection.js';
@@ -440,6 +443,61 @@ interface EventRowForSummary {
  * `coverageForEvents`); the quality scalar is recomputed from the running row.
  * Sessions that carry items/messages are maintained by the session hook instead.
  */
+interface CachedToolOutcomeState {
+  acc: EventToolOutcomeAccumulator;
+  lastEventId: number;
+}
+
+const MAX_CACHED_TOOL_OUTCOME_SESSIONS = 512;
+const toolOutcomeCache = new WeakMap<Database, Map<string, CachedToolOutcomeState>>();
+
+function getCachedToolOutcome(db: Database, sessionId: string): CachedToolOutcomeState | undefined {
+  const bySession = toolOutcomeCache.get(db);
+  if (!bySession) return undefined;
+  const entry = bySession.get(sessionId);
+  if (!entry) return undefined;
+  bySession.delete(sessionId);
+  bySession.set(sessionId, entry);
+  return entry;
+}
+
+function setCachedToolOutcome(db: Database, sessionId: string, state: CachedToolOutcomeState): void {
+  let bySession = toolOutcomeCache.get(db);
+  if (!bySession) {
+    bySession = new Map<string, CachedToolOutcomeState>();
+    toolOutcomeCache.set(db, bySession);
+  }
+  bySession.delete(sessionId);
+  bySession.set(sessionId, state);
+  while (bySession.size > MAX_CACHED_TOOL_OUTCOME_SESSIONS) {
+    const oldestKey = bySession.keys().next().value;
+    if (oldestKey === undefined) break;
+    bySession.delete(oldestKey);
+  }
+}
+
+export function invalidateToolOutcomeCache(db: Database = getDb(), sessionId?: string): void {
+  const bySession = toolOutcomeCache.get(db);
+  if (!bySession) return;
+  if (sessionId === undefined) bySession.clear();
+  else bySession.delete(sessionId);
+}
+
+function hydrateToolOutcomeState(db: Database, sessionId: string, maxEventId: number): CachedToolOutcomeState {
+  const toolEvents = db.prepare(`
+    SELECT event_type, status, metadata
+    FROM events
+    WHERE session_id = ?
+      AND id <= ?
+      AND event_type IN ('tool_use', 'file_change')
+  `).all(sessionId, maxEventId) as Array<Pick<EventCoverageInput, 'event_type' | 'status' | 'metadata'>>;
+  const acc = createEventToolOutcomeAccumulator();
+  for (const toolEvent of toolEvents) {
+    applyEventToToolOutcomeAccumulator(acc, toolEvent);
+  }
+  return { acc, lastEventId: maxEventId };
+}
+
 function readOtelEventName(metadata: string | null): string | null {
   if (!metadata) return null;
   try {
@@ -547,19 +605,43 @@ export function bumpSessionTraceSummaryForEvent(eventId: number): void {
     ? eventCov.timestamp_coverage
     : mergeTimestampCoverage(prior.timestamp_coverage, eventCov.timestamp_coverage);
   const otelEventName = readOtelEventName(event.metadata);
+  const isToolEvent = eventInput.event_type === 'tool_use' || eventInput.event_type === 'file_change';
+  const isCodexToolEvent = isToolEvent
+    && (otelEventName === 'codex.tool_decision' || otelEventName === 'codex.tool_result');
   let toolOutcomeCoverage: TraceQualityToolOutcomeCoverage | undefined;
   if (isFirst) {
-    toolOutcomeCoverage = eventCov.tool_outcome_coverage;
-  } else if (otelEventName === 'codex.tool_decision' || otelEventName === 'codex.tool_result') {
-    const toolEvents = db.prepare(`
-      SELECT tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd,
-             status, event_type, tool_name, metadata
-      FROM events
-      WHERE session_id = ? AND event_type IN ('tool_use', 'file_change')
-    `).all(event.session_id) as EventCoverageInput[];
-    toolOutcomeCoverage = deriveEventToolOutcomeCoverage(toolEvents);
+    invalidateToolOutcomeCache(db, event.session_id);
+    if (isCodexToolEvent) {
+      const acc = createEventToolOutcomeAccumulator();
+      applyEventToToolOutcomeAccumulator(acc, eventInput);
+      setCachedToolOutcome(db, event.session_id, { acc, lastEventId: eventId });
+      toolOutcomeCoverage = classifyEventToolOutcomeAccumulator(acc);
+    } else {
+      toolOutcomeCoverage = eventCov.tool_outcome_coverage;
+    }
   } else {
-    toolOutcomeCoverage = mergeToolOutcomeCoverage(prior.tool_outcome_coverage, eventCov.tool_outcome_coverage);
+    const cached = getCachedToolOutcome(db, event.session_id);
+    if (cached) {
+      if (isToolEvent) {
+        if (eventId > cached.lastEventId) {
+          applyEventToToolOutcomeAccumulator(cached.acc, eventInput);
+          cached.lastEventId = eventId;
+          toolOutcomeCoverage = classifyEventToolOutcomeAccumulator(cached.acc);
+        } else {
+          const hydrated = hydrateToolOutcomeState(db, event.session_id, Math.max(cached.lastEventId, eventId));
+          setCachedToolOutcome(db, event.session_id, hydrated);
+          toolOutcomeCoverage = classifyEventToolOutcomeAccumulator(hydrated.acc);
+        }
+      } else {
+        toolOutcomeCoverage = prior.tool_outcome_coverage;
+      }
+    } else if (isCodexToolEvent) {
+      const hydrated = hydrateToolOutcomeState(db, event.session_id, eventId);
+      setCachedToolOutcome(db, event.session_id, hydrated);
+      toolOutcomeCoverage = classifyEventToolOutcomeAccumulator(hydrated.acc);
+    } else {
+      toolOutcomeCoverage = mergeToolOutcomeCoverage(prior.tool_outcome_coverage, eventCov.tool_outcome_coverage);
+    }
   }
   const mergedHasTokens = prior.has_token_usage === true || hasTokens;
   const mergedHasCost = prior.has_cost === true || hasCost;
@@ -582,6 +664,7 @@ export function bumpSessionTraceSummaryForEvent(eventId: number): void {
 }
 
 function upsertSessionTraceSummary(db: Database, summary: SessionTraceSummary): void {
+  invalidateToolOutcomeCache(db, summary.session_id);
   db.prepare(`
     INSERT INTO session_trace_summary (
       session_id, trace_id, agent_type, project, primary_model, started_at, ended_at,
@@ -672,7 +755,7 @@ export function backfillSessionTraceSummaries(db: Database = getDb()): number {
   }
   let count = 0;
   for (const sessionId of sessionIds) {
-    upsertSessionTraceSummary(db, deriveSessionTraceSummary(sessionId));
+    upsertSessionTraceSummary(db, deriveSessionTraceSummary(sessionId, db));
     count += 1;
   }
   return count;
