@@ -1361,3 +1361,39 @@ test('deriveSessionTraceSummary pairs session_items by call_id so mismatched Cod
   });
   assert.equal(deriveSessionTraceSummary(matchedId, db).coverage.tool_outcome_coverage, 'complete');
 });
+
+test('no-events Claude session with tool_call and matching tool_result in separate turns reports complete coverage', () => {
+  const completeId = 'claude-cross-turn-complete-001';
+  const partialId = 'claude-cross-turn-partial-001';
+  const db = getDb();
+
+  db.prepare(`
+    INSERT INTO browsing_sessions (id, agent, project, first_message, started_at, ended_at, message_count, user_message_count, integration_mode, fidelity)
+    VALUES
+      (?, 'claude', 'proj-cross', 'Read config', '2026-11-27T14:00:00Z', '2026-11-27T14:01:00Z', 2, 1, 'claude-jsonl', 'full'),
+      (?, 'claude', 'proj-cross', 'Read two files', '2026-11-27T14:05:00Z', '2026-11-27T14:06:00Z', 2, 1, 'claude-jsonl', 'full')
+  `).run(completeId, partialId);
+
+  const insertTurn = db.prepare(`
+    INSERT INTO session_turns (session_id, agent_type, source_turn_id, status, title, started_at, ended_at, created_at)
+    VALUES (?, 'claude', ?, 'completed', ?, ?, ?, ?)
+  `);
+  const insertItem = db.prepare(`
+    INSERT INTO session_items (session_id, turn_id, ordinal, source_item_id, kind, status, payload_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const cTurn1 = Number(insertTurn.run(completeId, 'ct-1', 'Assistant call', '2026-11-27T14:00:00Z', '2026-11-27T14:00:10Z', '2026-11-27T14:00:00Z').lastInsertRowid);
+  const cTurn2 = Number(insertTurn.run(completeId, 'ct-2', 'Tool result', '2026-11-27T14:00:11Z', '2026-11-27T14:00:20Z', '2026-11-27T14:00:11Z').lastInsertRowid);
+  insertItem.run(completeId, cTurn1, 0, 'toolu_cross_1', 'tool_call', null, JSON.stringify({ tool_name: 'Read', input: { file_path: 'a.ts' } }), '2026-11-27T14:00:05Z');
+  insertItem.run(completeId, cTurn2, 1, 'toolu_cross_1', 'tool_result', 'success', JSON.stringify({ content: 'ok', is_error: false }), '2026-11-27T14:00:15Z');
+
+  const pTurn1 = Number(insertTurn.run(partialId, 'pt-1', 'Assistant calls', '2026-11-27T14:05:00Z', '2026-11-27T14:05:10Z', '2026-11-27T14:05:00Z').lastInsertRowid);
+  const pTurn2 = Number(insertTurn.run(partialId, 'pt-2', 'Tool result', '2026-11-27T14:05:11Z', '2026-11-27T14:05:20Z', '2026-11-27T14:05:11Z').lastInsertRowid);
+  insertItem.run(partialId, pTurn1, 0, 'toolu_p_1', 'tool_call', null, JSON.stringify({ tool_name: 'Read', input: { file_path: 'a.ts' } }), '2026-11-27T14:05:05Z');
+  insertItem.run(partialId, pTurn1, 1, 'toolu_p_2', 'tool_call', null, JSON.stringify({ tool_name: 'Read', input: { file_path: 'b.ts' } }), '2026-11-27T14:05:06Z');
+  insertItem.run(partialId, pTurn2, 2, 'toolu_p_1', 'tool_result', 'success', JSON.stringify({ content: 'ok', is_error: false }), '2026-11-27T14:05:15Z');
+
+  assert.equal(deriveSessionTraceSummary(completeId, db).coverage.tool_outcome_coverage, 'complete');
+  assert.equal(deriveSessionTraceSummary(partialId, db).coverage.tool_outcome_coverage, 'partial');
+});

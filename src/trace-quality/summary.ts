@@ -371,16 +371,17 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
     if (metadata.browsingSession?.fidelity === 'full') {
       rollup.coverage.has_full_transcript = true;
     }
-    const itemToolOutcomeCoverage = readSessionItemToolOutcomeCoverage(db, sessionId);
-    if (itemToolOutcomeCoverage !== null) {
-      rollup.coverage.has_tool_details = true;
-      rollup.coverage.tool_outcome_coverage = itemToolOutcomeCoverage;
-    }
   } else {
     const input = readTraceQualityProjectionInputForSession(sessionId);
     const projected = projectTraceQuality(input);
     rollup = rollupFromObservations(projected.observations, projected.traces);
     metadata = { agentType: input.agentType ?? null, project: input.project ?? null, browsingSession: input.browsingSession ?? null };
+  }
+
+  const itemToolOutcomeCoverage = readSessionItemToolOutcomeCoverage(db, sessionId);
+  if (itemToolOutcomeCoverage !== null) {
+    rollup.coverage.has_tool_details = true;
+    rollup.coverage.tool_outcome_coverage = itemToolOutcomeCoverage;
   }
 
   const { score, grade } = computeQualityScalar(rollup.count, rollup.errorCount, rollup.coverage);
