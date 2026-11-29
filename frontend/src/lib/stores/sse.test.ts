@@ -104,6 +104,7 @@ describe('startup readiness and mounted trace snapshots', () => {
     vi.stubGlobal('fetch', fetch);
     return {
       finishWarmup: () => { ready = true; },
+      rejectInitialHealth: () => { fetch.mockRejectedValueOnce(new TypeError('Health request failed')); },
       reads: () => fetch.mock.calls.filter(([url]) => url.startsWith(traceEndpoint)).length,
       checks: () => fetch.mock.calls.filter(([url]) => url === '/api/health').length,
     };
@@ -143,6 +144,28 @@ describe('startup readiness and mounted trace snapshots', () => {
     await vi.waitFor(() => expect(traceQuality.traces.map(trace => trace.id)).toEqual(['completed-trace']));
     sendReady();
     expect(fixture.reads()).toBe(2);
+    traceQuality.dispose();
+  });
+
+  it('refreshes once on stream open after the initial health request fails', async () => {
+    const fixture = startupFixture(false);
+    fixture.rejectInitialHealth();
+    const { traceQuality } = await import('./trace-quality.svelte');
+    await traceQuality.initialize();
+
+    expect(traceQuality.traces).toHaveLength(0);
+    expect(fixture.reads()).toBe(1);
+    expect(fixture.checks()).toBe(1);
+    fixture.finishWarmup();
+    sse.connectSSE();
+    FakeEventSource.latest.onopen?.();
+
+    await vi.waitFor(() => expect(traceQuality.traces.map(trace => trace.id)).toEqual(['completed-trace']));
+    sendReady();
+    FakeEventSource.latest.onopen?.();
+    await Promise.resolve();
+    expect(fixture.reads()).toBe(2);
+    expect(fixture.checks()).toBe(2);
     traceQuality.dispose();
   });
 

@@ -8,14 +8,14 @@ export function signalStartupReady(): void {
   for (const listener of listeners) listener();
 }
 
-async function checkStartupReadiness(): Promise<void> {
+async function checkStartupReadiness(notifyOnReady = false): Promise<void> {
   try {
     const response = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(1_000) });
     if (!response.ok) return;
     const health = await response.json() as { startup?: { ready?: boolean } } | null;
     if (ready === true) return;
     if (health?.startup?.ready === true) {
-      if (ready === false) signalStartupReady();
+      if (notifyOnReady) signalStartupReady();
       else ready = true;
     } else if (health?.startup?.ready === false) {
       ready = false;
@@ -27,7 +27,7 @@ async function checkStartupReadiness(): Promise<void> {
 
 export function reconcileStartupReadiness(): void {
   void initialCheck?.then(() => {
-    if (ready === false) return checkStartupReadiness();
+    if (ready !== true) return checkStartupReadiness(true);
   });
 }
 
