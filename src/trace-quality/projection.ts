@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
 import type {
+  TraceQualityCostCoverage,
+  TraceQualityCostProvenance,
   TraceQualityCoverage,
   TraceQualityObservationRow,
   TraceQualityObservationType,
   TraceQualityPayloadPolicy,
   TraceQualitySeverity,
+  TraceQualityTimestampCoverage,
+  TraceQualityToolOutcomeCoverage,
   TraceQualityTraceRow,
+  TraceQualityUsageCoverage,
 } from './types.js';
 
 const TRACE_QUALITY_PROJECTION_VERSION = 'trace-quality:v1';
@@ -29,6 +34,7 @@ export interface EventProjectionSource {
   payload_truncated: number;
   model: string | null;
   cost_usd: number | null;
+  cost_source?: string | null;
   cache_read_tokens: number;
   cache_write_tokens: number;
   source: string;
@@ -748,20 +754,321 @@ function sortedToolCalls(toolCalls: readonly ToolCallProjectionSource[]): ToolCa
   return [...toolCalls].sort((a, b) => a.id - b.id);
 }
 
-export function coverageForEvents(
-  events: readonly Pick<
-    EventProjectionSource,
-    'tokens_in' | 'tokens_out' | 'cache_read_tokens' | 'cache_write_tokens' | 'cost_usd' | 'event_type' | 'tool_name'
-  >[],
-): TraceQualityCoverage {
-  const hasTokenUsage = events.some(event =>
+export type EventCoverageInput = Pick<
+  EventProjectionSource,
+  'tokens_in' | 'tokens_out' | 'cache_read_tokens' | 'cache_write_tokens' | 'cost_usd' | 'event_type' | 'tool_name'
+> & {
+  cost_source?: string | null;
+  status?: string | null;
+  client_timestamp?: string | null;
+  created_at?: string | null;
+  metadata?: string | null;
+};
+
+export function isMeasuredUsageEvent(
+  event: Pick<
+    EventCoverageInput,
+    'event_type' | 'tokens_in' | 'tokens_out' | 'cache_read_tokens' | 'cache_write_tokens' | 'cost_usd' | 'metadata'
+  >,
+): boolean {
+  if (
     event.tokens_in > 0
     || event.tokens_out > 0
     || event.cache_read_tokens > 0
-    || event.cache_write_tokens > 0,
+    || event.cache_write_tokens > 0
+    || event.cost_usd != null
+  ) {
+    return true;
+  }
+  if (event.event_type !== 'llm_response') return false;
+  const metadata = parseJsonRecord(event.metadata);
+  if (typeof metadata?.usage_observed === 'boolean') return metadata.usage_observed;
+  return metadata?._source === 'antigravity_db';
+}
+
+export function classifyEventTimestampCoverage(
+  event: Pick<EventCoverageInput, 'client_timestamp' | 'created_at' | 'metadata'>,
+): TraceQualityTimestampCoverage {
+  const metadata = parseJsonRecord(event.metadata);
+  const tsSource = typeof metadata?.timestamp_source === 'string' ? metadata.timestamp_source : null;
+  if (tsSource === 'unavailable') return 'unavailable';
+  if (tsSource && (tsSource.includes('fallback') || tsSource.includes('approximate'))) return 'approximate';
+  if (event.client_timestamp) return 'exact';
+  if (event.created_at) return 'approximate';
+  return 'unavailable';
+}
+
+function classifyToolOutcomeCounts(counts: {
+  toolCalls: number;
+  recordedOutcomes: number;
+  unrecordedResults: number;
+}): TraceQualityToolOutcomeCoverage {
+  if (counts.toolCalls === 0 && counts.recordedOutcomes === 0 && counts.unrecordedResults === 0) {
+    return 'not_applicable';
+  }
+  if (counts.recordedOutcomes === 0) return 'unrecorded';
+  if (counts.unrecordedResults > 0 || counts.recordedOutcomes < counts.toolCalls) return 'partial';
+  return 'complete';
+}
+
+export interface EventToolOutcomeAccumulator {
+  otherToolCalls: number;
+  otherRecordedOutcomes: number;
+  otherUnrecordedResults: number;
+  decisionCallIds: Set<string>;
+  keyedResultStatus: Map<string, 'recorded' | 'unrecorded'>;
+  keyedTotalCalls: number;
+  keyedRecordedCount: number;
+  keyedUnrecordedCount: number;
+  unkeyedDecisions: number;
+  unkeyedResults: number;
+  unkeyedRecordedOutcomes: number;
+  unkeyedUnrecordedResults: number;
+}
+
+export function createEventToolOutcomeAccumulator(): EventToolOutcomeAccumulator {
+  return {
+    otherToolCalls: 0,
+    otherRecordedOutcomes: 0,
+    otherUnrecordedResults: 0,
+    decisionCallIds: new Set<string>(),
+    keyedResultStatus: new Map<string, 'recorded' | 'unrecorded'>(),
+    keyedTotalCalls: 0,
+    keyedRecordedCount: 0,
+    keyedUnrecordedCount: 0,
+    unkeyedDecisions: 0,
+    unkeyedResults: 0,
+    unkeyedRecordedOutcomes: 0,
+    unkeyedUnrecordedResults: 0,
+  };
+}
+
+export function applyEventToToolOutcomeAccumulator(
+  acc: EventToolOutcomeAccumulator,
+  event: Pick<EventCoverageInput, 'event_type' | 'status' | 'metadata'>,
+): boolean {
+  if (event.event_type !== 'tool_use' && event.event_type !== 'file_change') return false;
+  const metadata = parseJsonRecord(event.metadata);
+  const otelEventName = typeof metadata?.otel_event_name === 'string' ? metadata.otel_event_name : null;
+  const callId = typeof metadata?.call_id === 'string' && metadata.call_id.length > 0 ? metadata.call_id : null;
+
+  if (otelEventName === 'codex.tool_decision') {
+    if (callId) {
+      if (!acc.decisionCallIds.has(callId)) {
+        acc.decisionCallIds.add(callId);
+        if (!acc.keyedResultStatus.has(callId)) acc.keyedTotalCalls += 1;
+      }
+    } else {
+      acc.unkeyedDecisions += 1;
+    }
+    return true;
+  }
+
+  const isUnrecorded = metadata?.outcome === 'unrecorded'
+    || (event.status !== 'success' && event.status !== 'error');
+
+  if (otelEventName === 'codex.tool_result') {
+    if (callId) {
+      const prev = acc.keyedResultStatus.get(callId);
+      if (prev === undefined) {
+        if (!acc.decisionCallIds.has(callId)) acc.keyedTotalCalls += 1;
+        if (isUnrecorded) {
+          acc.keyedResultStatus.set(callId, 'unrecorded');
+          acc.keyedUnrecordedCount += 1;
+        } else {
+          acc.keyedResultStatus.set(callId, 'recorded');
+          acc.keyedRecordedCount += 1;
+        }
+      } else if (prev === 'unrecorded' && !isUnrecorded) {
+        acc.keyedResultStatus.set(callId, 'recorded');
+        acc.keyedUnrecordedCount -= 1;
+        acc.keyedRecordedCount += 1;
+      }
+    } else {
+      acc.unkeyedResults += 1;
+      if (isUnrecorded) acc.unkeyedUnrecordedResults += 1;
+      else acc.unkeyedRecordedOutcomes += 1;
+    }
+    return true;
+  }
+
+  acc.otherToolCalls += 1;
+  if (isUnrecorded) acc.otherUnrecordedResults += 1;
+  else acc.otherRecordedOutcomes += 1;
+  return true;
+}
+
+export function classifyEventToolOutcomeAccumulator(
+  acc: EventToolOutcomeAccumulator,
+): TraceQualityToolOutcomeCoverage {
+  const toolCalls = acc.otherToolCalls + acc.keyedTotalCalls + Math.max(acc.unkeyedDecisions, acc.unkeyedResults);
+  const recordedOutcomes = acc.otherRecordedOutcomes + acc.keyedRecordedCount + acc.unkeyedRecordedOutcomes;
+  const unrecordedResults = acc.otherUnrecordedResults + acc.keyedUnrecordedCount + acc.unkeyedUnrecordedResults;
+  return classifyToolOutcomeCounts({ toolCalls, recordedOutcomes, unrecordedResults });
+}
+
+function deriveEventToolOutcomeCoverage(
+  events: readonly Pick<EventCoverageInput, 'event_type' | 'status' | 'metadata'>[],
+): TraceQualityToolOutcomeCoverage {
+  const acc = createEventToolOutcomeAccumulator();
+  for (const event of events) {
+    applyEventToToolOutcomeAccumulator(acc, event);
+  }
+  return classifyEventToolOutcomeAccumulator(acc);
+}
+
+export interface SessionItemToolOutcomeInput {
+  kind: string;
+  status?: string | null;
+  source_item_id?: string | null;
+  call_id?: string | null;
+  tool_use_id?: string | null;
+  outcome?: string | null;
+  otel_event_name?: string | null;
+  item_type?: string | null;
+  tool_name?: string | null;
+}
+
+function extractSessionItemCallId(item: SessionItemToolOutcomeInput): string | null {
+  if (typeof item.call_id === 'string' && item.call_id.length > 0) return item.call_id;
+  if (typeof item.tool_use_id === 'string' && item.tool_use_id.length > 0) return item.tool_use_id;
+  const sourceId = typeof item.source_item_id === 'string' && item.source_item_id.length > 0
+    ? item.source_item_id
+    : null;
+  if (!sourceId) return null;
+  if (sourceId.endsWith(':decision') || sourceId.endsWith(':result')) {
+    const stripped = sourceId.replace(/:(?:decision|result)$/, '');
+    return stripped.length > 0 ? stripped : null;
+  }
+  if (item.otel_event_name === 'codex.tool_decision' || item.otel_event_name === 'codex.tool_result') {
+    return null;
+  }
+  if (typeof item.item_type === 'string' && item.item_type.length > 0) {
+    return null;
+  }
+  if (item.kind === 'tool_result' && typeof item.tool_name === 'string' && item.tool_name.length > 0) {
+    return null;
+  }
+  if (sourceId.startsWith('codex-event:') || /:item:\d+$/.test(sourceId)) {
+    return null;
+  }
+  return sourceId;
+}
+
+export function deriveSessionItemToolOutcomeCoverage(
+  items: readonly SessionItemToolOutcomeInput[],
+): TraceQualityToolOutcomeCoverage {
+  const callIds = new Set<string>();
+  const keyedResultStatus = new Map<string, 'recorded' | 'unrecorded'>();
+  let keyedTotalCalls = 0;
+  let keyedRecordedCount = 0;
+  let keyedUnrecordedCount = 0;
+  let unkeyedCalls = 0;
+  let unkeyedResults = 0;
+  let unkeyedRecordedOutcomes = 0;
+  let unkeyedUnrecordedResults = 0;
+
+  for (const item of items) {
+    if (item.kind === 'tool_call' || item.kind === 'command_execution') {
+      const callId = extractSessionItemCallId(item);
+      if (callId) {
+        if (!callIds.has(callId)) {
+          callIds.add(callId);
+          if (!keyedResultStatus.has(callId)) keyedTotalCalls += 1;
+        }
+      } else {
+        unkeyedCalls += 1;
+      }
+      continue;
+    }
+
+    if (item.kind !== 'tool_result') continue;
+    const outcomeRecorded = (item.status === 'success' || item.status === 'error')
+      && item.outcome !== 'unrecorded';
+    const callId = extractSessionItemCallId(item);
+    if (callId) {
+      const prev = keyedResultStatus.get(callId);
+      if (prev === undefined) {
+        if (!callIds.has(callId)) keyedTotalCalls += 1;
+        if (outcomeRecorded) {
+          keyedResultStatus.set(callId, 'recorded');
+          keyedRecordedCount += 1;
+        } else {
+          keyedResultStatus.set(callId, 'unrecorded');
+          keyedUnrecordedCount += 1;
+        }
+      } else if (prev === 'unrecorded' && outcomeRecorded) {
+        keyedResultStatus.set(callId, 'recorded');
+        keyedUnrecordedCount -= 1;
+        keyedRecordedCount += 1;
+      }
+    } else {
+      unkeyedResults += 1;
+      if (outcomeRecorded) unkeyedRecordedOutcomes += 1;
+      else unkeyedUnrecordedResults += 1;
+    }
+  }
+
+  const toolCalls = keyedTotalCalls + Math.max(unkeyedCalls, unkeyedResults);
+  const recordedOutcomes = keyedRecordedCount + unkeyedRecordedOutcomes;
+  const unrecordedResults = keyedUnrecordedCount + unkeyedUnrecordedResults;
+  return classifyToolOutcomeCounts({ toolCalls, recordedOutcomes, unrecordedResults });
+}
+
+function deriveTimestampCoverageFromList(statuses: readonly TraceQualityTimestampCoverage[]): TraceQualityTimestampCoverage {
+  if (statuses.length === 0) return 'unavailable';
+  let exact = 0;
+  let unavailable = 0;
+  for (const status of statuses) {
+    if (status === 'exact') exact += 1;
+    else if (status === 'unavailable') unavailable += 1;
+  }
+  if (exact === statuses.length) return 'exact';
+  if (unavailable === statuses.length) return 'unavailable';
+  return 'approximate';
+}
+
+export function coverageForEvents(
+  events: readonly EventCoverageInput[],
+): TraceQualityCoverage {
+  const measured = events.filter(isMeasuredUsageEvent);
+  let usageCoverage: TraceQualityUsageCoverage = 'unavailable';
+  if (measured.length > 0) {
+    const hasNonZeroTokens = measured.some(event =>
+      event.tokens_in > 0
+      || event.tokens_out > 0
+      || event.cache_read_tokens > 0
+      || event.cache_write_tokens > 0,
+    );
+    usageCoverage = hasNonZeroTokens ? 'observed' : 'observed_zero';
+  }
+
+  let costCoverage: TraceQualityCostCoverage = 'unavailable';
+  let costProvenance: TraceQualityCostProvenance = 'unavailable';
+  if (measured.length > 0) {
+    const priced = measured.filter(event => event.cost_usd != null);
+    if (priced.length === 0) {
+      costCoverage = 'unpriced';
+      costProvenance = 'unavailable';
+    } else {
+      costCoverage = priced.length === measured.length ? 'priced' : 'partial';
+      const hasReported = priced.some(event => event.cost_source === 'reported');
+      const hasEstimated = priced.some(event => event.cost_source === 'estimated');
+      if (hasReported && hasEstimated) costProvenance = 'mixed';
+      else if (hasReported) costProvenance = 'reported';
+      else if (hasEstimated) costProvenance = 'estimated';
+      else costProvenance = 'unknown';
+    }
+  }
+
+  const hasTokenUsage = usageCoverage === 'observed' || usageCoverage === 'observed_zero';
+  const hasCost = costCoverage === 'priced' || costCoverage === 'partial';
+  const hasToolDetails = events.some(event =>
+    (event.event_type === 'tool_use' || event.event_type === 'file_change') && Boolean(event.tool_name),
   );
-  const hasCost = events.some(event => event.cost_usd != null);
-  const hasToolDetails = events.some(event => event.event_type === 'tool_use' && Boolean(event.tool_name));
+  const timestampCoverage = deriveTimestampCoverageFromList(events.map(classifyEventTimestampCoverage));
+  const toolOutcomeCoverage = deriveEventToolOutcomeCoverage(events);
+
   return {
     has_full_transcript: false,
     has_tool_details: hasToolDetails,
@@ -772,6 +1079,11 @@ export function coverageForEvents(
     has_raw_output: false,
     has_reasoning: false,
     has_prompt_refs: false,
+    usage_coverage: usageCoverage,
+    cost_coverage: costCoverage,
+    cost_provenance: costProvenance,
+    timestamp_coverage: timestampCoverage,
+    tool_outcome_coverage: toolOutcomeCoverage,
     projection_source: 'events',
     projection_confidence: hasTokenUsage || hasCost ? 'medium' : 'low',
   };
@@ -803,6 +1115,24 @@ function coverageForItems(
   );
   const confidence = confidenceForBrowsingSession(browsingSession);
 
+  const toolOutcomeCoverage = deriveSessionItemToolOutcomeCoverage(
+    parsedPayloads.map(({ item, payload }) => ({
+      kind: item.kind,
+      status: item.status,
+      source_item_id: item.source_item_id,
+      call_id: typeof payload?.call_id === 'string' ? payload.call_id : null,
+      tool_use_id: typeof payload?.tool_use_id === 'string' ? payload.tool_use_id : null,
+      outcome: typeof payload?.outcome === 'string' ? payload.outcome : null,
+      otel_event_name: typeof payload?.otel_event_name === 'string' ? payload.otel_event_name : null,
+      item_type: typeof payload?.item_type === 'string' ? payload.item_type : null,
+      tool_name: typeof payload?.tool_name === 'string' ? payload.tool_name : null,
+    })),
+  );
+
+  const timestampCoverage = items.length > 0
+    ? deriveTimestampCoverageFromList(items.map(item => (item.created_at ? 'exact' : 'unavailable')))
+    : browsingSession?.started_at ? 'approximate' : 'unavailable';
+
   return {
     has_full_transcript: browsingSession?.fidelity === 'full' || browsingSession?.integration_mode === 'claude-jsonl',
     has_tool_details: hasToolDetails,
@@ -813,6 +1143,11 @@ function coverageForItems(
     has_raw_output: hasRawOutput,
     has_reasoning: hasReasoning,
     has_prompt_refs: false,
+    usage_coverage: 'unavailable',
+    cost_coverage: 'unavailable',
+    cost_provenance: 'unavailable',
+    timestamp_coverage: timestampCoverage,
+    tool_outcome_coverage: toolOutcomeCoverage,
     projection_source: source,
     projection_confidence: confidence === 'unknown' ? 'medium' : confidence,
   };
@@ -824,6 +1159,21 @@ function coverageForMessages(
   toolCalls: readonly ToolCallProjectionSource[],
 ): TraceQualityCoverage {
   const confidence = confidenceForBrowsingSession(browsingSession);
+  let recordedOutcomes = 0;
+  let unrecordedResults = 0;
+  for (const message of messages) {
+    const parsed = parseJsonValue(message.content);
+    if (!Array.isArray(parsed)) continue;
+    for (const entry of parsed) {
+      const block = asRecord(entry);
+      if (!block || block.type !== 'tool_result') continue;
+      if (block.outcome === 'unrecorded') unrecordedResults += 1;
+      else recordedOutcomes += 1;
+    }
+  }
+  const timestampCoverage = messages.length > 0
+    ? deriveTimestampCoverageFromList(messages.map(message => (message.timestamp ? 'exact' : 'unavailable')))
+    : browsingSession?.started_at ? 'approximate' : 'unavailable';
   return {
     has_full_transcript: messages.length > 0 && (browsingSession?.fidelity === 'full' || browsingSession?.integration_mode === 'claude-jsonl'),
     has_tool_details: toolCalls.length > 0,
@@ -834,6 +1184,15 @@ function coverageForMessages(
     has_raw_output: messages.some(message => message.role === 'assistant') || toolCalls.some(toolCall => Boolean(toolCall.result_content)),
     has_reasoning: messages.some(message => message.has_thinking === 1),
     has_prompt_refs: false,
+    usage_coverage: 'unavailable',
+    cost_coverage: 'unavailable',
+    cost_provenance: 'unavailable',
+    timestamp_coverage: timestampCoverage,
+    tool_outcome_coverage: classifyToolOutcomeCounts({
+      toolCalls: toolCalls.length,
+      recordedOutcomes,
+      unrecordedResults,
+    }),
     projection_source: 'browsing_session',
     projection_confidence: confidence === 'unknown' ? 'medium' : confidence,
   };
