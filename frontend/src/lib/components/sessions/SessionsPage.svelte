@@ -92,6 +92,7 @@
   }
 
   let selectedSessionId = $state<string | null>(null);
+  let viewerRefreshVersion = $state(0);
   let selectedMessageOrdinal = $state<number | null>(null);
   let previousSelections = $state<Array<{ sessionId: string; messageOrdinal: number | null }>>([]);
 
@@ -292,10 +293,15 @@
 
   onMount(() => {
     applyHashState(false);
-    const startupLoad = loadWithStartupRefresh(() => {
+    const load = () => {
       void loadOptions();
       void loadSessions();
       syncSearch(true);
+    };
+    const startupLoad = loadWithStartupRefresh(load, () => {
+      load();
+      if (pinned) void pins.loadAll();
+      if (selectedSessionId) viewerRefreshVersion += 1;
     });
     if (pinned) void pins.loadAll();
 
@@ -311,7 +317,7 @@
 </script>
 
 {#if selectedSessionId}
-  {#key selectedSessionId}
+  {#key `${selectedSessionId}:${viewerRefreshVersion}`}
     <SessionViewer
       sessionId={selectedSessionId}
       initialMessageOrdinal={selectedMessageOrdinal}

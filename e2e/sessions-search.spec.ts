@@ -365,3 +365,43 @@ test('an open Sessions list updates when startup finishes', async ({ page }) => 
   await expect(page.getByRole('button', { name: /Projected during startup/ })).toBeVisible();
   await expect(page.getByText('3 total', { exact: true })).toBeVisible();
 });
+
+test('a deep-linked session and its pinned list refresh when startup finishes', async ({ page }) => {
+  const { broadcaster } = await import('../src/sse/emitter.js');
+  const deepLink = `${baseUrl}/app/#sessions?pinned=1&session=startup-deep-link&message=0`;
+  let transcriptReads = 0;
+  page.on('request', request => {
+    if (request.url() === `${baseUrl}/api/v2/sessions/startup-deep-link`) transcriptReads += 1;
+  });
+  const initialPins = page.waitForResponse(`${baseUrl}/api/v2/pins`);
+  await page.goto(deepLink);
+  await expect(page.getByText('Session not found: startup-deep-link', { exact: true })).toBeVisible();
+  const initialPinResponse = await initialPins;
+  expect((await initialPinResponse.json()).data).toHaveLength(2);
+  expect(transcriptReads).toBe(1);
+  await expect.poll(() => broadcaster.clientCount).toBeGreaterThan(0);
+
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO browsing_sessions (id, project, agent, title, started_at, message_count, user_message_count)
+      VALUES ('startup-deep-link', 'blueprint', 'claude', 'Recovered transcript', '2026-10-01T12:00:00Z', 1, 1)
+    `).run();
+    const message = db.prepare(`
+      INSERT INTO messages (session_id, ordinal, role, content, timestamp, content_length)
+      VALUES ('startup-deep-link', 0, 'user', ?, '2026-10-01T12:00:00Z', 19)
+    `).run(text('Recovered message'));
+    db.prepare(`
+      INSERT INTO pinned_messages (session_id, message_id, message_ordinal) VALUES ('startup-deep-link', ?, 0)
+    `).run(message.lastInsertRowid);
+  })();
+  broadcaster.broadcast('startup_ready', { ready: true, watcher_synced: true, trace_backfill_pending: false, error: null });
+
+  await expect(page.getByRole('heading', { name: 'Recovered transcript' })).toBeVisible();
+  await expect(page.getByText('Recovered message', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(deepLink);
+  expect(transcriptReads).toBe(2);
+  await page.getByRole('button', { name: /Back/ }).click();
+  await expect(page.getByText('3 pinned', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Recovered message/ })).toBeVisible();
+});
