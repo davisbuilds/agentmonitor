@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before, beforeEach, describe, mock } from 'node:test';
+import Database from 'better-sqlite3';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-codex-import-usage-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -303,18 +304,41 @@ describe('Codex import reconciles a session to its rollout', () => {
     assert.equal(mode.mode, 'interactive', 'the next import retries the backfill instead of skipping the file');
   });
 
-  test('a preview reports what applying would do and writes nothing', () => {
+  test('a read-only preview matches apply and skips new event IDs owned by other sessions', () => {
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), counter(2, 3000, 1000, 30), counter(3, 6000, 2000, 60)]);
     importCodex();
     const before = importRows();
-    writeRollout([meta(), turn(), counter(1, 1500, 500, 15), counter(4, 9000, 3000, 90)]);
+    writeRollout([meta(), turn(), counter(1, 1500, 500, 15), patch(2), patch(3)]);
     const events = parseCodexFile(rollout, { codexDir });
+    const [collision] = events.filter(event => event.event_type === 'tool_use');
+    const foreignSession = 'other-session';
+    insertEvent({ ...collision, session_id: foreignSession });
 
-    const preview = reconcileCodexImport(events, { apply: false });
+    const writable = getDb();
+    const previewDb = new Database(writable.name, { readonly: true, fileMustExist: true });
+    let preview;
+    try {
+      writable.exec('BEGIN IMMEDIATE');
+      const removed = writable.prepare('DELETE FROM events WHERE event_id = ?').run(collision.event_id);
+      assert.equal(removed.changes, 1);
+      const changesBefore = writable.prepare('SELECT total_changes()').pluck().get();
+      preview = reconcileCodexImport(events, { apply: false, previewDb });
+      assert.equal(writable.prepare('SELECT total_changes()').pluck().get(), changesBefore);
+    } finally {
+      previewDb.close();
+      if (writable.inTransaction) writable.exec('ROLLBACK');
+    }
     assert.deepEqual(importRows(), before);
     const applied = reconcileCodexImport(events, { apply: true });
-    assert.deepEqual({ ...preview }, { ...applied });
-    assert.ok(applied.deleted > 0 && applied.updated > 0);
+    assert.deepEqual(preview, applied);
+    assert.equal(applied.inserted, 1);
+    assert.equal(applied.deleted, 2);
+    assert.equal(applied.updated, 2);
+    assert.equal(applied.unchanged, 1);
+    assert.equal(importRows(foreignSession).length, 1);
+    assert.deepEqual(reconcileCodexImport(events, { apply: false }), {
+      ...applied, inserted: 0, deleted: 0, updated: 0, unchanged: 4,
+    });
   });
 
   test('importing again after a reconcile reports no changes', () => {

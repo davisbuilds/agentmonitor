@@ -7,8 +7,10 @@ import {
   installService,
   restartService,
   serviceStatus,
+  startService,
   stopService,
   uninstallService,
+  type LaunchdHost,
   type ServiceStatus,
 } from '../launchd.js';
 import { writeHuman, writeJson, writeStdout } from '../output.js';
@@ -16,7 +18,7 @@ import { probeServiceHealth, type ServiceHealth } from '../service-health.js';
 
 const GROUP = 'Runtime Commands';
 
-export function registerServiceCommands(): void {
+export function registerServiceCommands(getHost: () => LaunchdHost = currentLaunchdHost): void {
   registerCommand({
     name: 'service install',
     group: GROUP,
@@ -27,7 +29,7 @@ export function registerServiceCommands(): void {
       rejectExtraPositionals(args, 'amon service install');
       const entryScript = process.argv[1];
       if (!entryScript) throw new CliError('Cannot locate the AgentMonitor CLI entrypoint');
-      const host = currentLaunchdHost();
+      const host = getHost();
       const spec = buildServiceSpec({ host, nodePath: process.execPath, entryScript, env: process.env, cwd: process.cwd() });
       await installService(host, spec);
       const summary = {
@@ -56,6 +58,23 @@ export function registerServiceCommands(): void {
   });
 
   registerCommand({
+    name: 'service start',
+    group: GROUP,
+    summary: 'Start the installed service and leave it running if it has already started',
+    usage: 'service start [--json]',
+    examples: ['service start', 'service start --json'],
+    handler(ctx, args) {
+      rejectExtraPositionals(args, 'amon service start');
+      const outcome = startService(getHost());
+      if (ctx.global.json) {
+        writeJson(ctx, { outcome });
+        return;
+      }
+      writeHuman(ctx, outcome === 'started' ? 'Started the AgentMonitor service.' : 'The AgentMonitor service is already running.');
+    },
+  });
+
+  registerCommand({
     name: 'service restart',
     group: GROUP,
     summary: 'Restart the service so it loads the build on disk, or start a stopped one',
@@ -63,7 +82,7 @@ export function registerServiceCommands(): void {
     examples: ['service restart'],
     handler(ctx, args) {
       rejectExtraPositionals(args, 'amon service restart');
-      const outcome = restartService(currentLaunchdHost());
+      const outcome = restartService(getHost());
       writeHuman(ctx, outcome === 'started' ? 'Started the AgentMonitor service.' : 'Restarted the AgentMonitor service.');
     },
   });
@@ -71,14 +90,14 @@ export function registerServiceCommands(): void {
   registerCommand({
     name: 'service stop',
     group: GROUP,
-    summary: 'Stop the service, keeping it installed, until `service restart` or the next login',
+    summary: 'Stop the service, keeping it installed, until `amon service start` or the next login',
     usage: 'service stop',
     examples: ['service stop'],
     async handler(ctx, args) {
       rejectExtraPositionals(args, 'amon service stop');
-      const outcome = await stopService(currentLaunchdHost());
+      const outcome = await stopService(getHost());
       writeHuman(ctx, outcome === 'stopped'
-        ? 'Stopped the AgentMonitor service. `amon service restart` starts it again.'
+        ? 'Stopped the AgentMonitor service. `amon service start` starts it again.'
         : 'The AgentMonitor service is already stopped.');
     },
   });
@@ -91,7 +110,7 @@ export function registerServiceCommands(): void {
     examples: ['service status', 'service status --json'],
     async handler(ctx, args) {
       rejectExtraPositionals(args, 'amon service status');
-      const status = serviceStatus(currentLaunchdHost());
+      const status = serviceStatus(getHost());
       // WHY: launchd can confirm process liveness even when the server cannot answer requests.
       const health = status.loaded && status.pid !== null && status.address
         ? await probeServiceHealth(status.address.host, status.address.port)
@@ -112,7 +131,7 @@ export function registerServiceCommands(): void {
     examples: ['service uninstall'],
     handler(ctx, args) {
       rejectExtraPositionals(args, 'amon service uninstall');
-      const removed = uninstallService(currentLaunchdHost());
+      const removed = uninstallService(getHost());
       writeHuman(ctx, removed ? 'Removed the AgentMonitor service.' : 'The AgentMonitor service was not installed.');
     },
   });
@@ -129,7 +148,7 @@ export function formatServiceStatus(status: ServiceStatus, health: ServiceHealth
     `Last exit: ${status.last_exit_code ?? '-'}`,
     `Plist: ${status.plist_path}${status.installed ? '' : ' (missing)'}`,
     ...(status.program_arguments ? [`Runs: ${status.program_arguments.join(' ')}`] : []),
-    ...(status.installed && !status.loaded ? ['Start it with `amon service restart`.'] : []),
+    ...(status.installed && status.pid === null ? ['Start it with `amon service start`.'] : []),
     ...(hung ? ['The process is alive but does not serve. Restart it with `amon service restart`; its log is ~/Library/Logs/agentmonitor/serve.log.'] : []),
     ...(status.entry_exists === false ? ['Warning: the recorded CLI no longer exists; rerun `amon service install`.'] : []),
   ].join('\n');

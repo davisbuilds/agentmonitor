@@ -3,7 +3,7 @@ import type { Database } from 'better-sqlite3';
 import { discoverClaudeCodeLogs, parseClaudeCodeFile } from './claude-code.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { pricingRegistry } from '../pricing/index.js';
-import { attributeCostSources } from '../pricing/cost-provenance.js';
+import { attributeCostSources, previewCostSourceAttributions } from '../pricing/cost-provenance.js';
 
 export interface ClaudeUsageRepairOptions {
   /** Root of the Claude installation holding `projects/`. Defaults to `~/.claude`. */
@@ -189,6 +189,7 @@ export function repairClaudeImportUsage(
     touchedSessions.add(row.session_id);
   }
 
+  report.sessions_resummarized = touchedSessions.size;
   report.cost_reclaimed_usd = Math.round(report.cost_reclaimed_usd * 1e10) / 1e10;
 
   if (apply && pending.length > 0) {
@@ -207,8 +208,7 @@ export function repairClaudeImportUsage(
 
     // WHY: Trace summaries cache token and cost totals and must reflect the same repair.
     for (const sessionId of touchedSessions) {
-      maintainSessionTraceSummary(sessionId);
-      report.sessions_resummarized++;
+      maintainSessionTraceSummary(sessionId, db);
     }
   }
 
@@ -216,32 +216,23 @@ export function repairClaudeImportUsage(
 }
 
 const ZERO: Buckets = [0, 0, 0, 0, 0];
-const DRY_RUN_ROLLBACK = Symbol('dry-run rollback');
 
-/**
- * The stored import rows, with costs written before provenance was recorded
- * labelled first. That label compares a cost with the tables at the row's
- * current tokens, so it has to be decided before the repair changes them: an
- * estimate kept beside a newly recorded split would no longer match and be
- * pinned as `reported`. A dry run reads the labels and rolls them back.
- */
 function readStoredRows(db: Database, apply: boolean): StoredRow[] {
-  let rows: StoredRow[] = [];
-  try {
-    db.transaction(() => {
-      attributeCostSources(db);
-      rows = db.prepare(`
-        SELECT id, event_id, session_id, tokens_in, tokens_out, cache_read_tokens,
-               cache_write_tokens, cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp
-        FROM events
-        WHERE source = 'import' AND agent_type = 'claude_code' AND event_id IS NOT NULL
-      `).all() as StoredRow[];
-      if (!apply) throw DRY_RUN_ROLLBACK;
-    })();
-  } catch (err) {
-    if (err !== DRY_RUN_ROLLBACK) throw err;
-  }
-  return rows;
+  return db.transaction(() => {
+    // WHY: Infer the label before changing usage, while a legacy estimate still matches its rate.
+    if (apply) attributeCostSources(db);
+    const inferred = apply ? undefined : previewCostSourceAttributions(db).byRowId;
+    const rows = db.prepare(`
+      SELECT id, event_id, session_id, tokens_in, tokens_out, cache_read_tokens,
+             cache_write_tokens, cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp
+      FROM events
+      WHERE source = 'import' AND agent_type = 'claude_code' AND event_id IS NOT NULL
+    `).all() as StoredRow[];
+    if (inferred) {
+      for (const row of rows) row.cost_source ??= inferred.get(row.id) ?? null;
+    }
+    return rows;
+  })();
 }
 
 function correctedCost(row: StoredRow, corrected: Buckets): number | null {

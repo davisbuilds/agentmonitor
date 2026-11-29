@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseDateOption, parseOptionSet, rejectExtraPositionals } from '../args.js';
 import { registerCommand } from '../commands.js';
+import { initReadOnlyDb, initWriteDb } from '../db.js';
 import { CliError, invalidUsage, partialSuccess } from '../errors.js';
 import { writeJson, writeStdout } from '../output.js';
 import type { CliContext } from '../output.js';
@@ -153,23 +154,22 @@ export function registerMaintenanceCommands(): void {
       const from = parseDateOption(parsed.values.get('--from'), '--from');
       const to = parseDateOption(parsed.values.get('--to'), '--to');
 
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb } = await import('../../db/connection.js');
       const { runImport } = await import('../../import/index.js');
-      initSchema();
+      const dryRun = parsed.flags.has('--dry-run');
+      const { db, closeDb } = await (dryRun ? initReadOnlyDb() : initWriteDb());
       try {
         const result = runImport({
           source,
           from: from ? new Date(from) : undefined,
           to: to ? new Date(to) : undefined,
-          dryRun: parsed.flags.has('--dry-run'),
+          dryRun,
           force: parsed.flags.has('--force'),
           claudeDir: parsed.values.get('--claude-dir'),
           codexDir: parsed.values.get('--codex-dir'),
           antigravityDir: parsed.values.get('--antigravity-dir'),
-        });
+        }, db);
         const payload = {
-          dry_run: parsed.flags.has('--dry-run'),
+          dry_run: dryRun,
           source,
           total_files: result.totalFiles,
           skipped_files: result.skippedFiles,
@@ -204,17 +204,16 @@ export function registerMaintenanceCommands(): void {
       }
       rejectExtraPositionals(extra, 'amon import benchmark <path> [--study <label>] [--dry-run]');
 
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb } = await import('../../db/connection.js');
       const { importBenchmarkResults } = await import('../../import/benchmark.js');
-      initSchema();
+      const dryRun = parsed.flags.has('--dry-run');
+      const opened = dryRun ? undefined : await initWriteDb();
       try {
         const result = importBenchmarkResults(file, {
-          dryRun: parsed.flags.has('--dry-run'),
+          dryRun,
           study: parsed.values.get('--study'),
         });
         printSummary(ctx, 'Benchmark import results', {
-          dry_run: parsed.flags.has('--dry-run'),
+          dry_run: dryRun,
           file: result.file,
           rows_read: result.rowsRead,
           events_imported: result.eventsImported,
@@ -231,7 +230,7 @@ export function registerMaintenanceCommands(): void {
           );
         }
       } finally {
-        closeDb();
+        opened?.closeDb();
       }
     },
   });
@@ -376,14 +375,13 @@ export function registerMaintenanceCommands(): void {
       const { createConfig } = await import('../../config.js');
       const runtimeConfig = createConfig();
       const claudeDir = parsed.values.get('--claude-dir') ?? runtimeConfig.claudeDir;
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb, getDb } = await import('../../db/connection.js');
       const { repairClaudeImportUsage } = await import('../../import/claude-usage-repair.js');
-      initSchema();
+      const apply = parsed.flags.has('--apply');
+      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
       try {
-        const report = repairClaudeImportUsage(getDb(), {
+        const report = repairClaudeImportUsage(db, {
           claudeDir,
-          apply: parsed.flags.has('--apply'),
+          apply,
           excludePatterns: runtimeConfig.sync.excludePatterns,
         });
         printSummary(
@@ -415,15 +413,14 @@ export function registerMaintenanceCommands(): void {
       }
       const { createConfig } = await import('../../config.js');
       const runtimeConfig = createConfig();
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb, getDb } = await import('../../db/connection.js');
       const { repairAntigravityImportUsage } = await import('../../import/antigravity-usage-repair.js');
       const { RuntimeOwnershipError } = await import('../../runtime-ownership.js');
-      initSchema();
+      const apply = parsed.flags.has('--apply');
+      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
       try {
-        const report = repairAntigravityImportUsage(getDb(), {
+        const report = repairAntigravityImportUsage(db, {
           antigravityDir: parsed.values.get('--antigravity-dir'),
-          apply: parsed.flags.has('--apply'),
+          apply,
           excludePatterns: runtimeConfig.sync.excludePatterns,
         });
         printSummary(
@@ -467,19 +464,17 @@ export function registerMaintenanceCommands(): void {
       const limitValue = parsed.values.get('--limit');
       const limit = limitValue === undefined ? 20 : Number(limitValue);
       if (!Number.isInteger(limit) || limit < 1) throw invalidUsage('--limit must be a positive integer');
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb } = await import('../../db/connection.js');
       const { createConfig } = await import('../../config.js');
       const { checkSessionTotals } = await import('../../import/session-total-check.js');
       const runtimeConfig = createConfig();
-      initSchema();
+      const { db, closeDb } = await initReadOnlyDb();
       try {
         const report = checkSessionTotals({
           source,
           claudeDir: runtimeConfig.claudeDir,
           limit,
           excludePatterns: runtimeConfig.sync.excludePatterns,
-        });
+        }, db);
         if (ctx.global.json) {
           writeJson(ctx, report);
           return;
@@ -531,15 +526,13 @@ export function registerMaintenanceCommands(): void {
       const limitValue = parsed.values.get('--limit');
       const limit = limitValue === undefined ? 20 : Number(limitValue);
       if (!Number.isInteger(limit) || limit < 1) throw invalidUsage('--limit must be a positive integer');
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb } = await import('../../db/connection.js');
       const { checkClaudeSessionCosts } = await import('../../db/queries.js');
-      initSchema();
+      const { db, closeDb } = await initReadOnlyDb();
       try {
         if (parsed.flags.has('--transcripts')) {
           const { config } = await import('../../config.js');
           const { checkClaudeTranscriptCosts } = await import('../../import/claude-cost-state.js');
-          const checks = checkClaudeTranscriptCosts({ claudeDir: config.claudeDir, limit });
+          const checks = checkClaudeTranscriptCosts({ claudeDir: config.claudeDir, limit }, db);
           if (ctx.global.json) {
             writeJson(ctx, checks);
             return;
@@ -569,7 +562,7 @@ export function registerMaintenanceCommands(): void {
           ].join('\n'));
           return;
         }
-        const checks = checkClaudeSessionCosts(limit);
+        const checks = checkClaudeSessionCosts(limit, db);
         if (ctx.global.json) {
           writeJson(ctx, checks);
           return;
@@ -612,15 +605,14 @@ export function registerMaintenanceCommands(): void {
       rejectExtraPositionals(parsed.positionals, 'amon costs repair-codex-usage [--apply]');
       const { createConfig } = await import('../../config.js');
       const runtimeConfig = createConfig();
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb, getDb } = await import('../../db/connection.js');
       const { repairCodexImportUsage } = await import('../../import/codex-usage-repair.js');
       const { RuntimeOwnershipError } = await import('../../runtime-ownership.js');
-      initSchema();
+      const apply = parsed.flags.has('--apply');
+      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
       try {
-        const report = repairCodexImportUsage(getDb(), {
+        const report = repairCodexImportUsage(db, {
           codexDir: parsed.values.get('--codex-dir'),
-          apply: parsed.flags.has('--apply'),
+          apply,
           excludePatterns: runtimeConfig.sync.excludePatterns,
         });
         printSummary(
@@ -669,15 +661,13 @@ export function registerMaintenanceCommands(): void {
       const names = namesPath === undefined ? null : readProjectNames(namesPath);
       const { createConfig } = await import('../../config.js');
       const runtimeConfig = createConfig();
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb, getDb } = await import('../../db/connection.js');
       const { renameStoredProjects, repairProjectNames } = await import('../../import/project-repair.js');
-      initSchema();
+      const apply = parsed.flags.has('--apply');
+      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
       try {
-        const apply = parsed.flags.has('--apply');
         const report = names
-          ? renameStoredProjects(getDb(), { names, apply })
-          : repairProjectNames(getDb(), {
+          ? renameStoredProjects(db, { names, apply })
+          : repairProjectNames(db, {
             claudeDir: parsed.values.get('--claude-dir') ?? runtimeConfig.claudeDir,
             codexDir: parsed.values.get('--codex-dir'),
             apply,
@@ -704,13 +694,12 @@ export function registerMaintenanceCommands(): void {
     async handler(ctx, args) {
       const parsed = parseOptionSet(args, new Set(), new Set(['--dry-run', '--missing-only']));
       rejectExtraPositionals(parsed.positionals, 'amon costs recalc [--dry-run] [--missing-only]');
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb, getDb } = await import('../../db/connection.js');
       const { recalculateEventCosts } = await import('../../pricing/recalc.js');
-      initSchema();
+      const apply = !parsed.flags.has('--dry-run');
+      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
       try {
-        const report = recalculateEventCosts(getDb(), {
-          apply: !parsed.flags.has('--dry-run'),
+        const report = recalculateEventCosts(db, {
+          apply,
           missingOnly: parsed.flags.has('--missing-only'),
         });
         printSummary(ctx, 'Cost recalculation results', report);

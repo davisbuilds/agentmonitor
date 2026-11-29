@@ -96,8 +96,8 @@ export interface ImportedCodexRow {
  * the importer's own namespace; the source and agent predicates keep every
  * other producer's rows for the same session out of reach.
  */
-export function listImportedCodexRows(sessionId: string): ImportedCodexRow[] {
-  return getDb().prepare(`
+export function listImportedCodexRows(sessionId: string, db = getDb()): ImportedCodexRow[] {
+  return db.prepare(`
     SELECT id, event_id, event_type, tool_name, status, tokens_in, tokens_out, cache_read_tokens,
            cache_write_tokens, model, cost_usd, client_timestamp, metadata
     FROM events
@@ -156,8 +156,8 @@ export function deleteImportedCodexRows(ids: number[]): void {
 }
 
 /** Every session that holds rows minted by the Codex importer. */
-export function listImportedCodexSessionIds(): string[] {
-  return (getDb().prepare(`
+export function listImportedCodexSessionIds(db = getDb()): string[] {
+  return (db.prepare(`
     SELECT DISTINCT session_id FROM events
     WHERE source = 'import' AND agent_type = 'codex' AND event_id LIKE 'import-cdx-%'
   `).all() as Array<{ session_id: string }>).map(row => row.session_id);
@@ -167,8 +167,7 @@ export function listImportedCodexSessionIds(): string[] {
  * Codex's own per-request usage for a session, as its OTEL rows recorded it:
  * total tokens, and the UTC hours (`YYYY-MM-DDTHH`) that carry any.
  */
-export function getCodexOtelUsage(sessionId: string): { tokens: number; hours: string[] } {
-  const db = getDb();
+export function getCodexOtelUsage(sessionId: string, db = getDb()): { tokens: number; hours: string[] } {
   const usage = `(tokens_in > 0 OR tokens_out > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)`;
   const total = db.prepare(`
     SELECT COALESCE(SUM(tokens_in + tokens_out + cache_read_tokens + cache_write_tokens), 0) AS tokens
@@ -540,8 +539,8 @@ function truncateMetadata(metadata: unknown): { value: string; truncated: boolea
  * recognize rows written before Claude ids moved onto the producer's `uuid`,
  * so a derivation change does not make existing events look new.
  */
-export function eventIdExists(eventId: string): boolean {
-  return getDb().prepare('SELECT 1 FROM events WHERE event_id = ?').get(eventId) !== undefined;
+export function eventIdExists(eventId: string, db = getDb()): boolean {
+  return db.prepare('SELECT 1 FROM events WHERE event_id = ?').get(eventId) !== undefined;
 }
 
 /**
@@ -1919,8 +1918,9 @@ export function importedClaudeCostByModel(
   sessionId: string,
   since: string,
   until: string,
+  db = getDb(),
 ): Array<{ model: string | null; cost: number; unpriced: number; cache_write: number; cache_write_1h: number }> {
-  return getDb().prepare(`
+  return db.prepare(`
     SELECT model, COALESCE(SUM(cost_usd), 0) AS cost,
       COALESCE(SUM(cache_write_tokens), 0) AS cache_write, COALESCE(SUM(cache_write_1h_tokens), 0) AS cache_write_1h,
       SUM(CASE WHEN cost_usd IS NULL
@@ -1932,8 +1932,8 @@ export function importedClaudeCostByModel(
   `).all(sessionId, since, until) as Array<{ model: string | null; cost: number; unpriced: number; cache_write: number; cache_write_1h: number }>;
 }
 
-export function checkClaudeSessionCosts(limit = 20): ClaudeSessionCostCheck[] {
-  const rows = getDb().prepare(`
+export function checkClaudeSessionCosts(limit = 20, db = getDb()): ClaudeSessionCostCheck[] {
+  const rows = db.prepare(`
     SELECT a.session_id, a.observed_at, a.process_started_at, a.process_duration_ms, a.cost_usd, a.claude_version,
       COALESCE((
         SELECT SUM(e.cost_usd) FROM events e

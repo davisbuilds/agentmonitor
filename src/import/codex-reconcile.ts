@@ -1,7 +1,9 @@
+import type { Database } from 'better-sqlite3';
 import type { NormalizedIngestEvent } from '../contracts/event-contract.js';
-import { getDb } from '../db/connection.js';
+import { getDb, openReadOnlyDb } from '../db/connection.js';
 import {
   deleteImportedCodexRows,
+  eventIdExists,
   insertEvent,
   listImportedCodexRows,
   resolveEventGitBranch,
@@ -33,8 +35,8 @@ export interface CodexReconcileCounts {
 }
 
 export interface CodexReconcileOptions {
-  /** Write the result. When false the same work runs and is rolled back. */
   apply: boolean;
+  previewDb?: Database;
   /** Test seam: runs inside the session transaction after stale rows are deleted. */
   onAfterDelete?: () => void;
   /**
@@ -45,8 +47,6 @@ export interface CodexReconcileOptions {
    */
   onCommit?: (counts: CodexReconcileCounts) => void;
 }
-
-const PREVIEW_ROLLBACK = Symbol('codex-reconcile-preview');
 
 /** A stored usage row billed from one per-request record (not a compaction the counter path billed). */
 export function isRequestUsageRow(row: Pick<ImportedCodexRow, 'event_type' | 'metadata'>): boolean {
@@ -116,6 +116,33 @@ export function importedRowMatches(row: ImportedCodexRow, event: NormalizedInges
     && row.metadata === serializeEventMetadata(event.metadata);
 }
 
+function previewCodexImport(
+  db: Database,
+  sessionId: string,
+  parsed: ReadonlyMap<string, NormalizedIngestEvent>,
+  counts: CodexReconcileCounts,
+): CodexReconcileCounts {
+  return db.transaction(() => {
+    const browsingMode = getBrowsingIntegrationMode(db, sessionId);
+    if (browsingMode !== null && !SUMMARY_MODES.has(browsingMode)) return counts;
+    counts.reconciled = true;
+
+    const stored = new Map(listImportedCodexRows(sessionId, db).map(row => [row.event_id, row]));
+    counts.deleted = [...stored.keys()].filter(id => !parsed.has(id)).length;
+    for (const [id, parsedEvent] of parsed) {
+      const row = stored.get(id);
+      if (!row) {
+        if (!eventIdExists(id, db)) counts.inserted++;
+      } else if (importedRowMatches(row, reconciledEvent(row, parsedEvent))) {
+        counts.unchanged++;
+      } else {
+        counts.updated++;
+      }
+    }
+    return counts;
+  })();
+}
+
 /**
  * Make a Codex session's `import-cdx-` rows equal to its rollout's parse.
  *
@@ -149,61 +176,66 @@ export function reconcileCodexImport(
     && events.some(event => event.event_type === 'session_start')
     && [...parsed.values()].every(event => event.session_id === sessionId);
   if (!ownsSession) return counts;
-  const browsingMode = getBrowsingIntegrationMode(getDb(), sessionId);
+
+  if (!options.apply) {
+    const db = options.previewDb ?? openReadOnlyDb();
+    try {
+      return previewCodexImport(db, sessionId, parsed, counts);
+    } finally {
+      if (!options.previewDb) db.close();
+    }
+  }
+
+  const db = getDb();
+  const browsingMode = getBrowsingIntegrationMode(db, sessionId);
   if (browsingMode !== null && !SUMMARY_MODES.has(browsingMode)) return counts;
   counts.reconciled = true;
 
-  const stored = new Map(listImportedCodexRows(sessionId).map(row => [row.event_id, row]));
+  const stored = new Map(listImportedCodexRows(sessionId, db).map(row => [row.event_id, row]));
   const additions = [...parsed.values()].filter(event => !stored.has(event.event_id!));
   const newest = additions.at(-1);
-  const gitBranch = options.apply && newest ? resolveEventGitBranch(newest) : null;
+  const gitBranch = newest ? resolveEventGitBranch(newest) : null;
 
-  const db = getDb();
-  try {
-    db.transaction(() => {
-      const rows = new Map(listImportedCodexRows(sessionId).map(row => [row.event_id, row]));
-      const touched = new Map<string, EventRow>();
-      const stale = [...rows.values()].filter(row => !parsed.has(row.event_id));
-      deleteImportedCodexRows(stale.map(row => row.id));
-      for (const row of stale) removeProjectedSourceEvent(db, sessionId, row.event_id);
-      counts.deleted = stale.length;
-      options.onAfterDelete?.();
+  db.transaction(() => {
+    const rows = new Map(listImportedCodexRows(sessionId, db).map(row => [row.event_id, row]));
+    const touched = new Map<string, EventRow>();
+    const stale = [...rows.values()].filter(row => !parsed.has(row.event_id));
+    deleteImportedCodexRows(stale.map(row => row.id));
+    for (const row of stale) removeProjectedSourceEvent(db, sessionId, row.event_id);
+    counts.deleted = stale.length;
+    options.onAfterDelete?.();
 
-      for (const parsedEvent of parsed.values()) {
-        const existing = rows.get(parsedEvent.event_id!);
-        const event = reconciledEvent(existing, parsedEvent);
-        if (!existing) {
-          const inserted = insertEvent({ ...event }, { gitBranch });
-          if (inserted) {
-            counts.inserted++;
-            touched.set(event.event_id!, inserted);
-          }
-          continue;
+    for (const parsedEvent of parsed.values()) {
+      const existing = rows.get(parsedEvent.event_id!);
+      const event = reconciledEvent(existing, parsedEvent);
+      if (!existing) {
+        const inserted = insertEvent({ ...event }, { gitBranch });
+        if (inserted) {
+          counts.inserted++;
+          touched.set(event.event_id!, inserted);
         }
-        if (importedRowMatches(existing, event)) {
-          counts.unchanged++;
-          continue;
-        }
-        const updated = updateImportedCodexRow(existing.id, event);
-        if (!updated) continue;
-        counts.updated++;
-        touched.set(existing.event_id, updated);
-        removeProjectedSourceEvent(db, sessionId, existing.event_id);
-        syncCodexSummaryLiveEvent(db, updated);
+        continue;
       }
+      if (importedRowMatches(existing, event)) {
+        counts.unchanged++;
+        continue;
+      }
+      const updated = updateImportedCodexRow(existing.id, event);
+      if (!updated) continue;
+      counts.updated++;
+      touched.set(existing.event_id, updated);
+      removeProjectedSourceEvent(db, sessionId, existing.event_id);
+      syncCodexSummaryLiveEvent(db, updated);
+    }
 
-      if (counts.inserted + counts.updated + counts.deleted > 0) {
-        recountProjectedSummaryMessages(db, sessionId);
-        restoreProjectedSessionBounds(db, sessionId);
-        maintainSessionTraceSummary(sessionId);
-        assertProjectionFollowsRows(sessionId, touched, stale.map(row => row.event_id));
-      }
-      if (!options.apply) throw PREVIEW_ROLLBACK;
-      options.onCommit?.(counts);
-    })();
-  } catch (err) {
-    if (err !== PREVIEW_ROLLBACK) throw err;
-  }
+    if (counts.inserted + counts.updated + counts.deleted > 0) {
+      recountProjectedSummaryMessages(db, sessionId);
+      restoreProjectedSessionBounds(db, sessionId);
+      maintainSessionTraceSummary(sessionId);
+      assertProjectionFollowsRows(sessionId, touched, stale.map(row => row.event_id));
+    }
+    options.onCommit?.(counts);
+  })();
   return counts;
 }
 

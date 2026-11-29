@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import type { Database } from 'better-sqlite3';
 import { readTranscriptFile } from '../util/transcript-file.js';
 import { getDb } from '../db/connection.js';
 import { eventIdExists, insertEvent, listImportedCodexRows, refreshImportedUsage, setSessionMode } from '../db/queries.js';
@@ -70,8 +71,7 @@ interface ImportStateRow {
   file_mtime: string | null;
 }
 
-function getImportState(filePath: string): ImportStateRow | undefined {
-  const db = getDb();
+function getImportState(filePath: string, db: Database): ImportStateRow | undefined {
   return db.prepare('SELECT * FROM import_state WHERE file_path = ?').get(filePath) as ImportStateRow | undefined;
 }
 
@@ -117,9 +117,9 @@ function diskStamp(filePath: string): DiskStamp {
  * state recorded with its hash is skipped without a read. A cleared hash (how
  * migrations force a re-import) or a missing stamp falls through to the hash.
  */
-function isUnchangedOnDisk(filePath: string, stamp: DiskStamp, options: ImportOptions): boolean {
+function isUnchangedOnDisk(filePath: string, stamp: DiskStamp, options: ImportOptions, db: Database): boolean {
   if (options.force) return false;
-  const state = getImportState(filePath);
+  const state = getImportState(filePath, db);
   return state !== undefined
     && !reparseRequested(state)
     && state.file_mtime === stamp.mtime
@@ -183,14 +183,15 @@ function processFile(
   filePath: string,
   source: 'claude-code' | 'codex' | 'antigravity',
   options: ImportOptions,
+  db: Database,
 ): ImportFileResult {
-  if (source === 'codex') return processCodexFile(filePath, options);
-  if (source === 'antigravity') return processAntigravityFile(filePath, options);
+  if (source === 'codex') return processCodexFile(filePath, options, db);
+  if (source === 'antigravity') return processAntigravityFile(filePath, options, db);
 
   const stamp = diskStamp(filePath);
-  if (stamp && isUnchangedOnDisk(filePath, stamp, options)) return unchangedResult(filePath, source);
+  if (stamp && isUnchangedOnDisk(filePath, stamp, options, db)) return unchangedResult(filePath, source);
   const currentHash = hashClaudeFile(filePath);
-  if (isUnchanged(filePath, currentHash, stamp, options)) return unchangedResult(filePath, source);
+  if (isUnchanged(filePath, currentHash, stamp, options, db)) return unchangedResult(filePath, source);
 
   const events = parseClaudeCodeFile(filePath, { from: options.from, to: options.to });
   const ownsLegacyIdentity = events.length > 0 && path.basename(filePath, '.jsonl') === events[0].session_id;
@@ -214,12 +215,12 @@ function processFile(
   };
 }
 
-function processAntigravityFile(filePath: string, options: ImportOptions): ImportFileResult {
+function processAntigravityFile(filePath: string, options: ImportOptions, db: Database): ImportFileResult {
   try {
     // WHY: Antigravity can write changes only to the WAL sidecar, leaving the main database's size and
     // mtime unchanged.
     const currentHash = hashAntigravityFile(filePath);
-    if (isUnchanged(filePath, currentHash, null, options)) return unchangedResult(filePath, 'antigravity');
+    if (isUnchanged(filePath, currentHash, null, options, db)) return unchangedResult(filePath, 'antigravity');
 
     const snapshot = readAntigravityConversationSnapshot(filePath, {
       includeTranscript: false,
@@ -227,7 +228,7 @@ function processAntigravityFile(filePath: string, options: ImportOptions): Impor
       throwOnError: true,
     });
     const isDateScoped = options.from !== undefined || options.to !== undefined;
-    const result = ingestAntigravitySnapshot(getDb(), snapshot, {
+    const result = ingestAntigravitySnapshot(db, snapshot, {
       from: options.from,
       to: options.to,
       dryRun: options.dryRun,
@@ -263,18 +264,18 @@ function processAntigravityFile(filePath: string, options: ImportOptions): Impor
  * rewrite re-keys them. The file is read once and the recorded hash is of those
  * exact bytes, so content that changes mid-run is seen as changed next time.
  */
-function processCodexFile(filePath: string, options: ImportOptions, inventory?: CodexRolloutInventory): ImportFileResult {
+function processCodexFile(filePath: string, options: ImportOptions, db: Database, inventory?: CodexRolloutInventory): ImportFileResult {
   const entry = inventory?.entries.find(entry => entry.filePath === filePath);
   const members = entry ? inventory?.bySessionId.get(entry.sessionId) ?? [entry] : [];
   const paginated = members.length > 1 || !!entry?.historyBase || (entry !== undefined && entry.rolloutId !== entry.sessionId);
   if (paginated) {
     const stamp = codexRolloutDependencyStamp(members, inventory!);
-    if (members.every(member => isUnchangedOnDisk(member.filePath, diskStamp(member.filePath), options)
-      && getImportState(member.filePath)?.file_hash.startsWith(CODEX_LINEAGE_VERSION)
-      && getImportState(member.filePath)?.file_hash.endsWith(`:${stamp}`))) return unchangedResult(filePath, 'codex');
-  } else if (isUnchangedOnDisk(filePath, diskStamp(filePath), options)) return unchangedResult(filePath, 'codex');
+    if (members.every(member => isUnchangedOnDisk(member.filePath, diskStamp(member.filePath), options, db)
+      && getImportState(member.filePath, db)?.file_hash.startsWith(CODEX_LINEAGE_VERSION)
+      && getImportState(member.filePath, db)?.file_hash.endsWith(`:${stamp}`))) return unchangedResult(filePath, 'codex');
+  } else if (isUnchangedOnDisk(filePath, diskStamp(filePath), options, db)) return unchangedResult(filePath, 'codex');
   const read = readCodexRollout(filePath);
-  if (!paginated && isUnchanged(filePath, read.hash, read, options)) return unchangedResult(filePath, 'codex');
+  if (!paginated && isUnchanged(filePath, read.hash, read, options, db)) return unchangedResult(filePath, 'codex');
   const result: ImportFileResult = {
     path: filePath,
     source: 'codex',
@@ -299,13 +300,13 @@ function processCodexFile(filePath: string, options: ImportOptions, inventory?: 
       result.skippedDuplicate = counts.unchanged;
       return result;
     }
-    return appendCodexEvents(filePath, events, read, options, result, inventory);
+    return appendCodexEvents(filePath, events, read, options, result, inventory, db);
   }
 
   const { events } = parseCodexSessionRollouts(filePath, { ...options, inventory, read });
   result.eventsFound = events.length;
   // WHY: One physical file cannot certify completeness for a family with missing segments.
-  return appendCodexEvents(filePath, events, read, paginated ? { ...options, from: options.from ?? new Date(0) } : options, result, inventory);
+  return appendCodexEvents(filePath, events, read, paginated ? { ...options, from: options.from ?? new Date(0) } : options, result, inventory, db);
 }
 
 /** The insert-only path, for partial parses and sessions a rollout cannot own. */
@@ -316,11 +317,12 @@ function appendCodexEvents(
   options: ImportOptions,
   result: ImportFileResult,
   inventory: CodexRolloutInventory | undefined,
+  db: Database,
 ): ImportFileResult {
   // WHY: An insert-only import cannot remove the old instrument's rows and would bill both.
   const end = events.find(event => event.event_type === 'session_end');
   const instrument = (end?.metadata as Record<string, unknown> | undefined)?._usage_instrument;
-  const stored = end ? listImportedCodexRows(end.session_id) : [];
+  const stored = end ? listImportedCodexRows(end.session_id, db) : [];
   const history = (end?.metadata as Record<string, unknown> | undefined)?._rollout_history === true;
   if (history) {
     const rollout = (event: { session_id?: string; metadata?: unknown }): string => {
@@ -381,7 +383,7 @@ export function readCodexRollout(filePath: string): CodexRolloutRead {
  */
 export function reconcileCodexRollout(
   filePath: string,
-  options: { apply: boolean; codexDir?: string; inventory?: CodexRolloutInventory },
+  options: { apply: boolean; codexDir?: string; inventory?: CodexRolloutInventory; previewDb?: Database },
   read: CodexRolloutRead = readCodexRollout(filePath),
 ): { events: ParsedImportEvent[]; counts: CodexReconcileCounts } {
   filePath = path.resolve(filePath);
@@ -396,6 +398,7 @@ export function reconcileCodexRollout(
   // WHY: Recording the hash before a failed backfill would make later runs skip that repair.
   const counts = reconcileCodexImport(events, {
     apply: options.apply,
+    previewDb: options.previewDb,
     onCommit: committed => {
       applySessionModes(events);
       for (const [file, snapshot] of parsed.reads) {
@@ -412,12 +415,13 @@ function isUnchanged(
   currentHash: string,
   stamp: { mtime: string } | null,
   options: ImportOptions,
+  db: Database,
 ): boolean {
   if (options.force) return false;
-  const state = getImportState(filePath);
+  const state = getImportState(filePath, db);
   const unchanged = state !== undefined && state.file_hash === currentHash;
   if (unchanged && stamp && state.file_mtime !== stamp.mtime && !options.dryRun) {
-    getDb().prepare('UPDATE import_state SET file_mtime = ? WHERE file_path = ?').run(stamp.mtime, filePath);
+    db.prepare('UPDATE import_state SET file_mtime = ? WHERE file_path = ?').run(stamp.mtime, filePath);
   }
   return unchanged;
 }
@@ -450,7 +454,7 @@ function recordImportState(
   if (!options.dryRun && !isDateScoped) setImportState(filePath, hash, size, mtime, source, imported);
 }
 
-export function runImport(options: ImportOptions): ImportResult {
+export function runImport(options: ImportOptions, db = getDb()): ImportResult {
   const files: ImportFileResult[] = [];
   const runtimeConfig = createConfig();
   const excludePatterns = options.excludePatterns ?? runtimeConfig.sync.excludePatterns;
@@ -466,7 +470,7 @@ export function runImport(options: ImportOptions): ImportResult {
     : [];
 
   for (const filePath of claudeFiles) {
-    files.push(processFile(filePath, 'claude-code', options));
+    files.push(processFile(filePath, 'claude-code', options, db));
   }
 
   const inventory = createCodexRolloutInventory(codexFiles);
@@ -479,7 +483,7 @@ export function runImport(options: ImportOptions): ImportResult {
     if (entry && handled.has(entry.sessionId)) { files.push(unchangedResult(filePath, 'codex')); continue; }
     if (entry) handled.add(entry.sessionId);
     try {
-      files.push(processCodexFile(filePath, options, inventory));
+      files.push(processCodexFile(filePath, options, db, inventory));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       if (!detail.startsWith('Invalid Codex rollout history:')) throw error;
@@ -489,7 +493,7 @@ export function runImport(options: ImportOptions): ImportResult {
   }
 
   for (const filePath of antigravityFiles) {
-    files.push(processFile(filePath, 'antigravity', options));
+    files.push(processFile(filePath, 'antigravity', options, db));
   }
 
   let totalEventsFound = 0;

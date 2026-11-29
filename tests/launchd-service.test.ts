@@ -3,7 +3,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import test, { after, describe } from 'node:test';
+import { parseCli } from '../src/cli/args.js';
+import { dispatchCommand } from '../src/cli/commands.js';
+import { registerServiceCommands } from '../src/cli/commands/service.js';
 import {
   buildServiceSpec,
   installService,
@@ -11,6 +15,7 @@ import {
   PATH_SETTINGS,
   restartService,
   serviceStatus,
+  startService,
   stopService,
   uninstallService,
   type CommandResult,
@@ -43,18 +48,30 @@ function fixture(options: { platform?: NodeJS.Platform; servicePid?: number } = 
   const calls: string[][] = [];
   const service = {
     loaded: false, alive: false, pid: options.servicePid ?? 4242, stopDelayMs: 0,
+    plistReadable: true,
     onStopped: () => {}, aliveAtBootstrap: [] as boolean[],
   };
   const run = (command: string, args: string[]): CommandResult => {
     if (command === 'plutil') {
-      const result = spawnSync(command, args, { encoding: 'utf8' });
+      if (!service.plistReadable) return { status: 1, stdout: '', stderr: 'Cannot read plist' };
+      assert.deepEqual(args.slice(0, 4), ['-convert', 'json', '-o', '-']);
+      const result = spawnSync('python3', ['-c', 'import json, plistlib, sys; print(json.dumps(plistlib.loads(sys.stdin.buffer.read())))'], {
+        input: fs.readFileSync(args[4]!), encoding: 'utf8',
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     }
     calls.push([command, ...args]);
     const [verb] = args;
     if (verb === 'print') {
       return service.loaded
-        ? { status: 0, stdout: `${SERVICE_LABEL} = {\n\tstate = running\n\tpid = ${service.pid}\n\tlast exit code = 0\n}\n`, stderr: '' }
+        ? { status: 0, stdout: [
+          `${SERVICE_LABEL} = {`,
+          service.alive ? `\tstate = running\n\tpid = ${service.pid}` : '\tstate = not running',
+          '\tlast exit code = 0',
+          '}',
+        ].join('\n'), stderr: '' }
         : { status: 113, stdout: '', stderr: 'Could not find service' };
     }
     if (verb === 'bootout') {
@@ -71,6 +88,7 @@ function fixture(options: { platform?: NodeJS.Platform; servicePid?: number } = 
       service.aliveAtBootstrap.push(service.alive);
       service.alive = true;
     }
+    if (verb === 'kickstart') service.alive = true;
     return { status: 0, stdout: '', stderr: '' };
   };
   const host: LaunchdHost = {
@@ -295,7 +313,104 @@ describe('amon service (launchd)', () => {
     assert.equal(serviceStatus(host).loaded, true);
   });
 
-  test('restart of a stopped service refuses while another server owns its database', { skip: !onMac }, async () => {
+  test('start bootstraps an installed stopped service and leaves a repeat invocation running', async () => {
+    const { host, spec, calls, service } = fixture();
+    const built = spec();
+    await installService(host, built);
+    await stopService(host);
+    calls.length = 0;
+
+    assert.equal(startService(host), 'started');
+    assert.equal(service.alive, true);
+    assert.deepEqual(calls, [
+      ['launchctl', 'print', `gui/501/${SERVICE_LABEL}`],
+      ['launchctl', 'bootstrap', 'gui/501', built.plistPath],
+    ]);
+
+    calls.length = 0;
+    const owner = acquireRuntimeOwnership(built.dbPath);
+    try {
+      assert.equal(startService(host), 'already-running');
+      assert.deepEqual(calls, [['launchctl', 'print', `gui/501/${SERVICE_LABEL}`]]);
+    } finally {
+      owner.release();
+    }
+  });
+
+  test('start kicks a loaded service without a PID without replacing any process', async () => {
+    const { host, spec, calls, service } = fixture();
+    await installService(host, spec());
+    service.alive = false;
+    calls.length = 0;
+
+    assert.equal(startService(host), 'started');
+    assert.deepEqual(calls, [
+      ['launchctl', 'print', `gui/501/${SERVICE_LABEL}`],
+      ['launchctl', 'kickstart', `gui/501/${SERVICE_LABEL}`],
+    ]);
+    assert.equal(service.alive, true);
+  });
+
+  for (const loaded of [false, true]) {
+    test(`start refuses a conflicting database owner when the service is ${loaded ? 'loaded without a PID' : 'unloaded'}`, async () => {
+      const { host, spec, dbPath, calls, service } = fixture();
+      await installService(host, spec());
+      service.loaded = loaded;
+      service.alive = false;
+      const owner = acquireRuntimeOwnership(dbPath);
+      try {
+        calls.length = 0;
+        assert.throws(() => startService(host), /already serves .*`amon service start`/);
+        assert.deepEqual(calls, [['launchctl', 'print', `gui/501/${SERVICE_LABEL}`]]);
+      } finally {
+        owner.release();
+      }
+    });
+  }
+
+  test('start reports a missing installation without asking launchd to start it', () => {
+    const { host, calls } = fixture();
+    assert.throws(() => startService(host), (error: unknown) => error instanceof CliError && error.exitCode === 4);
+    assert.deepEqual(calls, [['launchctl', 'print', `gui/501/${SERVICE_LABEL}`]]);
+  });
+
+  test('start refuses to bootstrap without a readable installed database path', async () => {
+    const { host, spec, service, calls } = fixture();
+    await installService(host, spec());
+    await stopService(host);
+    service.plistReadable = false;
+    calls.length = 0;
+
+    assert.throws(() => startService(host), /Cannot determine the installed service's database path/);
+    assert.deepEqual(calls, [['launchctl', 'print', `gui/501/${SERVICE_LABEL}`]]);
+  });
+
+  test('the service CLI returns start outcomes and tells operators how to start the stopped service', async () => {
+    const { host, spec, service, dbPath } = fixture();
+    await installService(host, spec());
+    await stopService(host);
+    registerServiceCommands(() => host);
+
+    async function invoke(...args: string[]) {
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const parsed = parseCli(['node', 'amon', '--db-path', path.join(path.dirname(dbPath), 'elsewhere.db'), 'service', ...args]);
+      await dispatchCommand({ ...parsed, io: { stdout, stderr } }, parsed.args);
+      assert.equal(stderr.read(), null);
+      return stdout.read()?.toString();
+    }
+
+    assert.match(await invoke('status') ?? '', /Start it with `amon service start`/);
+    assert.equal(await invoke('start'), 'Started the AgentMonitor service.\n');
+    assert.deepEqual(JSON.parse((await invoke('start', '--json'))!), { outcome: 'already-running' });
+    assert.equal(await invoke('start'), 'The AgentMonitor service is already running.\n');
+    service.alive = false;
+    assert.match(await invoke('status') ?? '', /Start it with `amon service start`/);
+    assert.deepEqual(JSON.parse((await invoke('start', '--json'))!), { outcome: 'started' });
+    assert.match(await invoke('stop') ?? '', /`amon service start` starts it again/);
+  });
+
+  test('restart of a stopped service refuses while another server owns its database', async () => {
     const { host, spec, dbPath, calls } = fixture();
     await installService(host, spec());
     await stopService(host);
@@ -316,7 +431,7 @@ describe('amon service (launchd)', () => {
     assert.equal(built.dbPath, path.join(fs.realpathSync(install), 'data', 'agentmonitor.db'));
   });
 
-  test('restart of a stopped service checks the default database under the install when none is recorded', { skip: !onMac }, async () => {
+  test('restart of a stopped service checks the default database under the install when none is recorded', async () => {
     const { host, entryScript, env, root, install, calls } = fixture();
     const { AGENTMONITOR_DB_PATH: _recorded, ...withoutDb } = env;
     await installService(host, buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb }));
@@ -342,7 +457,7 @@ describe('amon service (launchd)', () => {
     assert.equal(serviceStatus(host).loaded, false);
   });
 
-  test('status reads the pid and notices when the recorded CLI is gone', { skip: !onMac }, async () => {
+  test('status reads the pid and notices when the recorded CLI is gone', async () => {
     const { host, spec, entryScript } = fixture();
     await installService(host, spec());
     const status = serviceStatus(host);

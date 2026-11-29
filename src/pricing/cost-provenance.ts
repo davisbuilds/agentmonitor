@@ -14,6 +14,8 @@ const UNATTRIBUTED = 'cost_usd IS NOT NULL AND cost_source IS NULL';
 
 interface UnattributedRow {
   id: number;
+  source: string | null;
+  agent_type: string | null;
   model: string | null;
   tokens_in: number;
   tokens_out: number;
@@ -27,6 +29,37 @@ interface UnattributedRow {
 
 function sameCost(a: number, b: number): boolean {
   return Math.abs(a - b) <= Math.max(1e-9, 1e-6 * Math.abs(b));
+}
+
+function inferCostSource(row: UnattributedRow): CostSource {
+  if (row.source === 'import' && (row.agent_type === 'codex' || row.agent_type === 'antigravity')) {
+    return 'estimated';
+  }
+  if (row.source === 'benchmark') return 'reported';
+  const estimate = row.model
+    ? pricingRegistry.calculate(row.model, {
+        input: row.tokens_in,
+        output: row.tokens_out,
+        cacheRead: row.cache_read_tokens,
+        cacheWrite: row.cache_write_tokens,
+        cacheWrite1h: row.cache_write_1h_tokens,
+      }, row.client_timestamp ?? row.created_at)
+    : null;
+  return estimate !== null && sameCost(row.cost_usd, estimate) ? 'estimated' : 'reported';
+}
+
+const unattributedRowsSql = `
+  SELECT id, source, agent_type, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
+         cache_write_1h_tokens, cost_usd, created_at, client_timestamp
+  FROM events WHERE ${UNATTRIBUTED}
+`;
+
+export function previewCostSourceAttributions(db: Database): { count: number; byRowId: Map<number, CostSource> } {
+  const byRowId = new Map<number, CostSource>();
+  for (const row of db.prepare(unattributedRowsSql).iterate() as Iterable<UnattributedRow>) {
+    byRowId.set(row.id, inferCostSource(row));
+  }
+  return { count: byRowId.size, byRowId };
 }
 
 /**
@@ -53,23 +86,10 @@ export function attributeCostSources(db: Database): number {
       UPDATE events SET cost_source = 'reported' WHERE ${UNATTRIBUTED} AND source = 'benchmark'
     `).run().changes;
 
-    const rows = db.prepare(`
-      SELECT id, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
-             cost_usd, created_at, client_timestamp
-      FROM events WHERE ${UNATTRIBUTED}
-    `).all() as UnattributedRow[];
+    const rows = db.prepare(unattributedRowsSql).all() as UnattributedRow[];
     const label = db.prepare('UPDATE events SET cost_source = ? WHERE id = ?');
     for (const row of rows) {
-      const estimate = row.model
-        ? pricingRegistry.calculate(row.model, {
-            input: row.tokens_in,
-            output: row.tokens_out,
-            cacheRead: row.cache_read_tokens,
-            cacheWrite: row.cache_write_tokens,
-            cacheWrite1h: row.cache_write_1h_tokens,
-          }, row.client_timestamp ?? row.created_at)
-        : null;
-      label.run(estimate !== null && sameCost(row.cost_usd, estimate) ? 'estimated' : 'reported', row.id);
+      label.run(inferCostSource(row), row.id);
     }
     return labelled + rows.length;
   })();

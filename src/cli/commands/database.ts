@@ -61,11 +61,11 @@ export function registerDatabaseCommands(): void {
       const parsed = parseOptionSet(args, new Set(), new Set());
       rejectExtraPositionals(parsed.positionals, 'amon database storage');
       const { resolveDbPath } = await import('../../db-path.js');
-      const { default: Database } = await import('better-sqlite3');
+      const { openReadOnlyDb } = await import('../../db/connection.js');
       const { readStorageReport } = await import('../../db/storage.js');
       let db;
       try {
-        db = new Database(resolveDbPath(process.env), { readonly: true, fileMustExist: true });
+        db = openReadOnlyDb(resolveDbPath(process.env));
       } catch (error) {
         throw new CliError(`Cannot open the database: ${messageForError(error)}`);
       }

@@ -1,5 +1,6 @@
 
 import fs from 'node:fs';
+import type { Database } from 'better-sqlite3';
 import { listImportedCodexRows } from '../db/queries.js';
 import { checkClaudeTranscriptCosts } from './claude-cost-state.js';
 import { readTranscriptFile } from '../util/transcript-file.js';
@@ -72,13 +73,13 @@ const INSTRUMENTS: Record<SessionTotalSource, Pick<SessionTotalSourceSummary, 'i
   antigravity: { instrument: null, unit: null },
 };
 
-export function checkSessionTotals(options: SessionTotalCheckOptions): SessionTotalReport {
+export function checkSessionTotals(options: SessionTotalCheckOptions, db?: Database): SessionTotalReport {
   const limit = options.limit ?? 20;
   const wanted: SessionTotalSource[] = options.source === 'all' ? ['claude-code', 'codex', 'antigravity'] : [options.source];
   const report: SessionTotalReport = { sources: {}, sessions: [] };
   for (const source of wanted) {
-    const checks = source === 'claude-code' ? checkClaude(options.claudeDir, limit)
-      : source === 'codex' ? checkCodex(options.codexDir, limit, options.excludePatterns)
+    const checks = source === 'claude-code' ? checkClaude(options.claudeDir, limit, db)
+      : source === 'codex' ? checkCodex(options.codexDir, limit, options.excludePatterns, db)
         : [];
     report.sources[source] = summarize(source, checks);
     report.sessions.push(...checks);
@@ -112,8 +113,8 @@ function summarize(source: SessionTotalSource, checks: SessionTotalCheck[]): Ses
   return summary;
 }
 
-function checkClaude(claudeDir: string, limit: number): SessionTotalCheck[] {
-  return checkClaudeTranscriptCosts({ claudeDir, limit }).map(check => ({
+function checkClaude(claudeDir: string, limit: number, db?: Database): SessionTotalCheck[] {
+  return checkClaudeTranscriptCosts({ claudeDir, limit }, db).map(check => ({
     source: 'claude-code',
     session_id: check.session_id,
     status: check.status,
@@ -157,7 +158,7 @@ function readThreadTotal(content: string): { sessionId: string | null; total: nu
   return { sessionId, total };
 }
 
-function checkCodex(codexDir: string | undefined, limit: number, excludePatterns: string[] | undefined): SessionTotalCheck[] {
+function checkCodex(codexDir: string | undefined, limit: number, excludePatterns: string[] | undefined, db?: Database): SessionTotalCheck[] {
   const recent = discoverCodexLogs(codexDir, { excludePatterns })
     .flatMap(file => {
       try {
@@ -183,7 +184,7 @@ function checkCodex(codexDir: string | undefined, limit: number, excludePatterns
       checks.push({ source: 'codex', session_id: sessionId, status: 'no_thread_total', ...empty });
       continue;
     }
-    const rows = listImportedCodexRows(sessionId);
+    const rows = listImportedCodexRows(sessionId, db);
     if (rows.length === 0) {
       checks.push({ source: 'codex', session_id: sessionId, status: 'not_imported', ...empty, harness: total });
       continue;

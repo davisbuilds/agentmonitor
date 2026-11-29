@@ -28,7 +28,26 @@ export function assertTestDbIsIsolated(dbPath: string, env: NodeJS.ProcessEnv = 
   );
 }
 
-export function getDb({ fileMustExist = false } = {}): Database.Database {
+export function openReadOnlyDb(dbPath = config.dbPath): Database.Database {
+  assertTestDbIsIsolated(dbPath);
+  const reader = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: SQLITE_BUSY_TIMEOUT_MS });
+  try {
+    reader.pragma('query_only = ON');
+    return reader;
+  } catch (error) {
+    reader.close();
+    throw error;
+  }
+}
+
+export function getDb({ fileMustExist = false, readonly = false } = {}): Database.Database {
+  if (db && db.readonly !== readonly) {
+    throw new Error('Database singleton is already open in a different read-only/write mode');
+  }
+  if (readonly) {
+    db ??= openReadOnlyDb();
+    return db;
+  }
   if (!db) {
     assertTestDbIsIsolated(config.dbPath);
     const dbDir = path.dirname(config.dbPath);

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import Database from 'better-sqlite3';
+import { openReadOnlyDb } from './connection.js';
 import { isExcludedGitDirectory } from '../git/exclusions.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
 
@@ -52,7 +53,9 @@ export function pruneGitCache(options: {
   const dbPath = realpathSync.native(options.dbPath);
   const ownership = applied ? acquireRuntimeOwnership(dbPath) : undefined;
   try {
-    const db = new Database(dbPath, { fileMustExist: true, readonly: !applied, timeout: 30_000 });
+    const db = applied
+      ? new Database(dbPath, { fileMustExist: true, timeout: 30_000 })
+      : openReadOnlyDb(dbPath);
     try {
       const run = db.transaction(() => {
         const plan = gitCacheInventory(db, dbPath, options.excludedDirs);

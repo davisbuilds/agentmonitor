@@ -995,6 +995,7 @@ function initSchemaLocked(db: Database): void {
  * observing an additive column as absent and issuing the same ALTER TABLE.
  */
 export function initSchema(db = getDb()): void {
+  if (db.readonly) throw new Error('Cannot initialize the schema on a read-only database');
   if (hasCurrentSchema(db)) return;
   // WHY: SQLite requires foreign_keys to change outside a transaction; recheck the table once the
   // write lock is held.

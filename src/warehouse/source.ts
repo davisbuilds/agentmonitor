@@ -61,6 +61,7 @@ function appendDateRangeConditions(
 
 export function listWarehouseSessionTraceSummaries(
   params: WarehouseSummaryListParams = {},
+  db = getDb(),
 ): WarehouseSessionTraceSummaryRow[] {
   const conditions: string[] = [];
   const values: unknown[] = [];
@@ -72,7 +73,7 @@ export function listWarehouseSessionTraceSummaries(
     params.date_to,
   );
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  return getDb().prepare(`${traceSummaryRankCte}
+  return db.prepare(`${traceSummaryRankCte}
     SELECT
       session_id,
       trace_id,
@@ -107,9 +108,9 @@ export function listWarehouseSessionTraceSummaries(
  * and publishing its replacement retracts it. An alias whose replacement this
  * publish leaves out (by date window or minimum batch) stays until one includes it.
  */
-export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly string[]): string[] {
+export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly string[], db = getDb()): string[] {
   const published = new Set(publishedSessionIds);
-  const rows = getDb().prepare(`${traceSummaryRankCte}
+  const rows = db.prepare(`${traceSummaryRankCte}
     SELECT superseded.session_id, listed.session_id AS superseded_by
     FROM ranked_summary_rows superseded
     JOIN listed_summaries listed
