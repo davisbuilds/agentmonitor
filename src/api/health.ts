@@ -12,8 +12,9 @@ const startTime = Date.now();
 const initialStartupStatus = { ready: false, watcher_synced: false, trace_backfill_pending: true };
 let startupStatus = { ...initialStartupStatus };
 
-export function updateStartupStatus(status: Partial<typeof initialStartupStatus>): void {
+export function updateStartupStatus(status: Partial<typeof initialStartupStatus>): typeof initialStartupStatus {
   startupStatus = { ...startupStatus, ...status };
+  return startupStatus;
 }
 
 export function resetStartupStatus(watcherSynced = false): void {

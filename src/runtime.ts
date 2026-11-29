@@ -122,7 +122,8 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
 
     if (!options.noWatch) await startWatcher();
     if (closing) return;
-    updateStartupStatus({ watcher_synced: true, ready: true });
+    const startup = updateStartupStatus({ watcher_synced: true, ready: true });
+    broadcaster.broadcast('startup_ready', startup);
 
     if (!options.noImport && config.autoImportIntervalMinutes > 0) {
       const intervalMs = config.autoImportIntervalMinutes * 60_000;

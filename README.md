@@ -42,12 +42,12 @@ Set up AgentMonitor for me: https://github.com/davisbuilds/agentmonitor
 Read its README first. Clone it if I don't already have a checkout. Using
 Node.js 24.22.1 and pnpm 11.28.6, run `pnpm install` and `pnpm build` in the
 checkout. Start it with `node dist/cli.js serve --no-portless` and keep it
-running. On the first start it reads my existing history before it answers. On a
-large history that can take several minutes, so while startup is still running,
-wait and retry `node dist/cli.js status` rather than restarting it. If the process
-exits, report its error. Once status reports it reachable, give me the link
-http://127.0.0.1:3141/app/. Then use `node dist/cli.js sessions list --agent claude`
-and `--agent codex` to tell me which of my agents' history it found.
+running. Give me the link http://127.0.0.1:3141/app/ once the server answers.
+It reads my existing history during warmup. Wait for `startup.ready` to become
+true in `node dist/cli.js health --json`, then use
+`node dist/cli.js sessions list --agent claude` and `--agent codex` to tell me
+which of my agents' history it found. If the server exits or logs a startup
+error, report the error.
 
 Ask me before anything that changes my system or my agents' settings:
 installing Claude Code hooks, editing my Codex config, linking `amon` globally,
@@ -86,32 +86,27 @@ AgentMonitor listening on http://127.0.0.1:3141
 Dashboard: http://localhost:3141/app/
 ```
 
-AgentMonitor then reads your existing history: Claude Code first, then Codex, then
-Antigravity. **The server can't answer until all three are read.** The page may sit
-loading, and `node dist/cli.js status` may report the server as unavailable. On a
-large history this can take several minutes. Leave it running rather than
-restarting it, because a restart begins the reading again.
-
-Startup is complete when the page responds. If you have history, **Sessions**
-should list conversations from each agent you use; use the Agent filter to check
-each one. From a second terminal in the same folder:
+The page can load while AgentMonitor reads your existing Claude Code, Codex, and
+Antigravity history. Check `startup.ready` in `node dist/cli.js health --json` to
+see when warmup is complete. **Sessions** then lists the history AgentMonitor
+found. Use the Agent filter to check each source, or run these commands from a
+second terminal in the same folder:
 
 ```bash
-node dist/cli.js status                        # Server: reachable
+node dist/cli.js health --json
 node dist/cli.js sessions list --agent claude  # repeat with --agent codex
 ```
 
-On the first start, about five seconds after the server begins answering,
-AgentMonitor also reads your history for token usage and cost. On a large history
-the server can pause again while it does. **Analytics → Usage** shows tokens and
-estimated cost by model and project once that finishes. **Monitor** fills in while
-your agents run. After that, AgentMonitor picks up sessions as their files change,
-and rescans every few minutes for anything it missed.
+With auto-import enabled, about five seconds after warmup completes, AgentMonitor
+starts importing history for token usage and cost. A large import can delay
+requests. **Analytics → Usage** shows tokens and estimated cost by model and
+project once that finishes. **Monitor** fills in while your agents run.
+AgentMonitor watches for file changes and rescans history every 15 minutes.
 
 To follow progress in the terminal, `[watcher] Initial sync complete: …` covers
 Claude Code only. Codex and Antigravity each print their own `[watcher] Codex sync: …`
-or `[watcher] Antigravity sync: …` line when they find history. A
-`[watcher] Watching … for changes` line means all three are done.
+or `[watcher] Antigravity sync: …` line when they find history.
+`[watcher] Watching … for changes` reports watcher attachment before the sweep.
 
 For a first session, finish a short Claude Code or Codex conversation in one of
 your projects: ask "Summarize this project and suggest a small next step."
@@ -267,7 +262,7 @@ The Insights view appears under Analytics once a key is set.
 | --- | --- |
 | `Database is already owned by AgentMonitor runtime PID …` | Another AgentMonitor (often the login service) is already using this database. Check `amon service status`, then use that one or stop it with `amon service stop`. Don't delete the lock file while that process runs. |
 | Port 3141 is in use | Start with `--port <n>`. Then rerun the hook install and update your Codex config with `AGENTMONITOR_PORT` set to the same port. |
-| Right after starting, the page won't load or `status` says unavailable | If the process is still running and scanning history, wait for `[watcher] Watching … for changes` or retry `status` every minute. Restarting repeats the scan. If the process exited, check its terminal error. |
+| Right after starting, the page won't load or `status` says unavailable | Check the terminal for `AgentMonitor listening` or a startup error. If `node dist/cli.js health --json` answers with `startup.ready: false`, the server is serving while warmup continues. |
 | Sessions is empty | Finish a first agent conversation, then run `amon sync sessions --source all --dry-run`. If you have history but no files are found, check `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, and your exclude patterns. |
 | The app shows **Restart needed** | The build changed since the server started. Restart it. |
 | The app names **unpriced models** | Cost totals leave those models out until their prices are available. Once an update includes their prices, rebuilding and restarting fills in the missing costs. |

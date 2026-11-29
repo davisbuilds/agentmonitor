@@ -13,6 +13,36 @@ legacy dashboard has no v1 read consumer in the product.
 - Ingest semantics: [event-contract.md](event-contract.md)
 - Route source: [../../src/api/router.ts](../../src/api/router.ts)
 
+## Startup Health And Readiness
+
+`GET /api/health` returns HTTP 200 and `status: "ok"` once the listener is up,
+including during warmup. Its `startup` object reports three booleans.
+
+- `ready` becomes `true` when post-listen warmup finishes, including the initial
+  watcher sweep when enabled. Scheduled event auto-import follows readiness.
+- `watcher_synced` becomes `true` after the initial watcher sweep completes.
+  With `--no-watch`, it is `true` from the first health response.
+- `trace_backfill_pending` becomes `false` once trace-summary backfill finishes
+  or confirms the summaries are current.
+
+At the readiness transition, the shared `GET /api/stream` broadcasts one SSE
+data message with this JSON body.
+
+```json
+{
+  "type": "startup_ready",
+  "payload": {
+    "ready": true,
+    "watcher_synced": true,
+    "trace_backfill_pending": false
+  }
+}
+```
+
+Subscribe without `agent_type` or `event_type` to receive this live-only message.
+Read `GET /api/health` after connecting or reconnecting to reconcile readiness
+if the transition occurred before the stream opened.
+
 ## v2 Canonical App Contract
 
 The Svelte app and agent-first CLI consume v2. Its route families cover Monitor,

@@ -1,5 +1,6 @@
 import { applyBroadcastStats, setServerBuild, setUnpricedModels, applyLiveEvent, handleSessionUpdate, setConnectionStatus, setQuotaMonitor, signalReconnect } from './monitor.svelte';
 import type { AgentEvent, Stats } from '../api/client';
+import { reconcileStartupReadiness, signalStartupReady } from './startup';
 
 let source: EventSource | null = null;
 let reconnectDelay = 1000;
@@ -16,6 +17,7 @@ export function connectSSE(): void {
   source.onopen = () => {
     reconnectDelay = 1000;
     setConnectionStatus('connected');
+    reconcileStartupReadiness();
     if (droppedSinceOpen) {
       droppedSinceOpen = false;
       signalReconnect();
@@ -71,6 +73,9 @@ function dispatch(msg: { type: string; payload: unknown }): void {
     }
     case 'session_update':
       handleSessionUpdate(msg.payload as Record<string, unknown>);
+      break;
+    case 'startup_ready':
+      if ((msg.payload as { ready?: unknown } | null)?.ready === true) signalStartupReady();
       break;
   }
 }

@@ -18,6 +18,8 @@
   import { filterPinnedMessages, sessionsListMode, startsSearch } from '../../sessions-browse';
   import { describeCoverage } from '../../session-capabilities';
   import { SessionList } from '../../stores/session-list.svelte';
+  import { latestRequest } from '../../stores/latest-request';
+  import { loadWithStartupRefresh } from '../../stores/startup';
   import { createSearchStore } from '../../stores/search.svelte';
   import { pins } from '../../stores/pins.svelte';
   import SessionViewer from './SessionViewer.svelte';
@@ -28,6 +30,7 @@
   import { Select, EmptyState, Button, InfoTip, FilterBar, Panel, DataTable } from '../ui';
 
   const list = new SessionList();
+  const optionsRequest = latestRequest();
   // WHY: The page owns navigation history, so the search store must not change the URL independently.
   const search = createSearchStore({ recentLimit: 0 });
 
@@ -276,23 +279,32 @@
     selectSessionState(pending.sessionId, pending.messageOrdinal, true);
   });
 
-  onMount(() => {
-    applyHashState(false);
-    void Promise.all([
+  async function loadOptions() {
+    const isCurrent = optionsRequest.begin();
+    const [projectsRes, agentsRes] = await Promise.all([
       fetchV2Projects().catch(() => ({ data: [] })),
       fetchV2Agents().catch(() => ({ data: [] })),
-    ]).then(([projectsRes, agentsRes]) => {
-      projects = projectsRes.data;
-      agents = agentsRes.data;
+    ]);
+    if (!isCurrent()) return;
+    projects = projectsRes.data;
+    agents = agentsRes.data;
+  }
+
+  onMount(() => {
+    applyHashState(false);
+    const startupLoad = loadWithStartupRefresh(() => {
+      void loadOptions();
       void loadSessions();
+      syncSearch(true);
     });
-    syncSearch(true);
     if (pinned) void pins.loadAll();
 
     const handleHashChange = () => applyHashState(true);
     window.addEventListener('hashchange', handleHashChange);
     return () => {
       window.removeEventListener('hashchange', handleHashChange);
+      startupLoad.dispose();
+      optionsRequest.invalidate();
       search.dispose();
     };
   });

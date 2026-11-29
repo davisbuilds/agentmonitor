@@ -145,6 +145,32 @@ async function readHealth(url: string) {
   };
 }
 
+async function* readStream(response: Response) {
+  assert.ok(response.body);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (!frame.startsWith(':')) {
+          assert.ok(frame.startsWith('data: '), `Expected a default SSE message, got ${frame}`);
+          yield JSON.parse(frame.slice('data: '.length)) as { type: string; payload?: Record<string, unknown> };
+        }
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 test('HTTP answers during backfill; SIGTERM preserves committed work and restart reaches readiness', async t => {
   seedHistory();
   const projectsDir = path.join(claudeDir, 'projects', 'example');
@@ -194,6 +220,30 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
   const syncing = await readHealth(restarted.url);
   assert.deepEqual(syncing.startup, { ready: false, watcher_synced: false, trace_backfill_pending: false });
   assert.equal(second.messages.some(message => message.type === 'auto-import-scheduled'), false);
+
+  const streamAbort = new AbortController();
+  t.after(() => streamAbort.abort());
+  const stream = await fetch(`${restarted.url}/api/stream`, {
+    signal: AbortSignal.any([streamAbort.signal, AbortSignal.timeout(10_000)]),
+  });
+  assert.equal(stream.status, 200);
+  assert.match(stream.headers.get('content-type') ?? '', /^text\/event-stream\b/);
+  const frames = readStream(stream);
+  assert.equal((await frames.next()).value?.type, 'connected');
+  const marker = await fetch(`${restarted.url}/api/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: 'event-249', agent_type: 'codex', event_type: 'tool_use', tool_name: 'startup-marker' }),
+    signal: AbortSignal.timeout(1_000),
+  });
+  assert.equal(marker.status, 201);
+  await marker.text();
+  while (true) {
+    const { value: frame, done } = await frames.next();
+    assert.ok(!done, 'SSE must deliver the marker before watcher sync resumes');
+    assert.notEqual(frame.type, 'startup_ready', 'readiness was broadcast while watcher sync was paused');
+    if (frame.type === 'event' && frame.payload?.tool_name === 'startup-marker') break;
+  }
   second.child.send('resume');
 
   let health = await readHealth(restarted.url);
@@ -212,6 +262,12 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
   assert.equal(db.prepare("SELECT count(*) FROM events WHERE cost_usd IS NULL AND model = 'gpt-5'").pluck().get(), 0);
   await stopChild(second.child);
   assert.equal(second.child.exitCode, 0, second.logs());
+  const startupAndImport = [];
+  for await (const frame of frames) {
+    if (frame.type === 'startup_ready') startupAndImport.push(frame);
+    if (frame.type === 'session_update' && frame.payload?.type === 'auto_import') startupAndImport.push(frame.type);
+  }
+  assert.deepEqual(startupAndImport, [{ type: 'startup_ready', payload: health.startup }, 'session_update']);
 });
 
 test('synchronous backfill repairs missing and stale summaries alongside current rows', () => {

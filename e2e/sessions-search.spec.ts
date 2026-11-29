@@ -349,3 +349,19 @@ test('shortcut dismissal restores the invoking control on another tab', async ({
   await expect(sessionsTab).toBeFocused();
   await expect(page).toHaveURL(`${baseUrl}/app/#sessions`);
 });
+
+test('an open Sessions list updates when startup finishes', async ({ page }) => {
+  const { broadcaster } = await import('../src/sse/emitter.js');
+  await page.goto(`${baseUrl}/app/#sessions`);
+  await expect(page.getByText('2 total', { exact: true })).toBeVisible();
+  await expect.poll(() => broadcaster.clientCount).toBeGreaterThan(0);
+
+  getDb().prepare(`
+    INSERT INTO browsing_sessions (id, project, agent, title, started_at, message_count, user_message_count)
+    VALUES ('startup-projected', 'blueprint', 'claude', 'Projected during startup', '2026-10-01T12:00:00Z', 2, 1)
+  `).run();
+  broadcaster.broadcast('startup_ready', { ready: true, watcher_synced: true, trace_backfill_pending: false });
+
+  await expect(page.getByRole('button', { name: /Projected during startup/ })).toBeVisible();
+  await expect(page.getByText('3 total', { exact: true })).toBeVisible();
+});

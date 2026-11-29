@@ -45,8 +45,12 @@ possibilities described in the vision.
 `src/runtime.ts` owns startup and shutdown. It acquires exclusive ownership of the
 canonical database path before opening HTTP or starting background work. A second
 runtime targeting the same database fails early; separate database paths may run
-concurrently. Bind failure and shutdown stop listeners, timers, SSE clients,
-watchers, quota work, and SQLite before releasing ownership.
+concurrently. The runtime initializes the schema before binding HTTP, then runs
+warmup after the listener opens. It yields between trace backfill batches and
+watcher sweep files, and attaches live watchers before the initial sweep. Health
+reports warmup progress independently of HTTP liveness. Bind failure and shutdown
+stop listeners, timers, SSE clients, watchers, quota work, and SQLite before
+releasing ownership.
 
 ## API And CLI Boundaries
 
@@ -505,7 +509,9 @@ See [trace-quality.md](trace-quality.md) for the semantic and privacy contract.
 
 ## Streaming
 
-The shared SSE broadcaster carries `event`, `stats`, and `session_update` messages.
+The shared SSE broadcaster carries `event`, `stats`, `session_update`, and
+`startup_ready` messages. See the
+[startup health contract](../api/README.md#startup-health-and-readiness).
 The live stream (Monitor's drill-in) has a separate v2 SSE stream. Both enforce connection limits,
 heartbeats, disconnect cleanup, and backpressure behavior; neither replaces stored
 state. Exact stream routes and payload wiring live in their route and emitter

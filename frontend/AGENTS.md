@@ -37,6 +37,7 @@ to it), `invalidate()` clears. Check the returned `isCurrent()` after every
 
 The app consumes the canonical v2 API, owned by `docs/api/` (exact routes are
 source-owned: `src/lib/api/client.ts` here, `src/api/v2/router.ts` on the
-server). Its one v1 dependency is the shared SSE stream `GET /api/stream`
-(message types `event`, `stats`, `session_update`; no replay after a reconnect).
-New product-contract work goes to v2.
+server). It also reads `GET /api/health` for startup readiness and uses the
+shared SSE stream `GET /api/stream`. The stream carries live-only messages of
+types `event`, `stats`, `session_update`, and `startup_ready`. New product-contract
+work goes to v2.
