@@ -955,8 +955,7 @@ export function getEvents(filters: {
   return { events, total };
 }
 
-export function listTraceQualityEventSourcesForSession(sessionId: string): EventRow[] {
-  const db = getDb();
+export function listTraceQualityEventSourcesForSession(sessionId: string, db: Database.Database = getDb()): EventRow[] {
   return db.prepare(`
     SELECT *
     FROM events

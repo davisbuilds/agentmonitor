@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { discoverCodexRolloutFilesRecursive } from './file-discovery.js';
 import { readTranscriptFile, transcriptBaseName } from './transcript-file.js';
 
@@ -29,6 +30,7 @@ export interface CodexRolloutEntry {
 
 export interface CodexRolloutInventory {
   entries: CodexRolloutEntry[];
+  byFilePath: Map<string, CodexRolloutEntry>;
   byRolloutId: Map<string, CodexRolloutEntry[]>;
   bySessionId: Map<string, CodexRolloutEntry[]>;
   errors: Map<string, Error>;
@@ -85,21 +87,49 @@ function invalid(detail: string): Error {
   return new Error(`Invalid Codex rollout history: ${detail}`);
 }
 
+function emptyRolloutInventory(): CodexRolloutInventory {
+  return { entries: [], byFilePath: new Map(), byRolloutId: new Map(), bySessionId: new Map(), errors: new Map() };
+}
+
+function inventoryPaths(filePaths: readonly string[]): string[] {
+  const unique = new Set(filePaths.map(file => path.resolve(file)));
+  return [...unique].filter(filePath => !filePath.endsWith('.jsonl.zst') || !unique.has(filePath.slice(0, -4)));
+}
+
+function addRolloutEntry(inventory: CodexRolloutInventory, filePath: string, readFile: (filePath: string) => Buffer): void {
+  try {
+    const entry = readEntry(filePath, readFile);
+    inventory.entries.push(entry);
+    inventory.byFilePath.set(entry.filePath, entry);
+    if (entry.historyError) inventory.errors.set(filePath, entry.historyError);
+    inventory.byRolloutId.set(entry.rolloutId, [...(inventory.byRolloutId.get(entry.rolloutId) ?? []), entry]);
+    inventory.bySessionId.set(entry.sessionId, [...(inventory.bySessionId.get(entry.sessionId) ?? []), entry]);
+  } catch (error) {
+    inventory.errors.set(filePath, error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
 /** Header-only for plain files; unchanged headers are cached by nanosecond stat identity. */
 export function createCodexRolloutInventory(filePaths: readonly string[], readFile = readTranscriptFile): CodexRolloutInventory {
-  const inventory: CodexRolloutInventory = { entries: [], byRolloutId: new Map(), bySessionId: new Map(), errors: new Map() };
-  const unique = new Set(filePaths.map(file => path.resolve(file)));
-  for (const filePath of unique) {
-    if (filePath.endsWith('.jsonl.zst') && unique.has(filePath.slice(0, -4))) continue;
-    try {
-      const entry = readEntry(filePath, readFile);
-      inventory.entries.push(entry);
-      if (entry.historyError) inventory.errors.set(filePath, entry.historyError);
-      inventory.byRolloutId.set(entry.rolloutId, [...(inventory.byRolloutId.get(entry.rolloutId) ?? []), entry]);
-      inventory.bySessionId.set(entry.sessionId, [...(inventory.bySessionId.get(entry.sessionId) ?? []), entry]);
-    } catch (error) {
-      inventory.errors.set(filePath, error instanceof Error ? error : new Error(String(error)));
+  const inventory = emptyRolloutInventory();
+  for (const filePath of inventoryPaths(filePaths)) {
+    addRolloutEntry(inventory, filePath, readFile);
+  }
+  return inventory;
+}
+
+export async function createCodexRolloutInventoryAsync(filePaths: readonly string[], signal?: AbortSignal): Promise<CodexRolloutInventory> {
+  const inventory = emptyRolloutInventory();
+  for (const [index, filePath] of inventoryPaths(filePaths).entries()) {
+    if (index > 0 && !signal?.aborted) {
+      try {
+        await nextTurn(undefined, { signal });
+      } catch (error) {
+        if (!signal?.aborted) throw error;
+      }
     }
+    if (signal?.aborted) break;
+    addRolloutEntry(inventory, filePath, readTranscriptFile);
   }
   return inventory;
 }

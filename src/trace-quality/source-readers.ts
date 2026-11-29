@@ -1,3 +1,4 @@
+import type { Database } from 'better-sqlite3';
 import { listTraceQualityEventSourcesForSession } from '../db/queries.js';
 import { getTraceQualitySessionSourceRows } from '../db/v2-queries.js';
 import type { TraceQualityProjectionInput } from './projection.js';
@@ -9,9 +10,9 @@ function firstNonEmpty<T>(values: Array<T | null | undefined>): T | null {
   return null;
 }
 
-export function readTraceQualityProjectionInputForSession(sessionId: string): TraceQualityProjectionInput {
-  const v2Sources = getTraceQualitySessionSourceRows(sessionId);
-  const events = listTraceQualityEventSourcesForSession(sessionId);
+export function readTraceQualityProjectionInputForSession(sessionId: string, db?: Database): TraceQualityProjectionInput {
+  const v2Sources = getTraceQualitySessionSourceRows(sessionId, db);
+  const events = listTraceQualityEventSourcesForSession(sessionId, db);
 
   const agentType = firstNonEmpty([
     v2Sources.browsingSession?.agent,

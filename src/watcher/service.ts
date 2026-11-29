@@ -11,9 +11,9 @@ import {
   syncSessionFileDetailed,
   syncCodexSessionFileDetailed,
   syncAntigravitySessionFileDetailed,
-  syncAllFiles,
-  syncAllCodexFiles,
-  syncAllAntigravityFiles,
+  syncAllFilesAsync,
+  syncAllCodexFilesAsync,
+  syncAllAntigravityFilesAsync,
 } from './index.js';
 import { broadcaster } from '../sse/emitter.js';
 import { liveBroadcaster } from '../api/v2/live-stream.js';
@@ -86,8 +86,14 @@ let activeAntigravityConversationsDir: string | undefined;
 let activeAntigravityBrainDir: string | undefined;
 let activeProjectsDir: string | undefined;
 let activeCodexSessionsDir: string | undefined;
+let sweepController: AbortController | undefined;
+let activeSweep: Promise<void> | undefined;
+let stopping: Promise<void> | undefined;
+let pendingAntigravitySweep = false;
+let codexSweepInProgress = false;
 
 const debounceMap = new Map<string, ReturnType<typeof setTimeout>>();
+const detachedWatcherClosures = new Set<Promise<void>>();
 const DEBOUNCE_MS = 500;
 type WatchedSource = 'claude' | 'codex' | 'antigravity';
 
@@ -125,6 +131,9 @@ function handleFileChange(
   codexSessionsDir: string,
   antigravityConversationsDir: string,
 ): void {
+  const signal = sweepController?.signal;
+  if (!signal || signal.aborted) return;
+
   if (shouldIgnoreWatchedPath(filePath, source, claudeProjectsDir, codexSessionsDir, antigravityConversationsDir)) {
     return;
   }
@@ -133,8 +142,15 @@ function handleFileChange(
   const existing = debounceMap.get(debounceKey);
   if (existing) clearTimeout(existing);
 
-  debounceMap.set(debounceKey, setTimeout(() => {
+  const sync = () => {
     debounceMap.delete(debounceKey);
+    if (signal.aborted) return;
+
+    // WHY: Live Codex events resolve against fresh ancestry after the sweep's fixed inventory.
+    if (source === 'codex' && codexSweepInProgress) {
+      debounceMap.set(debounceKey, setTimeout(sync, DEBOUNCE_MS));
+      return;
+    }
 
     if (source === 'antigravity' && !fs.existsSync(filePath)) return;
 
@@ -211,14 +227,60 @@ function handleFileChange(
         }
       }
     }
-  }, DEBOUNCE_MS));
+  };
+  debounceMap.set(debounceKey, setTimeout(sync, DEBOUNCE_MS));
 }
 
-function syncAntigravityOnReady(antigravityDirOverride: string | undefined): void {
-  const synced = syncAllAntigravityFiles(getDb(), antigravityDirOverride, { excludePatterns: config.sync.excludePatterns });
-  if (synced.parsed > 0 && broadcaster.clientCount > 0) {
+function waitForWatcherReady(target: FSWatcher | undefined, signal: AbortSignal): Promise<void> | undefined {
+  if (!target || target.readyEmitted || signal.aborted) return;
+  return new Promise(resolve => {
+    const finish = () => {
+      target.off('ready', finish);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    target.once('ready', finish);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
+function trackSweep(sweep: Promise<void>): Promise<void> {
+  activeSweep = sweep.finally(() => {
+    activeSweep = undefined;
+    if (pendingAntigravitySweep) {
+      pendingAntigravitySweep = false;
+      requestAntigravitySweep();
+    }
+  });
+  return activeSweep;
+}
+
+async function syncAntigravityOnReady(signal: AbortSignal): Promise<void> {
+  const synced = await syncAllAntigravityFilesAsync(getDb(), activeAntigravityDir, {
+    excludePatterns: config.sync.excludePatterns, signal,
+  });
+  if (!signal.aborted && synced.parsed > 0 && broadcaster.clientCount > 0) {
     broadcaster.broadcast('session_update', { type: 'resync', parsed: synced.parsed });
   }
+}
+
+function requestAntigravitySweep(): void {
+  const signal = sweepController?.signal;
+  if (!signal || signal.aborted) return;
+  if (activeSweep) {
+    pendingAntigravitySweep = true;
+    return;
+  }
+  void trackSweep(syncAntigravityOnReady(signal)).catch(error => {
+    console.error('[watcher] Antigravity resync failed:', error);
+  });
+}
+
+function closeDetachedWatcher(target: FSWatcher): void {
+  const closed = target.close().catch(error => {
+    console.error('[watcher] Antigravity root close failed:', error);
+  }).finally(() => detachedWatcherClosures.delete(closed));
+  detachedWatcherClosures.add(closed);
 }
 
 function attachAntigravityBrainWatcher(options: { emitInitial?: boolean } = {}): boolean {
@@ -251,7 +313,7 @@ function attachAntigravityBrainWatcher(options: { emitInitial?: boolean } = {}):
       nextRootWatcher.on('addDir', (dirPath) => {
         if (dirPath !== antigravityBrainDir || antigravityRootWatcher !== nextRootWatcher) return;
         antigravityRootWatcher = undefined;
-        void nextRootWatcher.close();
+        closeDetachedWatcher(nextRootWatcher);
         attachAntigravityBrainWatcher({ emitInitial: true });
       });
       nextRootWatcher.on('error', (err) => {
@@ -265,7 +327,7 @@ function attachAntigravityBrainWatcher(options: { emitInitial?: boolean } = {}):
   if (antigravityRootWatcher) {
     const staleRootWatcher = antigravityRootWatcher;
     antigravityRootWatcher = undefined;
-    void staleRootWatcher.close();
+    closeDetachedWatcher(staleRootWatcher);
   }
 
   const nextBrainWatcher = watch(antigravityBrainDir, {
@@ -310,7 +372,6 @@ function ensureAntigravityWatcher(options: { syncExisting?: boolean } = {}): boo
   }
   const projectsDir = activeProjectsDir;
   const codexSessionsDir = activeCodexSessionsDir;
-  const antigravityDirOverride = activeAntigravityDir;
 
   // WHY: SQLite writes WAL frames to already-open .db-wal descriptors without closing them,
   // which macOS directory watchers miss; stat polling catches live Antigravity WAL writes.
@@ -342,7 +403,7 @@ function ensureAntigravityWatcher(options: { syncExisting?: boolean } = {}): boo
       // WHY: Files created while polling initializes can be treated as initial under
       // ignoreInitial: true; sweep once on ready to close that startup window.
       if (antigravityWatcher !== nextWatcher) return;
-      syncAntigravityOnReady(antigravityDirOverride);
+      requestAntigravitySweep();
     });
   }
   antigravityWatcher = nextWatcher;
@@ -357,7 +418,11 @@ export function notifyAntigravityActivity(): boolean {
   return attached;
 }
 
-export function startWatcher(overrides?: { claudeDir?: string; codexHome?: string; antigravityDir?: string }): void {
+export async function startWatcher(overrides?: { claudeDir?: string; codexHome?: string; antigravityDir?: string }): Promise<void> {
+  if (stopping) await stopping;
+  if (sweepController) return activeSweep;
+  sweepController = new AbortController();
+  const { signal } = sweepController;
   const claudeDir = overrides?.claudeDir ?? getClaudeDir();
   const projectsDir = path.join(claudeDir, 'projects');
   const codexHome = overrides?.codexHome ?? getCodexHome();
@@ -371,11 +436,6 @@ export function startWatcher(overrides?: { claudeDir?: string; codexHome?: strin
   activeAntigravityBrainDir = antigravityBrainDir;
   activeProjectsDir = projectsDir;
   activeCodexSessionsDir = codexSessionsDir;
-  const currentSessionFiles = [
-    ...discoverSessionFiles(claudeDir, { excludePatterns: config.sync.excludePatterns }),
-    ...discoverCodexSessionFiles(codexHome, { excludePatterns: config.sync.excludePatterns }),
-  ];
-
   const db = getDb();
   const syncExecutions = () => {
     const result = syncExecutionReceipts(db, config.executionSpoolDir);
@@ -383,29 +443,6 @@ export function startWatcher(overrides?: { claudeDir?: string; codexHome?: strin
       console.log(`[watcher] Execution receipts: ${result.imported} imported, ${result.errors} errors`);
     }
   };
-  syncExecutions();
-  console.log('[watcher] Starting initial sync...');
-  const stats = syncAllFiles(db, claudeDir, { excludePatterns: config.sync.excludePatterns });
-  console.log(`[watcher] Initial sync complete: ${stats.parsed} parsed, ${stats.skipped} skipped, ${stats.errors} errors (${stats.total} total files)`);
-
-  const codexStats = syncAllCodexFiles(db, codexHome, { excludePatterns: config.sync.excludePatterns });
-  if (codexStats.total > 0) {
-    console.log(`[watcher] Codex sync: ${codexStats.parsed} parsed, ${codexStats.skipped} skipped, ${codexStats.errors} errors (${codexStats.total} total files)`);
-  }
-
-  const missingProjections = findMissingSessionProjections(db, currentSessionFiles);
-  if (missingProjections.length > 0) {
-    console.warn(
-      `[watcher] WARNING: ${missingProjections.length} cached Claude/Codex session file(s) `
-      + 'have no browsing projection. Preserve the database, then run '
-      + '`amon sync sessions --source all --force` to rebuild session analytics.',
-    );
-  }
-
-  const antigravityStats = syncAllAntigravityFiles(db, overrides?.antigravityDir, { excludePatterns: config.sync.excludePatterns });
-  if (antigravityStats.total > 0) {
-    console.log(`[watcher] Antigravity sync: ${antigravityStats.parsed} parsed, ${antigravityStats.skipped} skipped, ${antigravityStats.errors} errors (${antigravityStats.total} total files)`);
-  }
 
   const watchTargets = [projectsDir, codexSessionsDir];
 
@@ -446,15 +483,57 @@ export function startWatcher(overrides?: { claudeDir?: string; codexHome?: strin
   const loggedTargets = watchAntigravity ? [...watchTargets, antigravityConversationsDir] : watchTargets;
   console.log(`[watcher] Watching ${loggedTargets.join(' and ')} for changes`);
 
-  const RESYNC_INTERVAL_MS = 15 * 60_000;
-  resyncTimer = setInterval(() => {
-    syncExecutions();
+  async function resync(initial: boolean): Promise<void> {
     if (ensureAntigravityWatcher({ syncExisting: false })) {
       console.log(`[watcher] Watching ${antigravityConversationsDir} for changes`);
     }
-    const claudeStats = syncAllFiles(db, claudeDir, { excludePatterns: config.sync.excludePatterns });
-    const codexStats = syncAllCodexFiles(db, codexHome, { excludePatterns: config.sync.excludePatterns });
-    const antigravityStats = syncAllAntigravityFiles(db, overrides?.antigravityDir, { excludePatterns: config.sync.excludePatterns });
+    // WHY: With ignoreInitial, a change before chokidar's ready event can be counted as an initial file.
+    await Promise.all([
+      waitForWatcherReady(watcher, signal),
+      waitForWatcherReady(antigravityWatcher, signal),
+      waitForWatcherReady(antigravityBrainWatcher, signal),
+    ]);
+    if (signal.aborted) return;
+
+    syncExecutions();
+    const options = { excludePatterns: config.sync.excludePatterns, signal };
+    if (initial) console.log('[watcher] Starting initial sync...');
+    const claudeStats = await syncAllFilesAsync(db, claudeDir, options);
+    if (signal.aborted) return;
+    if (initial) {
+      console.log(`[watcher] Initial sync complete: ${claudeStats.parsed} parsed, ${claudeStats.skipped} skipped, ${claudeStats.errors} errors (${claudeStats.total} total files)`);
+    }
+
+    codexSweepInProgress = true;
+    const codexStats = await syncAllCodexFilesAsync(db, codexHome, options).finally(() => { codexSweepInProgress = false; });
+    if (signal.aborted) return;
+
+    if (initial) {
+      if (codexStats.total > 0) {
+        console.log(`[watcher] Codex sync: ${codexStats.parsed} parsed, ${codexStats.skipped} skipped, ${codexStats.errors} errors (${codexStats.total} total files)`);
+      }
+      const missingProjections = findMissingSessionProjections(db, [
+        ...discoverSessionFiles(claudeDir, options),
+        ...discoverCodexSessionFiles(codexHome, options),
+      ]);
+      if (missingProjections.length > 0) {
+        console.warn(
+          `[watcher] WARNING: ${missingProjections.length} cached Claude/Codex session file(s) `
+          + 'have no browsing projection. Preserve the database, then run '
+          + '`amon sync sessions --source all --force` to rebuild session analytics.',
+        );
+      }
+    }
+
+    const antigravityStats = await syncAllAntigravityFilesAsync(db, overrides?.antigravityDir, options);
+    if (signal.aborted) return;
+    if (initial) {
+      if (antigravityStats.total > 0) {
+        console.log(`[watcher] Antigravity sync: ${antigravityStats.parsed} parsed, ${antigravityStats.skipped} skipped, ${antigravityStats.errors} errors (${antigravityStats.total} total files)`);
+      }
+      return;
+    }
+
     const parsed = claudeStats.parsed + codexStats.parsed + antigravityStats.parsed;
 
     if (parsed > 0) {
@@ -469,14 +548,24 @@ export function startWatcher(overrides?: { claudeDir?: string; codexHome?: strin
         });
       }
     }
+  }
+
+  await trackSweep(resync(true));
+  if (signal.aborted) return;
+  const RESYNC_INTERVAL_MS = 15 * 60_000;
+  resyncTimer = setInterval(() => {
+    if (activeSweep) return;
+    void trackSweep(resync(false)).catch(error => {
+      console.error('[watcher] Periodic resync failed:', error);
+    });
   }, RESYNC_INTERVAL_MS);
 }
 
-export async function stopWatcher(): Promise<void> {
-  const activeWatcher = watcher;
-  const activeAntigravityWatcher = antigravityWatcher;
-  const activeAntigravityBrainWatcher = antigravityBrainWatcher;
-  const activeAntigravityRootWatcher = antigravityRootWatcher;
+export function stopWatcher(): Promise<void> {
+  if (stopping) return stopping;
+  sweepController?.abort();
+  const drain = activeSweep;
+  const watchers = [watcher, antigravityWatcher, antigravityBrainWatcher, antigravityRootWatcher];
   watcher = undefined;
   antigravityWatcher = undefined;
   antigravityBrainWatcher = undefined;
@@ -487,6 +576,7 @@ export async function stopWatcher(): Promise<void> {
   activeAntigravityBrainDir = undefined;
   activeProjectsDir = undefined;
   activeCodexSessionsDir = undefined;
+  pendingAntigravitySweep = false;
   if (resyncTimer) {
     clearInterval(resyncTimer);
     resyncTimer = undefined;
@@ -495,10 +585,16 @@ export async function stopWatcher(): Promise<void> {
     clearTimeout(timeout);
   }
   debounceMap.clear();
-  await Promise.all([
-    activeWatcher?.close(),
-    activeAntigravityWatcher?.close(),
-    activeAntigravityBrainWatcher?.close(),
-    activeAntigravityRootWatcher?.close(),
-  ]);
+  stopping = Promise.allSettled([
+    drain,
+    ...watchers.map(target => target?.close()),
+    ...detachedWatcherClosures,
+  ]).then(([, ...closures]) => {
+    const failure = closures.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }).finally(() => {
+    sweepController = undefined;
+    stopping = undefined;
+  });
+  return stopping;
 }

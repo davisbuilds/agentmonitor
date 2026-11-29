@@ -9,6 +9,16 @@ import { hookSpoolStatus } from '../import/hook-spool.js';
 export const healthRouter = Router();
 
 const startTime = Date.now();
+const initialStartupStatus = { ready: false, watcher_synced: false, trace_backfill_pending: true };
+let startupStatus = { ...initialStartupStatus };
+
+export function updateStartupStatus(status: Partial<typeof initialStartupStatus>): void {
+  startupStatus = { ...startupStatus, ...status };
+}
+
+export function resetStartupStatus(watcherSynced = false): void {
+  startupStatus = { ...initialStartupStatus, watcher_synced: watcherSynced };
+}
 
 healthRouter.get('/', (_req: Request, res: Response) => {
   let dbSizeBytes = 0;
@@ -25,6 +35,7 @@ healthRouter.get('/', (_req: Request, res: Response) => {
     db_size_bytes: dbSizeBytes,
     sse_clients: broadcaster.clientCount,
     build: serverBuildStatus(),
+    startup: startupStatus,
     pricing: { unpriced_models: getRecentUnpricedModels() },
     hook_spool: hookSpoolStatus(),
   });

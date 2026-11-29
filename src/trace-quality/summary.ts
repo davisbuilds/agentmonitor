@@ -372,7 +372,7 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
       rollup.coverage.has_full_transcript = true;
     }
   } else {
-    const input = readTraceQualityProjectionInputForSession(sessionId);
+    const input = readTraceQualityProjectionInputForSession(sessionId, db);
     const projected = projectTraceQuality(input);
     rollup = rollupFromObservations(projected.observations, projected.traces);
     metadata = { agentType: input.agentType ?? null, project: input.project ?? null, browsingSession: input.browsingSession ?? null };
@@ -581,8 +581,13 @@ export function bumpSessionTraceSummaryForEvent(eventId: number): void {
   const row = db.prepare(`
     SELECT observation_count, error_count, coverage_json FROM session_trace_summary WHERE session_id = ?
   `).get(event.session_id) as { observation_count: number; error_count: number; coverage_json: string };
-  const prior = JSON.parse(row.coverage_json) as TraceQualityCoverage;
   const isFirst = row.observation_count === 1;
+  // WHY: Live ingestion can reach a historical session before startup has backfilled its summary.
+  if (isFirst && db.prepare('SELECT 1 FROM events WHERE session_id = ? AND id < ? LIMIT 1').get(event.session_id, eventId)) {
+    maintainSessionTraceSummary(event.session_id, db);
+    return;
+  }
+  const prior = JSON.parse(row.coverage_json) as TraceQualityCoverage;
   const usageCoverage = isFirst
     ? eventCov.usage_coverage
     : mergeUsageCoverage(prior.usage_coverage, eventCov.usage_coverage);
@@ -717,24 +722,70 @@ export function maintainSessionTraceSummary(sessionId: string, db: Database = ge
   upsertSessionTraceSummary(db, deriveSessionTraceSummary(sessionId, db));
 }
 
-/**
- * Run the one-time backfill at startup if the summary table is empty but
- * sessions exist (i.e. an existing DB upgrading into the reframe). Self-healing
- * and idempotent: once populated it is a single cheap probe.
- */
+// WHY: A stored summary may be the only remaining evidence of a session whose source was removed.
+const CURRENT_TRACE_SUMMARY = 's.projection_version IS @version AND s.trace_id IS NOT NULL';
+const PENDING_BROWSING_TRACE_SUMMARIES = `
+  SELECT b.id AS session_id FROM browsing_sessions b
+  WHERE NOT EXISTS (
+    SELECT 1 FROM session_trace_summary s WHERE s.session_id = b.id AND ${CURRENT_TRACE_SUMMARY}
+  )
+`;
+const PENDING_EVENT_TRACE_SUMMARIES = `
+  SELECT e.session_id FROM (SELECT DISTINCT session_id FROM events) e
+  WHERE NOT EXISTS (
+    SELECT 1 FROM session_trace_summary s WHERE s.session_id = e.session_id AND ${CURRENT_TRACE_SUMMARY}
+  )
+`;
+
+export function hasPendingSessionTraceSummaryBackfill(db: Database): boolean {
+  return db.prepare(`
+    SELECT EXISTS(${PENDING_BROWSING_TRACE_SUMMARIES})
+        OR EXISTS(${PENDING_EVENT_TRACE_SUMMARIES})
+  `).pluck().get({ version: SESSION_TRACE_SUMMARY_VERSION }) === 1;
+}
+
+function listPendingSessionTraceSummaryIds(db: Database): string[] {
+  return db.prepare(`
+    ${PENDING_BROWSING_TRACE_SUMMARIES}
+    UNION
+    ${PENDING_EVENT_TRACE_SUMMARIES}
+    ORDER BY session_id
+  `).pluck().all({ version: SESSION_TRACE_SUMMARY_VERSION }) as string[];
+}
+
 export function ensureSessionTraceSummaryBackfill(): number {
   const db = getDb();
-  const total = (db.prepare('SELECT COUNT(*) AS c FROM session_trace_summary').get() as { c: number }).c;
-  const incomplete = (db.prepare(
-    `SELECT COUNT(*) AS c FROM session_trace_summary
-     WHERE projection_version IS NOT ? OR trace_id IS NULL`,
-  ).get(SESSION_TRACE_SUMMARY_VERSION) as { c: number }).c;
-  if (total > 0 && incomplete === 0) return 0;
+  const ids = listPendingSessionTraceSummaryIds(db);
+  for (const id of ids) maintainSessionTraceSummary(id, db);
+  return ids.length;
+}
 
-  const hasSessions =
-    db.prepare('SELECT 1 FROM browsing_sessions LIMIT 1').get() ?? db.prepare('SELECT 1 FROM events LIMIT 1').get();
-  if (!hasSessions) return 0;
-  return backfillSessionTraceSummaries(db);
+export async function ensureSessionTraceSummaryBackfillChunked({
+  db,
+  chunkSize = 75,
+  shouldStop = () => false,
+  yieldTurn = () => new Promise<void>(resolve => setImmediate(resolve)),
+}: {
+  db: Database;
+  chunkSize?: number;
+  shouldStop?: () => boolean;
+  yieldTurn?: () => Promise<void>;
+}): Promise<number> {
+  if (!Number.isInteger(chunkSize) || chunkSize <= 0) throw new RangeError('Trace summary chunk size must be a positive integer');
+  if (shouldStop()) return 0;
+
+  const ids = listPendingSessionTraceSummaryIds(db);
+  const rebuild = db.transaction((start: number, end: number) => {
+    for (let i = start; i < end; i += 1) maintainSessionTraceSummary(ids[i], db);
+  });
+  let count = 0;
+  while (count < ids.length && !shouldStop()) {
+    const end = Math.min(count + chunkSize, ids.length);
+    rebuild(count, end);
+    count = end;
+    if (count < ids.length) await yieldTurn();
+  }
+  return count;
 }
 
 /** One-shot/idempotent backfill of every session's summary. */

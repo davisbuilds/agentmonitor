@@ -7,6 +7,7 @@ import { getStatsForBroadcast, updateIdleSessions } from './db/queries.js';
 import { SERVICE_WATCHDOG, startEventLoopWatchdog } from './event-loop-watchdog.js';
 import { startHookSpoolDrain, stopHookSpoolDrain } from './import/hook-spool.js';
 import { runningAsLaunchdService } from './util/service-context.js';
+import { resetStartupStatus, updateStartupStatus } from './api/health.js';
 import {
   startSessionSweepBroadcast,
   startStatsBroadcast,
@@ -22,7 +23,10 @@ import { startGitActivityPolling, stopGitActivityPolling } from './git/service.j
 import { acquireRuntimeOwnership } from './runtime-ownership.js';
 import { startServerBuildWatch } from './build-fingerprint.js';
 import { startWatcher, stopWatcher } from './watcher/service.js';
-import { ensureSessionTraceSummaryBackfill } from './trace-quality/summary.js';
+import {
+  ensureSessionTraceSummaryBackfillChunked,
+  hasPendingSessionTraceSummaryBackfill,
+} from './trace-quality/summary.js';
 import { recalculateEventCosts } from './pricing/recalc.js';
 import { startSearchIndexMaintenance, type SearchIndexMaintenance } from './db/storage.js';
 
@@ -47,7 +51,25 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
   let autoImportTimer: ReturnType<typeof setInterval> | undefined;
   let autoImportDelay: ReturnType<typeof setTimeout> | undefined;
   let searchIndexMaintenance: SearchIndexMaintenance | undefined;
+  let closing = false;
+  let cancelWarmupYield: (() => void) | undefined;
+  let warmupPromise: Promise<void> | undefined;
   let closePromise: Promise<void> | undefined;
+  resetStartupStatus(options.noWatch);
+
+  function yieldTurn(): Promise<void> {
+    return new Promise(resolve => {
+      const finish = () => {
+        cancelWarmupYield = undefined;
+        resolve();
+      };
+      const pending = setImmediate(finish);
+      cancelWarmupYield = () => {
+        clearImmediate(pending);
+        finish();
+      };
+    });
+  }
 
   function autoImportAll() {
     try {
@@ -68,8 +90,53 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     }
   }
 
+  async function warmup(): Promise<void> {
+    await yieldTurn();
+    if (closing) return;
+
+    const db = getDb();
+    const costs = recalculateEventCosts(db, { apply: true, missingOnly: true });
+    if (costs.costs_attributed > 0) {
+      console.log(`[pricing] labelled the source of ${costs.costs_attributed} existing cost(s)`);
+    }
+    if (costs.updated > 0) {
+      console.log(`[pricing] priced ${costs.updated} usage row(s) that had no cost`);
+    }
+
+    await yieldTurn();
+    if (closing) return;
+    const rebuiltTraceSummaries = await ensureSessionTraceSummaryBackfillChunked({ db, shouldStop: () => closing, yieldTurn });
+    if (closing) return;
+    if (rebuiltTraceSummaries > 0) {
+      if (hasPendingSessionTraceSummaryBackfill(db)) {
+        throw new Error('Trace summaries remain pending after backfill');
+      }
+      console.log(`[trace-quality] (re)built ${rebuiltTraceSummaries} session trace summaries`);
+    }
+    updateStartupStatus({ trace_backfill_pending: false });
+
+    await yieldTurn();
+    if (closing) return;
+    getStatsForBroadcast();
+    startHookSpoolDrain();
+
+    if (!options.noWatch) await startWatcher();
+    if (closing) return;
+    updateStartupStatus({ watcher_synced: true, ready: true });
+
+    if (!options.noImport && config.autoImportIntervalMinutes > 0) {
+      const intervalMs = config.autoImportIntervalMinutes * 60_000;
+      autoImportDelay = setTimeout(autoImportAll, 5_000);
+      autoImportTimer = setInterval(autoImportAll, intervalMs);
+      console.log(`Auto-import: every ${config.autoImportIntervalMinutes}m`);
+    }
+  }
+
   async function close(): Promise<void> {
     if (closePromise) return closePromise;
+    closing = true;
+    cancelWarmupYield?.();
+    resetStartupStatus();
     closePromise = (async () => {
       const errors: unknown[] = [];
       const attempt = async (operation: () => void | Promise<void>) => {
@@ -102,9 +169,10 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       liveBroadcaster.closeAllClients();
       server?.closeIdleConnections();
 
+      await attempt(stopWatcher);
+      await attempt(() => warmupPromise);
       if (!options.noQuotaPolling) await attempt(stopProviderQuotaPolling);
       await attempt(stopGitActivityPolling);
-      await attempt(stopWatcher);
       await attempt(() => searchIndexMaintenance?.stop());
       if (serverClosePromise) await attempt(() => serverClosePromise);
       await attempt(() => closeDb());
@@ -119,22 +187,6 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
 
   try {
     initSchema();
-    const rebuiltTraceSummaries = ensureSessionTraceSummaryBackfill();
-    if (rebuiltTraceSummaries > 0) {
-      console.log(`[trace-quality] (re)built ${rebuiltTraceSummaries} session trace summaries`);
-    }
-
-    const costs = recalculateEventCosts(getDb(), { apply: true, missingOnly: true });
-    if (costs.costs_attributed > 0) {
-      console.log(`[pricing] labelled the source of ${costs.costs_attributed} existing cost(s)`);
-    }
-    if (costs.updated > 0) {
-      console.log(`[pricing] priced ${costs.updated} usage row(s) that had no cost`);
-    }
-
-    // WHY: A cold synchronous totals query in the request path would stall the first dashboard load.
-    getStatsForBroadcast();
-
     const app = createApp();
     server = app.listen(config.port, config.host);
     await once(server, 'listening');
@@ -144,8 +196,6 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     console.log(`Dashboard: ${publicUrl ? `${publicUrl}/app/` : `http://localhost:${config.port}/app/`}`);
 
     startStatsBroadcast();
-    startHookSpoolDrain();
-    if (!options.noWatch) startWatcher();
     if (!options.noQuotaPolling) startProviderQuotaPolling();
     startGitActivityPolling();
 
@@ -153,13 +203,6 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     sessionChecker = setInterval(() => {
       updateIdleSessions(config.sessionTimeoutMinutes);
     }, 60_000);
-
-    if (!options.noImport && config.autoImportIntervalMinutes > 0) {
-      const intervalMs = config.autoImportIntervalMinutes * 60_000;
-      autoImportDelay = setTimeout(autoImportAll, 5_000);
-      autoImportTimer = setInterval(autoImportAll, intervalMs);
-      console.log(`Auto-import: every ${config.autoImportIntervalMinutes}m`);
-    }
 
     // WHY: Search-index merges reclaim dead entries left by deleted transcripts. Deferring them once
     // grew the index far beyond live size.
@@ -169,6 +212,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       intervalMs: 6 * 60 * 60_000,
     });
 
+    warmupPromise = warmup().catch(error => console.error('[startup] Warmup failed:', error));
     return {
       url: `http://${config.host}:${config.port}`,
       close,

@@ -19,6 +19,31 @@ test('a server that answers its health check is responding', async () => {
   } finally { server.close(); }
 });
 
+test('a warming server remains responding and reports its startup state', async () => {
+  const server = http.createServer((_, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"ok","startup":{"ready":false}}');
+  });
+  const port = await listening(server);
+  try {
+    assert.deepEqual(await probeServiceHealth('127.0.0.1', port, 1_000), {
+      responding: true, detail: 'answered /api/health (warming up)',
+    });
+  } finally { server.close(); }
+});
+
+test('HTTP 200 remains responding when the optional health body stalls', async () => {
+  const server = http.createServer((_, res) => { res.writeHead(200).flushHeaders(); });
+  const port = await listening(server);
+  try {
+    assert.deepEqual(await probeServiceHealth('127.0.0.1', port, 300), {
+      responding: true, detail: 'answered /api/health',
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 test('a server that accepts the connection but never answers is not responding', async () => {
   const sockets: net.Socket[] = [];
   const server = net.createServer(socket => { sockets.push(socket); });

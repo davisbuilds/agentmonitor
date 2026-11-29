@@ -855,8 +855,7 @@ export interface TraceQualitySessionSourceRows {
   toolCalls: ToolCallRow[];
 }
 
-export function getTraceQualitySessionSourceRows(sessionId: string): TraceQualitySessionSourceRows {
-  const db = getDb();
+export function getTraceQualitySessionSourceRows(sessionId: string, db: Database = getDb()): TraceQualitySessionSourceRows {
   const browsingSession = db.prepare(
     'SELECT * FROM browsing_sessions WHERE id = ?'
   ).get(sessionId) as BrowsingSessionDbRow | undefined;

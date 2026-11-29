@@ -488,8 +488,7 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
     };
     broadcaster.addClient(fakeRes as unknown as Parameters<typeof broadcaster.addClient>[0]);
 
-    startWatcher({ claudeDir, codexHome, antigravityDir: home });
-    await delay(650);
+    await startWatcher({ claudeDir, codexHome, antigravityDir: home });
 
     const oldRow = getDb().prepare('SELECT status FROM sessions WHERE id = ?').get(oldId) as { status: string } | undefined;
     assert.equal(oldRow?.status, 'ended', 'historical Antigravity session stays ended on startup sync');

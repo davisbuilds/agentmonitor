@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import test, { after, before, describe } from 'node:test';
 import Database from 'better-sqlite3';
 
@@ -12,9 +12,11 @@ import type { closeDb as closeDbFn, getDb as getDbFn } from '../src/db/connectio
 import type { startWatcher as startWatcherFn, stopWatcher as stopWatcherFn } from '../src/watcher/service.js';
 import type { broadcaster as broadcasterType } from '../src/sse/emitter.js';
 import type { createApp as createAppFn } from '../src/app.js';
+import type { syncCodexSessionFileDetailed, syncSessionFileDetailed } from '../src/watcher/index.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-watcher-live-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(root, 'test.db');
+process.env.AGENTMONITOR_EXECUTIONS_DIR = path.join(root, 'executions');
 
 const claudeDir = path.join(root, 'claude');
 const codexHome = path.join(root, 'codex');
@@ -28,6 +30,8 @@ let startWatcher: typeof startWatcherFn;
 let stopWatcher: typeof stopWatcherFn;
 let broadcaster: typeof broadcasterType;
 let createApp: typeof createAppFn;
+let syncClaudeFile: typeof syncSessionFileDetailed;
+let syncCodexFile: typeof syncCodexSessionFileDetailed;
 
 function varint(n: number): number[] {
   const out: number[] = [];
@@ -65,6 +69,19 @@ function modeOf(id: string): string | null {
   return row?.mode ?? null;
 }
 
+function claudeTranscript(id: string, content: string): string {
+  return JSON.stringify({ type: 'user', sessionId: id, cwd: '/work/proj', timestamp: '2026-07-07T10:00:00Z',
+    message: { role: 'user', content: [{ type: 'text', text: content }] } }) + '\n';
+}
+
+function codexTranscript(id: string, content: string): string {
+  const timestamp = '2026-07-07T10:00:00Z';
+  return [
+    JSON.stringify({ type: 'session_meta', timestamp, payload: { id, cwd: '/work/proj', source: 'cli' } }),
+    JSON.stringify({ type: 'response_item', timestamp, payload: { role: 'user', content: [{ type: 'input_text', text: content }] } }),
+  ].join('\n') + '\n';
+}
+
 before(async () => {
   fs.mkdirSync(projectDir, { recursive: true });
   fs.mkdirSync(path.join(codexHome, 'sessions'), { recursive: true });
@@ -78,9 +95,130 @@ before(async () => {
   stopWatcher = svc.stopWatcher;
   ({ broadcaster } = await import('../src/sse/emitter.js'));
   ({ createApp } = await import('../src/app.js'));
+  ({ syncCodexSessionFileDetailed: syncCodexFile, syncSessionFileDetailed: syncClaudeFile } = await import('../src/watcher/index.js'));
   const { initSchema } = await import('../src/db/schema.js');
   initSchema();
+  assert.equal(fs.realpathSync(getDb().name), fs.realpathSync(path.join(root, 'test.db')));
 });
+
+test('a file created after the initial sweep begins is picked up live', async () => {
+  const seedId = 'sweep-seed';
+  const liveId = 'sweep-new-file';
+  const seedPath = path.join(projectDir, `${seedId}.jsonl`);
+  const livePath = path.join(projectDir, `${liveId}.jsonl`);
+  const db = getDb();
+  fs.writeFileSync(seedPath, claudeTranscript(seedId, 'Initial fixture'));
+  db.function('write_during_sweep', () => fs.writeFileSync(livePath, claudeTranscript(liveId, 'Live fixture')));
+  db.exec(`CREATE TEMP TRIGGER write_during_sweep AFTER INSERT ON watched_files
+    WHEN NEW.file_path LIKE '%/sweep-seed.jsonl' BEGIN SELECT write_during_sweep(); END`);
+  try {
+    await startWatcher({ claudeDir, codexHome, antigravityDir });
+    const sessionExists = db.prepare('SELECT 1 FROM browsing_sessions WHERE id = ?').pluck();
+    assert.equal(sessionExists.get(seedId), 1);
+    for (let tries = 0; tries < 35 && !sessionExists.get(liveId); tries++) await delay(100);
+    assert.equal(sessionExists.get(liveId), 1, 'watcher should see the file omitted from the sweep snapshot');
+  } finally {
+    await stopWatcher();
+    db.exec('DROP TRIGGER write_during_sweep');
+    fs.rmSync(seedPath, { force: true });
+    fs.rmSync(livePath, { force: true });
+  }
+});
+
+test('stopping during an initial sweep drains the current file and cancels the next', async () => {
+  const firstId = 'sweep-stop-a';
+  const secondId = 'sweep-stop-b';
+  const firstPath = path.join(projectDir, `${firstId}.jsonl`);
+  const secondPath = path.join(projectDir, `${secondId}.jsonl`);
+  const db = getDb();
+  fs.writeFileSync(firstPath, claudeTranscript(firstId, 'First fixture'));
+  fs.writeFileSync(secondPath, claudeTranscript(secondId, 'Second fixture'));
+  let stopped: Promise<void> | undefined;
+  db.function('stop_during_sweep', () => {
+    setImmediate(() => { stopped = stopWatcher(); });
+  });
+  db.exec(`CREATE TEMP TRIGGER stop_during_sweep AFTER INSERT ON browsing_sessions
+    WHEN NEW.id = 'sweep-stop-a' BEGIN SELECT stop_during_sweep(); END`);
+  try {
+    await startWatcher({ claudeDir, codexHome, antigravityDir });
+    await nextTurn();
+    assert.ok(stopped);
+    await stopped;
+    assert.deepEqual(db.prepare('SELECT id FROM browsing_sessions WHERE id IN (?, ?) ORDER BY id')
+      .pluck().all(firstId, secondId), [firstId]);
+    assert.equal(db.prepare('SELECT status FROM watched_files WHERE file_path = ?').pluck().get(firstPath), 'parsed');
+  } finally {
+    await stopWatcher();
+    db.exec('DROP TRIGGER stop_during_sweep');
+    fs.rmSync(firstPath, { force: true });
+    fs.rmSync(secondPath, { force: true });
+  }
+});
+
+test('stopping while watchers are attaching cancels the initial sweep', { timeout: 5_000 }, async () => {
+  const id = 'sweep-stop-before-ready';
+  const filePath = path.join(projectDir, `${id}.jsonl`);
+  fs.writeFileSync(filePath, claudeTranscript(id, 'Still pending'));
+  try {
+    const starting = startWatcher({ claudeDir, codexHome: path.join(root, 'missing-codex'), antigravityDir });
+    await Promise.all([starting, stopWatcher()]);
+    assert.equal(getDb().prepare('SELECT 1 FROM browsing_sessions WHERE id = ?').pluck().get(id), undefined);
+  } finally {
+    await stopWatcher();
+    fs.rmSync(filePath, { force: true });
+  }
+});
+
+for (const source of ['claude', 'codex']) {
+  test(`${source} files backfill legacy size, then skip hashing at an identical stamp until forced`, () => {
+    const id = `${source}-file-stamp`;
+    const db = getDb();
+    const filePath = source === 'claude'
+      ? path.join(projectDir, `${id}.jsonl`)
+      : path.join(codexHome, 'sessions', `${id}.jsonl`);
+    const sync = source === 'claude' ? syncClaudeFile : syncCodexFile;
+    const transcript = source === 'claude' ? claudeTranscript : codexTranscript;
+    const stampTime = new Date('2026-07-07T12:00:00Z');
+    const fileStamp = db.prepare('SELECT file_mtime, file_size FROM watched_files WHERE file_path = ?');
+    const message = db.prepare("SELECT json_extract(content, '$[0].text') FROM messages WHERE session_id = ?").pluck();
+
+    try {
+      fs.writeFileSync(filePath, transcript(id, 'old text'));
+      fs.utimesSync(filePath, stampTime, stampTime);
+      assert.equal(sync(db, filePath).result, 'parsed');
+      db.prepare('UPDATE watched_files SET file_mtime = ?, file_size = NULL WHERE file_path = ?')
+        .run(stampTime.toISOString(), filePath);
+      assert.equal(sync(db, filePath).result, 'skipped');
+      const stat = fs.statSync(filePath, { bigint: true });
+      assert.deepEqual(fileStamp.get(filePath), { file_mtime: stat.mtimeNs.toString(), file_size: Number(stat.size) });
+
+      fs.writeFileSync(filePath, transcript(id, 'new text'));
+      fs.utimesSync(filePath, stampTime, stampTime);
+      assert.equal(sync(db, filePath).result, 'skipped');
+      assert.equal(message.get(id), 'old text');
+      assert.equal(sync(db, filePath, { force: true }).result, 'parsed');
+      assert.equal(message.get(id), 'new text');
+
+      if (source === 'codex') {
+        db.prepare('UPDATE browsing_sessions SET skill_context_capabilities_json = NULL WHERE id = ?').run(id);
+        assert.equal(sync(db, filePath).result, 'parsed', 'stale context evidence still triggers a reparse');
+      }
+
+      fs.writeFileSync(filePath, transcript(id, 'next try'));
+      fs.utimesSync(filePath, stampTime, stampTime);
+      db.prepare("UPDATE watched_files SET file_hash = '' WHERE file_path = ?").run(filePath);
+      assert.equal(sync(db, filePath).result, 'parsed');
+      assert.equal(message.get(id), 'next try');
+
+      fs.writeFileSync(filePath, transcript(id, 'different length'));
+      fs.utimesSync(filePath, stampTime, stampTime);
+      assert.equal(sync(db, filePath).result, 'parsed');
+      assert.equal(message.get(id), 'different length');
+    } finally {
+      fs.rmSync(filePath, { force: true });
+    }
+  });
+}
 
 after(async () => {
   broadcaster?.closeAllClients();
@@ -94,8 +232,7 @@ describe('watcher picks up live file changes (chokidar directory watch, not glob
     const id = 'live-w-headless';
     seedRow(id);
 
-    startWatcher({ claudeDir, codexHome, antigravityDir });
-    await delay(600);
+    await startWatcher({ claudeDir, codexHome, antigravityDir });
 
     fs.writeFileSync(
       path.join(projectDir, `${id}.jsonl`),
@@ -158,10 +295,14 @@ describe('watcher picks up live file changes (chokidar directory watch, not glob
       assert.equal(synced?.context_used_tokens, 12000);
       assert.ok(updates.some(u => u.data.includes('"type":"session_parsed"') && u.data.includes(id)));
 
+      const baseStamp = fs.statSync(dbPath, { bigint: true });
       agrDb.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)')
         .run(1, 15, 3, stepBlob(15, 20), metaBlob(1782000005));
       agrDb.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)')
         .run(1, genBlob('gemini-4-neon', 24000));
+      const afterWalWrite = fs.statSync(dbPath, { bigint: true });
+      assert.equal(afterWalWrite.mtimeNs, baseStamp.mtimeNs);
+      assert.equal(afterWalWrite.size, baseStamp.size);
 
       let updated: { message_count: number; context_used_tokens: number | null } | undefined;
       for (let i = 0; i < 60; i++) {
@@ -244,7 +385,7 @@ describe('watcher picks up live file changes (chokidar directory watch, not glob
   test('startWatcher skips Antigravity cleanly when conversations directory is absent and attaches when it appears', async () => {
     const missingAgrDir = path.join(root, 'missing-antigravity');
     await stopWatcher();
-    startWatcher({ claudeDir, codexHome, antigravityDir: missingAgrDir });
+    await startWatcher({ claudeDir, codexHome, antigravityDir: missingAgrDir });
 
     const server = createApp().listen(0, '127.0.0.1');
     await once(server, 'listening');
