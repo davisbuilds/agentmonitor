@@ -122,8 +122,11 @@ explicit:
   The stream and the trace tree fold each tool result into its call's row and
   state a status only when it is not a routine success.
 - Codex OTEL provides summary-oriented live activity, including response-completion
-  token and cost data. Historical Codex JSONL import enriches later analysis but is
-  not the sole usage source.
+  token and cost data. New OTEL tool results retain up to 512 characters of output.
+  Stored shell commands are capped at 1,024 characters with room prioritized for
+  skill paths. Patch results retain file and line-count metadata. Historical
+  Codex JSONL import adds usage events, and the watcher builds browsing history
+  from the rollout.
 - Codex rollout transcripts link each tool call to its output by Codex's call id.
   The output becomes a receipt on the call's message, so no message moves. The
   receipt carries:

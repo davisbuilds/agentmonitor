@@ -42,6 +42,7 @@ interface ParseCheckpoint<State> {
   /** sha256 of those bytes: the file_hash the parse stored. */
   fileHash: string;
   messageCount: number;
+  turnCount: number;
   state: State;
 }
 
@@ -94,7 +95,7 @@ function readCheckpoint<State>(
     && stored.watched_hash === checkpoint.fileHash
     && stored.message_count === checkpoint.messageCount
     && stored.messages === checkpoint.messageCount
-    && stored.turns === checkpoint.messageCount;
+    && stored.turns === checkpoint.turnCount;
   return intact ? { fileHash, checkpoint } : { fileHash };
 }
 
@@ -119,12 +120,21 @@ function parseTranscript<State>(
 }
 
 /** Call once the parse is stored: a partial last line is parsed again next time. */
-function settleCheckpoint<State>(filePath: string, bytes: Buffer, fileHash: string, chunk: ParsedChunk<State>): void {
+function settleCheckpoint<State>(
+  db: Database.Database,
+  filePath: string,
+  bytes: Buffer,
+  fileHash: string,
+  chunk: ParsedChunk<State>,
+): void {
   if (chunk.resumable && bytes.length > 0 && bytes[bytes.length - 1] === 0x0a) {
+    const { turns } = db.prepare('SELECT COUNT(*) AS turns FROM session_turns WHERE session_id = ?')
+      .get(chunk.parsed.metadata.session_id) as { turns: number };
     rememberCheckpoint(filePath, {
       bytes: bytes.length,
       fileHash,
       messageCount: chunk.parsed.metadata.message_count,
+      turnCount: turns,
       state: chunk.state,
     });
   } else {
@@ -309,7 +319,7 @@ export function syncSessionFileDetailed(
     safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync');
 
     upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed');
-    settleCheckpoint(filePath, bytes, fileHash, chunk);
+    settleCheckpoint(db, filePath, bytes, fileHash, chunk);
 
     return { result: 'parsed', live, session_id: sessionId, parse: appendFrom === undefined ? 'full' : 'resumed' };
   } catch (err) {
@@ -471,7 +481,7 @@ export function syncCodexSessionFileDetailed(
     })();
     for (const sibling of siblings) checkpoints.delete(sibling.filePath);
     safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync');
-    settleCheckpoint(filePath, bytes, fileHash, chunk);
+    settleCheckpoint(db, filePath, bytes, fileHash, chunk);
 
     return { result: 'parsed', live, session_id: sessionId, parse: appendFrom === undefined ? 'full' : 'resumed' };
   } catch (err) {

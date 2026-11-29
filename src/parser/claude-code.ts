@@ -773,7 +773,6 @@ export function insertParsedSession(
         AND message_id NOT IN (SELECT id FROM messages WHERE session_id = ? AND ordinal < ?)
     `).run(metadata.session_id, metadata.session_id, keep);
     db.prepare('DELETE FROM messages WHERE session_id = ? AND ordinal >= ?').run(metadata.session_id, keep);
-    db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(metadata.session_id);
 
     const usedTokens = metadata.context_used_tokens ?? null;
     const contextWindow = usedTokens != null
@@ -794,6 +793,25 @@ export function insertParsedSession(
         project_identity, skill_context_capabilities_json
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        project = excluded.project,
+        agent = excluded.agent,
+        first_message = excluded.first_message,
+        title = excluded.title,
+        cwd = excluded.cwd,
+        started_at = excluded.started_at,
+        ended_at = excluded.ended_at,
+        message_count = excluded.message_count,
+        user_message_count = excluded.user_message_count,
+        parent_session_id = excluded.parent_session_id,
+        relationship_type = excluded.relationship_type,
+        file_path = excluded.file_path,
+        file_size = excluded.file_size,
+        file_hash = excluded.file_hash,
+        context_used_tokens = excluded.context_used_tokens,
+        context_window_tokens = excluded.context_window_tokens,
+        project_identity = excluded.project_identity,
+        skill_context_capabilities_json = excluded.skill_context_capabilities_json
     `).run(
       metadata.session_id,
       metadata.project,

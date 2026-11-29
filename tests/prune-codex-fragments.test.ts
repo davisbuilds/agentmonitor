@@ -39,6 +39,13 @@ function seed(db: Database.Database): void {
   insertEvent(fragment('otel-frag-3', 'response.output_item.done'));
   insertEvent(fragment('otel-frag-4', 'response.output_text.delta', 'codex.websocket_event'));
   insertEvent(fragment('otel-frag-5', 'response.function_call_arguments.done', 'codex.websocket.event'));
+
+  // WHY: Legacy projection created empty turns for these fragments before the write-time guard.
+  const insertLegacyTurn = db.prepare(`
+    INSERT INTO session_turns (session_id, agent_type, source_turn_id, status, title, started_at, ended_at)
+    VALUES (?, 'codex', ?, 'success', 'Response item', '2026-10-20T10:00:01Z', '2026-10-20T10:00:01Z')
+  `);
+  for (const eventId of FRAGMENT_IDS) insertLegacyTurn.run(SESSION, eventId);
   insertEvent({
     event_id: 'otel-completed', session_id: SESSION, agent_type: 'codex', event_type: 'llm_response', status: 'success',
     tokens_in: 900, tokens_out: 40, cache_read_tokens: 100, model: 'gpt-5.6-sol', cost_usd: 0.25, source: 'otel',

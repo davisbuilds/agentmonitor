@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before, describe } from 'node:test';
+import type { EventProjectionSource } from '../src/trace-quality/projection.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-codex-tool-evidence-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -94,6 +95,69 @@ describe('a receipt for a call stored by an earlier sync', () => {
   after(() => {
     closeDb();
     fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('keeps Codex OTEL outcomes and skill reads after bounding long tool results', async () => {
+    const { parseOtelLogs } = await import('../src/otel/parser.js');
+    const { insertEvent } = await import('../src/db/queries.js');
+    const { selectSkillInvocationOccurrences } = await import('../src/skills/invocation-ledger.js');
+    const { deriveSessionTraceSummary } = await import('../src/trace-quality/summary.js');
+    const { projectTraceQuality } = await import('../src/trace-quality/projection.js');
+
+    const attr = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+    const output = 'x'.repeat(5_000);
+    const logRecords = ['exec', 'exec_command'].flatMap(tool => {
+      const command = `${'echo x; '.repeat(200)}cat /example/skills/${tool}-first/SKILL.md ${' '.repeat(2_000)}/example/skills/${tool}-second/SKILL.md`;
+      const common = [attr('tool_name', tool), attr('call_id', `call-${tool}`)];
+      return [{
+        attributes: [...common, attr('event.name', 'codex.tool_decision'), attr('decision', 'approved')],
+      }, {
+        attributes: [
+          ...common,
+          attr('event.name', 'codex.tool_result'),
+          attr('arguments', JSON.stringify({ cmd: command })),
+          attr('output', output),
+          { key: 'success', value: { boolValue: false } },
+        ],
+      }];
+    });
+    const events = parseOtelLogs({
+      resourceLogs: [{
+        resource: { attributes: [attr('service.name', 'codex_cli_rs'), attr('session.id', SESSION)] },
+        scopeLogs: [{ logRecords }],
+      }],
+    });
+    assert.equal(events.length, 4);
+    for (const event of events) insertEvent(event);
+
+    const db = getDb();
+    const results = db.prepare(
+      "SELECT * FROM events WHERE session_id = ? AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'",
+    ).all(SESSION) as EventProjectionSource[];
+    assert.equal(results.length, 2);
+    for (const { metadata, status } of results) {
+      const meta = JSON.parse(metadata ?? '{}');
+      assert.equal(status, 'error');
+      assert.equal(meta.output, 'x'.repeat(512));
+      assert.equal(meta.content_preview, undefined);
+      assert.ok(meta.arguments.cmd.length <= 1024);
+    }
+
+    const reads = selectSkillInvocationOccurrences(db)
+      .filter(read => read.sessionId === SESSION)
+      .map(read => [read.detectionSource, read.skillName]);
+    assert.deepEqual(reads.sort(), [
+      ['codex_otel', 'exec-first'],
+      ['codex_otel', 'exec-second'],
+      ['codex_otel', 'exec_command-first'],
+      ['codex_otel', 'exec_command-second'],
+    ]);
+    const summary = deriveSessionTraceSummary(SESSION, db);
+    assert.equal(summary.error_count, 2);
+    assert.equal(summary.coverage.tool_outcome_coverage, 'complete');
+
+    const trace = projectTraceQuality({ sessionId: SESSION, agentType: 'codex', events: results });
+    assert.deepEqual(trace.observations.map(row => row.input_summary), Array(2).fill('x'.repeat(237) + '...'));
   });
 
   test('lands on the stored call message and its projected turn, in place', () => {

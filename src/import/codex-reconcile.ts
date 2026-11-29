@@ -9,14 +9,10 @@ import {
   resolveEventGitBranch,
   serializeEventMetadata,
   updateImportedCodexRow,
-  type EventRow,
   type ImportedCodexRow,
 } from '../db/queries.js';
-import { codexSummaryItemSourceId, syncCodexSummaryLiveEvent } from '../live/codex-adapter.js';
 import {
   getBrowsingIntegrationMode,
-  listProjectedItemSourceIds,
-  listProjectedTurnSourceIds,
   recountProjectedSummaryMessages,
   removeProjectedSourceEvent,
   restoreProjectedSessionBounds,
@@ -151,9 +147,8 @@ function previewCodexImport(
  * ids not yet stored left the old rows behind and refreshed cost onto stale
  * tokens. Here a row whose id the parse still produces is updated in place
  * (keeping its id and `created_at`), a row whose id it no longer produces is
- * deleted, and a new id is inserted. The event rows, their summary projection
- * and the trace summary change in one transaction, so an interrupted run leaves
- * the session wholly as it was.
+ * deleted, and a new id is inserted. Event rows, stale legacy projections and
+ * the trace summary change in one transaction.
  *
  * A parse without `session_meta` cannot prove which session it owns, and a
  * session whose browser row is a full transcript projection is not the summary
@@ -198,10 +193,13 @@ export function reconcileCodexImport(
 
   db.transaction(() => {
     const rows = new Map(listImportedCodexRows(sessionId, db).map(row => [row.event_id, row]));
-    const touched = new Map<string, EventRow>();
     const stale = [...rows.values()].filter(row => !parsed.has(row.event_id));
     deleteImportedCodexRows(stale.map(row => row.id));
-    for (const row of stale) removeProjectedSourceEvent(db, sessionId, row.event_id);
+    const touched = stale.map(row => row.event_id);
+    let projectionChanged = false;
+    for (const eventId of touched) {
+      if (removeProjectedSourceEvent(db, sessionId, eventId)) projectionChanged = true;
+    }
     counts.deleted = stale.length;
     options.onAfterDelete?.();
 
@@ -212,7 +210,7 @@ export function reconcileCodexImport(
         const inserted = insertEvent({ ...event }, { gitBranch });
         if (inserted) {
           counts.inserted++;
-          touched.set(event.event_id!, inserted);
+          touched.push(event.event_id!);
         }
         continue;
       }
@@ -223,44 +221,34 @@ export function reconcileCodexImport(
       const updated = updateImportedCodexRow(existing.id, event);
       if (!updated) continue;
       counts.updated++;
-      touched.set(existing.event_id, updated);
-      removeProjectedSourceEvent(db, sessionId, existing.event_id);
-      syncCodexSummaryLiveEvent(db, updated);
+      touched.push(existing.event_id);
+      if (removeProjectedSourceEvent(db, sessionId, existing.event_id)) projectionChanged = true;
     }
 
-    if (counts.inserted + counts.updated + counts.deleted > 0) {
+    if (projectionChanged) {
       recountProjectedSummaryMessages(db, sessionId);
-      restoreProjectedSessionBounds(db, sessionId);
-      maintainSessionTraceSummary(sessionId);
-      assertProjectionFollowsRows(sessionId, touched, stale.map(row => row.event_id));
+      if (browsingMode === 'codex-import') restoreProjectedSessionBounds(db, sessionId);
+    }
+    if (touched.length > 0) {
+      assertNoImportedProjection(db, sessionId, touched);
+      maintainSessionTraceSummary(sessionId, db);
     }
     options.onCommit?.(counts);
   })();
   return counts;
 }
 
-/**
- * `insertEvent` logs a projection failure instead of raising it, and a failure
- * can land between a turn and its item. Inside this transaction that would
- * commit rows without their projection, so check what this run wrote, turns and
- * items both, and roll the session back on any mismatch. An updated row's old
- * item was removed first, so an item present here carries its current values.
- * Rows imported before the summary projection existed can lack one; they are
- * not this run's to project, so only the rows it touched are checked.
- */
-function assertProjectionFollowsRows(sessionId: string, written: Map<string, EventRow>, deleted: string[]): void {
-  const db = getDb();
-  const turns = new Set(listProjectedTurnSourceIds(db, sessionId));
-  const items = new Set(listProjectedItemSourceIds(db, sessionId));
-  let missing = 0;
-  for (const [eventId, row] of written) {
-    const itemId = codexSummaryItemSourceId(row);
-    if (!turns.has(eventId) || (itemId !== null && !items.has(itemId))) missing++;
-  }
-  const lingering = deleted.filter(id => turns.has(id) || items.has(id)).length;
-  if (missing > 0 || lingering > 0) {
-    throw new Error(
-      `Codex projection for ${sessionId} does not follow its rows (${missing} missing, ${lingering} left behind)`,
-    );
+function assertNoImportedProjection(db: Database, sessionId: string, eventIds: string[]): void {
+  const projected = db.prepare(`
+    SELECT EXISTS (
+      SELECT 1 FROM session_turns WHERE session_id = @sessionId AND source_turn_id = @eventId
+    ) OR EXISTS (
+      SELECT 1 FROM session_items WHERE session_id = @sessionId AND source_item_id = @eventId
+    )
+  `).pluck();
+  for (const eventId of eventIds) {
+    if (projected.get({ sessionId, eventId })) {
+      throw new Error(`Codex import event ${eventId} still has a live projection`);
+    }
   }
 }

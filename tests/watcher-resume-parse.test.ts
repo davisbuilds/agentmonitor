@@ -174,6 +174,28 @@ const FIXTURES: Array<{ agent: Agent; name: string; lines: string[]; parses: str
 ];
 
 describe('watcher parse resumes after the bytes it already parsed', () => {
+  test('claude: keeps resuming after appends that store messages with no live turns', () => {
+    const first = CLAUDE_LINES[1];
+    const empty = JSON.stringify({
+      type: 'assistant', cwd: '/work/alpha', timestamp: at(2),
+      message: { role: 'assistant', content: [{ type: 'thinking', thinking: '   ' }] },
+    });
+    const answer = CLAUDE_LINES[10];
+    const file = transcript('inc-empty-turns', [first]);
+    const initial = sync('claude', file);
+    assert.equal(initial.parse, 'full');
+    assert.equal(initial.live?.inserted_turns, 1);
+
+    for (const line of [empty, answer, empty, answer]) {
+      append(file, [line]);
+      const result = sync('claude', file);
+      assert.equal(result.parse, 'resumed');
+      assert.equal(result.live?.inserted_turns, line === empty ? 0 : 1);
+    }
+
+    assert.deepEqual(snapshot(file), reference('claude', 'empty-turns', [first, empty, answer, empty, answer]));
+  });
+
   for (const fixture of FIXTURES) {
     test(`${fixture.name}: every split stores what one whole parse stores`, () => {
       const expected = reference(fixture.agent, fixture.name, fixture.lines);

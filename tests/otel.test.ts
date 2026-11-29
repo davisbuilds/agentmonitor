@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 let server: Server;
 let baseUrl = '';
 let tempDir = '';
-let getDb: (() => { exec: (sql: string) => void; prepare: (sql: string) => { get: () => unknown } }) | null = null;
+let getDb: (() => { name: string; exec: (sql: string) => void; prepare: (sql: string) => { get: () => unknown } }) | null = null;
 let closeDb: (() => void) | null = null;
 
 async function postJson(url: string, body: unknown, headers?: Record<string, string>): Promise<Response> {
@@ -81,6 +81,7 @@ before(async () => {
 
 beforeEach(() => {
   if (!getDb) throw new Error('Database not initialized');
+  assert.equal(fs.realpathSync(getDb().name), fs.realpathSync(process.env.AGENTMONITOR_DB_PATH!));
   getDb().exec(`
     DELETE FROM session_items;
     DELETE FROM session_turns;
@@ -1740,7 +1741,8 @@ describe('Codex OTLP integration', () => {
     assert.equal(meta.success, false);
   });
 
-  test('preserves codex.tool_result metadata and materializes tool_result live items', async () => {
+  test('projects the bounded Codex output in the live item and both transcript routes', async () => {
+    const outputPreview = 'x'.repeat(511);
     const payload = buildLogPayload({
       serviceName: 'codex_cli_rs',
       resourceAttrs: [
@@ -1752,42 +1754,53 @@ describe('Codex OTLP integration', () => {
           { key: 'gen_ai.tool.name', value: { stringValue: 'shell' } },
           { key: 'call_id', value: { stringValue: 'call-123' } },
           { key: 'arguments', value: { stringValue: '{"cmd":"ls -la"}' } },
-          { key: 'output', value: { stringValue: 'total 42' } },
+          { key: 'output', value: { stringValue: outputPreview + '😀' + 'y'.repeat(5_000) } },
           { key: 'success', value: { boolValue: false } },
+        ],
+      }, {
+        eventName: 'codex.tool_result',
+        attributes: [
+          { key: 'gen_ai.tool.name', value: { stringValue: 'shell' } },
+          { key: 'call_id', value: { stringValue: 'call-124' } },
+          { key: 'arguments', value: { stringValue: '{"command":"pwd"}' } },
         ],
       }],
     });
 
-    await postJson(`${baseUrl}/api/otel/v1/logs`, payload);
+    const res = await postJson(`${baseUrl}/api/otel/v1/logs`, payload);
+    assert.equal(res.status, 200);
 
     const events = await getEvents();
-    assert.equal(events.total, 1);
-    assert.equal(events.events[0].event_type, 'tool_use');
-    assert.equal(events.events[0].status, 'error');
-
-    const meta = JSON.parse(String(events.events[0].metadata)) as {
-      otel_event_name?: string;
-      call_id?: string;
-      arguments?: { cmd?: string };
-      output?: string;
-      success?: boolean;
-    };
-    assert.equal(meta.otel_event_name, 'codex.tool_result');
-    assert.equal(meta.call_id, 'call-123');
-    assert.deepEqual(meta.arguments, { cmd: 'ls -la' });
-    assert.equal(meta.output, 'total 42');
-    assert.equal(meta.success, false);
+    assert.equal(events.total, 2);
+    const result = events.events.find(event => event.status === 'error');
+    assert.equal(result?.event_type, 'tool_use');
+    assert.deepEqual(JSON.parse(String(result?.metadata)), {
+      otel_event_name: 'codex.tool_result',
+      call_id: 'call-123',
+      arguments: { cmd: 'ls -la' },
+      output: outputPreview,
+      success: false,
+    });
 
     const items = await getLiveItems('codex-tool-result-1');
-    assert.equal(items.total, 1);
-    assert.equal(items.data[0].kind, 'tool_result');
+    assert.equal(items.total, 2);
+    const liveResult = items.data.find(item => item.status === 'error');
+    assert.equal(liveResult?.kind, 'tool_result');
 
-    const payloadJson = JSON.parse(String(items.data[0].payload_json)) as { output?: string; tool_name?: string };
+    const payloadJson = JSON.parse(String(liveResult?.payload_json)) as { output?: string; tool_name?: string };
     assert.equal(payloadJson.tool_name, 'shell');
-    assert.equal(payloadJson.output, 'total 42');
+    assert.equal(payloadJson.output, outputPreview);
+
+    for (const route of ['sessions', 'v2/monitor/sessions']) {
+      const transcript = await fetch(`${baseUrl}/api/${route}/codex-tool-result-1/transcript`);
+      assert.equal(transcript.status, 200);
+      const body = await transcript.json() as { entries: Array<{ detail: string }> };
+      assert.deepEqual(body.entries.map(entry => entry.detail), [outputPreview, 'pwd']);
+    }
   });
 
-  test('skips apply_patch metadata extraction when arguments decode to an object', async () => {
+  test('extracts apply_patch metadata from object arguments and strips the raw patch', async () => {
+    const patch = `*** Begin Patch\n*** Update File: src/example.ts\n-const old = true;\n+${'a'.repeat(10_000)}\n*** End Patch`;
     const payload = buildLogPayload({
       serviceName: 'codex_cli_rs',
       resourceAttrs: [
@@ -1797,14 +1810,7 @@ describe('Codex OTLP integration', () => {
         eventName: 'codex.tool_result',
         attributes: [
           { key: 'gen_ai.tool.name', value: { stringValue: 'apply_patch' } },
-          {
-            key: 'arguments',
-            value: {
-              stringValue: JSON.stringify({
-                patch: '*** Begin Patch\n*** Update File: src/example.ts\n+const added = true;\n*** End Patch',
-              }),
-            },
-          },
+          { key: 'arguments', value: { stringValue: JSON.stringify({ patch }) } },
         ],
       }],
     });
@@ -1815,19 +1821,46 @@ describe('Codex OTLP integration', () => {
     const events = await getEvents();
     assert.equal(events.total, 1);
     assert.equal(events.events[0].tool_name, 'apply_patch');
-
-    const meta = JSON.parse(String(events.events[0].metadata)) as {
-      arguments?: { patch?: string };
-      file_path?: string;
-      lines_added?: number;
-      lines_removed?: number;
-    };
-    assert.deepEqual(meta.arguments, {
-      patch: '*** Begin Patch\n*** Update File: src/example.ts\n+const added = true;\n*** End Patch',
+    assert.deepEqual(JSON.parse(String(events.events[0].metadata)), {
+      otel_event_name: 'codex.tool_result',
+      file_path: 'src/example.ts',
+      lines_added: 1,
+      lines_removed: 1,
     });
-    assert.equal(meta.file_path, undefined);
-    assert.equal(meta.lines_added, undefined);
-    assert.equal(meta.lines_removed, undefined);
+
+    const response = await fetch(`${baseUrl}/api/v2/monitor/sessions/codex-apply-patch-object-1`);
+    assert.equal(response.status, 200);
+    const { session } = await response.json() as { session: Record<string, unknown> };
+    assert.equal(session.files_edited, 1);
+    assert.equal(session.lines_added, 1);
+    assert.equal(session.lines_removed, 1);
+  });
+
+  test('strips a plain-text patch body and preserves an ordinary tool message', async () => {
+    const patch = `*** Begin Patch\n*** Add File: src/example.ts\n+${'a'.repeat(8_000)}\n*** End Patch`;
+    const message = 'Tool refused a request to *** Update File: src/other.ts';
+    const payload = buildLogPayload({
+      serviceName: 'codex_cli_rs',
+      resourceAttrs: [{ key: 'session.id', value: { stringValue: 'codex-plain-patch' } }],
+      logRecords: [patch, message].map(stringValue => ({
+        eventName: 'codex.tool_result',
+        attributes: [{ key: 'tool_name', value: { stringValue: 'apply_patch' } }],
+        body: { stringValue },
+      })),
+    });
+
+    const res = await postJson(`${baseUrl}/api/otel/v1/logs`, payload);
+    assert.equal(res.status, 200);
+    const events = await getEvents();
+    assert.equal(events.total, 2);
+    const metadata = events.events.map(event => JSON.parse(String(event.metadata)));
+    assert.deepEqual(metadata.find(meta => meta.message === message), { otel_event_name: 'codex.tool_result', message });
+    assert.deepEqual(metadata.find(meta => meta.message !== message), {
+      otel_event_name: 'codex.tool_result',
+      file_path: 'src/example.ts',
+      lines_added: 1,
+      lines_removed: 0,
+    });
   });
 
   test('codex metrics use codex_cli_rs metric names', async () => {

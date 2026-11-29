@@ -171,14 +171,10 @@ export function clearProjectedSessionStream(db: Database.Database, sessionId: st
   db.prepare('DELETE FROM session_turns WHERE session_id = ?').run(sessionId);
 }
 
-/**
- * Remove the summary-projected turn and item that one source event produced.
- * Summary projections key both on the event id, so an event that was deleted
- * or rewritten can be dropped here and, if it still exists, projected again.
- */
-export function removeProjectedSourceEvent(db: Database.Database, sessionId: string, sourceId: string): void {
-  db.prepare('DELETE FROM session_items WHERE session_id = ? AND source_item_id = ?').run(sessionId, sourceId);
-  db.prepare('DELETE FROM session_turns WHERE session_id = ? AND source_turn_id = ?').run(sessionId, sourceId);
+export function removeProjectedSourceEvent(db: Database.Database, sessionId: string, sourceId: string): boolean {
+  const items = db.prepare('DELETE FROM session_items WHERE session_id = ? AND source_item_id = ?').run(sessionId, sourceId);
+  const turns = db.prepare('DELETE FROM session_turns WHERE session_id = ? AND source_turn_id = ?').run(sessionId, sourceId);
+  return items.changes > 0 || turns.changes > 0;
 }
 
 /**
@@ -368,6 +364,25 @@ export function upsertProjectedSessionIncrement(
   );
 }
 
+export function nextMessageTurnOrdinal(
+  db: Database.Database,
+  sessionId: string,
+  sourceTurnPrefix: string,
+): number {
+  const row = db.prepare(`
+    SELECT COALESCE(MAX(CAST(substr(source_turn_id, @suffixStart) AS INTEGER)) + 1, 0) AS ordinal
+    FROM session_turns
+    WHERE session_id = @sessionId
+      AND source_turn_id GLOB @pattern
+      AND substr(source_turn_id, @suffixStart) NOT GLOB '*[^0-9]*'
+  `).get({
+    sessionId,
+    suffixStart: sourceTurnPrefix.length + 1,
+    pattern: `${sourceTurnPrefix}[0-9]*`,
+  }) as { ordinal: number };
+  return row.ordinal;
+}
+
 export function insertProjectedTurn(
   db: Database.Database,
   sessionId: string,
@@ -451,16 +466,4 @@ export function getBrowsingIntegrationMode(db: Database.Database, sessionId: str
   const row = db.prepare('SELECT integration_mode FROM browsing_sessions WHERE id = ?').get(sessionId) as
     { integration_mode: string | null } | undefined;
   return row ? row.integration_mode ?? '' : null;
-}
-
-/** Source ids of a session's projected turns. */
-export function listProjectedTurnSourceIds(db: Database.Database, sessionId: string): string[] {
-  return (db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ? AND source_turn_id IS NOT NULL')
-    .all(sessionId) as Array<{ source_turn_id: string }>).map(row => row.source_turn_id);
-}
-
-/** Source ids of a session's projected items. */
-export function listProjectedItemSourceIds(db: Database.Database, sessionId: string): string[] {
-  return (db.prepare('SELECT source_item_id FROM session_items WHERE session_id = ? AND source_item_id IS NOT NULL')
-    .all(sessionId) as Array<{ source_item_id: string }>).map(row => row.source_item_id);
 }

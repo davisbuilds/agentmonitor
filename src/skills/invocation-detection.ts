@@ -496,16 +496,20 @@ function extractSkillPathMatches(tokens: readonly ShellToken[]): Array<{ fullPat
   return matches;
 }
 
-export function extractCodexSkillNamesFromCommand(command: string): string[] {
-  const skillNames = new Set<string>();
+export function extractCodexSkillPathMatches(command: string): Array<{ fullPath: string; skillName: string }> {
+  const matches: Array<{ fullPath: string; skillName: string }> = [];
   const pattern = /(?:^|[\s'"])(~?\/[^\s'"]*\/([^/\s'"]+)\/SKILL\.md)(?=$|[\s'"])/g;
 
   for (const match of command.matchAll(pattern)) {
     const skillName = match[2]?.trim();
-    if (isConcreteSkillName(skillName)) skillNames.add(skillName);
+    if (isConcreteSkillName(skillName)) matches.push({ fullPath: match[1], skillName });
   }
 
-  return [...skillNames];
+  return matches;
+}
+
+export function extractCodexSkillNamesFromCommand(command: string): string[] {
+  return [...new Set(extractCodexSkillPathMatches(command).map(match => match.skillName))];
 }
 
 function extractFileReadSegmentTokens(command: string): ShellToken[][] {

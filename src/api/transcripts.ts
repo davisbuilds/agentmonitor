@@ -22,12 +22,15 @@ function extractDetail(event: TranscriptEvent): string | undefined {
     const meta = JSON.parse(event.metadata || '{}');
     if (meta.message && event.event_type === 'user_prompt') return meta.message;
     if (meta.content_preview) return meta.content_preview;
+    const isCodexToolResult = meta.otel_event_name === 'codex.tool_result';
+    if (isCodexToolResult && typeof meta.output === 'string' && meta.output) return meta.output;
     if (meta.command) return meta.command;
     if (meta.file_path) return meta.file_path;
     if (meta.pattern) return meta.pattern;
     if (meta.query) return meta.query;
     if (meta.error) return typeof meta.error === 'string' ? meta.error : meta.error?.message;
     if (meta.diff_preview) return meta.diff_preview;
+    if (isCodexToolResult && typeof meta.arguments?.cmd === 'string') return meta.arguments.cmd;
   } catch { /* WHY: Malformed optional metadata must not hide the rest of the transcript entry. */ }
   return undefined;
 }

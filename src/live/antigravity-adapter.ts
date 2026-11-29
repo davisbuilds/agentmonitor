@@ -9,6 +9,7 @@ import {
   FULL_PROJECTION_CAPABILITIES,
   insertProjectedItem,
   insertProjectedTurn,
+  nextMessageTurnOrdinal,
   upsertProjectedSessionSnapshot,
 } from './projector.js';
 import type { ClaudeLiveSyncResult, LiveSyncOptions } from './claude-adapter.js';
@@ -79,17 +80,14 @@ export function syncAntigravityLiveSession(
 ): ClaudeLiveSyncResult {
   const parsed = preserveAntigravitySessionMetadata(db, parsedInput);
   const sessionId = parsed.metadata.session_id;
-  const existingTurnCount = (
-    db.prepare('SELECT COUNT(*) as c FROM session_turns WHERE session_id = ?').get(sessionId) as { c: number }
-  ).c;
-
+  const sourceTurnPrefix = 'antigravity-message:';
+  let startOrdinal = nextMessageTurnOrdinal(db, sessionId, sourceTurnPrefix);
   let reset = false;
-  let startOrdinal = existingTurnCount;
 
   // WHY: A rewritten earlier step invalidates an appended projection even when some final steps
   // still match.
-  if (parsed.messages.length < existingTurnCount
-    || (options.keptMessages !== undefined && options.keptMessages < existingTurnCount)) {
+  if (parsed.metadata.message_count < startOrdinal
+    || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     clearProjectedSessionStream(db, sessionId);
     reset = true;
     startOrdinal = 0;
@@ -104,9 +102,17 @@ export function syncAntigravityLiveSession(
     diffPayloadMaxBytes: config.live.diffPayloadMaxBytes,
   };
 
-  for (const message of parsed.messages.slice(startOrdinal)) {
-    const sourceTurnId = `antigravity-message:${message.ordinal}`;
+  for (const message of parsed.messages) {
+    if (message.ordinal < startOrdinal) continue;
     const blocks = parseMessageBlocks(message);
+    const items = blocks.map(block => normalizeClaudeBlock(
+      message.role === 'user' ? 'user' : 'assistant',
+      block,
+      block.timestamp ?? message.timestamp ?? undefined,
+    )).filter(item => item !== null);
+    if (items.length === 0) continue;
+
+    const sourceTurnId = `${sourceTurnPrefix}${message.ordinal}`;
     const titleBlock = blocks.find(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim());
     const title = titleBlock?.text?.trim().slice(0, 120) || `${message.role} message ${message.ordinal + 1}`;
 
@@ -120,14 +126,7 @@ export function syncAntigravityLiveSession(
     });
     insertedTurns++;
 
-    let itemOrdinal = 0;
-    for (const block of blocks) {
-      const normalizedItem = normalizeClaudeBlock(
-        message.role === 'user' ? 'user' : 'assistant',
-        block,
-        block.timestamp ?? message.timestamp ?? undefined,
-      );
-      if (!normalizedItem) continue;
+    for (const [itemOrdinal, normalizedItem] of items.entries()) {
       if (message.role === 'system' && normalizedItem.kind === 'assistant_message') {
         normalizedItem.kind = 'instructions';
       }
@@ -142,7 +141,6 @@ export function syncAntigravityLiveSession(
         created_at: normalized.created_at ?? message.timestamp,
       });
       insertedItems++;
-      itemOrdinal++;
     }
   }
 

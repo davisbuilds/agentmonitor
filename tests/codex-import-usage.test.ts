@@ -184,27 +184,41 @@ describe('Codex import reconciles a session to its rollout', () => {
     assert.deepEqual(others.map(o => o.id), ['(null)', 'api-row', 'bench-row', 'claude-row', 'otel-row']);
   });
 
-  test('the summary projection holds one turn and one item per row, with current tokens', () => {
+  test('import and reconciliation retain native event rows without creating a browser projection', () => {
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), counter(2, 3000, 1000, 30), counter(3, 6000, 2000, 60)]);
     importCodex();
     writeRollout([meta(), turn(), counter(1, 400_000, 300_000, 5_000)]);
     importCodex();
 
-    const ids = importRows().map(r => r.event_id).sort();
-    const turns = (getDb().prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ? ORDER BY 1').all(SESSION) as Array<{ source_turn_id: string }>).map(t => t.source_turn_id);
-    const items = getDb().prepare('SELECT source_item_id, kind, payload_json FROM session_items WHERE session_id = ?').all(SESSION) as Array<{ source_item_id: string; kind: string; payload_json: string }>;
-    assert.deepEqual(turns, ids);
-    assert.deepEqual(items.map(i => i.source_item_id).sort(), ids);
+    const db = getDb();
+    assert.deepEqual(shape(importRows()), expectedRows());
+    assert.equal(importRows().find(r => r.event_type === 'llm_response')?.tokens_in, 100_000);
+    assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(SESSION), undefined);
+    assert.equal(db.prepare('SELECT id FROM session_turns WHERE session_id = ?').get(SESSION), undefined);
+    assert.equal(db.prepare('SELECT id FROM session_items WHERE session_id = ?').get(SESSION), undefined);
+  });
 
-    const llm = importRows().find(r => r.event_type === 'llm_response')!;
-    const payload = JSON.parse(items.find(i => i.source_item_id === llm.event_id)!.payload_json);
-    assert.equal(payload.tokens_in, 100_000);
-    assert.equal(payload.cost_usd, llm.cost_usd);
+  test('Codex event source governs projection even when its ID has no import prefix', () => {
+    const db = getDb();
+    const event = {
+      event_id: 'codex-import-source-control', session_id: SESSION, agent_type: 'codex',
+      event_type: 'user_prompt', status: 'success', tokens_in: 0, tokens_out: 0, metadata: { message: 'Inspect the build' },
+    } as const;
+    assert.ok(insertEvent({ ...event, source: 'import' }));
+    assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(SESSION), undefined);
 
-    const counts = getDb().prepare('SELECT message_count, user_message_count FROM browsing_sessions WHERE id = ?').get(SESSION) as { message_count: number; user_message_count: number };
-    const messages = items.filter(i => i.kind === 'user_message' || i.kind === 'assistant_message').length;
-    assert.equal(counts.message_count, messages);
-    assert.equal(counts.user_message_count, items.filter(i => i.kind === 'user_message').length);
+    assert.ok(insertEvent({ ...event, event_id: 'codex-otel-source-control', source: 'otel' }));
+    assert.deepEqual(db.prepare('SELECT integration_mode FROM browsing_sessions WHERE id = ?').get(SESSION), {
+      integration_mode: 'codex-otel',
+    });
+    assert.deepEqual(
+      db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ?').pluck().all(SESSION),
+      ['codex-otel-source-control'],
+    );
+    assert.deepEqual(
+      db.prepare('SELECT source_item_id FROM session_items WHERE session_id = ?').pluck().all(SESSION),
+      ['codex-otel-source-control'],
+    );
   });
 
   test('the trace summary follows the reconciled rows', () => {
@@ -236,13 +250,10 @@ describe('Codex import reconciles a session to its rollout', () => {
     assert.deepEqual(shape(importRows()), expectedRows());
   });
 
-  test('a projected item that fails to write rolls the whole session back', () => {
+  test('reconciliation succeeds with projection inserts blocked', () => {
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), counter(2, 3000, 1000, 30), counter(3, 6000, 2000, 60)]);
     importCodex();
-    const before = importRows();
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), counter(2, 3000, 1000, 30), counter(3, 6000, 2000, 60), counter(4, 9000, 3000, 90), counter(5, 12_000, 4000, 120)]);
-    // WHY: The write path logs an item failure and returns the turn, so a successful call alone
-    // cannot prove all rows were committed.
     const added = `import-cdx-${crypto.createHash('sha256').update(`codex:${SESSION}:token:3`).digest('hex').slice(0, 32)}`;
     assert.ok(parseCodexFile(rollout, { codexDir }).some(e => e.event_id === added), 'the fixture must insert this row');
     getDb().exec(`
@@ -251,11 +262,12 @@ describe('Codex import reconciles a session to its rollout', () => {
       BEGIN SELECT RAISE(ABORT, 'injected item failure'); END;
     `);
     try {
-      assert.throws(() => reconcileCodexImport(parseCodexFile(rollout, { codexDir }), { apply: true }), /projection/);
+      const result = reconcileCodexImport(parseCodexFile(rollout, { codexDir }), { apply: true });
+      assert.equal(result.inserted, 2);
     } finally {
       getDb().exec('DROP TRIGGER IF EXISTS fail_codex_item');
     }
-    assert.deepEqual(importRows(), before);
+    assert.deepEqual(shape(importRows()), expectedRows());
   });
 
   test('the import hash commits with the rows it describes', () => {
@@ -379,7 +391,10 @@ describe('Codex import reconciles a session to its rollout', () => {
   test('a session shown as a full transcript is not rewritten into a summary', () => {
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), counter(2, 3000, 1000, 30), counter(3, 6000, 2000, 60)]);
     importCodex();
-    getDb().prepare("UPDATE browsing_sessions SET integration_mode = 'codex-jsonl' WHERE id = ?").run(SESSION);
+    getDb().prepare(`
+      INSERT INTO browsing_sessions (id, agent, integration_mode) VALUES (?, 'codex', 'codex-jsonl')
+      ON CONFLICT(id) DO UPDATE SET integration_mode = excluded.integration_mode
+    `).run(SESSION);
     const before = importRows();
 
     writeRollout([meta(), turn(), counter(1, 1500, 500, 15)]);
@@ -418,18 +433,42 @@ describe('Codex import reconciles a session to its rollout', () => {
     assert.deepEqual(shape(importRows()), expectedRows());
   });
 
-  test('reconciling an intermediate row leaves the session ending at its final row', () => {
+  test('reconciling imported events leaves an active OTEL projection intact', () => {
     const edit = (body: string): Line => ({ ...patch(1), payload: { ...(patch(1).payload as Record<string, unknown>), input: `*** Begin Patch\n*** Update File: a.ts\n${body}\n*** End Patch` } });
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), edit('+x'), counter(3, 6000, 2000, 60)]);
     importCodex();
-    const bounds = () => getDb().prepare('SELECT ended_at, last_item_at, live_status FROM browsing_sessions WHERE id = ?').get(SESSION);
-    const before = bounds() as { ended_at: string };
-    assert.ok(before.ended_at.startsWith('2026-07-12T10:03'), `the fixture must end at its last line: ${before.ended_at}`);
+    insertEvent({
+      event_id: 'otel-active-control', session_id: SESSION, agent_type: 'codex', event_type: 'user_prompt',
+      status: 'success', tokens_in: 0, tokens_out: 0, source: 'otel', metadata: { message: 'Inspect the build' },
+      client_timestamp: new Date().toISOString(),
+    });
+    const db = getDb();
+    const changed = importRows().find(row => row.event_type === 'tool_use')!;
+    const legacyTurn = db.prepare(`
+      INSERT INTO session_turns (session_id, agent_type, source_turn_id, status)
+      VALUES (?, 'codex', ?, 'success')
+    `).run(SESSION, changed.event_id).lastInsertRowid;
+    db.prepare(`
+      INSERT INTO session_items (session_id, turn_id, ordinal, source_item_id, kind, status, payload_json)
+      VALUES (?, ?, 0, ?, 'tool_call', 'success', '{}')
+    `).run(SESSION, legacyTurn, changed.event_id);
+
+    const otelProjection = () => [
+      db.prepare('SELECT * FROM browsing_sessions WHERE id = ?').get(SESSION),
+      db.prepare('SELECT * FROM session_turns WHERE session_id = ? AND source_turn_id = ?')
+        .get(SESSION, 'otel-active-control'),
+      db.prepare('SELECT * FROM session_items WHERE session_id = ? AND source_item_id = ?')
+        .get(SESSION, 'otel-active-control'),
+    ];
+    const before = otelProjection();
+    assert.equal((before[0] as { ended_at: string | null }).ended_at, null);
 
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), edit('+x\n+y'), counter(3, 6000, 2000, 60)]);
     const result = importCodex();
     assert.deepEqual([result.totalEventsRefreshed, result.totalEventsImported, result.totalEventsRemoved], [1, 0, 0]);
-    assert.deepEqual(bounds(), before);
+    assert.deepEqual(otelProjection(), before);
+    assert.equal(db.prepare('SELECT 1 FROM session_turns WHERE id = ?').get(legacyTurn), undefined);
+    assert.equal(db.prepare('SELECT 1 FROM session_items WHERE turn_id = ?').get(legacyTurn), undefined);
   });
 });
 

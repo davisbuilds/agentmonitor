@@ -94,6 +94,11 @@ test('syncAllAntigravityFiles: projects a browsable, trace-quality-visible sessi
   const items = db.prepare('SELECT COUNT(*) c FROM session_items WHERE session_id = ?').get(uuid) as { c: number };
   assert.ok(turns.c > 0, 'session_turns projected');
   assert.ok(items.c > 0, 'session_items projected');
+  const itemlessTurns = db.prepare(`
+    SELECT t.id FROM session_turns t
+    WHERE t.session_id = ? AND NOT EXISTS (SELECT 1 FROM session_items i WHERE i.turn_id = t.id)
+  `).all(uuid);
+  assert.deepEqual(itemlessTurns, []);
 });
 
 test('hashAntigravityDb: change token folds in WAL/SHM sidecars (catches committed-in-WAL steps)', () => {

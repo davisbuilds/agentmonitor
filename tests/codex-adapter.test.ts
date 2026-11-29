@@ -242,7 +242,7 @@ test('syncCodexSummaryLiveEvent materializes assistant messages for codex respon
   assert.equal(payload.item_type, 'message_from_assistant');
 });
 
-test('syncCodexSummaryLiveEvent writes no item for reasoning without text', () => {
+test('syncCodexSummaryLiveEvent creates no turns for requests or reasoning without text', () => {
   const db = getDb();
   const empty = makeEventRow({
     id: 41,
@@ -261,8 +261,17 @@ test('syncCodexSummaryLiveEvent writes no item for reasoning without text', () =
     }),
   });
 
-  assert.equal(syncCodexSummaryLiveEvent(db, empty).inserted_items, 0);
-  assert.equal(syncCodexSummaryLiveEvent(db, withText).inserted_items, 1);
+  const request = makeEventRow({ id: 43, session_id: empty.session_id, event_type: 'llm_request' });
+  for (const row of [request, empty]) {
+    const result = syncCodexSummaryLiveEvent(db, row);
+    assert.deepEqual([result.inserted_items, result.inserted_turns], [0, 0]);
+  }
+  const projected = syncCodexSummaryLiveEvent(db, withText);
+  assert.deepEqual([projected.inserted_items, projected.inserted_turns], [1, 1]);
+  assert.deepEqual(
+    db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ?').pluck().all(empty.session_id),
+    [withText.event_id],
+  );
   const items = db.prepare('SELECT kind, payload_json FROM session_items WHERE session_id = ?').all('codex-summary-reasoning') as Array<{
     kind: string;
     payload_json: string;
@@ -274,18 +283,12 @@ test('syncCodexSummaryLiveEvent writes no item for reasoning without text', () =
 
 test('syncCodexSummaryLiveEvent clears stale ended_at when live OTEL activity resumes', () => {
   const db = getDb();
-  const importedRow = makeEventRow({
+  const endedRow = makeEventRow({
     id: 5,
     session_id: 'codex-summary-005',
-    event_type: 'response',
-    source: 'import',
-    created_at: '2026-03-24 12:00:00',
+    event_type: 'session_end',
+    source: 'otel',
     client_timestamp: '2026-03-24T12:00:00.000Z',
-    metadata: JSON.stringify({
-      otel_event_name: 'codex.response',
-      response_item_type: 'message_from_assistant',
-      content_preview: 'Imported historical response',
-    }),
   });
   const liveRow = makeEventRow({
     id: 6,
@@ -301,7 +304,7 @@ test('syncCodexSummaryLiveEvent clears stale ended_at when live OTEL activity re
     }),
   });
 
-  syncCodexSummaryLiveEvent(db, importedRow);
+  syncCodexSummaryLiveEvent(db, endedRow);
   syncCodexSummaryLiveEvent(db, liveRow);
 
   const session = db.prepare(`

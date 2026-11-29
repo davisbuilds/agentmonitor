@@ -116,6 +116,11 @@ describe('Codex usage repair', () => {
     storeChildAsBefore();
     const report = repair(true);
 
+    const db = getDb();
+    assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(CHILD), undefined);
+    assert.equal(db.prepare('SELECT id FROM session_turns WHERE session_id = ?').get(CHILD), undefined);
+    assert.equal(db.prepare('SELECT id FROM session_items WHERE session_id = ?').get(CHILD), undefined);
+    assert.ok(db.prepare('SELECT 1 FROM session_trace_summary WHERE session_id = ?').get(CHILD));
     assert.equal(report.rows_by_class.copied_history, 3);
     assert.equal(report.inherited_counters_skipped, 3);
     assert.equal(usageTotal(CHILD), 30_000 + 500);

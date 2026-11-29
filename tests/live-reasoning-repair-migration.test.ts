@@ -78,8 +78,9 @@ test('v18 restores live reasoning text from the transcript and removes empty rea
   assert.equal(rows.has(ids.ambiguous), false, 'an item that cannot be paired with one block is removed, not guessed');
   assert.deepEqual(rows.get(ids.redacted), { redacted: true, reason: 'reasoning_capture_disabled' }, 'a redacted item is untouched');
   assert.deepEqual(rows.get(ids.user), { text: 'Fix the build' }, 'other kinds are untouched');
-  const turns = (db.prepare('SELECT COUNT(*) AS c FROM session_turns WHERE session_id = ?').get(SESSION) as { c: number }).c;
-  assert.equal(turns, 5, 'every message keeps its turn, so the next sync only appends');
+  const turns = db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ? ORDER BY source_turn_id')
+    .pluck().all(SESSION);
+  assert.deepEqual(turns, ['claude-message:0', 'claude-message:1', 'claude-message:3']);
   assert.equal(db.pragma('user_version', { simple: true }), 31);
 });
 

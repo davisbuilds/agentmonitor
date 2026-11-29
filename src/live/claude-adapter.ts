@@ -8,6 +8,7 @@ import {
   FULL_PROJECTION_CAPABILITIES,
   insertProjectedItem,
   insertProjectedTurn,
+  nextMessageTurnOrdinal,
   upsertProjectedSessionSnapshot,
 } from './projector.js';
 import { liveStatusFromActivity } from './live-status.js';
@@ -48,15 +49,12 @@ export function syncClaudeLiveSession(
   options: LiveSyncOptions = {},
 ): ClaudeLiveSyncResult {
   const sessionId = parsed.metadata.session_id;
-  const existingTurnCount = (
-    db.prepare('SELECT COUNT(*) as c FROM session_turns WHERE session_id = ?').get(sessionId) as { c: number }
-  ).c;
-
+  const sourceTurnPrefix = 'claude-message:';
+  let startOrdinal = nextMessageTurnOrdinal(db, sessionId, sourceTurnPrefix);
   let reset = false;
-  let startOrdinal = existingTurnCount;
 
-  if (parsed.metadata.message_count < existingTurnCount
-    || (options.keptMessages !== undefined && options.keptMessages < existingTurnCount)) {
+  if (parsed.metadata.message_count < startOrdinal
+    || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     resetLiveSession(db, sessionId);
     reset = true;
     startOrdinal = 0;
@@ -73,8 +71,15 @@ export function syncClaudeLiveSession(
 
   for (const message of parsed.messages) {
     if (message.ordinal < startOrdinal) continue;
-    const sourceTurnId = `claude-message:${message.ordinal}`;
     const blocks = parseMessageBlocks(message);
+    const items = blocks.map(block => normalizeClaudeBlock(
+      message.role === 'user' ? 'user' : 'assistant',
+      block,
+      message.timestamp ?? undefined,
+    )).filter(item => item !== null);
+    if (items.length === 0) continue;
+
+    const sourceTurnId = `${sourceTurnPrefix}${message.ordinal}`;
     const titleBlock = blocks.find(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim());
     const title = titleBlock?.text?.trim().slice(0, 120) || `${message.role} message ${message.ordinal + 1}`;
 
@@ -88,14 +93,7 @@ export function syncClaudeLiveSession(
     });
     insertedTurns++;
 
-    let itemOrdinal = 0;
-    for (const block of blocks) {
-      const normalizedItem = normalizeClaudeBlock(
-        message.role === 'user' ? 'user' : 'assistant',
-        block,
-        message.timestamp ?? undefined,
-      );
-      if (!normalizedItem) continue;
+    for (const [itemOrdinal, normalizedItem] of items.entries()) {
       const normalized = applyLivePrivacyPolicy(normalizedItem, privacyPolicy);
 
       insertProjectedItem(db, sessionId, turnId, {
@@ -107,7 +105,6 @@ export function syncClaudeLiveSession(
         created_at: normalized.created_at ?? message.timestamp,
       });
       insertedItems++;
-      itemOrdinal++;
     }
   }
 
