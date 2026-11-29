@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
+import { pendingCostEventsTable } from './pending-cost-index.js';
 import { decodeSearchCursor } from './search-cursor.js';
 import { config } from '../config.js';
 import {
@@ -854,8 +855,7 @@ export interface TraceQualitySessionSourceRows {
   toolCalls: ToolCallRow[];
 }
 
-export function getTraceQualitySessionSourceRows(sessionId: string): TraceQualitySessionSourceRows {
-  const db = getDb();
+export function getTraceQualitySessionSourceRows(sessionId: string, db: Database = getDb()): TraceQualitySessionSourceRows {
   const browsingSession = db.prepare(
     'SELECT * FROM browsing_sessions WHERE id = ?'
   ).get(sessionId) as BrowsingSessionDbRow | undefined;
@@ -1818,11 +1818,11 @@ export function monitorEventsStatements(params: MonitorEventsParams = {}): {
     conditions.push(excludeBenchmarkUsageCondition('events'));
   }
   if (params.since) {
-    conditions.push('created_at >= datetime(?)');
+    conditions.push('datetime(created_at) >= datetime(?)');
     values.push(params.since);
   }
   if (params.until) {
-    conditions.push('created_at <= datetime(?)');
+    conditions.push('datetime(created_at) <= datetime(?)');
     values.push(params.until);
   }
 
@@ -1883,7 +1883,7 @@ export function monitorStatsStatements(params: MonitorStatsParams = {}): {
     values.push(params.agent);
   }
   if (params.since) {
-    conditions.push('e.created_at >= datetime(?)');
+    conditions.push('datetime(e.created_at) >= datetime(?)');
     values.push(params.since);
   }
 
@@ -5865,12 +5865,12 @@ export interface UnpricedModelUsage {
 }
 
 // WHY: A delayed import belongs to its event window rather than the day it reached the database.
-export function recentUnpricedUsageStatement(since: string): { sql: string; values: unknown[] } {
+export function recentUnpricedUsageStatement(since: string, db = getDb()): { sql: string; values: unknown[] } {
   const eventTime = 'datetime(COALESCE(client_timestamp, created_at))';
   return {
     sql: `
       SELECT model, COUNT(*) AS usage_events, MAX(${eventTime}) AS last_seen
-      FROM events
+      FROM ${pendingCostEventsTable(db)}
       WHERE ${eventTime} >= datetime(?)
         AND cost_usd IS NULL
         AND model IS NOT NULL AND model <> ''
@@ -5887,9 +5887,9 @@ export function recentUnpricedUsageStatement(since: string): { sql: string; valu
  * most events first. A NULL cost on a model the registry can price is a row the
  * startup backfill has yet to fill, not a missing rate, so it is left out.
  */
-export function listRecentUnpricedModels(since: string): UnpricedModelUsage[] {
-  const { sql, values } = recentUnpricedUsageStatement(since);
-  const rows = getDb().prepare(sql).all(...values) as UnpricedModelUsage[];
+export function listRecentUnpricedModels(since: string, db = getDb()): UnpricedModelUsage[] {
+  const { sql, values } = recentUnpricedUsageStatement(since, db);
+  const rows = db.prepare(sql).all(...values) as UnpricedModelUsage[];
   return rows
     .filter(row => pricingRegistry.resolve(row.model) === null && !UNPRICEABLE_MODELS.has(normalizeModelId(row.model)))
     .sort((a, b) => b.usage_events - a.usage_events || b.last_seen.localeCompare(a.last_seen) || a.model.localeCompare(b.model));
@@ -5903,7 +5903,7 @@ let unpricedCache: { at: number; db: Database; models: UnpricedModelUsage[] } | 
 export function getRecentUnpricedModels(nowMs = Date.now()): UnpricedModelUsage[] {
   const db = getDb();
   if (!unpricedCache || unpricedCache.db !== db || nowMs - unpricedCache.at >= UNPRICED_CACHE_MS) {
-    unpricedCache = { at: nowMs, db, models: listRecentUnpricedModels(new Date(nowMs - UNPRICED_WINDOW_MS).toISOString()) };
+    unpricedCache = { at: nowMs, db, models: listRecentUnpricedModels(new Date(nowMs - UNPRICED_WINDOW_MS).toISOString(), db) };
   }
   return unpricedCache.models;
 }

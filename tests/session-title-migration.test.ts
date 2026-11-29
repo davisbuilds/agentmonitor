@@ -51,7 +51,7 @@ test('v19 flags transcripts for reparse and corrects rows that cannot be reparse
   db.pragma('user_version = 18');
   runDataMigrations(db);
 
-  assert.equal(db.pragma('user_version', { simple: true }), 30);
+  assert.equal(db.pragma('user_version', { simple: true }), 31);
 
   const hashes = Object.fromEntries((db.prepare('SELECT file_path, file_hash FROM watched_files').all() as Array<{
     file_path: string; file_hash: string;

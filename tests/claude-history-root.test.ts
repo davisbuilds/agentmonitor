@@ -102,8 +102,8 @@ test('historical import reads the configured Claude history root', () => {
   assert.deepEqual(result.files.map(file => file.path), [configuredSessionPath]);
 });
 
-test('startup watcher includes the configured root and excludes ambient Claude history', () => {
-  startWatcher();
+test('startup watcher includes the configured root and excludes ambient Claude history', async () => {
+  await startWatcher();
 
   const rows = getDb().prepare(
     'SELECT id FROM browsing_sessions ORDER BY id',

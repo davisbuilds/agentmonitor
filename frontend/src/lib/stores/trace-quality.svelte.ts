@@ -9,6 +9,7 @@ import {
 } from '../api/client';
 import { analyticsFilters } from './analytics-filters.svelte';
 import { latestRequest } from './latest-request';
+import { loadWithStartupRefresh } from './startup';
 
 /** Flatten an observation tree depth-first to locate a node by id. */
 function findNode(
@@ -27,6 +28,7 @@ class TraceQualityStore {
   private listVersion = 0;
   private readonly detailRequests = latestRequest();
   private unsubscribe: (() => void) | null = null;
+  private startupLoad: ReturnType<typeof loadWithStartupRefresh> | null = null;
 
   get from(): string { return analyticsFilters.from; }
   get to(): string { return analyticsFilters.to; }
@@ -83,22 +85,28 @@ class TraceQualityStore {
   }
 
   async initialize(): Promise<void> {
-    if (!this.unsubscribe) {
+    this.startupLoad ??= loadWithStartupRefresh(async () => {
       this.unsubscribe = analyticsFilters.subscribe(() => {
         void this.load();
       });
-    }
-    await analyticsFilters.initialize();
-    await this.load();
-    if (this.selectedTraceId) await this.loadDetail(this.selectedTraceId);
+      await Promise.all([analyticsFilters.initialize(), this.load(true)]);
+    }, () => {
+      void analyticsFilters.refreshOptions();
+      void this.load(true);
+    });
+    await this.startupLoad.loaded;
   }
 
   dispose(): void {
+    this.startupLoad?.dispose();
+    this.startupLoad = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.listVersion += 1;
+    this.clearDetail();
   }
 
-  async load(): Promise<void> {
+  async load(refreshDetail = false): Promise<void> {
     const version = ++this.listVersion;
     this.loading = true;
     this.error = null;
@@ -108,7 +116,7 @@ class TraceQualityStore {
       this.traces = result.data;
       this.coverage = result.coverage;
       const wanted = this.selectedTraceId;
-      if (wanted && this.detail?.id !== wanted) {
+      if (wanted && (refreshDetail || this.detail?.id !== wanted)) {
         await this.loadDetail(wanted);
       } else if (!wanted && this.sessionScope && result.data.length === 1) {
         await this.selectTrace(result.data[0]!.id);

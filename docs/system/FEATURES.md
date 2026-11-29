@@ -21,6 +21,11 @@ the v2 route/query source and [API index](../api/README.md).
 - Deep links preserve the active view and selected session, message, or trace where
   applicable.
 
+The app can open while the server is still processing history and rebuilding
+trace summaries. Sessions, Analytics Overview, and Trace Quality can show partial
+results during startup. Each refreshes automatically if it is open when warmup
+succeeds.
+
 ## Agent-First CLI
 
 `amon` exposes the same local data needed by automated consumers: runtime health,

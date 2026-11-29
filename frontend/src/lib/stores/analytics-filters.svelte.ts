@@ -12,6 +12,7 @@ import {
   type AnalyticsSkillSort,
   type AnalyticsView,
 } from '../route-state';
+import { latestRequest } from './latest-request';
 import { createDefaultAnalyticsFilters, filterAgentName, matchingQuickRange, QUICK_RANGE_DAYS } from '../analytics-state';
 
 function localDateString(date: Date): string {
@@ -62,6 +63,7 @@ class AnalyticsFiltersStore {
   private readonly defaults = createDefaultAnalyticsRouteState();
   private hashListenerAttached = false;
   private optionsLoaded = false;
+  private readonly optionsRequest = latestRequest();
   private readonly subscribers = new Set<() => void>();
   private batchDepth = 0;
   private pendingNotify = false;
@@ -189,15 +191,19 @@ class AnalyticsFiltersStore {
   async initialize(): Promise<void> {
     this.attachHash();
 
-    if (!this.optionsLoaded) {
-      const [projects, agents] = await Promise.all([
-        fetchV2Projects().catch(() => ({ data: [] })),
-        fetchV2Agents().catch(() => ({ data: [] })),
-      ]);
-      this.projectOptions = [...projects.data].sort((a, b) => a.localeCompare(b));
-      this.agentOptions = [...agents.data].sort((a, b) => a.localeCompare(b));
-      this.optionsLoaded = true;
-    }
+    if (!this.optionsLoaded) await this.refreshOptions();
+  }
+
+  async refreshOptions(): Promise<void> {
+    const isCurrent = this.optionsRequest.begin();
+    const [projects, agents] = await Promise.all([
+      fetchV2Projects().catch(() => ({ data: [] })),
+      fetchV2Agents().catch(() => ({ data: [] })),
+    ]);
+    if (!isCurrent()) return;
+    this.projectOptions = [...projects.data].sort((a, b) => a.localeCompare(b));
+    this.agentOptions = [...agents.data].sort((a, b) => a.localeCompare(b));
+    this.optionsLoaded = true;
   }
 
   private applyState(state: AnalyticsRouteState): void {

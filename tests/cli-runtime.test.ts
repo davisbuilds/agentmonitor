@@ -57,7 +57,7 @@ async function allocatePort(): Promise<number> {
   throw new Error('Failed to allocate a test port below the ephemeral range');
 }
 
-async function waitForHealth(baseUrl: string, child: ChildProcessWithoutNullStreams): Promise<void> {
+async function waitForHealth(baseUrl: string, child: ChildProcessWithoutNullStreams, ready = false): Promise<void> {
   const deadline = performance.now() + 10_000;
   let lastError: unknown;
 
@@ -67,7 +67,11 @@ async function waitForHealth(baseUrl: string, child: ChildProcessWithoutNullStre
     }
     try {
       const res = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1_000) });
-      if (res.ok) return;
+      if (res.ok) {
+        if (!ready) return;
+        const health = await res.json() as { startup?: { ready?: boolean } };
+        if (health.startup?.ready === true) return;
+      }
     } catch (error) {
       lastError = error;
     }
@@ -271,7 +275,7 @@ test('serve starts a runtime that health and status can inspect', async () => {
   assert.equal(stderr, '');
 });
 
-test('serve prices usage rows that have no cost yet and labels older costs before listening', async () => {
+test('serve prices usage rows that have no cost yet and labels older costs before readiness', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-runtime-costs-'));
   const dbPath = path.join(tempDir, 'runtime.db');
   const env = { ...process.env, AGENTMONITOR_DB_PATH: dbPath, AGENTMONITOR_AUTO_IMPORT_MINUTES: '0' };
@@ -297,7 +301,7 @@ test('serve prices usage rows that have no cost yet and labels older costs befor
     const secondPort = await allocatePort();
     const second = spawnDirectServe(env, secondPort);
     try {
-      await waitForHealth(`http://127.0.0.1:${secondPort}`, second);
+      await waitForHealth(`http://127.0.0.1:${secondPort}`, second, true);
       const check = new Database(dbPath, { readonly: true });
       const rows = check.prepare('SELECT event_id, cost_usd, cost_source FROM events ORDER BY event_id').all();
       check.close();

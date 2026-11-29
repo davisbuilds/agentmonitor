@@ -389,7 +389,7 @@ code is edited:
    (>= 20,000 events, ~5 pending-cost rows, `sqlite_stat1` confirmed absent),
    verify `EXPLAIN QUERY PLAN` for `recalculateEventCosts` (`missingOnly`) and
    `recentUnpricedUsageStatement` with `INDEXED BY idx_events_cost_pending`,
-   confirming `SEARCH events USING INDEX idx_events_cost_pending` and measuring
+   confirming `SCAN events USING INDEX idx_events_cost_pending` and measuring
    `>= 100x` speedup vs unindexed scan; verify aligned `datetime(created_at)`
    queries use `idx_events_created_at_order`; verify
    `findMissingSessionProjections` uses `idx_bs_file_path` once added.

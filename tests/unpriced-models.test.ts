@@ -73,11 +73,11 @@ describe('recent unpriced models', () => {
     assert.deepEqual(listRecentUnpricedModels(SINCE), expected);
   });
 
-  test('reads the window through the event-time index, not every row of a model', () => {
+  test('reads only pending costs through the partial index', () => {
     const { sql, values } = recentUnpricedUsageStatement(SINCE);
     const detail = (getDb().prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as Array<{ detail: string }>)
       .map(r => r.detail).join(' | ');
-    assert.match(detail, /SEARCH events USING INDEX idx_events_usage_ts \(<expr>>\?\)/, detail);
+    assert.match(detail, /\bUSING INDEX idx_events_cost_pending\b/, detail);
   });
 
   test('/api/health reports them', async () => {

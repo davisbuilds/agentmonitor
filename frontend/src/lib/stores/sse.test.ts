@@ -38,6 +38,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   sse.disconnectSSE();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   (globalThis as { EventSource: unknown }).EventSource = realEventSource;
 });
@@ -84,5 +85,115 @@ describe('SSE reconnect signalling', () => {
       data: JSON.stringify({ type: 'event', payload: { id: 42 } }),
     });
     expect(monitor.getEvents().map((e) => e.id)).toContain(42);
+  });
+});
+
+describe('startup readiness and mounted trace snapshots', () => {
+  const readyStatus = { ready: true, watcher_synced: true, trace_backfill_pending: false, error: null };
+  const traceEndpoint = '/api/v2/trace-quality/traces';
+
+  function startupFixture(initiallyReady: boolean) {
+    let ready = initiallyReady;
+    const fetch = vi.fn(async (url: string) => {
+      if (url === '/api/health') return Response.json({ startup: { ready } });
+      if (url.startsWith(traceEndpoint)) {
+        return Response.json({ data: ready ? [{ id: 'completed-trace' }] : [], coverage: { matching_traces: Number(ready) } });
+      }
+      return Response.json({ data: [] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    return {
+      finishWarmup: () => { ready = true; },
+      rejectInitialHealth: () => { fetch.mockRejectedValueOnce(new TypeError('Health request failed')); },
+      reads: () => fetch.mock.calls.filter(([url]) => url.startsWith(traceEndpoint)).length,
+      checks: () => fetch.mock.calls.filter(([url]) => url === '/api/health').length,
+    };
+  }
+
+  function sendReady() {
+    FakeEventSource.latest.onmessage?.({
+      data: JSON.stringify({ type: 'startup_ready', payload: readyStatus }),
+    });
+  }
+
+  it('refreshes a warmup snapshot once when the completion frame arrives', async () => {
+    const fixture = startupFixture(false);
+    const { traceQuality } = await import('./trace-quality.svelte');
+    sse.connectSSE();
+    FakeEventSource.latest.onopen?.();
+    await traceQuality.initialize();
+
+    expect(traceQuality.traces).toHaveLength(0);
+    expect(fixture.reads()).toBe(1);
+    fixture.finishWarmup();
+    sendReady();
+    sendReady();
+    await vi.waitFor(() => expect(traceQuality.traces.map(trace => trace.id)).toEqual(['completed-trace']));
+    expect(fixture.reads()).toBe(2);
+    traceQuality.dispose();
+  });
+
+  it('catches completion that occurred before the event stream opened', async () => {
+    const fixture = startupFixture(false);
+    const { traceQuality } = await import('./trace-quality.svelte');
+    await traceQuality.initialize();
+
+    fixture.finishWarmup();
+    sse.connectSSE();
+    FakeEventSource.latest.onopen?.();
+    await vi.waitFor(() => expect(traceQuality.traces.map(trace => trace.id)).toEqual(['completed-trace']));
+    sendReady();
+    expect(fixture.reads()).toBe(2);
+    traceQuality.dispose();
+  });
+
+  it('refreshes once on stream open after the initial health request fails', async () => {
+    const fixture = startupFixture(false);
+    fixture.rejectInitialHealth();
+    const { traceQuality } = await import('./trace-quality.svelte');
+    await traceQuality.initialize();
+
+    expect(traceQuality.traces).toHaveLength(0);
+    expect(fixture.reads()).toBe(1);
+    expect(fixture.checks()).toBe(1);
+    fixture.finishWarmup();
+    sse.connectSSE();
+    FakeEventSource.latest.onopen?.();
+
+    await vi.waitFor(() => expect(traceQuality.traces.map(trace => trace.id)).toEqual(['completed-trace']));
+    sendReady();
+    FakeEventSource.latest.onopen?.();
+    await Promise.resolve();
+    expect(fixture.reads()).toBe(2);
+    expect(fixture.checks()).toBe(2);
+    traceQuality.dispose();
+  });
+
+  it('keeps the initial snapshot when startup was already ready', async () => {
+    const fixture = startupFixture(true);
+    const { traceQuality } = await import('./trace-quality.svelte');
+    await traceQuality.initialize();
+
+    sse.connectSSE();
+    FakeEventSource.latest.onopen?.();
+    sendReady();
+    await Promise.resolve();
+    expect(fixture.reads()).toBe(1);
+    expect(fixture.checks()).toBe(1);
+    traceQuality.dispose();
+  });
+
+  it('does not refresh a trace view that was unmounted during warmup', async () => {
+    const fixture = startupFixture(false);
+    const { traceQuality } = await import('./trace-quality.svelte');
+    await traceQuality.initialize();
+    traceQuality.dispose();
+
+    fixture.finishWarmup();
+    sse.connectSSE();
+    FakeEventSource.latest.onopen?.();
+    sendReady();
+    await Promise.resolve();
+    expect(fixture.reads()).toBe(1);
   });
 });

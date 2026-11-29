@@ -45,7 +45,7 @@ test('startup warns when a cached parsed transcript has no browsing projection',
   const originalWarn = console.warn;
   console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(' '));
   try {
-    startWatcher({ claudeDir, codexHome, antigravityDir });
+    await startWatcher({ claudeDir, codexHome, antigravityDir });
     assert.ok(warnings.some(message => (
       message.includes('1 cached Claude/Codex session file(s)')
       && message.includes('amon sync sessions --source all --force')

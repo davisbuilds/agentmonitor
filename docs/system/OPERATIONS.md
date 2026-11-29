@@ -43,26 +43,42 @@ roots redirect to `/app/`. Hooks, OTLP exporters, and direct API clients remain 
 `amon serve --no-portless` starts the direct backend without the named HTTPS
 origin. Ctrl-C shuts down the runtime and removes its Portless route.
 
-On startup without `--no-watch`, the watcher reads every discoverable Claude Code,
-Codex, and Antigravity history file once before it begins watching Claude, Codex,
-and Antigravity (`~/.gemini/antigravity-cli/conversations/` and
+The server opens its HTTP listener after schema initialization. `GET /api/health`
+returns HTTP 200 with `status: "ok"` during warmup and after a warmup failure.
+Use `amon health --json` to check `startup.ready` for successful warmup,
+`startup.watcher_synced` for initial sync completion, and
+`startup.trace_backfill_pending` for pending trace backfill. `startup.error`
+is `null` until a phase fails. It then names the first failed phase and its error.
+The server still attempts the remaining phases and `startup.ready` stays `false`.
+See the
+[startup health contract](../api/README.md#startup-health-and-readiness).
+
+During warmup the server fills in missing costs and trace summaries, warms the
+stats cache, and syncs watched history. Trace backfill yields between batches.
+With `--no-watch`, the server skips watcher startup and initial sync, and
+`startup.watcher_synced` starts as `true`.
+
+The live watchers attach before the initial sweep of Claude Code, Codex, and
+Antigravity history. The initial and 15-minute sweeps yield between files so the
+server can handle requests during a sweep. `[watcher] Watching … for changes`
+reports watcher attachment. `[watcher] Initial sync complete` covers Claude Code
+only. `[watcher] Codex sync` and `[watcher] Antigravity sync` print when they find
+files.
+
+Antigravity sources include `~/.gemini/antigravity-cli/conversations/`,
 `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
-or fallback `transcript.jsonl` when present, plus `conversation_summaries.db`
-alongside each conversation database) files,
-and rescans all three every 15 minutes. Live Antigravity file/WAL updates and
-resyncs read the conversation through the shared read-only SQLite snapshot reader
-(`src/import/antigravity/snapshot.ts`) and update both browser tables and
-`events`/`sessions` in one pass, promoting conversations whose latest activity is
-within `AGENTMONITOR_SESSION_TIMEOUT` to `status='active'` while leaving older
-historical imports `ended`. The startup scans run synchronously
-after the listener opens, in that order, so HTTP requests (including `amon status`
-and `amon health`) wait until all three finish. Each scan logs its own summary:
-`[watcher] Initial sync complete` covers Claude Code only. `[watcher] Codex sync` and
-`[watcher] Antigravity sync` print only when files were found.
-`[watcher] Watching … for changes` follows the last scan. Without `--no-import`, an
-event import of the same sources follows 5 seconds after the scans and repeats every
-`AGENTMONITOR_AUTO_IMPORT_MINUTES` (default 10; `0` disables it). It also runs
-synchronously, so a large first import pauses requests again.
+or its `transcript.jsonl` fallback, and `conversation_summaries.db` alongside the
+conversation databases. Live file and WAL updates and resyncs use the shared
+read-only snapshot reader (`src/import/antigravity/snapshot.ts`) to update browser
+tables and `events`/`sessions` in one pass. Conversations active within
+`AGENTMONITOR_SESSION_TIMEOUT` become `active` and older imports stay `ended`.
+
+With auto-import enabled, the first event import is scheduled 5 seconds after
+warmup attempts finish, with periodic runs every `AGENTMONITOR_AUTO_IMPORT_MINUTES`
+(default 10).
+`--no-import` or an interval of `0` disables these runs. Event import runs
+synchronously and a large import can delay requests.
+
 On startup, `amon serve` starts provider quota polling. For Codex it runs `codex app-server` from
 `PATH`, and records an error snapshot when the Codex CLI is absent.
 
@@ -88,17 +104,21 @@ until `amon service restart` or the next login. Restarting a stopped service
 refuses while another server owns its database. Output goes to
 `~/Library/Logs/agentmonitor/serve.log`, which nothing rotates.
 
-`amon service status` asks the server's `/api/health` as well as launchd: a
-loaded server that does not answer within 3s reads `not responding` (`--json`:
-`responding: false`, with `health_detail`). Under the service, a watchdog thread
-ends a server whose event loop has not run for 5 minutes while it used under 1s
-of CPU, which is a wait in a blocking call rather than work, and launchd starts
-it again; the log says `[watchdog]`. A long import keeps the CPU busy and is left
-to finish. The service also leaves unread the session directories macOS guards
-with a privacy prompt (Desktop, Documents, Downloads, Movies, Music, Pictures,
-iCloud Drive, CloudStorage, `/Volumes`) when it reads git activity: no one can
-answer the prompt for a launchd job, and the read would wait for it. Sessions
-run there have no commit attribution under the service.
+`amon service status` asks the server's `/api/health` as well as launchd. A
+responding server reports `warming up` during startup or `warmup failed: <message>`
+after a failure. Both appear in `health_detail` with `responding: true` in JSON.
+A loaded server that does not answer within 3s reads `not responding` and reports
+`responding: false` in JSON.
+
+Under the service, a watchdog thread ends a server whose event loop has not run
+for 5 minutes while it used under 1s of CPU. This indicates a wait in a blocking
+call. Launchd starts the server again and the log says `[watchdog]`. A long
+import keeps the CPU busy and is left to finish.
+
+When reading git activity, the service skips session directories guarded by a
+macOS privacy prompt (Desktop, Documents, Downloads, Movies, Music, Pictures,
+iCloud Drive, CloudStorage, `/Volumes`). A read would wait for someone to answer
+the prompt. Sessions run there have no commit attribution under the service.
 
 launchd starts the server without the shell's environment. The install records
 `PATH` (the Codex quota reader runs `codex app-server`), `CODEX_HOME`, and the

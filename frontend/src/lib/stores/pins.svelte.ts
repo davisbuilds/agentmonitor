@@ -5,8 +5,10 @@ import {
   unpinSessionMessage,
   type PinnedMessage,
 } from '../api/client';
+import { latestRequest } from './latest-request';
 
 class PinsStore {
+  private readonly allRequests = latestRequest();
   private sessionVersions: Record<string, number> = {};
 
   // WHY: Retain all pins in the store so a pin created under any filter remains available when the user
@@ -20,16 +22,18 @@ class PinsStore {
   sessionErrors = $state<Record<string, string | null>>({});
 
   async loadAll(): Promise<void> {
+    const isCurrent = this.allRequests.begin();
     this.loading = true;
     this.error = null;
     try {
       const res = await fetchPins();
-      this.pins = res.data;
+      if (isCurrent()) this.pins = res.data;
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('Failed to load pins:', err);
       this.error = 'Failed to load pinned messages.';
     } finally {
-      this.loading = false;
+      if (isCurrent()) this.loading = false;
     }
   }
 

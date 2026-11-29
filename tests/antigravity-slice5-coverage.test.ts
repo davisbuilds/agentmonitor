@@ -1090,7 +1090,7 @@ test('incremental codex tool outcome updates stay O(1) without rescanning sessio
   let sessionEventRescans = 0;
   const originalPrepare = db.prepare.bind(db);
   db.prepare = ((sql: string) => {
-    if (sql.includes('FROM events') && sql.includes('session_id = ?')) {
+    if (sql.includes('FROM events') && sql.includes('session_id = ?') && !sql.includes('LIMIT 1')) {
       sessionEventRescans += 1;
     }
     return originalPrepare(sql);

@@ -85,7 +85,6 @@ test('a per-study benchmark read seeks the study index', () => {
 
 test('covering composite event indexes exist', () => {
   const names = indexNames();
-  assert.ok(names.has('idx_events_session_cost'), 'idx_events_session_cost should exist');
   assert.ok(names.has('idx_events_session_reconcile'), 'idx_events_session_reconcile should exist');
   assert.ok(names.has('idx_events_import_usage_session_ts'), 'idx_events_import_usage_session_ts should exist');
   assert.ok(!names.has('idx_events_codex_import_usage_session_ts'), 'the Codex-only import usage index is replaced');
@@ -96,13 +95,18 @@ test('covering composite event indexes exist', () => {
   );
   assert.ok(names.has('idx_events_benchmark_monitor'), 'idx_events_benchmark_monitor should exist');
   assert.ok(names.has('idx_events_created_at_order'), 'idx_events_created_at_order should exist');
-  assert.ok(names.has('idx_events_created_at'), 'idx_events_created_at should remain');
   assert.ok(names.has('idx_events_tool_name'), 'idx_events_tool_name should remain');
 });
 
-test('per-session SUM subquery uses the covering session index', () => {
+test('v31 retires Tier 1 indexes and leaves deterministic plans', () => {
+  const names = indexNames();
+  for (const retired of ['idx_events_usage_ts', 'idx_events_created_at', 'idx_events_session_cost']) {
+    assert.ok(!names.has(retired), retired);
+  }
+  assert.equal(getDb().pragma('user_version', { simple: true }), 31);
+  assert.equal(getDb().prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").get(), undefined);
   const plan = queryPlan('SELECT SUM(tokens_in), SUM(tokens_out), SUM(cost_usd) FROM events WHERE session_id = ?', 'session-1');
-  assert.match(plan, /idx_events_session_cost/, `expected covering session index, got: ${plan}`);
+  assert.match(plan, /SEARCH events USING INDEX \w+ \(session_id=\?\)/);
 });
 
 test('event-session reconciliation uses the dedicated composite index', () => {
@@ -212,4 +216,109 @@ test('benchmark subtraction seeks the benchmark-only Monitor index', () => {
      WHERE source = 'benchmark'`,
   );
   assert.match(plan, /COVERING INDEX idx_events_benchmark_monitor/, `expected benchmark Monitor index, got: ${plan}`);
+});
+
+test('filtered event reads normalize SQL, ISO and offset timestamps on both bounds', async () => {
+  const { getEvents, getSessionWithEvents, getStats, getToolAnalytics, getCostByProject, getCostByModel } = await import('../src/db/queries.js');
+  const { listMonitorEvents, getMonitorStats } = await import('../src/db/v2-queries.js');
+  const db = getDb();
+  const insert = db.prepare(`
+    INSERT INTO events (event_id, session_id, agent_type, event_type, tool_name, model, cost_usd, created_at)
+    VALUES (?, 'time-fixture', 'claude', 'tool_use', 'Run', 'time-model', 1, ?)
+  `);
+  insert.run('too-early', '2026-11-29T00:44:59+01:00');
+  insert.run('lower-bound', '2026-11-28 23:45:00');
+  insert.run('upper-bound-iso', '2026-11-29T00:45:00Z');
+  insert.run('upper-bound-offset', '2026-11-29T01:45:00+01:00');
+  const bounds = { since: '2026-11-28T23:45:00Z', until: '2026-11-29T00:45:00Z' };
+  const expected = ['upper-bound-offset', 'upper-bound-iso', 'lower-bound'];
+  assert.deepEqual(getEvents(bounds).events.map(event => event.event_id), expected);
+  assert.deepEqual(listMonitorEvents(bounds).events.map(event => event.event_id), expected);
+  assert.deepEqual(getSessionWithEvents('time-fixture', 3).events.map(event => event.event_id), expected);
+  assert.equal(getStats(bounds).total_events, 3);
+  assert.equal(getMonitorStats(bounds).total_events, 3);
+  assert.equal(getToolAnalytics(bounds)[0].total_calls, 3);
+  assert.equal(getCostByProject(10, bounds)[0].event_count, 3);
+  assert.equal(getCostByModel(bounds)[0].event_count, 3);
+});
+
+test('the recalc read uses the same sparse pending-cost index as recent unpriced models', async () => {
+  const { recalculateEventCosts } = await import('../src/pricing/recalc.js');
+  const db = getDb();
+  const prepare = db.prepare;
+  const plans: string[] = [];
+  db.prepare = function (sql) {
+    if (/^\s*SELECT id, session_id, source, model/.test(sql)) {
+      plans.push(...(prepare.call(this, `EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map(row => row.detail));
+    }
+    return prepare.call(this, sql);
+  };
+  try {
+    recalculateEventCosts(db, { apply: false, missingOnly: true });
+  } finally {
+    db.prepare = prepare;
+  }
+  assert.match(plans.join(' | '), /\bUSING INDEX idx_events_cost_pending\b/);
+});
+
+test('the retired indexes can be removed together without changing the aligned Monitor plans', async () => {
+  const { default: Database } = await import('better-sqlite3');
+  const { compareIndexRemoval, explain, replicateSchema } = await import('../scripts/verify/index-audit.js');
+  const { monitorEventsStatements, monitorStatsStatements, recentUnpricedUsageStatement } = await import('../src/db/v2-queries.js');
+  const legacy = new Database(':memory:');
+  try {
+    replicateSchema(getDb(), legacy);
+    legacy.exec(`
+      CREATE INDEX idx_events_usage_ts ON events(datetime(COALESCE(client_timestamp, created_at)));
+      CREATE INDEX idx_events_created_at ON events(created_at);
+      CREATE INDEX idx_events_session_cost ON events(session_id, tokens_in, tokens_out, cost_usd);
+    `);
+    const window = { since: '2026-11-28T23:45:00Z', until: '2026-11-29T00:45:00Z' };
+    const { count, page } = monitorEventsStatements(window);
+    const statements = [
+      count, page, ...monitorStatsStatements(window).statements,
+      recentUnpricedUsageStatement(window.since, legacy),
+    ].map(({ sql, values }) => ({ sql, params: values }));
+    for (const { sql, values } of [count, page]) {
+      assert.match(explain(getDb(), { sql, params: values }).join(' | '), /idx_events_created_at_order/);
+    }
+    assert.equal(compareIndexRemoval(legacy, 'events', [
+      'idx_events_usage_ts', 'idx_events_created_at', 'idx_events_session_cost',
+    ], statements), null);
+    assert.ok(compareIndexRemoval(legacy, 'events', ['idx_events_created_at_order'], statements)?.regressions.includes('fewer_index_terms'));
+  } finally {
+    legacy.close();
+  }
+});
+
+test('cost timeline keeps its event-time range seek and includes benchmark usage', async () => {
+  const { getCostOverTime } = await import('../src/db/queries.js');
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO events (event_id, session_id, agent_type, event_type, source, cost_usd, created_at, client_timestamp)
+    VALUES ('timeline-benchmark', 'timeline-session', 'claude', 'llm_response', 'benchmark', 2,
+            '2026-12-01T22:00:00Z', '2026-12-01T23:50:00Z'),
+           ('timeline-api', 'timeline-session', 'claude', 'llm_response', NULL, 1,
+            '2026-12-01T23:50:00Z', NULL)
+  `).run();
+  const prepare = db.prepare;
+  const since = '2026-12-01T23:45:00Z';
+  let plan = '';
+  db.prepare = function (sql) {
+    if (sql.includes('GROUP BY bucket')) {
+      const values = Array.from({ length: (sql.match(/\?/g) ?? []).length }, () => since);
+      plan = (prepare.call(this, `EXPLAIN QUERY PLAN ${sql}`).all(...values) as Array<{ detail: string }>)
+        .map(row => row.detail).join(' | ');
+    }
+    return prepare.call(this, sql);
+  };
+  try {
+    const bucket = getCostOverTime({ since }).find(row => row.bucket === '2026-12-01T23:00:00Z');
+    assert.equal(bucket?.cost_usd, 3);
+    assert.equal(bucket?.event_count, 2);
+  } finally {
+    db.prepare = prepare;
+  }
+  assert.match(plan, /SEARCH e USING INDEX idx_events_usage_matching_covering \(<expr>>\?\)/, plan);
+  assert.match(plan, /SEARCH e USING INDEX idx_events_benchmark_monitor \(source=\?\)/, plan);
 });

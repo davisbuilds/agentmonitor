@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
+import { forgetPendingCostIndex } from './pending-cost-index.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import { REPARSE_REQUESTED_HASH } from './reparse-marker.js';
@@ -29,18 +30,14 @@ export function ensureTraceQualityExportStateFkFree(db: Database): void {
   const readTableSql = () => (db.prepare(
     "SELECT sql FROM sqlite_master WHERE type='table' AND name='trace_quality_export_state'",
   ).get() as { sql: string } | undefined)?.sql;
-  const hasLegacyForeignKeys = (sql: string | undefined) => (
-    sql != null && /REFERENCES\s+trace_quality_(traces|observations)/i.test(sql)
-  );
-  const sql = readTableSql();
-  if (!hasLegacyForeignKeys(sql)) return;
+  if (!hasLegacyExportForeignKeys(readTableSql())) return;
 
   const foreignKeys = Number(db.pragma('foreign_keys', { simple: true }));
   db.pragma('foreign_keys = OFF');
   try {
     db.exec('BEGIN IMMEDIATE');
     // WHY: Another connection may have repaired the table while this one waited for its write lock.
-    if (!hasLegacyForeignKeys(readTableSql())) {
+    if (!hasLegacyExportForeignKeys(readTableSql())) {
       db.exec('COMMIT');
       return;
     }
@@ -82,6 +79,10 @@ export function ensureTraceQualityExportStateFkFree(db: Database): void {
   } finally {
     db.pragma(`foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`);
   }
+}
+
+function hasLegacyExportForeignKeys(sql: string | undefined): boolean {
+  return sql != null && /REFERENCES\s+["`[]?trace_quality_(traces|observations)\b/i.test(sql);
 }
 
 function initSchemaLocked(db: Database): void {
@@ -143,7 +144,6 @@ function initSchemaLocked(db: Database): void {
       cost_source TEXT CHECK (cost_source IN ('reported', 'estimated'))
     );
 
-    CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at);
     CREATE INDEX IF NOT EXISTS idx_events_event_type ON events(event_type);
     CREATE INDEX IF NOT EXISTS idx_events_tool_name ON events(tool_name);
     CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
@@ -455,13 +455,6 @@ function initSchemaLocked(db: Database): void {
     }
   }
 
-  db.exec('UPDATE events SET payload_truncated = 0 WHERE payload_truncated IS NULL');
-  db.exec(`
-    UPDATE events
-    SET metadata = json_quote(CAST(metadata AS TEXT))
-    WHERE metadata IS NOT NULL AND json_valid(metadata) = 0
-  `);
-
   // WHY: SQLite cannot alter a CHECK constraint in place, so older event tables need a rebuild.
   const tableSql = (db.prepare(
     "SELECT sql FROM sqlite_master WHERE type='table' AND name='events'"
@@ -508,7 +501,7 @@ function initSchemaLocked(db: Database): void {
       SELECT
         id, event_id, schema_version, session_id, agent_type, event_type, tool_name,
         status, tokens_in, tokens_out, branch, project, duration_ms,
-        created_at, client_timestamp, metadata, payload_truncated,
+        created_at, client_timestamp, metadata, COALESCE(payload_truncated, 0),
         model, cost_usd,
         COALESCE(cache_read_tokens, 0), COALESCE(cache_write_tokens, 0), COALESCE(cache_write_1h_tokens, 0),
         COALESCE(source, 'api'), study_id, study,
@@ -519,7 +512,6 @@ function initSchemaLocked(db: Database): void {
       ALTER TABLE events_migrated RENAME TO events;
 
       CREATE INDEX IF NOT EXISTS idx_events_study_id ON events(study_id) WHERE study_id IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at);
       CREATE INDEX IF NOT EXISTS idx_events_event_type ON events(event_type);
       CREATE INDEX IF NOT EXISTS idx_events_tool_name ON events(tool_name);
       CREATE INDEX IF NOT EXISTS idx_events_model ON events(model);
@@ -544,8 +536,6 @@ function initSchemaLocked(db: Database): void {
   db.exec(`
     DROP INDEX IF EXISTS idx_events_session_id;
     CREATE INDEX IF NOT EXISTS idx_events_model ON events(model);
-    CREATE INDEX IF NOT EXISTS idx_events_session_cost
-      ON events(session_id, tokens_in, tokens_out, cost_usd);
     DROP INDEX IF EXISTS idx_events_agent_type;
     DROP INDEX IF EXISTS idx_events_created_model;
     CREATE INDEX IF NOT EXISTS idx_events_session_reconcile
@@ -625,8 +615,6 @@ function initSchemaLocked(db: Database): void {
       ON events(agent_type, tool_name, datetime(created_at) DESC, id DESC, model, source);
     CREATE INDEX IF NOT EXISTS idx_events_session_window
       ON events(session_id, datetime(COALESCE(client_timestamp, created_at)), source);
-    CREATE INDEX IF NOT EXISTS idx_events_usage_ts
-      ON events(datetime(COALESCE(client_timestamp, created_at)));
   `);
 
 
@@ -723,6 +711,7 @@ function initSchemaLocked(db: Database): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_bs_parent ON browsing_sessions(parent_session_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_bs_last_item_at ON browsing_sessions(last_item_at DESC)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_bs_live_status ON browsing_sessions(live_status)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bs_file_path ON browsing_sessions(file_path) WHERE file_path IS NOT NULL');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages (
@@ -975,10 +964,15 @@ function initSchemaLocked(db: Database): void {
       file_path TEXT PRIMARY KEY,
       file_hash TEXT NOT NULL,
       file_mtime TEXT,
+      file_size INTEGER,
       status TEXT NOT NULL DEFAULT 'parsed',
       last_parsed_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('watched_files') WHERE name = 'file_size'").get()) {
+    db.exec('ALTER TABLE watched_files ADD COLUMN file_size INTEGER');
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS skill_catalog_snapshots (
@@ -1000,13 +994,15 @@ function initSchemaLocked(db: Database): void {
  * full structural guard pass. This prevents concurrent processes from both
  * observing an additive column as absent and issuing the same ALTER TABLE.
  */
-export function initSchema(): void {
-  const db = getDb();
+export function initSchema(db = getDb()): void {
+  if (hasCurrentSchema(db)) return;
   // WHY: SQLite requires foreign_keys to change outside a transaction; recheck the table once the
   // write lock is held.
   ensureTraceQualityExportStateFkFree(db);
-  const initialize = db.transaction(() => initSchemaLocked(db));
-  initialize.immediate();
+  db.transaction(() => {
+    if (!hasCurrentSchema(db)) initSchemaLocked(db);
+  }).immediate();
+  forgetPendingCostIndex(db);
 }
 
 // WHY: Indexing raw JSON made formatting keys such as type and text match every message.
@@ -1051,8 +1047,7 @@ export function rebuildMessageSearchIndex(db: Database): void {
 function ensureMessageSearchIndex(db: Database): void {
   const stored = (name: string) => (db.prepare('SELECT sql FROM sqlite_master WHERE name = ?')
     .get(name) as { sql: string } | undefined)?.sql;
-  const current = stored('messages_fts')?.includes("content='messages_search'") === true
-    && stored('messages_search') === MESSAGE_SEARCH_VIEW;
+  const current = messageSearchIsCurrent(stored);
   if (current) return;
 
   db.exec(`
@@ -1077,7 +1072,48 @@ function ensureMessageSearchIndex(db: Database): void {
   rebuildMessageSearchIndex(db);
 }
 
-const DATA_SCHEMA_VERSION = 30;
+const MESSAGE_SEARCH_TRIGGERS = ['messages_fts_insert', 'messages_fts_delete', 'messages_fts_update'];
+
+function messageSearchIsCurrent(stored: (name: string) => string | undefined): boolean {
+  return stored('messages_fts')?.includes("content='messages_search'") === true
+    && stored('messages_search') === MESSAGE_SEARCH_VIEW
+    && MESSAGE_SEARCH_TRIGGERS.every(name => stored(name) !== undefined);
+}
+
+const DATA_SCHEMA_VERSION = 31;
+const REQUIRED_SCHEMA_TABLES = [
+  'execution_receipts', 'agents', 'sessions', 'events', 'import_state',
+  'provider_quotas', 'provider_quota_samples', 'git_repos', 'git_commits',
+  'github_pull_requests', 'github_pull_request_commits', 'github_pull_request_search',
+  'claude_session_accounting', 'otel_metrics', 'browsing_sessions', 'messages',
+  'pinned_messages', 'insights', 'tool_calls', 'session_context_observations',
+  'session_catalog_observation_entries', 'skill_expected_realizations', 'session_expected_skill_realizations',
+  'session_turns', 'session_items', 'trace_quality_export_state', 'session_trace_summary',
+  'watched_files', 'skill_catalog_snapshots',
+];
+const REQUIRED_SCHEMA_NAMES = sqlStringList([
+  ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,
+  'messages_search', 'messages_fts', 'idx_bs_file_path', 'idx_events_cost_pending',
+]);
+
+function hasCurrentSchema(db: Database): boolean {
+  if (Number(db.pragma('user_version', { simple: true })) < DATA_SCHEMA_VERSION) return false;
+  const objects = db.prepare(`
+    SELECT name, type, tbl_name, sql FROM sqlite_master WHERE name IN (${REQUIRED_SCHEMA_NAMES})
+  `).all() as Array<{ name: string; type: string; tbl_name: string; sql: string }>;
+  const byName = new Map(objects.map(object => [object.name, object]));
+  const stored = (name: string) => byName.get(name)?.sql;
+  const hasIndex = (name: string, table: string) => {
+    const index = byName.get(name);
+    return index?.type === 'index' && index.tbl_name === table;
+  };
+  return REQUIRED_SCHEMA_TABLES.every(name => byName.get(name)?.type === 'table')
+    && messageSearchIsCurrent(stored)
+    && /\bfile_size\s+INTEGER\b/i.test(stored('watched_files') ?? '')
+    && hasIndex('idx_bs_file_path', 'browsing_sessions')
+    && hasIndex('idx_events_cost_pending', 'events')
+    && !hasLegacyExportForeignKeys(stored('trace_quality_export_state'));
+}
 
 /**
  * Prepare a database for a read-only CLI command without replaying the full
@@ -1089,7 +1125,7 @@ const DATA_SCHEMA_VERSION = 30;
 export function ensureSchemaForRead(db = getDb()): void {
   const current = (db.pragma('user_version', { simple: true }) as number) ?? 0;
   if (current >= DATA_SCHEMA_VERSION) return;
-  initSchema();
+  initSchema(db);
 }
 
 /**
@@ -1123,6 +1159,14 @@ export function runDataMigrations(db: Database): void {
   const run = db.transaction(() => {
     const current = (db.pragma('user_version', { simple: true }) as number) ?? 0;
     if (current >= DATA_SCHEMA_VERSION) return;
+    // WHY: Older repairs use json_extract on data that may still contain malformed JSON.
+    if (current < 31 && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").get()) {
+      db.exec(`
+        UPDATE events SET payload_truncated = 0 WHERE payload_truncated IS NULL;
+        UPDATE events SET metadata = json_quote(CAST(metadata AS TEXT))
+          WHERE metadata IS NOT NULL AND json_valid(metadata) = 0;
+      `);
+    }
     if (current < 1) backfillCacheInclusiveInputTokens(db);
     if (current < 2) backfillOccupancyOnUpgrade(db);
     if (current < 3) invalidateCodexImportsForModelAttribution(db);
@@ -1137,6 +1181,13 @@ export function runDataMigrations(db: Database): void {
     if (current < 22) recountClaudeUserMessages(db);
     if (current < 24) classifyCodexInternalThreads(db);
     if (current < 30) dateStoredQuotaWindows(db);
+    if (current < 31) {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_events_usage_ts;
+        DROP INDEX IF EXISTS idx_events_created_at;
+        DROP INDEX IF EXISTS idx_events_session_cost;
+      `);
+    }
     db.pragma(`user_version = ${DATA_SCHEMA_VERSION}`);
   });
   run.immediate();

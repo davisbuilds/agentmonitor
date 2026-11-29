@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { analytics } from '../../stores/analytics.svelte';
+  import { analyticsFilters } from '../../stores/analytics-filters.svelte';
+  import { loadWithStartupRefresh } from '../../stores/startup';
   import OverviewHeadlines from './OverviewHeadlines.svelte';
   import ActivityTimeline from './ActivityTimeline.svelte';
   import ProjectBreakdown from './ProjectBreakdown.svelte';
@@ -14,13 +16,17 @@
   const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
   onMount(() => {
-    void analytics.initialize();
+    const startupLoad = loadWithStartupRefresh(() => analytics.initialize(), () => {
+      void analyticsFilters.refreshOptions();
+      void analytics.fetchAll();
+    });
     const timer = window.setInterval(() => {
       void analytics.fetchAll();
     }, REFRESH_INTERVAL_MS);
 
     return () => {
       window.clearInterval(timer);
+      startupLoad.dispose();
       analytics.dispose();
     };
   });

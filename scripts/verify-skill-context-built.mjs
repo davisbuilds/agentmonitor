@@ -551,11 +551,13 @@ try {
   }
   fs.unlinkSync(missingEvidence.filePath);
   const readWatchedState = db.prepare(`
-    SELECT file_hash, file_mtime FROM watched_files WHERE file_path = ?
+    SELECT file_hash, file_mtime, file_size FROM watched_files WHERE file_path = ?
   `);
   const oldWatchState = readWatchedState.get(evidence.filePath);
   assert.ok(oldWatchState);
-  assert.equal(oldWatchState.file_mtime, fs.statSync(evidence.filePath).mtime.toISOString());
+  const evidenceStat = fs.statSync(evidence.filePath, { bigint: true });
+  assert.equal(oldWatchState.file_mtime, evidenceStat.mtimeNs.toString());
+  assert.equal(oldWatchState.file_size, Number(evidenceStat.size));
   const refreshed = syncCodexSessionFileDetailed(db, evidence.filePath);
   assert.equal(refreshed.result, 'parsed', 'normal sync must replay a stale Codex projection with unchanged source');
   assert.equal(refreshed.parse, 'full', 'legacy refresh must replace the previous projection');
@@ -595,15 +597,18 @@ try {
         const marker = await fetch(
           `${baseUrl}/api/v2/sessions/${encodeURIComponent(codexSessionId)}/skill-context`,
         );
-        if (marker.status === 200) return;
-        throw new Error(
-          `loopback port ${port} answered health without the verifier session marker; `
-          + 'another runtime likely claimed the selected port',
-        );
+        if (marker.status !== 200) {
+          throw new Error(
+            `loopback port ${port} answered health without the verifier session marker; `
+            + 'another runtime likely claimed the selected port',
+          );
+        }
+        const health = await response.json();
+        if (health.startup?.ready === true) return;
       }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    throw new Error(`built server did not become healthy\n${childOutput}`);
+    throw new Error(`built server did not complete startup warmup\n${childOutput}`);
   }
 
   await waitForHealth();

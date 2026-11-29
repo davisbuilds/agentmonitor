@@ -118,7 +118,11 @@ try {
     message: { id: randomUUID(), role, content: [{ type: 'text', text }] },
   }) + '\n';
   fs.writeFileSync(transcript, message('user', 'Verify the live session') + message('assistant', 'Initial verification response'));
-  startWatcher({ claudeDir, codexHome, antigravityDir });
+  await startWatcher({ claudeDir, codexHome, antigravityDir });
+  if (closing) {
+    await closing;
+    process.exit(0);
+  }
   application = createApp().listen(0, '127.0.0.1');
   await once(application, 'listening');
   controller = createServer((request, response) => {

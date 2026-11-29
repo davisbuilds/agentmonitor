@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
 import {
   insertParsedSession,
@@ -23,7 +24,7 @@ import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.j
 import { setSessionMode, type EventRow } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
 import { hasCurrentCodexContextEvidence } from '../skills/codex-evidence-version.js';
-import { createCodexRolloutInventory, currentCodexRollout, resolveCodexRolloutHistory, type CodexRolloutInventory } from '../util/codex-rollout-history.js';
+import { createCodexRolloutInventory, createCodexRolloutInventoryAsync, currentCodexRollout, resolveCodexRolloutHistory, type CodexRolloutInventory } from '../util/codex-rollout-history.js';
 
 function hashBytes(bytes: Buffer): string {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -145,6 +146,10 @@ interface SyncOptions {
   codexInventory?: CodexRolloutInventory;
 }
 
+interface AsyncSyncOptions extends SyncOptions {
+  signal?: AbortSignal;
+}
+
 export interface SyncSessionOutcome {
   result: SyncResult;
   live?: ClaudeLiveSyncResult;
@@ -160,7 +165,26 @@ export interface SyncSessionOutcome {
 interface WatchedFileState {
   file_hash: string;
   file_mtime: string | null;
+  file_size: number | null;
   status: SyncResult;
+}
+
+interface FileStamp {
+  mtime: string;
+  size: number;
+}
+
+function readFileStamp(filePath: string): FileStamp {
+  const stat = fs.statSync(filePath, { bigint: true });
+  return { mtime: stat.mtimeNs.toString(), size: Number(stat.size) };
+}
+
+function hasSameStamp(existing: WatchedFileState, stamp: FileStamp): boolean {
+  return existing.file_mtime === stamp.mtime && existing.file_size === stamp.size;
+}
+
+function canSkipFileRead(existing: WatchedFileState | undefined, stamp: FileStamp): boolean {
+  return Boolean(existing && existing.status !== 'error' && !reparseRequested(existing) && hasSameStamp(existing, stamp));
 }
 
 interface MissingProjectionRow {
@@ -169,26 +193,34 @@ interface MissingProjectionRow {
 
 function getWatchedFileState(db: Database.Database, filePath: string): WatchedFileState | undefined {
   return db.prepare(
-    'SELECT file_hash, file_mtime, status FROM watched_files WHERE file_path = ?'
+    'SELECT file_hash, file_mtime, file_size, status FROM watched_files WHERE file_path = ?'
   ).get(filePath) as WatchedFileState | undefined;
+}
+
+function updateVerifiedStamp(db: Database.Database, filePath: string, existing: WatchedFileState, stamp: FileStamp): void {
+  if (!hasSameStamp(existing, stamp)) {
+    db.prepare('UPDATE watched_files SET file_mtime = ?, file_size = ? WHERE file_path = ?')
+      .run(stamp.mtime, stamp.size, filePath);
+  }
 }
 
 function upsertWatchedFile(
   db: Database.Database,
   filePath: string,
   fileHash: string,
-  fileMtime: string,
+  stamp: FileStamp | undefined,
   status: SyncResult,
 ): void {
   db.prepare(`
-    INSERT INTO watched_files (file_path, file_hash, file_mtime, status, last_parsed_at)
-    VALUES (?, ?, ?, ?, datetime('now'))
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, file_size, status, last_parsed_at)
+    VALUES (?, ?, ?, ?, ?, datetime('now'))
     ON CONFLICT(file_path) DO UPDATE SET
       file_hash = excluded.file_hash,
       file_mtime = excluded.file_mtime,
+      file_size = excluded.file_size,
       status = excluded.status,
       last_parsed_at = datetime('now')
-  `).run(filePath, fileHash, fileMtime, status);
+  `).run(filePath, fileHash, stamp?.mtime ?? null, stamp?.size ?? null, status);
 }
 
 /**
@@ -240,19 +272,21 @@ export function syncSessionFileDetailed(
   options: SyncOptions = {},
 ): SyncSessionOutcome {
   let fileHash = 'error';
-  let fileMtime = '';
+  let stamp: FileStamp | undefined;
   try {
-    const stat = fs.statSync(filePath);
+    stamp = readFileStamp(filePath);
+    const existing = getWatchedFileState(db, filePath);
+    if (!options.force && canSkipFileRead(existing, stamp)) return { result: 'skipped' };
+
     const bytes = fs.readFileSync(filePath);
     const sessionId = path.basename(filePath, '.jsonl');
     const read = options.force
       ? { fileHash: hashBytes(bytes), checkpoint: undefined }
       : readCheckpoint<ClaudeParseState>(db, filePath, sessionId, bytes);
     fileHash = read.fileHash;
-    fileMtime = stat.mtime.toISOString();
 
-    const existing = getWatchedFileState(db, filePath);
     if (!options.force && existing?.file_hash === fileHash && existing.status !== 'error') {
+      updateVerifiedStamp(db, filePath, existing, stamp);
       return { result: 'skipped' };
     }
 
@@ -265,16 +299,16 @@ export function syncSessionFileDetailed(
 
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
-      upsertWatchedFile(db, filePath, fileHash, fileMtime, 'skipped');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped');
       return { result: 'skipped', session_id: sessionId };
     }
 
-    const { messagesKept } = insertParsedSession(db, parsed, filePath, stat.size, fileHash, { appendFrom });
+    const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash, { appendFrom });
     const live = syncClaudeLiveSession(db, parsed, { keptMessages: messagesKept });
     if (parsed.metadata.mode) setSessionMode(parsed.metadata.session_id, parsed.metadata.mode);
     safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync');
 
-    upsertWatchedFile(db, filePath, fileHash, fileMtime, 'parsed');
+    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed');
     settleCheckpoint(filePath, bytes, fileHash, chunk);
 
     return { result: 'parsed', live, session_id: sessionId, parse: appendFrom === undefined ? 'full' : 'resumed' };
@@ -282,7 +316,7 @@ export function syncSessionFileDetailed(
     checkpoints.delete(filePath);
     console.error(`[watcher] Failed to sync ${filePath}:`, err);
     try {
-      upsertWatchedFile(db, filePath, fileHash, fileMtime, 'error');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'error');
     } catch (dbErr) {
       console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
     }
@@ -301,16 +335,41 @@ export interface SyncStats {
   total: number;
 }
 
-export function syncAllFiles(db: Database.Database, claudeDir: string, options: SyncOptions = {}): SyncStats {
-  const files = discoverSessionFiles(claudeDir, options);
+function syncFiles(files: string[], syncFile: (filePath: string) => SyncResult): SyncStats {
   const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length };
-
   for (const filePath of files) {
-    const result = syncSessionFile(db, filePath, options);
-    stats[result === 'parsed' ? 'parsed' : result === 'skipped' ? 'skipped' : 'errors']++;
+    const result = syncFile(filePath);
+    stats[result === 'error' ? 'errors' : result]++;
   }
-
   return stats;
+}
+
+async function syncFilesAsync(
+  files: string[], syncFile: (filePath: string) => SyncResult, signal?: AbortSignal,
+): Promise<SyncStats> {
+  const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length };
+  for (const [index, filePath] of files.entries()) {
+    if (index > 0 && !signal?.aborted) {
+      try {
+        await nextTurn(undefined, { signal });
+      } catch (error) {
+        if (!signal?.aborted) throw error;
+      }
+    }
+    if (signal?.aborted) break;
+    const result = syncFile(filePath);
+    stats[result === 'error' ? 'errors' : result]++;
+  }
+  return stats;
+}
+
+export function syncAllFiles(db: Database.Database, claudeDir: string, options: SyncOptions = {}): SyncStats {
+  return syncFiles(discoverSessionFiles(claudeDir, options), filePath => syncSessionFile(db, filePath, options));
+}
+
+export function syncAllFilesAsync(db: Database.Database, claudeDir: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
+  const files = options.signal?.aborted ? [] : discoverSessionFiles(claudeDir, options);
+  return syncFilesAsync(files, filePath => syncSessionFile(db, filePath, options), options.signal);
 }
 
 export function discoverCodexSessionFiles(codexHome?: string, options: SyncOptions = {}): string[] {
@@ -337,13 +396,13 @@ export function syncCodexSessionFileDetailed(
   options: SyncOptions = {},
 ): SyncSessionOutcome {
   let fileHash = 'error';
-  let fileMtime = '';
+  let stamp: FileStamp | undefined;
   try {
     filePath = path.resolve(filePath);
     const inventory = codexInventoryForFile(filePath, options);
-    const entry = inventory.entries.find(candidate => candidate.filePath === filePath)
+    const entry = inventory.byFilePath.get(filePath)
       ?? (filePath.endsWith(COMPRESSED_ROLLOUT_SUFFIX)
-        ? inventory.entries.find(candidate => candidate.filePath === filePath.slice(0, -4))
+        ? inventory.byFilePath.get(filePath.slice(0, -4))
         : undefined);
     const active = entry ? currentCodexRollout(entry, inventory) : undefined;
     if (active) filePath = active.filePath;
@@ -357,8 +416,8 @@ export function syncCodexSessionFileDetailed(
     // WHY: Missing ancestry cannot justify replacing a complete stored transcript with a partial
     // parse.
     const history = paginated ? resolveCodexRolloutHistory(filePath, { inventory }) : undefined;
-    const stat = fs.statSync(filePath);
-    fileMtime = stat.mtime.toISOString();
+    const currentStamp = readFileStamp(filePath);
+    stamp = currentStamp;
     const original = active && inventory.byRolloutId.get(active.sessionId)?.find(candidate => candidate.sessionId === active.sessionId);
     const sessionId = transcriptBaseName(history ? original?.filePath ?? history.segments.find(segment => segment.sessionId === history.sessionId)?.filePath ?? filePath : filePath);
     const existing = getWatchedFileState(db, filePath);
@@ -367,12 +426,7 @@ export function syncCodexSessionFileDetailed(
     `).pluck().get(sessionId) : undefined;
     const refreshContext = existing?.status === 'parsed' && !hasCurrentCodexContextEvidence(storedCapabilities);
     const replay = options.force || refreshContext;
-    // WHY: Codex does not append to a compressed rollout, so a matching mtime can avoid needless
-    // decompression.
-    if (!replay && !paginated && filePath.endsWith(COMPRESSED_ROLLOUT_SUFFIX)
-      && existing && existing.status !== 'error' && !reparseRequested(existing) && existing.file_mtime === fileMtime) {
-      return { result: 'skipped' };
-    }
+    if (!replay && !paginated && canSkipFileRead(existing, stamp)) return { result: 'skipped' };
     const bytes = history?.bytes ?? readTranscriptFile(filePath);
     const read = replay
       ? { fileHash: hashBytes(bytes), checkpoint: undefined }
@@ -380,6 +434,7 @@ export function syncCodexSessionFileDetailed(
     fileHash = read.fileHash;
 
     if (!replay && existing?.file_hash === fileHash && existing.status !== 'error') {
+      updateVerifiedStamp(db, filePath, existing, stamp);
       return { result: 'skipped' };
     }
 
@@ -394,22 +449,23 @@ export function syncCodexSessionFileDetailed(
 
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
-      upsertWatchedFile(db, filePath, fileHash, fileMtime, 'skipped');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped');
       return { result: 'skipped', session_id: sessionId };
     }
 
     const siblings = history ? members.filter(member => member.filePath !== filePath) : [];
     const live = db.transaction(() => {
-      const { messagesKept } = insertParsedSession(db, parsed, filePath, stat.size, fileHash, { appendFrom });
+      const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, { appendFrom });
       const projection = syncCodexLiveSession(db, parsed, { keptMessages: messagesKept });
       // WHY: Monitor uses native session UUIDs while the watcher indexes physical filenames.
       if (parsed.metadata.mode) {
         const uuid = sessionId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
         setSessionMode(uuid?.[1] ?? sessionId, parsed.metadata.mode);
       }
-      upsertWatchedFile(db, filePath, fileHash, fileMtime, 'parsed');
+      upsertWatchedFile(db, filePath, fileHash, currentStamp, 'parsed');
       for (const sibling of siblings) {
-        upsertWatchedFile(db, sibling.filePath, fileHash, new Date(sibling.mtimeMs).toISOString(), 'skipped');
+        // WHY: The stored hash covers the active history, not this sibling's own file bytes.
+        upsertWatchedFile(db, sibling.filePath, fileHash, undefined, 'skipped');
       }
       return projection;
     })();
@@ -422,7 +478,7 @@ export function syncCodexSessionFileDetailed(
     checkpoints.delete(filePath);
     console.error(`[watcher] Failed to sync Codex ${filePath}:`, err);
     try {
-      upsertWatchedFile(db, filePath, fileHash, fileMtime, 'error');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'error');
     } catch (dbErr) {
       console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
     }
@@ -434,15 +490,10 @@ export function syncCodexSessionFile(db: Database.Database, filePath: string, op
   return syncCodexSessionFileDetailed(db, filePath, options).result;
 }
 
-export function syncAllCodexFiles(db: Database.Database, codexHome?: string, options: SyncOptions = {}): SyncStats {
-  const files = discoverCodexSessionFiles(codexHome, options);
-  const codexInventory = createCodexRolloutInventory(files);
-  const entriesByPath = new Map(codexInventory.entries.map(entry => [entry.filePath, entry]));
+function createCodexSweep(db: Database.Database, options: SyncOptions, codexInventory: CodexRolloutInventory): (filePath: string) => SyncResult {
   const syncedLeaves = new Set<string>();
-  const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length };
-
-  for (const filePath of files) {
-    const entry = entriesByPath.get(path.resolve(filePath));
+  return filePath => {
+    const entry = codexInventory.byFilePath.get(path.resolve(filePath));
     let target = filePath;
     try {
       if (entry) target = currentCodexRollout(entry, codexInventory).filePath;
@@ -450,13 +501,21 @@ export function syncAllCodexFiles(db: Database.Database, codexHome?: string, opt
       // WHY: Detailed sync records this lookup failure for both batch scans and single-file
       // notifications.
     }
-    if (syncedLeaves.has(target)) { stats.skipped++; continue; }
+    if (syncedLeaves.has(target)) return 'skipped';
     syncedLeaves.add(target);
-    const result = syncCodexSessionFileDetailed(db, filePath, { ...options, codexInventory }).result;
-    stats[result === 'parsed' ? 'parsed' : result === 'skipped' ? 'skipped' : 'errors']++;
-  }
+    return syncCodexSessionFileDetailed(db, filePath, { ...options, codexInventory }).result;
+  };
+}
 
-  return stats;
+export function syncAllCodexFiles(db: Database.Database, codexHome?: string, options: SyncOptions = {}): SyncStats {
+  const files = discoverCodexSessionFiles(codexHome, options);
+  return syncFiles(files, createCodexSweep(db, options, createCodexRolloutInventory(files)));
+}
+
+export async function syncAllCodexFilesAsync(db: Database.Database, codexHome?: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
+  const files = options.signal?.aborted ? [] : discoverCodexSessionFiles(codexHome, options);
+  const inventory = await createCodexRolloutInventoryAsync(files, options.signal);
+  return syncFilesAsync(files, createCodexSweep(db, options, inventory), options.signal);
 }
 
 export function hashAntigravityDb(filePath: string): string {
@@ -469,14 +528,14 @@ export function syncAntigravitySessionFileDetailed(
   options: SyncOptions = {},
 ): SyncSessionOutcome {
   let fileHash = 'error';
-  let fileMtime = '';
+  let stamp: FileStamp | undefined;
   try {
-    const stat = fs.statSync(filePath);
+    stamp = readFileStamp(filePath);
     fileHash = hashAntigravityDb(filePath);
-    fileMtime = stat.mtime.toISOString();
 
     const existing = getWatchedFileState(db, filePath);
     if (!options.force && existing?.file_hash === fileHash && existing.status !== 'error') {
+      updateVerifiedStamp(db, filePath, existing, stamp);
       return { result: 'skipped' };
     }
 
@@ -490,7 +549,7 @@ export function syncAntigravitySessionFileDetailed(
     const ingested = ingestAntigravitySnapshot(db, snapshot, { importStateHash: fileHash });
 
     if (rawParsed.messages.length === 0 && ingested.eventsFound === 0) {
-      upsertWatchedFile(db, filePath, fileHash, fileMtime, 'skipped');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped');
       return { result: 'skipped', session_id: sessionId };
     }
 
@@ -499,7 +558,7 @@ export function syncAntigravitySessionFileDetailed(
     let fidelity: ProjectionFidelity = 'summary';
     if (rawParsed.messages.length > 0) {
       const parsed = preserveAntigravitySessionMetadata(db, rawParsed);
-      const { messagesKept } = insertParsedSession(db, parsed, filePath, stat.size, fileHash);
+      const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash);
       live = syncAntigravityLiveSession(db, parsed, { keptMessages: messagesKept });
       fidelity = parsed.metadata.fidelity === 'full' ? 'full' : 'summary';
       integration_mode = parsed.metadata.integration_mode
@@ -507,7 +566,7 @@ export function syncAntigravitySessionFileDetailed(
     }
     safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync');
 
-    upsertWatchedFile(db, filePath, fileHash, fileMtime, 'parsed');
+    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed');
 
     return {
       result: 'parsed',
@@ -521,7 +580,7 @@ export function syncAntigravitySessionFileDetailed(
   } catch (err) {
     console.error(`[watcher] Failed to sync Antigravity ${filePath}:`, err);
     try {
-      upsertWatchedFile(db, filePath, fileHash, fileMtime, 'error');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'error');
     } catch (dbErr) {
       console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
     }
@@ -534,15 +593,12 @@ export function discoverAntigravitySessionFiles(dir?: string, options: SyncOptio
 }
 
 export function syncAllAntigravityFiles(db: Database.Database, dir?: string, options: SyncOptions = {}): SyncStats {
-  const files = discoverAntigravitySessionFiles(dir, options);
-  const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length };
+  return syncFiles(discoverAntigravitySessionFiles(dir, options), filePath => syncAntigravitySessionFileDetailed(db, filePath, options).result);
+}
 
-  for (const filePath of files) {
-    const result = syncAntigravitySessionFileDetailed(db, filePath, options).result;
-    stats[result === 'parsed' ? 'parsed' : result === 'skipped' ? 'skipped' : 'errors']++;
-  }
-
-  return stats;
+export function syncAllAntigravityFilesAsync(db: Database.Database, dir?: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
+  const files = options.signal?.aborted ? [] : discoverAntigravitySessionFiles(dir, options);
+  return syncFilesAsync(files, filePath => syncAntigravitySessionFileDetailed(db, filePath, options).result, options.signal);
 }
 
 export function syncAllAntigravitySessions(db: Database.Database, dir?: string, options: SyncOptions = {}): SyncStats {
