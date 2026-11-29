@@ -54,11 +54,12 @@ function fixture(options: { platform?: NodeJS.Platform; servicePid?: number } = 
   const run = (command: string, args: string[]): CommandResult => {
     if (command === 'plutil') {
       if (!service.plistReadable) return { status: 1, stdout: '', stderr: 'Cannot read plist' };
-      const result = onMac
-        ? spawnSync(command, args, { encoding: 'utf8' })
-        : spawnSync('python3', ['-c', 'import json, plistlib, sys; print(json.dumps(plistlib.load(sys.stdin.buffer)))'], {
-          input: fs.readFileSync(args[4]!), encoding: 'utf8',
-        });
+      assert.deepEqual(args.slice(0, 4), ['-convert', 'json', '-o', '-']);
+      const result = spawnSync('python3', ['-c', 'import json, plistlib, sys; print(json.dumps(plistlib.loads(sys.stdin.buffer.read())))'], {
+        input: fs.readFileSync(args[4]!), encoding: 'utf8',
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     }
     calls.push([command, ...args]);
@@ -409,7 +410,7 @@ describe('amon service (launchd)', () => {
     assert.match(await invoke('stop') ?? '', /`amon service start` starts it again/);
   });
 
-  test('restart of a stopped service refuses while another server owns its database', { skip: !onMac }, async () => {
+  test('restart of a stopped service refuses while another server owns its database', async () => {
     const { host, spec, dbPath, calls } = fixture();
     await installService(host, spec());
     await stopService(host);
@@ -430,7 +431,7 @@ describe('amon service (launchd)', () => {
     assert.equal(built.dbPath, path.join(fs.realpathSync(install), 'data', 'agentmonitor.db'));
   });
 
-  test('restart of a stopped service checks the default database under the install when none is recorded', { skip: !onMac }, async () => {
+  test('restart of a stopped service checks the default database under the install when none is recorded', async () => {
     const { host, entryScript, env, root, install, calls } = fixture();
     const { AGENTMONITOR_DB_PATH: _recorded, ...withoutDb } = env;
     await installService(host, buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb }));
@@ -456,7 +457,7 @@ describe('amon service (launchd)', () => {
     assert.equal(serviceStatus(host).loaded, false);
   });
 
-  test('status reads the pid and notices when the recorded CLI is gone', { skip: !onMac }, async () => {
+  test('status reads the pid and notices when the recorded CLI is gone', async () => {
     const { host, spec, entryScript } = fixture();
     await installService(host, spec());
     const status = serviceStatus(host);
