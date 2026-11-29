@@ -9,10 +9,22 @@ import { hookSpoolStatus } from '../import/hook-spool.js';
 export const healthRouter = Router();
 
 const startTime = Date.now();
-const initialStartupStatus = { ready: false, watcher_synced: false, trace_backfill_pending: true };
+type StartupStatus = {
+  ready: boolean;
+  watcher_synced: boolean;
+  trace_backfill_pending: boolean;
+  error: string | null;
+};
+
+const initialStartupStatus: StartupStatus = {
+  ready: false,
+  watcher_synced: false,
+  trace_backfill_pending: true,
+  error: null,
+};
 let startupStatus = { ...initialStartupStatus };
 
-export function updateStartupStatus(status: Partial<typeof initialStartupStatus>): typeof initialStartupStatus {
+export function updateStartupStatus(status: Partial<StartupStatus>): StartupStatus {
   startupStatus = { ...startupStatus, ...status };
   return startupStatus;
 }

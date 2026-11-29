@@ -16,17 +16,23 @@ legacy dashboard has no v1 read consumer in the product.
 ## Startup Health And Readiness
 
 `GET /api/health` returns HTTP 200 and `status: "ok"` once the listener is up,
-including during warmup. Its `startup` object reports three booleans.
+including during warmup and after a warmup failure. Its `startup` object reports
+progress and the first failure.
 
-- `ready` becomes `true` when post-listen warmup finishes, including the initial
-  watcher sweep when enabled. Scheduled event auto-import follows readiness.
+- `ready` becomes `true` when post-listen warmup succeeds, including the initial
+  watcher sweep when enabled. It stays `false` when a warmup phase fails.
 - `watcher_synced` becomes `true` after the initial watcher sweep completes.
   With `--no-watch`, it is `true` from the first health response.
 - `trace_backfill_pending` becomes `false` once trace-summary backfill finishes
   or confirms the summaries are current.
+- `error` is `null` until a warmup phase fails. It then holds a short string
+  identifying the first failed phase and its error.
 
-At the readiness transition, the shared `GET /api/stream` broadcasts one SSE
-data message with this JSON body.
+The server still attempts the remaining warmup phases after a failure.
+Scheduled event auto-import, when enabled, starts after those attempts finish.
+
+On successful warmup, the shared `GET /api/stream` broadcasts one SSE data
+message with this JSON body.
 
 ```json
 {
@@ -34,7 +40,8 @@ data message with this JSON body.
   "payload": {
     "ready": true,
     "watcher_synced": true,
-    "trace_backfill_pending": false
+    "trace_backfill_pending": false,
+    "error": null
   }
 }
 ```

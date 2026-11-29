@@ -44,10 +44,13 @@ roots redirect to `/app/`. Hooks, OTLP exporters, and direct API clients remain 
 origin. Ctrl-C shuts down the runtime and removes its Portless route.
 
 The server opens its HTTP listener after schema initialization. `GET /api/health`
-returns HTTP 200 with `status: "ok"` during warmup. Use `amon health --json` to
-check `startup.ready` for warmup completion, `startup.watcher_synced` for
-initial sync completion, and `startup.trace_backfill_pending` for pending
-trace backfill. See the
+returns HTTP 200 with `status: "ok"` during warmup and after a warmup failure.
+Use `amon health --json` to check `startup.ready` for successful warmup,
+`startup.watcher_synced` for initial sync completion, and
+`startup.trace_backfill_pending` for pending trace backfill. `startup.error`
+is `null` until a phase fails. It then names the first failed phase and its error.
+The server still attempts the remaining phases and `startup.ready` stays `false`.
+See the
 [startup health contract](../api/README.md#startup-health-and-readiness).
 
 During warmup the server fills in missing costs and trace summaries, warms the
@@ -71,7 +74,8 @@ tables and `events`/`sessions` in one pass. Conversations active within
 `AGENTMONITOR_SESSION_TIMEOUT` become `active` and older imports stay `ended`.
 
 With auto-import enabled, the first event import is scheduled 5 seconds after
-readiness, with periodic runs every `AGENTMONITOR_AUTO_IMPORT_MINUTES` (default 10).
+warmup attempts finish, with periodic runs every `AGENTMONITOR_AUTO_IMPORT_MINUTES`
+(default 10).
 `--no-import` or an interval of `0` disables these runs. Event import runs
 synchronously and a large import can delay requests.
 
@@ -101,9 +105,10 @@ refuses while another server owns its database. Output goes to
 `~/Library/Logs/agentmonitor/serve.log`, which nothing rotates.
 
 `amon service status` asks the server's `/api/health` as well as launchd. A
-server that answers during startup reports `warming up` in `health_detail` and
-`responding: true` in JSON. A loaded server that does not answer within 3s reads
-`not responding` and reports `responding: false` in JSON.
+responding server reports `warming up` during startup or `warmup failed: <message>`
+after a failure. Both appear in `health_detail` with `responding: true` in JSON.
+A loaded server that does not answer within 3s reads `not responding` and reports
+`responding: false` in JSON.
 
 Under the service, a watchdog thread ends a server whose event loop has not run
 for 5 minutes while it used under 1s of CPU. This indicates a wait in a blocking

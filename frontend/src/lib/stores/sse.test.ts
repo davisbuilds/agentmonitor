@@ -89,7 +89,7 @@ describe('SSE reconnect signalling', () => {
 });
 
 describe('startup readiness and mounted trace snapshots', () => {
-  const readyStatus = { ready: true, watcher_synced: true, trace_backfill_pending: false };
+  const readyStatus = { ready: true, watcher_synced: true, trace_backfill_pending: false, error: null };
   const traceEndpoint = '/api/v2/trace-quality/traces';
 
   function startupFixture(initiallyReady: boolean) {

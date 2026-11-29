@@ -47,15 +47,21 @@ export function probeServiceHealth(
         }
       });
       response.on('end', () => {
-        let warming: boolean;
+        let detail = live.detail;
         try {
-          const payload = JSON.parse(body) as { startup?: { ready?: boolean } } | null;
-          warming = payload?.startup?.ready === false;
+          const payload = JSON.parse(body) as { startup?: { ready?: boolean; error?: unknown } } | null;
+          const startup = payload?.startup;
+          const error = typeof startup?.error === 'string' ? startup.error.trim() : '';
+          if (error) {
+            detail += ` (warmup failed: ${error})`;
+          } else if (startup?.ready === false) {
+            detail += ' (warming up)';
+          }
         } catch {
           finish(live);
           return;
         }
-        finish(warming ? { ...live, detail: 'answered /api/health (warming up)' } : live);
+        finish({ ...live, detail });
       });
       response.on('error', () => finish(live));
     });

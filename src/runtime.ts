@@ -52,12 +52,14 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
   let autoImportDelay: ReturnType<typeof setTimeout> | undefined;
   let searchIndexMaintenance: SearchIndexMaintenance | undefined;
   let closing = false;
+  let warmupError: string | null = null;
   let cancelWarmupYield: (() => void) | undefined;
   let warmupPromise: Promise<void> | undefined;
   let closePromise: Promise<void> | undefined;
   resetStartupStatus(options.noWatch);
 
   function yieldTurn(): Promise<void> {
+    if (closing) return Promise.resolve();
     return new Promise(resolve => {
       const finish = () => {
         cancelWarmupYield = undefined;
@@ -90,47 +92,71 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     }
   }
 
+  function recordWarmupFailure(phase: string, error: unknown): void {
+    if (closing) return;
+    const reason = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    const message = reason.replace(/\s+/g, ' ').trim().slice(0, 240) || 'Unknown error';
+    warmupError ??= `${phase}: ${message}`;
+    updateStartupStatus({ ready: false, error: warmupError });
+    console.error(`[startup] Warmup failed: ${phase}`, error);
+  }
+
+  async function attemptWarmupPhase(phase: string, run: () => void | Promise<void>): Promise<void> {
+    if (closing) return;
+    try {
+      await run();
+    } catch (error) {
+      recordWarmupFailure(phase, error);
+    }
+  }
+
   async function warmup(): Promise<void> {
     await yieldTurn();
-    if (closing) return;
-
-    const db = getDb();
-    const costs = recalculateEventCosts(db, { apply: true, missingOnly: true });
-    if (costs.costs_attributed > 0) {
-      console.log(`[pricing] labelled the source of ${costs.costs_attributed} existing cost(s)`);
-    }
-    if (costs.updated > 0) {
-      console.log(`[pricing] priced ${costs.updated} usage row(s) that had no cost`);
-    }
-
-    await yieldTurn();
-    if (closing) return;
-    const rebuiltTraceSummaries = await ensureSessionTraceSummaryBackfillChunked({ db, shouldStop: () => closing, yieldTurn });
-    if (closing) return;
-    if (rebuiltTraceSummaries > 0) {
-      if (hasPendingSessionTraceSummaryBackfill(db)) {
-        throw new Error('Trace summaries remain pending after backfill');
+    await attemptWarmupPhase('Cost repair', () => {
+      const costs = recalculateEventCosts(getDb(), { apply: true, missingOnly: true });
+      if (costs.costs_attributed > 0) {
+        console.log(`[pricing] labelled the source of ${costs.costs_attributed} existing cost(s)`);
       }
-      console.log(`[trace-quality] (re)built ${rebuiltTraceSummaries} session trace summaries`);
-    }
-    updateStartupStatus({ trace_backfill_pending: false });
+      if (costs.updated > 0) {
+        console.log(`[pricing] priced ${costs.updated} usage row(s) that had no cost`);
+      }
+    });
 
     await yieldTurn();
-    if (closing) return;
-    getStatsForBroadcast();
-    startHookSpoolDrain();
+    await attemptWarmupPhase('Trace backfill', async () => {
+      const db = getDb();
+      const rebuilt = await ensureSessionTraceSummaryBackfillChunked({ db, shouldStop: () => closing, yieldTurn });
+      if (closing) return;
+      if (rebuilt > 0) {
+        if (hasPendingSessionTraceSummaryBackfill(db)) {
+          throw new Error('Trace summaries remain pending after backfill');
+        }
+        console.log(`[trace-quality] (re)built ${rebuilt} session trace summaries`);
+      }
+      updateStartupStatus({ trace_backfill_pending: false });
+    });
 
-    if (!options.noWatch) await startWatcher();
-    if (closing) return;
-    const startup = updateStartupStatus({ watcher_synced: true, ready: true });
-    broadcaster.broadcast('startup_ready', startup);
+    await yieldTurn();
+    await attemptWarmupPhase('Stats cache', () => { getStatsForBroadcast(); });
+    await attemptWarmupPhase('Hook spool drain', startHookSpoolDrain);
+    if (!options.noWatch) {
+      await attemptWarmupPhase('Watcher sync', async () => {
+        await startWatcher();
+        if (!closing) updateStartupStatus({ watcher_synced: true });
+      });
+    }
 
-    if (!options.noImport && config.autoImportIntervalMinutes > 0) {
+    await attemptWarmupPhase('Auto-import scheduling', () => {
+      if (options.noImport || config.autoImportIntervalMinutes <= 0) return;
       const intervalMs = config.autoImportIntervalMinutes * 60_000;
       autoImportDelay = setTimeout(autoImportAll, 5_000);
       autoImportTimer = setInterval(autoImportAll, intervalMs);
       console.log(`Auto-import: every ${config.autoImportIntervalMinutes}m`);
-    }
+    });
+
+    if (closing || warmupError !== null) return;
+    const startup = updateStartupStatus({ ready: true });
+    broadcaster.broadcast('startup_ready', startup);
   }
 
   async function close(): Promise<void> {
@@ -213,7 +239,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       intervalMs: 6 * 60 * 60_000,
     });
 
-    warmupPromise = warmup().catch(error => console.error('[startup] Warmup failed:', error));
+    warmupPromise = warmup().catch(error => recordWarmupFailure('Startup coordinator', error));
     return {
       url: `http://${config.host}:${config.port}`,
       close,

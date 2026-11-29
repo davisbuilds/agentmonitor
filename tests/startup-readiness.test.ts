@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import Database from 'better-sqlite3';
+import { probeServiceHealth } from '../src/cli/service-health.js';
 import type { StartupMessage } from './helpers/startup-readiness-child.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'amon-startup-readiness-'));
@@ -80,29 +81,29 @@ async function waitFor(predicate: () => boolean, description: string): Promise<v
   }
 }
 
-async function startChild(pauseAt: '--pause-backfill' | '--pause-watcher') {
+async function startChild(mode: '--pause-backfill' | '--pause-watcher' | '--fail-watcher', fixture = root) {
   const port = await reservePort();
   const child = fork(
     fileURLToPath(new URL('./helpers/startup-readiness-child.ts', import.meta.url)),
-    [pauseAt],
+    [mode],
     {
       execArgv: ['--import', 'tsx'],
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: {
         ...process.env,
-        AGENTMONITOR_DB_PATH: dbPath,
+        AGENTMONITOR_DB_PATH: path.join(fixture, 'startup.db'),
         AGENTMONITOR_PORT: String(port),
         AGENTMONITOR_HOST: '127.0.0.1',
         AGENTMONITOR_AUTO_IMPORT_MINUTES: '10',
         AGENTMONITOR_GIT_POLL_INTERVAL_MS: '0',
-        AGENTMONITOR_CLAUDE_DIR: claudeDir,
-        AGENTMONITOR_PROJECTS_DIR: root,
-        AGENTMONITOR_ANTIGRAVITY_DIR: path.join(root, 'antigravity'),
-        AGENTMONITOR_HOOK_SPOOL_DIR: path.join(root, 'hook-spool'),
-        AGENTMONITOR_EXECUTIONS_DIR: path.join(root, 'executions'),
-        AGENTMONITOR_SKILL_CATALOG_DIRS: path.join(root, 'skills'),
+        AGENTMONITOR_CLAUDE_DIR: path.join(fixture, 'claude'),
+        AGENTMONITOR_PROJECTS_DIR: fixture,
+        AGENTMONITOR_ANTIGRAVITY_DIR: path.join(fixture, 'antigravity'),
+        AGENTMONITOR_HOOK_SPOOL_DIR: path.join(fixture, 'hook-spool'),
+        AGENTMONITOR_EXECUTIONS_DIR: path.join(fixture, 'executions'),
+        AGENTMONITOR_SKILL_CATALOG_DIRS: path.join(fixture, 'skills'),
         AGENTMONITOR_SYNC_EXCLUDE_PATTERNS: '',
-        CODEX_HOME: path.join(root, 'codex'),
+        CODEX_HOME: path.join(fixture, 'codex'),
       },
     },
   );
@@ -141,7 +142,7 @@ async function readHealth(url: string) {
   assert.equal(response.status, 200);
   return await response.json() as {
     status: string;
-    startup: { ready: boolean; watcher_synced: boolean; trace_backfill_pending: boolean };
+    startup: { ready: boolean; watcher_synced: boolean; trace_backfill_pending: boolean; error: string | null };
   };
 }
 
@@ -188,7 +189,7 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
   assert.equal(liveness.status, 'ok');
   assert.ok(elapsed < 1_000, `HTTP liveness took ${elapsed} ms`);
   t.diagnostic(`HTTP liveness took ${elapsed} ms`);
-  assert.deepEqual(liveness.startup, { ready: false, watcher_synced: false, trace_backfill_pending: true });
+  assert.deepEqual(liveness.startup, { ready: false, watcher_synced: false, trace_backfill_pending: true, error: null });
   await first.waitForMessage('backfill-paused');
   assert.equal(first.messages.some(message => message.type === 'auto-import-scheduled'), false);
 
@@ -218,7 +219,7 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
   const restarted = await second.waitForMessage('listening');
   await second.waitForMessage('watcher-paused');
   const syncing = await readHealth(restarted.url);
-  assert.deepEqual(syncing.startup, { ready: false, watcher_synced: false, trace_backfill_pending: false });
+  assert.deepEqual(syncing.startup, { ready: false, watcher_synced: false, trace_backfill_pending: false, error: null });
   assert.equal(second.messages.some(message => message.type === 'auto-import-scheduled'), false);
 
   const streamAbort = new AbortController();
@@ -252,7 +253,7 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
     await delay(10);
     health = await readHealth(restarted.url);
   }
-  assert.deepEqual(health.startup, { ready: true, watcher_synced: true, trace_backfill_pending: false });
+  assert.deepEqual(health.startup, { ready: true, watcher_synced: true, trace_backfill_pending: false, error: null });
   await second.waitForMessage('auto-import-scheduled');
   const imported = db.prepare("SELECT COUNT(*) FROM events WHERE session_id = 'auto-import'").pluck();
   await waitFor(() => imported.get() === 1, 'scheduled import to store the transcript event');
@@ -306,3 +307,108 @@ test('chunked backfill reads transcript-only sessions from its supplied handle',
     copy.close();
   }
 });
+
+for (const scenario of ['cost repair', 'trace backfill', 'watcher'] as const) {
+  test(`a failed ${scenario} is visible and unaffected capture still runs`, async t => {
+    const fixture = path.join(root, scenario.replaceAll(' ', '-'));
+    const fixtureDbPath = path.join(fixture, 'startup.db');
+    const projectsDir = path.join(fixture, 'claude', 'projects', 'example');
+    const spool = path.join(fixture, 'hook-spool');
+    fs.mkdirSync(projectsDir, { recursive: true });
+    fs.mkdirSync(spool, { mode: 0o700 });
+    fs.writeFileSync(path.join(spool, '1-spooled.json'), JSON.stringify({
+      event_id: 'spooled', session_id: 'spool-fixture', agent_type: 'claude_code', event_type: 'user_prompt',
+    }), { mode: 0o600 });
+    fs.writeFileSync(path.join(projectsDir, 'import-fixture.jsonl'), JSON.stringify({
+      type: 'assistant', sessionId: 'import-fixture', timestamp: new Date().toISOString(),
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Capture stays active' }], model: 'claude-haiku-4-5-20251001' },
+    }) + '\n');
+
+    const seed = new Database(fixtureDbPath);
+    try {
+      initSchema(seed);
+      seed.exec(`
+        INSERT INTO events (session_id, agent_type, event_type, model, tokens_in)
+        VALUES ('warmup-fixture', 'codex', 'llm_response', 'gpt-5', 42);
+      `);
+      if (scenario === 'cost repair') {
+        seed.exec(`
+          CREATE TRIGGER fail_cost_repair BEFORE UPDATE OF cost_usd ON events
+          WHEN NEW.session_id = 'warmup-fixture'
+          BEGIN SELECT RAISE(ABORT, 'fixture cost repair failure'); END;
+        `);
+      }
+      if (scenario === 'trace backfill') {
+        seed.exec(`
+          UPDATE events SET cost_usd = 0.01, cost_source = 'reported' WHERE session_id = 'warmup-fixture';
+          CREATE TRIGGER fail_trace_backfill BEFORE INSERT ON session_trace_summary
+          WHEN NEW.session_id = 'warmup-fixture'
+          BEGIN SELECT RAISE(ABORT, 'fixture trace backfill failure'); END;
+        `);
+      }
+    } finally {
+      seed.close();
+    }
+
+    const runtime = await startChild(scenario === 'watcher' ? '--fail-watcher' : '--pause-watcher', fixture);
+    t.after(() => stopChild(runtime.child));
+    const { url } = await runtime.waitForMessage('listening');
+    const reason = `fixture ${scenario} failure`;
+    await waitFor(() => runtime.logs().includes(reason), 'the injected warmup error');
+    assert.match(runtime.logs(), /\[startup\] Warmup failed:/);
+    const health = await readHealth(url);
+    assert.equal(health.status, 'ok');
+    assert.equal(health.startup.ready, false);
+    assert.match(health.startup.error ?? '', new RegExp(reason));
+
+    const address = new URL(url);
+    const serviceHealth = await probeServiceHealth(address.hostname, Number(address.port), 1_000);
+    assert.equal(serviceHealth.responding, true);
+    assert.match(serviceHealth.detail, /warmup failed:/);
+    assert.match(serviceHealth.detail, new RegExp(reason));
+
+    let frames: ReturnType<typeof readStream> | undefined;
+    if (scenario !== 'watcher') {
+      await runtime.waitForMessage('watcher-paused');
+      const streamAbort = new AbortController();
+      t.after(() => streamAbort.abort());
+      const stream = await fetch(`${url}/api/stream`, {
+        signal: AbortSignal.any([streamAbort.signal, AbortSignal.timeout(10_000)]),
+      });
+      assert.equal(stream.status, 200);
+      frames = readStream(stream);
+      assert.equal((await frames.next()).value?.type, 'connected');
+      runtime.child.send('resume');
+    }
+
+    await runtime.waitForMessage('auto-import-scheduled');
+    const reader = new Database(fixtureDbPath, { readonly: true, fileMustExist: true });
+    try {
+      const imported = reader.prepare("SELECT count(*) FROM events WHERE session_id = 'import-fixture'").pluck();
+      await waitFor(() => imported.get() === 1, 'auto-import after the failed phase');
+      assert.equal(reader.prepare("SELECT count(*) FROM events WHERE event_id = 'spooled'").pluck().get(), 1);
+      if (scenario !== 'watcher') {
+        assert.equal(reader.prepare("SELECT count(*) FROM browsing_sessions WHERE id = 'import-fixture'").pluck().get(), 1);
+      }
+    } finally {
+      reader.close();
+    }
+    assert.deepEqual((await readHealth(url)).startup, {
+      ready: false,
+      watcher_synced: scenario !== 'watcher',
+      trace_backfill_pending: scenario === 'trace backfill',
+      error: health.startup.error,
+    });
+
+    await stopChild(runtime.child);
+    assert.equal(runtime.child.exitCode, 0, runtime.logs());
+    if (frames) {
+      let imported = false;
+      for await (const frame of frames) {
+        assert.notEqual(frame.type, 'startup_ready', 'failed warmup should not announce readiness');
+        if (frame.type === 'session_update' && frame.payload?.type === 'auto_import') imported = true;
+      }
+      assert.ok(imported, 'stream should carry auto-import updates after failed warmup');
+    }
+  });
+}

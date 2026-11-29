@@ -48,6 +48,10 @@ if (process.argv.includes('--pause-watcher')) {
   });
 }
 
+if (process.argv.includes('--fail-watcher')) {
+  mock.method(FSWatcher.prototype, 'add', () => { throw new Error('fixture watcher failure'); });
+}
+
 const timeout = globalThis.setTimeout;
 mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
   if (delay !== 5_000 || callback.name !== 'autoImportAll') return timeout(callback, delay, ...args);
