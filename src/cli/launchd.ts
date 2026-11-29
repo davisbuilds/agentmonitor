@@ -288,11 +288,6 @@ export function uninstallService(host: LaunchdHost): boolean {
   return state.loaded || existed;
 }
 
-/**
- * Stop the service's server and unload its agent, keeping the plist, so launchd
- * neither restarts it nor counts it as installed-and-running. It starts again on
- * `amon service restart` or at the next login (RunAtLoad).
- */
 export async function stopService(host: LaunchdHost): Promise<'stopped' | 'already-stopped'> {
   assertSupported(host);
   const state = readServiceState(host);
@@ -305,29 +300,51 @@ export async function stopService(host: LaunchdHost): Promise<'stopped' | 'alrea
   return 'stopped';
 }
 
+export function startService(host: LaunchdHost): 'started' | 'already-running' {
+  const state = readServiceState(host);
+  if (!state.loaded) return bootstrapStoppedService(host, 'amon service start');
+  if (state.pid !== null) return 'already-running';
+
+  ensureNoConflictingOwner(host, plistPath(host), 'amon service start');
+  launchctl(host, ['kickstart', `${domain(host)}/${SERVICE_LABEL}`]);
+  return 'started';
+}
+
 /**
  * Restart the service's server so it loads the build now on disk, or start a
  * stopped service from its plist. A stopped service is not started while
  * another server owns its database, for the reason installService gives.
  */
 export function restartService(host: LaunchdHost): 'restarted' | 'started' {
-  assertSupported(host);
   if (readServiceState(host).loaded) {
     launchctl(host, ['kickstart', '-k', `${domain(host)}/${SERVICE_LABEL}`]);
     return 'restarted';
   }
+  return bootstrapStoppedService(host, 'amon service restart');
+}
+
+type StartCommand = 'amon service start' | 'amon service restart';
+
+function bootstrapStoppedService(host: LaunchdHost, commandName: StartCommand): 'started' {
   const file = plistPath(host);
+  ensureNoConflictingOwner(host, file, commandName);
+  launchctl(host, ['bootstrap', domain(host), file]);
+  return 'started';
+}
+
+function ensureNoConflictingOwner(host: LaunchdHost, file: string, commandName: StartCommand): void {
   const plist = readPlist(host, file);
   if (!plist) throw notInstalled();
   const dbPath = installedDbPath(plist);
+  if (!dbPath && commandName === 'amon service start') {
+    throw new CliError("Cannot determine the installed service's database path. Run `amon service install` to refresh the installation.");
+  }
   const owner = dbPath ? readRuntimeOwner(dbPath) : null;
   if (owner) {
     throw new CliError(
-      `AgentMonitor PID ${owner.pid} already serves ${dbPath}. Stop it, then rerun \`amon service restart\`.`,
+      `AgentMonitor PID ${owner.pid} already serves ${dbPath}. Stop it, then rerun \`${commandName}\`.`,
     );
   }
-  launchctl(host, ['bootstrap', domain(host), file]);
-  return 'started';
 }
 
 function notInstalled(): CliError {

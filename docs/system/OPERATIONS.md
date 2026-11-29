@@ -88,8 +88,9 @@ On startup, `amon serve` starts provider quota polling. For Codex it runs `codex
 pnpm build
 amon service install     # or: node dist/cli.js service install
 amon service status
+amon service start       # start an installed service if it has no running PID
 amon service restart     # after every rebuild; also starts a stopped service
-amon service stop        # stays installed; starts again on restart or at login
+amon service stop        # stays installed; starts again on demand or at login
 amon service uninstall
 ```
 
@@ -100,8 +101,12 @@ runs the build the installing CLI belongs to (`node <install>/dist/cli.js serve
 when it exits with an error. A server that was stopped (`amon service stop`,
 `amon service uninstall`) exits cleanly and stays stopped: `stop` unloads the
 agent but keeps its plist, waits for the server to exit, and leaves it stopped
-until `amon service restart` or the next login. Restarting a stopped service
-refuses while another server owns its database. Output goes to
+until `amon service start` or the next login. `amon service start` uses the
+database from the installed plist and refuses to launch while another process
+owns it. If launchd already reports a PID, `start` leaves that process running.
+`amon service start --json` reports `{"outcome":"started"}` or
+`{"outcome":"already-running"}`. Use `amon service status` to check whether the
+server responds after a start. Output goes to
 `~/Library/Logs/agentmonitor/serve.log`, which nothing rotates.
 
 `amon service status` asks the server's `/api/health` as well as launchd. A
@@ -378,8 +383,9 @@ result directories. After a scored campaign finishes, verify its sealed run with
 OpenBench on the execution host, transfer the unchanged results JSONL privately
 to the dashboard host, check its SHA-256 against the verified source, and run
 `amon import benchmark /absolute/path/to/results.jsonl` there. Reimporting the
-same study and cell is idempotent. Check `amon benchmarks list` or the Benchmarks
-page for the expected study and cell count before calling delivery complete.
+same study and cell is idempotent. Add `--dry-run` to preview the input without
+opening a database. Check `amon benchmarks list` or the Benchmarks page for the
+expected study and cell count before calling delivery complete.
 Keep qualification controls separate from scored studies.
 
 Canonical Harbor rows use their embedded suite manifest hash as the study key
@@ -395,6 +401,9 @@ disappears. A file moved to a differently named directory cannot match those
 rows; re-import it from a directory with the original name.
 
 ## Database Backup And Repair Safety
+
+Database repair previews and cost checks use read-only connections and can run
+while the server writes to the database. Run a preview before applying a repair.
 
 Create an application-consistent backup while the WAL writer remains active:
 
@@ -599,9 +608,9 @@ The repair also bills each transcript line once when several rows hold it:
 
 A row that now bills different, non-zero tokens keeps a reported cost; an
 estimated cost is recomputed from the new tokens. On a store older than cost
-provenance, the repair first labels each unlabelled cost as estimated or
-reported, the same way startup does, so that comparison runs against the tokens
-the cost was written for.
+provenance, the preview classifies unlabelled costs in memory using the same
+rules as startup. Applying the repair records the labels before changing usage,
+so the classification uses the tokens the cost was written for.
 
 Each turn is billed with the usage on its **last** line. Every line of a turn
 repeats its input and cache counts; a main transcript repeats the final output
@@ -796,8 +805,8 @@ stored keeps its row, because both paths key it by `response_id`.
 
 It reconciles each discoverable native session once through the importer's own
 family path, so a repaired session is what a fresh complete import would store.
-The preview runs the same work and rolls it back. A forced parse of an isolated
-raw leaf is not a repair: it cannot establish inherited accounting or complete
+The preview compares the planned rows to the stored rows in memory. A forced
+parse of an isolated raw leaf cannot establish inherited accounting or complete
 ownership. Use this command for event usage and `amon sync sessions --source
 codex --force` for the separate browser projection, with complete source families
 available to both.
@@ -941,7 +950,7 @@ insert-only imports skip or leave older rows alongside newer IDs. Reconcile
 them atomically from the conversation `.db` files with:
 
 ```sh
-amon costs repair-antigravity-usage --dry-run --json   # preview, rolls back writes
+amon costs repair-antigravity-usage --dry-run --json   # read-only preview
 amon costs repair-antigravity-usage --apply
 ```
 
@@ -949,7 +958,7 @@ Options:
 
 - `--dry-run` (also the default when `--apply` is omitted): previews changed
   sessions, row mutations, legacy ID migrations, and before/after token and cost
-  totals across changed sessions, then rolls back every write.
+  totals across changed sessions using a read-only connection.
 - `--apply`: takes exclusive runtime ownership on the database (refusing while
   `amon serve` runs against that database), migrates legacy ordinal `gen:i` rows
   and removes preexisting duplicates under stable `gen:msg:<messageId>` /
@@ -1031,7 +1040,7 @@ recalc only ever rewrites `estimated` rows and fills NULL ones. It never touches
 a full recalc:
 
 ```bash
-amon costs recalc --dry-run --json   # labels, then reports, then rolls back
+amon costs recalc --dry-run --json   # preview rates and provenance without writes
 amon costs recalc
 ```
 
@@ -1077,7 +1086,10 @@ The live path upserts one row per `(account, session_id)` and records a publicat
 lineage row. Re-publication does not retract a warehouse row when local data is
 later deleted, but it does delete the account's rows for session ids that a row
 it publishes supersedes (a Codex rollout alias of a session published under its
-UUID); the dry-run reports how many it would retract. `--dry-run` needs no DSN and opens no Postgres connection.
+UUID). `--dry-run` reports how many it would retract, using a read-only local
+connection. If trace summaries are missing or stale, it warns that backfill is
+pending and plans from the summaries already stored. It needs no DSN and opens
+no Postgres connection.
 `--min-batch` prevents accidental tiny publishes but is not a privacy threshold.
 Changing the account label can duplicate BI identity and emits a warning.
 
