@@ -1,3 +1,4 @@
+import type { Database } from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { importedClaudeCostByModel } from '../db/queries.js';
@@ -174,7 +175,7 @@ function recentSessionFiles(claudeDir: string, limit: number): string[] {
  * Read-only. A model the harness billed that amon has no rows for is usage the
  * transcript never recorded, such as side requests on a smaller model.
  */
-export function checkClaudeTranscriptCosts(options: { claudeDir: string; limit?: number }): ClaudeTranscriptCostCheck[] {
+export function checkClaudeTranscriptCosts(options: { claudeDir: string; limit?: number }, db?: Database): ClaudeTranscriptCostCheck[] {
   return recentSessionFiles(options.claudeDir, options.limit ?? 20).map((file): ClaudeTranscriptCostCheck => {
     const sessionId = path.basename(file, '.jsonl');
     const { checkpoint, sightings } = scanTranscript(fs.readFileSync(file, 'utf-8'));
@@ -184,7 +185,7 @@ export function checkClaudeTranscriptCosts(options: { claudeDir: string; limit?:
       return { session_id: sessionId, status: 'no_cut', since: checkpoint.since, cut: checkpoint.cut, ...empty };
     }
 
-    const rows = importedClaudeCostByModel(sessionId, checkpoint.since, checkpoint.cut);
+    const rows = importedClaudeCostByModel(sessionId, checkpoint.since, checkpoint.cut, db);
     const amon = new Map(rows.map(row => [row.model ?? '', row]));
     const unpricedRows = rows.reduce((sum, row) => sum + row.unpriced, 0);
     // WHY: Summing unpriced rows silently drops their costs and understates the imported total.

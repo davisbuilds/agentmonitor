@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { getDb } from './connection.js';
+import type { Database } from 'better-sqlite3';
+import { getDb, openReadOnlyDb } from './connection.js';
 import { CODEX_STREAM_EVENT_NAMES, isCodexStreamFragmentKind } from '../otel/parser.js';
 import { recountProjectedSummaryMessages, restoreProjectedSessionBounds } from '../live/projector.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
@@ -46,8 +47,7 @@ function isStoredFragment(row: Candidate): boolean {
     && typeof record.event_kind === 'string' && isCodexStreamFragmentKind(record.event_kind);
 }
 
-function inventory() {
-  const db = getDb();
+function inventory(db: Database) {
   const candidates = db.prepare(`
     SELECT id, event_id, session_id, metadata FROM events
     WHERE agent_type = 'codex' AND source = 'otel' AND event_type = 'response'
@@ -91,7 +91,14 @@ export function pruneCodexStreamFragments(options: { dbPath: string; expectDiges
     digest: plan.digest,
     applied,
   });
-  if (options.expectDigest === undefined) return summarize(inventory(), false);
+  if (options.expectDigest === undefined) {
+    const db = openReadOnlyDb(options.dbPath);
+    try {
+      return db.transaction(() => summarize(inventory(db), false))();
+    } finally {
+      db.close();
+    }
+  }
 
   const ownership = acquireRuntimeOwnership(options.dbPath);
   try {
@@ -100,7 +107,7 @@ export function pruneCodexStreamFragments(options: { dbPath: string; expectDiges
       throw new Error('The open database is not the one whose ownership was taken');
     }
     const run = db.transaction(() => {
-      const plan = inventory();
+      const plan = inventory(db);
       if (plan.digest !== options.expectDigest) throw new Error('Fragment inventory changed; preview again');
       const turnsFor = db.prepare('SELECT id FROM session_turns WHERE session_id = ? AND source_turn_id = ?');
       const deleteItems = db.prepare('DELETE FROM session_items WHERE turn_id = ?');
@@ -116,7 +123,7 @@ export function pruneCodexStreamFragments(options: { dbPath: string; expectDiges
       for (const sessionId of new Set(plan.fragments.map(row => row.session_id))) {
         recountProjectedSummaryMessages(db, sessionId);
         restoreProjectedSessionBounds(db, sessionId);
-        maintainSessionTraceSummary(sessionId);
+        maintainSessionTraceSummary(sessionId, db);
       }
       return summarize(plan, true);
     });

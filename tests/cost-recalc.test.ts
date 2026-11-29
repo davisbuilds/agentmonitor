@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import test, { after, before, beforeEach, describe } from 'node:test';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-cost-recalc-'));
@@ -134,6 +135,26 @@ describe('recalculateEventCosts', () => {
     assert.equal(report.updated, 1);
     assert.equal(report.dry_run, true);
     assert.equal(costOf('unpriced'), null);
-    assert.equal(report.sessions_resummarized, 0);
+    assert.equal(report.sessions_resummarized, 1);
+  });
+
+  test('reports the same full cost diff as applying on a store with legacy provenance', () => {
+    seed('session-a', 'unpriced', null);
+    seed('session-a', 'stale-estimate', 0.5, 'import', 'estimated');
+    seed('session-b', 'legacy-estimate', TABLE_COST);
+    seed('session-b', 'captured', 1.5, 'benchmark');
+    const reader = new Database(process.env.AGENTMONITOR_DB_PATH!, { readonly: true, fileMustExist: true });
+    try {
+      const preview = recalculateEventCosts(reader, { apply: false });
+      assert.deepEqual(preview, {
+        dry_run: true, missing_only: false, scanned: 3, updated: 2, unchanged: 1,
+        unknown_model: 0, costs_attributed: 2, sessions_resummarized: 1,
+      });
+      assert.equal(costOf('unpriced'), null);
+      assert.equal(costOf('stale-estimate'), 0.5);
+      assert.deepEqual(recalculateEventCosts(getDb(), { apply: true }), { ...preview, dry_run: false });
+    } finally {
+      reader.close();
+    }
   });
 });

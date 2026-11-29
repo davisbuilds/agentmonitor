@@ -274,16 +274,47 @@ after(() => {
 });
 
 describe('Antigravity usage repair', () => {
-  test('dry-run preview writes nothing and matches what apply commits', () => {
+  test('read-only preview measures inserts, updates, deletes and reconciliation like apply', () => {
     const t0 = Date.UTC(2026, 10, 10, 12, 0, 0) / 1000;
     const t1 = t0 + 3600;
-    seedLegacySession('agr-repair-01', t0, t1, { project: 'proj-alpha' });
+    const lifecycleOnlySession = 'agr-repair-lifecycle';
+    seedLegacySession(lifecycleOnlySession, t0, t1);
+    repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    getDb().prepare('UPDATE sessions SET last_event_at = datetime(?) WHERE id = ?')
+      .run('2026-11-10T12:00:00Z', lifecycleOnlySession);
+    const file = seedLegacySession('agr-repair-01', t0, t1, { project: 'proj-alpha' });
+    seedLegacySession('agr-repair-01-dup', t0, t1, { alsoDuplicateNewId: true });
+    const convDb = new Database(file);
+    try {
+      convDb.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)').run(1, genMetaBlob({
+        model: 'gemini-4-neon',
+        modelEnum: 1531,
+        input: 10,
+        output: 10,
+        messageId: 'additional-generation',
+        createdSecs: t1,
+      }));
+    } finally {
+      convDb.close();
+    }
     const beforeSnap = snapshotTables();
 
-    const preview = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: false });
+    const readDb = new Database(dbPath, { readonly: true, fileMustExist: true });
+    let preview;
+    try {
+      preview = repairAntigravityImportUsage(readDb, { antigravityDir: agrDir, apply: false });
+    } finally {
+      readDb.close();
+    }
     assert.deepEqual(snapshotTables(), beforeSnap, 'preview must not mutate database');
     assert.equal(preview.apply, false);
-    assert.equal(preview.sessions_changed, 1);
+    assert.deepEqual(preview.sessions_failed, []);
+    assert.equal(preview.sessions_changed, 3);
+    assert.equal(preview.sessions_resummarized, 3);
+    assert.equal(preview.rows_matched, 3);
+    assert.equal(preview.rows_inserted, 1);
+    assert.equal(preview.rows_updated, 2);
+    assert.equal(preview.rows_deleted, 1);
     assert.equal(preview.legacy_ids_migrated, 1);
     assert.ok(preview.tokens_in_after < preview.tokens_in_before);
     assert.ok(preview.cost_after_usd < preview.cost_before_usd);

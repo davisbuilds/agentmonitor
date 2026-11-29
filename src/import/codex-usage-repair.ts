@@ -120,34 +120,20 @@ function metadataOf(event: NormalizedIngestEvent | undefined): Record<string, un
   return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as Record<string, unknown> : {};
 }
 
-/**
- * Bring stored Codex import rows back in line with their rollouts.
- *
- * Every discoverable rollout is reconciled through the same path the importer
- * uses, so a repaired session is exactly what a fresh import would store. A
- * preview runs the same work and rolls it back. Each changed row is classified
- * by the evidence it carries, and each changed session is checked against an
- * instrument outside the parse: a plain session against the rollout's own final
- * cumulative counter, and a subagent, whose counter includes its parent's,
- * against Codex's per-request OTEL.
- *
- * Nothing is inferred from absence: a session whose rollout is gone, and a
- * rollout that cannot prove which session it owns, are counted and untouched.
- */
 export function repairCodexImportUsage(
-  _db: Database,
+  db: Database,
   options: CodexUsageRepairOptions = {},
 ): CodexUsageRepairReport {
   const apply = options.apply === true;
-  const ownership = apply ? acquireRuntimeOwnership(options.dbPath ?? _db.name) : null;
+  const ownership = apply ? acquireRuntimeOwnership(options.dbPath ?? db.name) : null;
   try {
-    return repairWithin(apply, options);
+    return repairWithin(db, apply, options);
   } finally {
     ownership?.release();
   }
 }
 
-function repairWithin(apply: boolean, options: CodexUsageRepairOptions): CodexUsageRepairReport {
+function repairWithin(db: Database, apply: boolean, options: CodexUsageRepairOptions): CodexUsageRepairReport {
   const report: CodexUsageRepairReport = {
     apply,
     files_scanned: 0,
@@ -198,8 +184,8 @@ function repairWithin(apply: boolean, options: CodexUsageRepairOptions): CodexUs
     let result: ReturnType<typeof reconcileCodexRollout>;
     let stored: ImportedCodexRow[] = [];
     try {
-      const peek = reconcileCodexRollout(filePath, { apply: false, codexDir: options.codexDir, inventory }, read);
-      if (peek.counts.session_id) stored = listImportedCodexRows(peek.counts.session_id);
+      const peek = reconcileCodexRollout(filePath, { apply: false, codexDir: options.codexDir, inventory, previewDb: db }, read);
+      if (peek.counts.session_id) stored = listImportedCodexRows(peek.counts.session_id, db);
       result = apply ? reconcileCodexRollout(filePath, { apply: true, codexDir: options.codexDir, inventory }, read) : peek;
     } catch (err) {
       report.sessions_failed.push({ rollout: path.basename(filePath), error: err instanceof Error ? err.message : String(err) });
@@ -275,7 +261,7 @@ function repairWithin(apply: boolean, options: CodexUsageRepairOptions): CodexUs
       continue;
     }
 
-    const otel = getCodexOtelUsage(counts.session_id!);
+    const otel = getCodexOtelUsage(counts.session_id!, db);
     if (otel.tokens > 0) {
       report.otel_sessions_checked++;
       const ratioBefore = before.tokens / otel.tokens;
@@ -295,6 +281,6 @@ function repairWithin(apply: boolean, options: CodexUsageRepairOptions): CodexUs
     }
   }
 
-  report.sessions_without_rollout = listImportedCodexSessionIds().filter(id => !seenSessions.has(id)).length;
+  report.sessions_without_rollout = listImportedCodexSessionIds(db).filter(id => !seenSessions.has(id)).length;
   return report;
 }

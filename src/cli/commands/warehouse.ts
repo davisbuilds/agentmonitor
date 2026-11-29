@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { parseDateOption, parseIntegerOption, parseOptionSet } from '../args.js';
 import { registerCommand } from '../commands.js';
+import { initReadOnlyDb, initWriteDb } from '../db.js';
 import { invalidUsage, unavailable } from '../errors.js';
 import { writeJson, writeStderr, writeStdout } from '../output.js';
 import type { CliContext } from '../output.js';
@@ -23,13 +24,6 @@ function parseWarehousePublishArgs(args: string[]) {
     account: parsed.values.get('--account'),
     minBatch,
   };
-}
-
-async function initDb() {
-  const { initSchema } = await import('../../db/schema.js');
-  const { closeDb } = await import('../../db/connection.js');
-  initSchema();
-  return { closeDb };
 }
 
 function withSuppressedConsoleLog<T>(suppress: boolean, fn: () => T): T {
@@ -61,10 +55,10 @@ export function registerWarehouseCommands(): void {
     async handler(ctx, args) {
       const options = parseWarehousePublishArgs(args);
       const emitJson = ctx.global.json || options.json;
-      const { closeDb } = await initDb();
+      const { db, closeDb } = await (options.dryRun ? initReadOnlyDb() : initWriteDb());
       try {
         const { config } = await import('../../config.js');
-        const { ensureSessionTraceSummaryBackfill } = await import('../../trace-quality/summary.js');
+        const { ensureSessionTraceSummaryBackfill, hasPendingSessionTraceSummaryBackfill } = await import('../../trace-quality/summary.js');
         const { listWarehouseSessionTraceSummaries, listWarehouseSupersededSessionIds } = await import('../../warehouse/source.js');
         const {
           mapSummaryToRunRow,
@@ -86,19 +80,25 @@ export function registerWarehouseCommands(): void {
           );
         }
 
-        withSuppressedConsoleLog(emitJson, () => ensureSessionTraceSummaryBackfill());
+        if (options.dryRun) {
+          if (hasPendingSessionTraceSummaryBackfill(db)) {
+            writeStderr(ctx, 'warning: trace summary backfill is pending; this preview uses stored summaries.');
+          }
+        } else {
+          withSuppressedConsoleLog(emitJson, () => ensureSessionTraceSummaryBackfill());
+        }
         const runId = `amon-${randomUUID()}`;
         const summaries = listWarehouseSessionTraceSummaries({
           date_from: options.dateFrom,
           date_to: options.dateTo,
-        });
+        }, db);
         const rows = summaries.map(summary => mapSummaryToRunRow(summary, account, runId));
         for (const row of rows) {
           assertContentFree(row);
         }
         const batch = applyMinBatch(rows, options.minBatch);
         // WHY: Older exports used one summary per session, before aliases were published separately.
-        const retractSessionIds = listWarehouseSupersededSessionIds(batch.published.map(row => row.session_id));
+        const retractSessionIds = listWarehouseSupersededSessionIds(batch.published.map(row => row.session_id), db);
         const lineage = buildLineage({
           runId,
           account,

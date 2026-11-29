@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
-import { markStatsDirty, serializeEventMetadata } from '../db/queries.js';
+import { eventIdExists, markStatsDirty, serializeEventMetadata } from '../db/queries.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -95,8 +95,6 @@ interface SessionReconcileCounts {
   after: UsageAccumulator;
 }
 
-const PREVIEW_ROLLBACK = Symbol('antigravity-repair-preview');
-
 function emptyUsage(): UsageAccumulator {
   return { tokensIn: 0, tokensOut: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 }
@@ -123,6 +121,22 @@ function totalTokens(acc: UsageAccumulator): number {
 
 function expectedCostSource(event: ParsedImportEvent): 'estimated' | null {
   return event.cost_usd != null ? 'estimated' : null;
+}
+
+function llmWriteValues(event: ParsedImportEvent) {
+  return {
+    event_id: event.event_id,
+    tokens_in: event.tokens_in,
+    tokens_out: event.tokens_out,
+    cache_read_tokens: event.cache_read_tokens ?? 0,
+    cache_write_tokens: event.cache_write_tokens ?? 0,
+    model: event.model ?? null,
+    project: event.project ?? null,
+    cost_usd: event.cost_usd ?? null,
+    cost_source: expectedCostSource(event),
+    client_timestamp: event.client_timestamp ?? null,
+    metadata: serializeEventMetadata(event.metadata),
+  };
 }
 
 function llmRowMatches(row: StoredAntigravityEventRow, event: ParsedImportEvent): boolean {
@@ -263,176 +277,130 @@ function reconcileSessionInDb(
     after: emptyUsage(),
   };
 
-  try {
-    db.transaction(() => {
-      const storedAll = db.prepare(`
-        SELECT id, event_id, event_type,
-               COALESCE(tokens_in, 0) AS tokens_in,
-               COALESCE(tokens_out, 0) AS tokens_out,
-               COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
-               COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
-               model, project, cost_usd, cost_source, client_timestamp, created_at, metadata
-        FROM events
-        WHERE session_id = ? AND source = 'import' AND agent_type = 'antigravity' AND event_id LIKE 'import-agr-%'
-      `).all(snapshot.sessionId) as StoredAntigravityEventRow[];
+  return db.transaction(() => {
+    const storedAll = db.prepare(`
+      SELECT id, event_id, event_type,
+             COALESCE(tokens_in, 0) AS tokens_in,
+             COALESCE(tokens_out, 0) AS tokens_out,
+             COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
+             COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
+             model, project, cost_usd, cost_source, client_timestamp, created_at, metadata
+      FROM events
+      WHERE session_id = ? AND source = 'import' AND agent_type = 'antigravity' AND event_id LIKE 'import-agr-%'
+    `).all(snapshot.sessionId) as StoredAntigravityEventRow[];
 
-      const storedLlms = storedAll.filter((r) => r.event_type === 'llm_response');
-      const storedOther = storedAll.filter((r) => r.event_type !== 'llm_response');
-      const parsedGens = parsedEvents.filter((e) => e.event_type === 'llm_response');
-      const parsedOtherById = new Map(
-        parsedEvents.filter((e) => e.event_type !== 'llm_response' && e.event_id).map((e) => [e.event_id!, e]),
-      );
+    const storedLlms = storedAll.filter((r) => r.event_type === 'llm_response');
+    const storedOther = storedAll.filter((r) => r.event_type !== 'llm_response');
+    const parsedGens = parsedEvents.filter((e) => e.event_type === 'llm_response');
+    const parsedOtherById = new Map(
+      parsedEvents.filter((e) => e.event_type !== 'llm_response' && e.event_id).map((e) => [e.event_id!, e]),
+    );
 
-      for (const row of storedLlms) addStoredUsage(counts.before, row);
-      for (const event of parsedGens) addParsedUsage(counts.after, event);
+    for (const row of storedLlms) addStoredUsage(counts.before, row);
+    for (const event of parsedGens) addParsedUsage(counts.after, event);
 
-      const expectedById = new Map(parsedGens.map((e) => [e.event_id!, e]));
-      const storedById = new Map(storedLlms.map((r) => [r.event_id, r]));
+    const expectedById = new Map(parsedGens.map((e) => [e.event_id!, e]));
+    const storedById = new Map(storedLlms.map((r) => [r.event_id, r]));
 
-      const matchedCanonical: Array<{ row: StoredAntigravityEventRow; event: ParsedImportEvent }> = [];
-      for (const event of parsedGens) {
-        const existing = storedById.get(event.event_id!);
-        if (existing) matchedCanonical.push({ row: existing, event });
-      }
+    const matchedCanonical: Array<{ row: StoredAntigravityEventRow; event: ParsedImportEvent }> = [];
+    for (const event of parsedGens) {
+      const existing = storedById.get(event.event_id!);
+      if (existing) matchedCanonical.push({ row: existing, event });
+    }
 
-      const staleRows = storedLlms.filter((row) => !expectedById.has(row.event_id));
-      const missingEvents = parsedGens.filter((e) => !storedById.has(e.event_id!));
-      const { paired, unpairedStale, unpairedMissing } = pairStaleRows(
-        snapshot.sessionId,
-        staleRows,
-        missingEvents,
-        generationIdentityMetadataByEventId(snapshot),
-      );
+    const staleRows = storedLlms.filter((row) => !expectedById.has(row.event_id));
+    const missingEvents = parsedGens.filter((e) => !storedById.has(e.event_id!));
+    const { paired, unpairedStale, unpairedMissing } = pairStaleRows(
+      snapshot.sessionId,
+      staleRows,
+      missingEvents,
+      generationIdentityMetadataByEventId(snapshot),
+    );
 
-      counts.matched = matchedCanonical.length + paired.length;
+    const canonicalUpdates = matchedCanonical.filter(({ row, event }) => !llmRowMatches(row, event));
+    const otherProjectUpdates = storedOther.flatMap(row => {
+      const project = parsedOtherById.get(row.event_id)?.project;
+      return project != null && row.project !== project ? [{ id: row.id, project }] : [];
+    });
+    const sessionChanged = sessionRowNeedsReconcile(db, snapshot);
 
-      const deleteStmt = db.prepare('DELETE FROM events WHERE id = ?');
-      for (const row of unpairedStale) {
-        deleteStmt.run(row.id);
-        counts.deleted++;
-      }
+    counts.matched = matchedCanonical.length + paired.length;
+    counts.inserted = unpairedMissing.length;
+    counts.updated = canonicalUpdates.length + paired.length;
+    counts.deleted = unpairedStale.length;
+    counts.migratedIds = paired.length;
+    counts.changed = counts.inserted + counts.updated + counts.deleted + otherProjectUpdates.length > 0 || sessionChanged;
 
-      const updateLlmStmt = db.prepare(`
-        UPDATE events
-        SET event_id = @event_id,
-            tokens_in = @tokens_in,
-            tokens_out = @tokens_out,
-            cache_read_tokens = @cache_read_tokens,
-            cache_write_tokens = @cache_write_tokens,
-            model = @model,
-            project = @project,
-            cost_usd = @cost_usd,
-            cost_source = @cost_source,
-            client_timestamp = @client_timestamp,
-            metadata = @metadata,
-            payload_truncated = 0
-        WHERE id = @id
-      `);
-
-      for (const { row, event } of matchedCanonical) {
-        const serializedMeta = serializeEventMetadata(event.metadata);
-        if (!llmRowMatches(row, event)) {
-          updateLlmStmt.run({
-            id: row.id,
-            event_id: event.event_id,
-            tokens_in: event.tokens_in,
-            tokens_out: event.tokens_out,
-            cache_read_tokens: event.cache_read_tokens ?? 0,
-            cache_write_tokens: event.cache_write_tokens ?? 0,
-            model: event.model ?? null,
-            project: event.project ?? null,
-            cost_usd: event.cost_usd ?? null,
-            cost_source: expectedCostSource(event),
-            client_timestamp: event.client_timestamp ?? null,
-            metadata: serializedMeta,
-          });
-          counts.updated++;
+    if (!apply) {
+      const targetIds = new Set<string>();
+      for (const event of missingEvents) {
+        const id = event.event_id!;
+        if (targetIds.has(id) || eventIdExists(id, db)) {
+          throw new Error('UNIQUE constraint failed: events.event_id');
         }
+        targetIds.add(id);
       }
+      return counts;
+    }
+    if (!counts.changed) return counts;
 
-      for (const { stale, event } of paired) {
-        updateLlmStmt.run({
-          id: stale.id,
-          event_id: event.event_id,
-          tokens_in: event.tokens_in,
-          tokens_out: event.tokens_out,
-          cache_read_tokens: event.cache_read_tokens ?? 0,
-          cache_write_tokens: event.cache_write_tokens ?? 0,
-          model: event.model ?? null,
-          project: event.project ?? null,
-          cost_usd: event.cost_usd ?? null,
-          cost_source: expectedCostSource(event),
-          client_timestamp: event.client_timestamp ?? null,
-          metadata: serializeEventMetadata(event.metadata),
-        });
-        counts.updated++;
-        counts.migratedIds++;
-      }
+    const deleteStmt = db.prepare('DELETE FROM events WHERE id = ?');
+    for (const row of unpairedStale) deleteStmt.run(row.id);
 
-      const insertLlmStmt = db.prepare(`
-        INSERT INTO events (
-          event_id, schema_version, session_id, agent_type, event_type, tool_name, status,
-          tokens_in, tokens_out, branch, project, duration_ms, created_at, client_timestamp,
-          metadata, payload_truncated, model, cost_usd, cache_read_tokens, cache_write_tokens,
-          cache_write_1h_tokens, source, cost_source
-        ) VALUES (
-          @event_id, 1, @session_id, 'antigravity', 'llm_response', NULL, 'success',
-          @tokens_in, @tokens_out, NULL, @project, NULL, datetime('now'), @client_timestamp,
-          @metadata, 0, @model, @cost_usd, @cache_read_tokens, @cache_write_tokens,
-          0, 'import', @cost_source
-        )
-      `);
+    const updateLlmStmt = db.prepare(`
+      UPDATE events
+      SET event_id = @event_id,
+          tokens_in = @tokens_in,
+          tokens_out = @tokens_out,
+          cache_read_tokens = @cache_read_tokens,
+          cache_write_tokens = @cache_write_tokens,
+          model = @model,
+          project = @project,
+          cost_usd = @cost_usd,
+          cost_source = @cost_source,
+          client_timestamp = @client_timestamp,
+          metadata = @metadata,
+          payload_truncated = 0
+      WHERE id = @id
+    `);
 
-      for (const event of unpairedMissing) {
-        insertLlmStmt.run({
-          event_id: event.event_id,
-          session_id: snapshot.sessionId,
-          tokens_in: event.tokens_in,
-          tokens_out: event.tokens_out,
-          project: event.project ?? null,
-          client_timestamp: event.client_timestamp ?? null,
-          metadata: serializeEventMetadata(event.metadata),
-          model: event.model ?? null,
-          cost_usd: event.cost_usd ?? null,
-          cache_read_tokens: event.cache_read_tokens ?? 0,
-          cache_write_tokens: event.cache_write_tokens ?? 0,
-          cost_source: expectedCostSource(event),
-        });
-        counts.inserted++;
-      }
+    for (const { row, event } of canonicalUpdates) {
+      updateLlmStmt.run({ ...llmWriteValues(event), id: row.id });
+    }
+    for (const { stale, event } of paired) {
+      updateLlmStmt.run({ ...llmWriteValues(event), id: stale.id });
+    }
 
-      const updateOtherProject = db.prepare('UPDATE events SET project = ? WHERE id = ?');
-      let otherUpdated = 0;
-      for (const row of storedOther) {
-        const parsed = parsedOtherById.get(row.event_id);
-        if (parsed && parsed.project != null && row.project !== parsed.project) {
-          updateOtherProject.run(parsed.project, row.id);
-          otherUpdated++;
-        }
-      }
+    const insertLlmStmt = db.prepare(`
+      INSERT INTO events (
+        event_id, schema_version, session_id, agent_type, event_type, tool_name, status,
+        tokens_in, tokens_out, branch, project, duration_ms, created_at, client_timestamp,
+        metadata, payload_truncated, model, cost_usd, cache_read_tokens, cache_write_tokens,
+        cache_write_1h_tokens, source, cost_source
+      ) VALUES (
+        @event_id, 1, @session_id, 'antigravity', 'llm_response', NULL, 'success',
+        @tokens_in, @tokens_out, NULL, @project, NULL, datetime('now'), @client_timestamp,
+        @metadata, 0, @model, @cost_usd, @cache_read_tokens, @cache_write_tokens,
+        0, 'import', @cost_source
+      )
+    `);
+    for (const event of unpairedMissing) {
+      insertLlmStmt.run({ ...llmWriteValues(event), session_id: snapshot.sessionId });
+    }
 
-      const storedOtherIds = new Set(storedOther.map((row) => row.event_id));
-      const hasMissingOther = parsedEvents.some(
-        (event) => event.event_type !== 'llm_response' && event.event_id && !storedOtherIds.has(event.event_id),
-      );
-      const sessionChanged = sessionRowNeedsReconcile(db, snapshot);
-      counts.changed = (counts.inserted + counts.updated + counts.deleted + otherUpdated > 0) || sessionChanged;
+    const updateOtherProject = db.prepare('UPDATE events SET project = ? WHERE id = ?');
+    for (const { id, project } of otherProjectUpdates) updateOtherProject.run(project, id);
 
-      if (counts.changed) {
-        reconcileAntigravitySessionLifecycle(db, snapshot);
-        maintainSessionTraceSummary(snapshot.sessionId, db);
-        if (!hasMissingOther) {
-          upsertAntigravityImportState(db, snapshot.filePath, fileHash, counts.inserted);
-        }
-      }
+    const storedOtherIds = new Set(storedOther.map((row) => row.event_id));
+    const hasMissingOther = [...parsedOtherById.keys()].some(id => !storedOtherIds.has(id));
+    reconcileAntigravitySessionLifecycle(db, snapshot);
+    maintainSessionTraceSummary(snapshot.sessionId, db);
+    if (!hasMissingOther) {
+      upsertAntigravityImportState(db, snapshot.filePath, fileHash, counts.inserted);
+    }
 
-      if (!apply) throw PREVIEW_ROLLBACK;
-    })();
-  } catch (err) {
-    if (err !== PREVIEW_ROLLBACK) throw err;
-  }
-
-  return counts;
+    return counts;
+  })();
 }
 
 function repairWithin(

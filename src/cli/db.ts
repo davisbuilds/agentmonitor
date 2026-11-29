@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { resolveDbPath } from '../db-path.js';
 import { notFound } from './errors.js';
 
 /**
@@ -14,4 +15,23 @@ export async function initReadDb({ requireConfiguredStore = false } = {}): Promi
   }
   ensureSchemaForRead(getDb({ fileMustExist: Boolean(configuredPath) }));
   return { closeDb };
+}
+
+export async function initReadOnlyDb() {
+  const { openReadOnlyDb } = await import('../db/connection.js');
+  const db = openReadOnlyDb(resolveDbPath());
+  return { db, closeDb: () => db.close() };
+}
+
+export async function initWriteDb() {
+  const { closeDb, getDb } = await import('../db/connection.js');
+  const { initSchema } = await import('../db/schema.js');
+  try {
+    const db = getDb();
+    initSchema(db);
+    return { db, closeDb };
+  } catch (error) {
+    closeDb();
+    throw error;
+  }
 }

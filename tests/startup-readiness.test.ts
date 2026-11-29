@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { fork, type ChildProcess } from 'node:child_process';
+import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { after, test } from 'node:test';
 import Database from 'better-sqlite3';
 import { probeServiceHealth } from '../src/cli/service-health.js';
@@ -197,7 +198,7 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
   t.after(() => db.close());
   assert.equal(summaryCount(db), 76);
   assert.equal(db.prepare("SELECT count(*) FROM events WHERE session_id = 'auto-import'").pluck().get(), 0);
-  const [, , ingest] = await Promise.all([
+  const [, , ingest, preview] = await Promise.all([
     readHealth(url).then(health => assert.equal(health.startup.trace_backfill_pending, true)),
     readHealth(url).then(health => assert.equal(health.startup.ready, false)),
     fetch(`${url}/api/events`, {
@@ -206,9 +207,17 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
       body: JSON.stringify({ session_id: 'event-248', agent_type: 'codex', event_type: 'tool_use', tool_name: 'exec_command' }),
       signal: AbortSignal.timeout(1_000),
     }),
+    promisify(execFile)(process.execPath, [
+      '--import', 'tsx', 'src/cli.ts', '--db-path', dbPath, 'warehouse', 'publish', '--dry-run', '--json',
+    ], { timeout: 10_000 }),
   ]);
   assert.equal(ingest.status, 201);
   await ingest.text();
+  assert.match(preview.stderr, /trace summary backfill is pending/i);
+  const { rows_planned: rowsPlanned } = JSON.parse(preview.stdout) as { rows_planned: number };
+  assert.ok(rowsPlanned === 76 || rowsPlanned === 77);
+  assert.equal(summaryCount(db), 77);
+  assert.equal((await readHealth(url)).startup.trace_backfill_pending, true);
   await stopChild(first.child);
   assert.equal(first.child.exitCode, 0, first.logs());
   assert.equal(fs.existsSync(`${fs.realpathSync(dbPath)}.runtime.lock`), false);

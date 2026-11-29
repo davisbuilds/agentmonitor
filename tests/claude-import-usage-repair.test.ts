@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import test, { after, before, describe } from 'node:test';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-usage-repair-'));
@@ -719,10 +720,16 @@ describe('Claude import usage repair', () => {
 
     test('a dry run reports a legacy estimate as re-estimated without labelling it', () => {
       const { claudeDir, row, costSourceOf } = scenario('legacy-dry', { split: true, costSource: null });
-      const report = repairClaudeImportUsage(getDb(), { claudeDir, apply: false });
-      assert.ok(Math.abs(report.cost_reclaimed_usd - (flatCost - splitCost)) < 1e-9, `${report.cost_reclaimed_usd}`);
-      assert.equal(costSourceOf(), null);
-      assert.equal(row().cost_usd, flatCost);
+      const reader = new Database(process.env.AGENTMONITOR_DB_PATH!, { readonly: true, fileMustExist: true });
+      try {
+        const report = repairClaudeImportUsage(reader, { claudeDir, apply: false });
+        assert.ok(Math.abs(report.cost_reclaimed_usd - (flatCost - splitCost)) < 1e-9, `${report.cost_reclaimed_usd}`);
+        assert.equal(costSourceOf(), null);
+        assert.equal(row().cost_usd, flatCost);
+        assert.deepEqual(repairClaudeImportUsage(getDb(), { claudeDir, apply: true }), { ...report, apply: true });
+      } finally {
+        reader.close();
+      }
     });
 
     test('leaves a row alone when its transcript predates the split', () => {
