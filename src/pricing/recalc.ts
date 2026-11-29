@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import { markStatsDirty } from '../db/queries.js';
+import { pendingCostEventsTable } from '../db/pending-cost-index.js';
 import { pricingRegistry } from './index.js';
 import { attributeCostSources } from './cost-provenance.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
@@ -51,7 +52,7 @@ const DRY_RUN_ROLLBACK = Symbol('dry-run rollback');
  * matches what applying would do.
  */
 export function recalculateEventCosts(db: Database, options: CostRecalcOptions): CostRecalcReport {
-  if (options.apply) return recalculate(db, options);
+  if (options.apply || (options.missingOnly && db.readonly)) return recalculate(db, options);
   let report: CostRecalcReport | undefined;
   try {
     db.transaction(() => {
@@ -66,13 +67,16 @@ export function recalculateEventCosts(db: Database, options: CostRecalcOptions):
 
 function recalculate(db: Database, options: CostRecalcOptions): CostRecalcReport {
   const missingOnly = options.missingOnly ?? false;
-  const costsAttributed = attributeCostSources(db);
+  // WHY: Provenance of already priced rows does not change the missing-only candidate set.
+  const costsAttributed = db.readonly && !options.apply
+    ? db.prepare('SELECT count(*) FROM events WHERE cost_usd IS NOT NULL AND cost_source IS NULL').pluck().get() as number
+    : attributeCostSources(db);
   // WHY: This predicate matches the partial index so startup can find missing prices without
   // scanning all events.
   const events = db.prepare(`
     SELECT id, session_id, source, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
            cache_write_1h_tokens, cost_usd, created_at, client_timestamp
-    FROM events
+    FROM ${missingOnly ? pendingCostEventsTable(db) : 'events'}
     WHERE cost_usd IS NULL AND model IS NOT NULL
       AND (tokens_in > 0 OR tokens_out > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
     ${missingOnly ? '' : `
@@ -84,7 +88,7 @@ function recalculate(db: Database, options: CostRecalcOptions): CostRecalcReport
       AND (tokens_in > 0 OR tokens_out > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)`}
   `).all() as CostRow[];
 
-  const update = db.prepare("UPDATE events SET cost_usd = ?, cost_source = 'estimated' WHERE id = ?");
+  const update = options.apply ? db.prepare("UPDATE events SET cost_usd = ?, cost_source = 'estimated' WHERE id = ?") : undefined;
   const touchedSessions = new Set<string>();
   let updated = 0;
   let unchanged = 0;
@@ -109,7 +113,7 @@ function recalculate(db: Database, options: CostRecalcOptions): CostRecalcReport
         unchanged++;
         continue;
       }
-      if (options.apply) {
+      if (update) {
         update.run(rounded, event.id);
         if (event.source !== 'benchmark') touchedSessions.add(event.session_id);
       }

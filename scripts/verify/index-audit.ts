@@ -117,7 +117,7 @@ function planOrFailure(db: Database.Database, statement: AuditStatement): string
   try { return explain(db, statement); } catch { return null; }
 }
 
-function compare(statement: AuditStatement, before: string[], after: string[] | null, indexes: TableIndexes): Regression[] {
+function compare(statement: AuditStatement, before: string[], after: string[] | null, indexes?: TableIndexes): Regression[] {
   return after ? regressions(statement.sql, before, after, indexes) : ['statement_fails'];
 }
 
@@ -131,6 +131,38 @@ function withDropped<T>(db: Database.Database, names: string[], run: () => T): T
 
 const preview = (sql: string) => sql.replace(/\s+/g, ' ').trim().slice(0, 300);
 
+function firstRegression(
+  db: Database.Database,
+  statements: AuditStatement[],
+  baseline: string[][],
+  indexes?: TableIndexes,
+): { sql: string; regressions: Regression[] } | null {
+  for (let i = 0; i < statements.length; i++) {
+    const statement = statements[i];
+    const found = compare(statement, baseline[i], planOrFailure(db, statement), indexes);
+    if (found.length) return { sql: preview(statement.sql), regressions: found };
+  }
+  return null;
+}
+
+function listedIndexes(db: Database.Database, table: string) {
+  return db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name`)
+    .all(table) as Array<{ name: string; sql: string }>;
+}
+
+function tableIndexSets(indexes: ReturnType<typeof listedIndexes>): TableIndexes {
+  return {
+    all: new Set(indexes.map(index => index.name)),
+    partial: new Set(indexes.filter(index => /\bWHERE\b/i.test(index.sql)).map(index => index.name)),
+  };
+}
+
+export function compareIndexRemoval(db: Database.Database, table: string, names: string[], statements: AuditStatement[]) {
+  const baseline = statements.map(statement => explain(db, statement));
+  const indexes = tableIndexSets(listedIndexes(db, table));
+  return withDropped(db, names, () => firstRegression(db, statements, baseline, indexes));
+}
+
 /**
  * Classify each index on `table` against the statements' plans on `db` (the
  * schema copy), then grow a drop set that leaves every statement's plan free of
@@ -139,12 +171,8 @@ const preview = (sql: string) => sql.replace(/\s+/g, ' ').trim().slice(0, 300);
  */
 export function auditIndexes(db: Database.Database, table: string, statements: AuditStatement[], bytes: Map<string, number> = new Map()) {
   const baseline = statements.map(statement => explain(db, statement));
-  const indexes = db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name`)
-    .all(table) as Array<{ name: string; sql: string }>;
-  const tableIndexes: TableIndexes = {
-    all: new Set(indexes.map(index => index.name)),
-    partial: new Set(indexes.filter(index => /\bWHERE\b/i.test(index.sql)).map(index => index.name)),
-  };
+  const indexes = listedIndexes(db, table);
+  const tableIndexes = tableIndexSets(indexes);
 
   const verdicts: IndexVerdict[] = indexes.map(index => {
     const unique = /^CREATE\s+UNIQUE\s/i.test(index.sql);
@@ -176,14 +204,8 @@ export function auditIndexes(db: Database.Database, table: string, statements: A
   const kept: Array<{ name: string; sql: string; regressions: Regression[] }> = [];
   for (const candidate of candidates) {
     const trial = [...dropSet, candidate.name];
-    const blocking = withDropped(db, trial, () => {
-      for (let i = 0; i < statements.length; i++) {
-        const found = compare(statements[i], baseline[i], planOrFailure(db, statements[i]), tableIndexes);
-        if (found.length) return { name: candidate.name, sql: preview(statements[i].sql), regressions: found };
-      }
-      return null;
-    });
-    if (blocking) kept.push(blocking); else dropSet.push(candidate.name);
+    const blocking = withDropped(db, trial, () => firstRegression(db, statements, baseline, tableIndexes));
+    if (blocking) kept.push({ name: candidate.name, ...blocking }); else dropSet.push(candidate.name);
   }
   return {
     verdicts,

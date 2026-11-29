@@ -467,7 +467,8 @@ test('initSchema preserves legacy invalid metadata by JSON-encoding full raw val
   getDb().exec(`
     UPDATE events
     SET metadata = '${legacyRawMetadata}', payload_truncated = 0
-    WHERE session_id = '${sessionId}'
+    WHERE session_id = '${sessionId}';
+    PRAGMA user_version = 30;
   `);
 
   const { initSchema } = await import('../src/db/schema.js');

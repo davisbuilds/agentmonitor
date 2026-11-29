@@ -271,7 +271,7 @@ export function getSessionWithEvents(sessionId: string, eventLimit: number = 10)
   `).get(sessionId) as SessionRow | undefined;
 
   const events = db.prepare(`
-    SELECT * FROM events WHERE session_id = ? ORDER BY created_at DESC LIMIT ?
+    SELECT * FROM events WHERE session_id = ? ORDER BY datetime(created_at) DESC, id DESC LIMIT ?
   `).all(sessionId, eventLimit) as EventRow[];
 
   return { session, events };
@@ -935,11 +935,11 @@ export function getEvents(filters: {
     params.push(filters.source);
   }
   if (filters.since) {
-    conditions.push('created_at >= datetime(?)');
+    conditions.push('datetime(created_at) >= datetime(?)');
     params.push(filters.since);
   }
   if (filters.until) {
-    conditions.push('created_at <= datetime(?)');
+    conditions.push('datetime(created_at) <= datetime(?)');
     params.push(filters.until);
   }
 
@@ -949,7 +949,7 @@ export function getEvents(filters: {
 
   const total = (db.prepare(`SELECT COUNT(*) as count FROM events ${where}`).get(...params) as { count: number }).count;
   const events = db.prepare(`
-    SELECT * FROM events ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?
+    SELECT * FROM events ${where} ORDER BY datetime(created_at) DESC, id DESC LIMIT ? OFFSET ?
   `).all(...params, limit, offset) as EventRow[];
 
   return { events, total };
@@ -1063,7 +1063,7 @@ export function getStats(filters?: { agentType?: string; since?: string }): Stat
     params.push(filters.agentType);
   }
   if (filters?.since) {
-    conditions.push('e.created_at >= datetime(?)');
+    conditions.push('datetime(e.created_at) >= datetime(?)');
     params.push(filters.since);
   }
 
@@ -1660,7 +1660,7 @@ export function getToolAnalytics(filters?: { agentType?: string; since?: string 
     params.push(filters.agentType);
   }
   if (filters?.since) {
-    conditions.push('created_at >= datetime(?)');
+    conditions.push('datetime(created_at) >= datetime(?)');
     params.push(filters.since);
   }
 
@@ -1726,8 +1726,10 @@ export function getCostOverTime(filters?: { since?: string; agentType?: string }
     params.push(filters.agentType);
   }
   if (filters?.since) {
-    conditions.push('datetime(COALESCE(e.client_timestamp, e.created_at)) >= datetime(?)');
-    params.push(filters.since);
+    const since = 'datetime(COALESCE(e.client_timestamp, e.created_at)) >= datetime(?)';
+    // WHY: Each source partition can use a retained partial index without changing the time window.
+    conditions.push(`((${since} AND ${excludeBenchmarkUsageCondition('e')}) OR (${since} AND e.source = 'benchmark'))`);
+    params.push(filters.since, filters.since);
   }
   conditions.push(excludeOverlappingOtelUsageCondition('e'));
 
@@ -1764,7 +1766,7 @@ export function getCostByProject(limit: number = 10, filters?: { agentType?: str
     params.push(filters.agentType);
   }
   if (filters?.since) {
-    conditions.push('e.created_at >= datetime(?)');
+    conditions.push('datetime(e.created_at) >= datetime(?)');
     params.push(filters.since);
   }
 
@@ -1803,7 +1805,7 @@ export function getCostByModel(filters?: { agentType?: string; since?: string })
     params.push(filters.agentType);
   }
   if (filters?.since) {
-    conditions.push('e.created_at >= datetime(?)');
+    conditions.push('datetime(e.created_at) >= datetime(?)');
     params.push(filters.since);
   }
 
