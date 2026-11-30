@@ -147,7 +147,7 @@ start AgentMonitor first, then:
   few obviously destructive `rm` commands as a best-effort check. It isn't a
   security control, and `AGENTMONITOR_SAFETY=0` turns it off. See the
   [Claude Code hook guide](hooks/claude-code/README.md) for details and the
-  statusline bridge that adds Claude plan quota to Monitor.
+  optional statusline bridge for Claude plan quota and session cost totals.
 
 - **Codex:** print the telemetry settings and add them to `~/.codex/config.toml`,
   then restart your Codex sessions. The block includes `log_user_prompt = true`,
@@ -216,6 +216,10 @@ current settings. Run them in the same environment as `serve`.
     sends that provider the chosen period's activity and usage summaries. These
     include project, model, and tool names, plus selected top-session titles and
     opening prompts.
+  - **Claude quota.** On macOS, AgentMonitor uses Claude Code's existing
+    Keychain sign-in to ask Anthropic for your remaining plan quota about every
+    five minutes. Set `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` to turn that
+    request off.
   - **Codex quota.** If the Codex CLI is installed, AgentMonitor runs
     `codex app-server` about once a minute to read your remaining plan quota. Codex
     makes that request with its own sign-in.
@@ -268,7 +272,7 @@ The Insights view appears under Analytics once a key is set.
 | The app names **unpriced models** | Cost totals leave those models out until their prices are available. Once an update includes their prices, rebuilding and restarting fills in the missing costs. |
 | Codex live activity stopped updating | Make sure `~/.codex/config.toml` points at `127.0.0.1:3141` (or your port), then restart Codex sessions. |
 | No Insights view | Set a provider key (see [Configuration](#configuration)) and restart. Under the login service, keys aren't passed through. |
-| Claude quota shows as unavailable | Install the [statusline bridge](hooks/claude-code/README.md#claude-statusline-quota-bridge). |
+| Claude quota shows as unavailable | On macOS, check that Claude Code is signed in to a supported plan and that [quota polling](docs/system/OPERATIONS.md#provider-quota-polling) is enabled. The [statusline bridge](hooks/claude-code/README.md#claude-statusline-quota-bridge) can supply fallback readings. |
 | `pnpm install` fails building `better-sqlite3` | Switch to Node.js 24.22.1 (`nvm use`) and install again. |
 | Certificate warning or password prompt | That's Portless setting up the HTTPS address. Run with `--no-portless`, or check its state with `pnpm exec portless doctor`. |
 

@@ -72,9 +72,11 @@ needs more than the TypeScript route and query definitions.
 A snapshot with windows is `stale` if the latest refresh failed, any window's
 reported reset time has passed, or `windows_observed_at` is older than the
 source's freshness limit. The limit is three configured poll intervals for
-`codex-app-server` (three minutes by default) and 60 minutes for statusline
-bridges and other sources. The snapshot retains the last known window values and
-their observation time.
+`codex-app-server` (three minutes by default) and `claude-oauth-usage` (15
+minutes by default), and 60 minutes for statusline bridges and other sources.
+For Claude, the newest reading from polling or `claude-statusline` supplies the
+snapshot. A poll that finishes after a newer reading or fails to obtain usage
+leaves the snapshot and its observation time in place.
 
 For `GET /api/v2/search` and `amon sessions search`, pass the response’s `cursor` to
 continue the same query and sort. Omit it to start over. A malformed cursor or one

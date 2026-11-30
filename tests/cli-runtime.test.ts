@@ -19,6 +19,8 @@ interface ChildExit {
   signal: NodeJS.Signals | null;
 }
 
+process.env.AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED = 'false';
+
 const CLI_ENTRYPOINT = process.env.AGENTMONITOR_TEST_CLI_ENTRYPOINT?.trim() || 'src/cli.ts';
 
 function cliInvocation(args: string[]): string[] {

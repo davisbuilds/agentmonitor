@@ -31,7 +31,7 @@
 
   function unavailableCopy(row: QuotaMonitorData): string {
     if (row.status === 'error') return row.error_message || 'quota unavailable';
-    return row.provider === 'codex' ? 'native quota unavailable' : 'statusline bridge needed';
+    return row.provider === 'antigravity' ? 'statusline bridge needed' : 'native quota unavailable';
   }
 
 </script>

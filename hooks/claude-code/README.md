@@ -43,9 +43,15 @@ pnpm cli -- hooks install claude --uninstall --force
 
 ## Claude Statusline Quota Bridge
 
-AgentMonitor can ingest Claude's native subscriber quota data directly from the official Claude Code statusline payload. This replaces guessed token ceilings with Claude-reported 5-hour and 7-day windows.
+On macOS, AgentMonitor [polls Claude plan quota](../../docs/system/OPERATIONS.md#provider-quota-polling)
+using Claude Code's existing Keychain sign-in. The bridge is an optional fallback
+for the same 5-hour and 7-day windows when polling is disabled or unavailable.
+It also supplies session cost totals for `amon costs check-claude-sessions`.
 
-The bridge posts on each statusline render. AgentMonitor marks the last known reading as stale if any reported reset time has passed or the reading is more than 60 minutes old.
+The bridge posts on each statusline render. The latest observation from either
+source supplies the quota snapshot. AgentMonitor marks a bridge reading as
+stale if any reported reset time has passed or the reading is more than 60
+minutes old.
 
 If you already have a `statusLine.command` configured, wrap it with the bridge:
 

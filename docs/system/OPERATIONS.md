@@ -79,8 +79,25 @@ warmup attempts finish, with periodic runs every `AGENTMONITOR_AUTO_IMPORT_MINUT
 `--no-import` or an interval of `0` disables these runs. Event import runs
 synchronously and a large import can delay requests.
 
-On startup, `amon serve` starts provider quota polling. For Codex it runs `codex app-server` from
-`PATH`, and records an error snapshot when the Codex CLI is absent.
+### Provider Quota Polling
+
+On startup, `amon serve` runs `codex app-server` from `PATH` to read Codex quota
+and records an error snapshot when the Codex CLI is absent.
+
+On macOS, `amon serve` also polls Claude plan quota every five minutes. Each
+poll uses `/usr/bin/security` to read the existing `Claude Code-credentials`
+Keychain item. It sends a valid Claude plan access token as bearer
+authentication to `GET https://api.anthropic.com/api/oauth/usage`. The request
+consumes no inference quota. AgentMonitor reads the credential without modifying
+the Keychain, refreshing the token, or storing or logging credential fields.
+It skips polling if the credential is missing, expired, or lacks a supported
+plan (Pro, Max, Team, or Enterprise).
+
+Set `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` to opt out, or set
+`AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` to change the interval. Polling is
+off on other platforms. The [Claude statusline bridge](../../hooks/claude-code/README.md#claude-statusline-quota-bridge)
+can supply readings on any platform. A skipped or failed poll leaves the last
+reading in place and the usual staleness rules apply.
 
 ### Login Service (macOS)
 
@@ -234,7 +251,7 @@ instead. Common controls include:
 | Event/SSE limits | `AGENTMONITOR_MAX_PAYLOAD_KB`, `AGENTMONITOR_SESSION_TIMEOUT`, `AGENTMONITOR_STATS_INTERVAL`, `AGENTMONITOR_MAX_SSE_CLIENTS`, `AGENTMONITOR_SSE_HEARTBEAT_MS` |
 | Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
-| Codex quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS` |
+| Provider quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS`, `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED` (default true on macOS) |
 | Hook spool | `AGENTMONITOR_HOOK_SPOOL_DIR` (default `~/.local/state/agentmonitor/hook-spool`; set it for the hooks and the server alike) |
 | Git activity | `AGENTMONITOR_GIT_POLL_INTERVAL_MS` (default 10 minutes; `0` turns it off), `AGENTMONITOR_GITHUB_LOOKUPS` (default off; `1` asks GitHub, through `gh`, whether sessions' pull requests merged, and for the size and commits of the pull requests you merged), `AGENTMONITOR_GIT_AUTHOR_EMAILS` (comma-separated author emails for My work), `AGENTMONITOR_GIT_EXCLUDE_DIRS` (path list of local Git repository exclusions) |
 | Skill catalogs | `AGENTMONITOR_SKILL_CATALOG_DIRS` |

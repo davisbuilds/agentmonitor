@@ -259,6 +259,7 @@ try {
     AGENTMONITOR_HOOK_SPOOL_DIR: path.join(resolvedTempDir, 'hook-spool'),
     AGENTMONITOR_EXECUTIONS_DIR: path.join(resolvedTempDir, 'executions'),
     AGENTMONITOR_GIT_POLL_INTERVAL_MS: '0',
+    AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED: 'false',
     CODEX_HOME: codexHome,
   });
 

@@ -50,10 +50,11 @@ The last known reading stays visible in a muted style when a refresh fails,
 any window passes its reported reset time, or the reading ages past its
 source's freshness limit. The popover shows when the reading was taken and
 includes the refresh error when one occurred.
-Snapshots are provider-native only:
-Codex reads local `codex app-server`, while Claude and Antigravity use
-statusline bridges; without one a provider renders as unavailable rather than
-estimated.
+Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
+default using Claude Code's existing sign-in. The statusline bridge supplies
+quota readings as a fallback on every platform. Antigravity uses its statusline
+bridge. A provider without a reading shows quota as unavailable.
+See [Operations](OPERATIONS.md#provider-quota-polling) for polling settings.
 
 Model IDs read one way everywhere: as the vendor names the model, without a
 routing prefix, a long-context suffix, a Bedrock wrapper, or a release date

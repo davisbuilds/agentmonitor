@@ -109,11 +109,14 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
 - **Operational state:** content-free OTEL metrics and provider-native quota
   snapshots, with a sampled quota history (`provider_quota_samples`): a row per
   changed reading at most every five minutes, each held until `observed_until`,
-  so an idle stretch reads as flat. A failed refresh stores its error and keeps
-  the last good windows with their read time (`windows_observed_at`). Quota
-  reads compute `stale` from the latest refresh status, reported window
-  resets, and time since observation. Operational metrics never enter usage or
-  event-count aggregates.
+  so an idle stretch reads as flat. Codex records failed polls as errors and
+  keeps the last good windows with their read time (`windows_observed_at`).
+  On macOS, Claude's poller uses the read-only Claude Code Keychain credential
+  for Anthropic's usage endpoint and stores only the mapped quota windows.
+  Claude keeps the latest observation from polling or the statusline bridge.
+  A failed or skipped poll leaves that observation in place. Quota reads
+  compute `stale` from refresh status, reported window resets and observation
+  age. Operational metrics never enter usage or event-count aggregates.
   Each OTLP point carries the same retry key as usage points, so an exporter
   resend is stored once.
 - **Execution receipts:** opt-in host-authored launcher attempts, imported from a
