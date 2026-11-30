@@ -66,7 +66,7 @@ export interface QuotaMonitorData {
   primary: QuotaMonitorWindow | null;
   secondary: QuotaMonitorWindow | null;
   credits: QuotaMonitorCredits | null;
-  /** The windows are the last good reading, kept through a failed refresh. Absent from older servers. */
+  /** The windows are last known after a refresh error, a reset, or the source's freshness limit. */
   stale?: boolean;
   /** When the windows were read. */
   windows_observed_at?: string | null;

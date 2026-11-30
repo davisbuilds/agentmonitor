@@ -46,8 +46,10 @@ Monitor reads and the shared SSE stream. Cards show the agent's icon or a generi
 terminal glyph and label idle or ended sessions. A card folds repeated recent
 events into one row with a count. The header's quota pill uses provider icons
 with accessible names and shows what is left of each provider's most-used window.
-After a failed refresh, the last good reading stays visible in a muted style.
-The popover shows when the reading was taken and why the refresh failed.
+The last known reading stays visible in a muted style when a refresh fails,
+any window passes its reported reset time, or the reading ages past its
+source's freshness limit. The popover shows when the reading was taken and
+includes the refresh error when one occurred.
 Snapshots are provider-native only:
 Codex reads local `codex app-server`, while Claude and Antigravity use
 statusline bridges; without one a provider renders as unavailable rather than

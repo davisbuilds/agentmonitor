@@ -568,7 +568,7 @@ export interface MonitorQuotaSnapshot {
   primary: MonitorQuotaWindow | null;
   secondary: MonitorQuotaWindow | null;
   credits: MonitorQuotaCredits | null;
-  /** The windows are the last good reading, kept through a failed refresh. */
+  /** The windows are last known after a refresh error, a reset, or the source's freshness limit. */
   stale: boolean;
   /** When the windows were read; null without windows. */
   windows_observed_at: string | null;

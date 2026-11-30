@@ -756,13 +756,10 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 
 #### Provider quota status is an open string
 - **What**: `POST /api/provider-quotas/:provider` stores any `status` string,
-  and readers cast it to `'available' | 'unavailable' | 'error'`. An
-  `available` snapshot from a statusline that stopped posting never turns
-  stale; only `updated_at` gives its age. A failed refresh now keeps the last
-  good windows marked stale (2026-11-11). `error_message` also carries Codex's
-  `rateLimitReachedType` on available rows, which the pill never shows.
-- **Next**: validate `status` against a constant vocabulary on the POST route,
-  and decide whether an old `available` reading should also read as stale.
+  and readers cast it to `'available' | 'unavailable' | 'error'`.
+  `error_message` also carries Codex's `rateLimitReachedType` on available rows,
+  which the pill never shows.
+- **Next**: validate `status` against a constant vocabulary on the POST route.
 
 #### Runtime lock: stale-lock removal can race (hypothesis, unmeasured)
 - **What**: in `src/runtime-ownership.ts`, a contender that read a stale lock

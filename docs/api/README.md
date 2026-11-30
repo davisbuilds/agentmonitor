@@ -67,6 +67,15 @@ Response-shape compatibility is enforced by the API and CLI test suites. Add
 durable semantics here or in a focused contract document when an external client
 needs more than the TypeScript route and query definitions.
 
+`GET /api/v2/monitor/stats` and the shared SSE `stats` message carry
+`quota_monitor` with the same freshness semantics as `GET /api/provider-quotas`.
+A snapshot with windows is `stale` if the latest refresh failed, any window's
+reported reset time has passed, or `windows_observed_at` is older than the
+source's freshness limit. The limit is three configured poll intervals for
+`codex-app-server` (three minutes by default) and 60 minutes for statusline
+bridges and other sources. The snapshot retains the last known window values and
+their observation time.
+
 For `GET /api/v2/search` and `amon sessions search`, pass the response’s `cursor` to
 continue the same query and sort. Omit it to start over. A malformed cursor or one
 from the other sort produces HTTP 400 or CLI exit 2. A full page can return a cursor
