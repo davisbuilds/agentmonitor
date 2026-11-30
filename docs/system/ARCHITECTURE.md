@@ -130,8 +130,12 @@ be rebuildable and must never silently replace their inputs.
 ### Database Safety
 
 - Current-schema reads use SQLite's WAL read path while the server may hold the
-  writer. Missing or older databases initialize under an immediate transaction and
-  use `PRAGMA user_version` as the readiness marker.
+  writer. Writer initialization uses `PRAGMA user_version` and required schema
+  objects to skip redundant migrations on current stores. CLI previews open a
+  dedicated read-only connection.
+- Query plans on the installed store are evaluated with `sqlite_stat1` absent.
+  Index changes are checked against the recorded query corpus and populated
+  fixtures before a schema migration retires any index.
 - `amon database backup` uses SQLite's online backup API through a separate
   connection, validates the staged database, and publishes it atomically. Copying
   the live main/WAL/SHM files is not a supported backup procedure.
@@ -141,6 +145,11 @@ be rebuildable and must never silently replace their inputs.
   (`VACUUM`) is never automatic; `amon database compact` does it only under runtime
   ownership and after a validated backup. See
   [Storage Maintenance](OPERATIONS.md#storage-maintenance).
+- Historical live bloat and OTEL metadata maintenance inventory the database
+  under a read-only snapshot. Apply acquires runtime ownership, validates the
+  opened file identity, and rechecks the inventory digest in one immediate
+  transaction. Native Codex import twin pruning preserves event and usage rows
+  and recomputes their trace summary on the transaction's write handle.
 - Event import state and session-browser watcher state protect different tables.
   Re-importing events cannot reconstruct missing messages or tool calls when
   watcher hashes say files were already parsed. The recovery path is

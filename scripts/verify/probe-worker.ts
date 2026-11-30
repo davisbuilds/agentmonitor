@@ -303,6 +303,7 @@ function planRoutes(ids: { codexSession?: string; claudeSession?: string; monito
     '/api/v2/monitor/events?agent=claude_code&since=2026-09-01', '/api/v2/monitor/filter-options',
     '/api/v2/monitor/tools', '/api/v2/monitor/tools?agent=codex', '/api/v2/monitor/sessions', '/api/v2/monitor/sessions?agent=codex',
     '/api/v2/sessions?limit=50', '/api/v2/sessions?agent=codex&limit=50',
+    '/api/v2/activity/sessions', '/api/v2/activity/sessions?agent=codex', `/api/v2/activity/sessions?${window}`,
     '/api/v2/search?q=index&limit=20', '/api/v2/live/sessions', '/api/v2/metrics', '/api/v2/benchmarks',
     '/api/v2/trace-quality/traces?limit=20', '/api/v2/insights', '/api/v2/pins',
   ];
@@ -596,7 +597,15 @@ function recordCorpus(directory: string) {
   fs.mkdirSync(tmp, { recursive: true });
   const run = spawnSync(process.execPath, [
     '--import', 'tsx', '--import', './scripts/verify/record-sql.ts', '--test', 'tests/*.test.ts', 'tests/codebase/*.test.ts',
-  ], { cwd: repoRoot, env: { ...process.env, TMPDIR: tmp, AGENTMONITOR_RECORD_SQL_DIR: directory }, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
+  ], {
+    cwd: repoRoot,
+    env: {
+      ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, AGENTMONITOR_RECORD_SQL_DIR: directory,
+      AGENTMONITOR_GITHUB_LOOKUPS: '0', AGENTMONITOR_HOOK_SPOOL_DIR: path.join(tmp, 'hook-spool'),
+    },
+    encoding: 'utf8',
+    maxBuffer: 512 * 1024 * 1024,
+  });
   const count = (label: string) => Number(new RegExp(`^ℹ ${label} (\\d+)$`, 'm').exec(run.stdout ?? '')?.[1] ?? Number.NaN);
   return { pass: count('pass'), fail: count('fail'), exit_code: run.status, ms: elapsed(start) };
 }
@@ -638,8 +647,11 @@ const writer = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b|\)\s*(INSERT|UPDATE|DELETE)
  * checking the copy plans each statement as the real database does.
  */
 async function indexAudit(options: ProbeOptions) {
-  const table = options.table ?? 'events';
-  if (!/^\w+$/.test(table)) throw new Error(`Invalid table name: ${table}`);
+  const tables = [...new Set([options.table ?? 'events'].flat())];
+  if (tables.length === 0) throw new Error('Specify at least one table');
+  for (const table of tables) {
+    if (!/^\w+$/.test(table)) throw new Error(`Invalid table name: ${table}`);
+  }
   const recorded = path.join(request.evidence, 'sql-corpus');
   const suite = options.corpus?.length ? null : recordCorpus(recorded);
   const directories = options.corpus?.length ? options.corpus : [recorded];
@@ -647,14 +659,18 @@ async function indexAudit(options: ProbeOptions) {
     if (!fs.existsSync(directory)) throw new Error(`No SQL corpus in ${directory}${suite ? ' (the test suite recorded nothing; see worker.log)' : ''}`);
   }
   const corpus = loadCorpus(directories);
-  const mentions = new RegExp(`\\b${table}\\b`);
+  const mentions = new RegExp(`\\b(?:${tables.join('|')})\\b`, 'i');
   const candidates = corpus.statements.filter(entry => dataStatement.test(entry.sql) && mentions.test(entry.sql));
 
   const live = openReadOnly(request.target!.path);
   const copyPath = path.join(request.evidence, 'schema-copy.db');
   const copy = new Database(copyPath);
   try {
-    if (!live.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table)) throw new Error(`No table ${table} in the database`);
+    const findTable = live.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`);
+    for (const table of tables) {
+      if (!findTable.get(table)) throw new Error(`No table ${table} in the database`);
+    }
+    const sqliteStat1Present = Boolean(findTable.get('sqlite_stat1'));
     replicateSchema(live, copy);
 
     // WHY: A schema-only copy is useful for comparison only if it reproduces the real query plans.
@@ -677,34 +693,54 @@ async function indexAudit(options: ProbeOptions) {
 
     const indexBytes = new Map<string, number>();
     const sizeOf = live.prepare(`SELECT COALESCE(SUM(pgsize), 0) AS bytes FROM dbstat WHERE name = ?`);
-    const names = live.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?`).all(table) as Array<{ name: string }>;
-    for (const { name } of names) indexBytes.set(name, (sizeOf.get(name) as { bytes: number }).bytes);
-    const tableBytes = (sizeOf.get(table) as { bytes: number }).bytes;
+    const indexNames = live.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? ORDER BY name`);
+    const tableByIndex = new Map<string, string>();
+    const tableSizes = tables.map(table => {
+      const names = indexNames.all(table) as Array<{ name: string }>;
+      let totalIndexBytes = 0;
+      for (const { name } of names) {
+        const { bytes } = sizeOf.get(name) as { bytes: number };
+        indexBytes.set(name, bytes);
+        tableByIndex.set(name, table);
+        totalIndexBytes += bytes;
+      }
+      return { table, table_bytes: (sizeOf.get(table) as { bytes: number }).bytes, index_bytes: totalIndexBytes };
+    });
 
     const start = performance.now();
-    const audit = auditIndexes(copy, table, compared, indexBytes);
+    const audit = auditIndexes(copy, tables, compared, indexBytes);
+    const single = tables.length === 1;
     return {
       measurements: {
-        table_bytes: tableBytes,
-        index_bytes: [...indexBytes.values()].reduce((sum, bytes) => sum + bytes, 0),
+        table_bytes: tableSizes.reduce((sum, table) => sum + table.table_bytes, 0),
+        index_bytes: tableSizes.reduce((sum, table) => sum + table.index_bytes, 0),
+        ...(!single && { tables: tableSizes }),
         drop_set: audit.drop_set,
         drop_set_bytes: audit.drop_set_bytes,
-        indexes: audit.verdicts.map(verdict => ({ ...verdict, bytes: indexBytes.get(verdict.name) ?? 0 })),
+        indexes: audit.verdicts.map(verdict => ({
+          ...verdict, bytes: indexBytes.get(verdict.name) ?? 0,
+          ...(!single && { table: tableByIndex.get(verdict.name) }),
+        })),
         kept_by_joint_check: audit.kept_by_joint_check,
         audit_ms: elapsed(start),
       },
       observations: {
-        table,
+        ...(single ? { table: tables[0] } : { tables }),
         corpus: {
           directories, recorded_by: suite ? 'unit test suite' : '--corpus', suite,
           files: corpus.files, statements: corpus.statements.length, from_plan_tests: corpus.explained,
           table_statements: candidates.length, table_writers: candidates.filter(entry => writer.test(entry.sql)).length,
         },
-        control: { compared: compared.length, mismatched: mismatches.length, unpreparable: unpreparable.length, mismatches, unpreparable_statements: unpreparable },
+        control: {
+          sqlite_stat1_present: sqliteStat1Present, compared: compared.length, mismatched: mismatches.length,
+          unpreparable: unpreparable.length, mismatches, unpreparable_statements: unpreparable,
+        },
         schema_copy: copyPath,
       },
       limits: [
+        ...(sqliteStat1Present ? ['The target has sqlite_stat1; the audit does not test index changes with collected statistics'] : []),
         ...(mismatches.length ? [`${mismatches.length} statements plan differently on the schema copy and are left out of the audit`] : []),
+        ...(unpreparable.length ? [`${unpreparable.length} corpus statements could not be explained and are left out of the audit`] : []),
         ...(suite && suite.fail !== 0 ? ['The test suite did not pass cleanly; its corpus may be incomplete'] : []),
       ],
     };

@@ -3,15 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
-import type Database from 'better-sqlite3';
+import SqliteDatabase, { type Database } from 'better-sqlite3';
 import type * as StorageModule from '../src/db/storage.js';
+import type * as DetailedStorageModule from '../src/db/detailed-storage.js';
 import type * as SchemaModule from '../src/db/schema.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-storage-maintenance-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(dir, 'test.db');
 let closeDb: (() => void) | undefined;
-let db: Database.Database;
+let db: Database;
 let storage: typeof StorageModule;
+let detailedStorage: typeof DetailedStorageModule;
 let schema: typeof SchemaModule;
 
 const WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliet'];
@@ -46,6 +48,7 @@ before(async () => {
   db = connection.getDb();
   assert.equal(db.name, process.env.AGENTMONITOR_DB_PATH);
   storage = await import('../src/db/storage.js');
+  detailedStorage = await import('../src/db/detailed-storage.js');
 });
 
 after(() => {
@@ -140,5 +143,109 @@ test('a failed maintenance run is logged, not thrown', async () => {
     assert.match(logs[0], /search index merge failed: database closed/);
   } finally {
     await maintenance.stop();
+  }
+});
+
+test('detailed storage reports the locked snapshot, including physical pages and eligible bloat', () => {
+  const at = '2026-11-28T12:00:00Z';
+  const twin = '00000000-0000-0000-0000-000000000111';
+  const rollout = `rollout-2026-11-28T12-00-00-${twin}`;
+  const seedSession = db.prepare(`
+    INSERT INTO browsing_sessions (id, agent, integration_mode, fidelity, message_count, user_message_count)
+    VALUES (?, 'codex', ?, ?, ?, ?)
+  `);
+  seedSession.run('storage-fixture', 'codex-otel', 'summary', 0, 0);
+  seedSession.run(twin, 'codex-import', 'summary', 0, 0);
+  seedSession.run(rollout, 'codex-jsonl', 'full', 1, 1);
+  db.prepare(`
+    INSERT INTO messages (session_id, ordinal, role, content, timestamp)
+    VALUES (?, 0, 'user', 'fixture search token', ?)
+  `).run(rollout, at);
+
+  const turn = db.prepare("INSERT INTO session_turns (session_id, agent_type, source_turn_id, created_at) VALUES (?, 'codex', ?, ?)");
+  const item = db.prepare('INSERT INTO session_items (session_id, turn_id, kind, payload_json) VALUES (?, ?, ?, ?)');
+  const danglingId = turn.run('storage-fixture', 'codex-event:999999', at).lastInsertRowid;
+  item.run('storage-fixture', danglingId, 'tool_result', '{"text":"dangling fixture"}');
+  turn.run('storage-fixture', 'empty-turn', at);
+  const orphanId = turn.run('storage-orphan', 'orphan-turn', at).lastInsertRowid;
+  item.run('storage-orphan', orphanId, 'tool_result', '{"text":"orphan fixture"}');
+  item.run(rollout, null, 'user_message', '{"text":"fixture search token"}');
+
+  const event = db.prepare("INSERT INTO events (session_id, agent_type, event_type, source, metadata) VALUES (?, 'codex', ?, ?, ?)");
+  event.run(twin, 'llm_response', 'import', '{}');
+  const otelMetadata = { otel_event_name: 'codex.tool_result', output: '📁'.repeat(2_000), content_preview: '📁'.repeat(250) };
+  event.run('storage-fixture', 'tool_use', 'otel', JSON.stringify(otelMetadata));
+  event.run('storage-fixture', 'tool_use', 'otel', '{"otel_event_name":"codex.tool_result",');
+
+  db.exec(`
+    CREATE TABLE storage_detail_fixture (value TEXT);
+    CREATE INDEX storage_detail_index ON storage_detail_fixture(value);
+    INSERT INTO storage_detail_fixture VALUES (hex(zeroblob(100000)));
+    CREATE TABLE storage_free_fixture (value TEXT);
+    INSERT INTO storage_free_fixture VALUES (hex(zeroblob(100000)));
+    DROP TABLE storage_free_fixture;
+  `);
+  const dbPath = process.env.AGENTMONITOR_DB_PATH!;
+  assert.equal(fs.realpathSync.native(db.name), fs.realpathSync.native(dbPath));
+  const read = new SqliteDatabase(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    const base = storage.readStorageReport(read);
+    const physical = read.prepare("SELECT SUM(pgsize) AS bytes, COUNT(*) AS pages FROM dbstat").get() as {
+      bytes: number;
+      pages: number;
+    };
+    assert.ok(base.free_pages > 0);
+    assert.deepEqual(Object.keys(base), [
+      'database_bytes', 'wal_bytes', 'page_size', 'free_pages', 'free_bytes', 'search_index_bytes',
+    ]);
+
+    db.exec('BEGIN IMMEDIATE');
+    const uncommitted = turn.run('storage-fixture', 'uncommitted-empty-turn', at);
+    const report = detailedStorage.readDetailedStorageReport(read);
+    const { table_pages, table_bytes, index_pages, index_bytes, top_tables, top_indexes, bloat, next_commands, ...defaultFields } = report;
+    assert.deepEqual(defaultFields, base);
+    assert.equal(table_pages + index_pages, physical.pages);
+    assert.equal(table_bytes + index_bytes, physical.bytes);
+    assert.equal(table_pages * base.page_size, table_bytes);
+    assert.equal(index_pages * base.page_size, index_bytes);
+    assert.ok(top_tables.length > 1);
+    assert.ok(top_indexes.length > 1);
+    for (const [objects, type] of [[top_tables, 'table'], [top_indexes, 'index']] as const) {
+      assert.ok(objects.every(row => row.type === type && row.pages * base.page_size === row.bytes));
+      assert.deepEqual(objects, [...objects].sort((a, b) => b.bytes - a.bytes || (a.name < b.name ? -1 : 1)));
+    }
+    assert.ok(top_tables.some(row => row.name === 'storage_detail_fixture' && row.tbl_name === 'storage_detail_fixture'));
+    assert.ok(top_indexes.some(row => row.name === 'storage_detail_index' && row.tbl_name === 'storage_detail_fixture'));
+    assert.deepEqual(Object.fromEntries(Object.entries(bloat).map(([name, value]) => [name, value.rows])), {
+      dangling_codex_turns: 1,
+      empty_turns: 1,
+      orphaned_live: 2,
+      codex_import_twins: 1,
+      oversized_otel_tool_results: 1,
+    });
+    assert.equal(bloat.dangling_codex_turns.bytes_reclaimable,
+      8 + Buffer.byteLength(`storage-fixturecodexcodex-event:999999${at}`)
+      + 24 + Buffer.byteLength('storage-fixturetool_result{"text":"dangling fixture"}'));
+    assert.equal(bloat.empty_turns.bytes_reclaimable, 8 + Buffer.byteLength(`storage-fixturecodexempty-turn${at}`));
+    assert.equal(bloat.orphaned_live.bytes_reclaimable,
+      8 + Buffer.byteLength(`storage-orphancodexorphan-turn${at}`)
+      + 24 + Buffer.byteLength('storage-orphantool_result{"text":"orphan fixture"}'));
+    assert.equal(bloat.codex_import_twins.bytes_reclaimable, 40 + Buffer.byteLength(`${twin}codexcodex-importsummary`));
+    assert.equal(bloat.oversized_otel_tool_results.bytes_reclaimable,
+      Buffer.byteLength(JSON.stringify(otelMetadata))
+      - Buffer.byteLength(JSON.stringify({ otel_event_name: 'codex.tool_result', output: '📁'.repeat(256) })));
+    assert.deepEqual(bloat.oversized_otel_tool_results.skipped,
+      { invalid_metadata: 1, skill_evidence: 0, structured_metadata: 0 });
+    assert.deepEqual(next_commands, [
+      'amon database prune-live-bloat',
+      'amon database prune-live-bloat --category codex-import-twins',
+      'amon database scrub-otel-metadata',
+      'amon database compact --backup <path>',
+    ]);
+    assert.deepEqual(detailedStorage.readDetailedStorageReport(read), report);
+    assert.ok(db.prepare('SELECT id FROM session_turns WHERE id = ?').get(uncommitted.lastInsertRowid));
+  } finally {
+    if (db.inTransaction) db.exec('ROLLBACK');
+    read.close();
   }
 });

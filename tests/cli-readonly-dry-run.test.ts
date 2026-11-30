@@ -21,9 +21,9 @@ const { getDb, closeDb, openReadOnlyDb } = await import('../src/db/connection.js
 const { initSchema } = await import('../src/db/schema.js');
 const { resolveDbPath } = await import('../src/db-path.js');
 
-function runCli(args: string[], target = dbPath) {
+function invokeCli(args: string[], target = dbPath) {
   const loader = cliEntrypoint.endsWith('.ts') ? ['--import', 'tsx'] : [];
-  const result = spawnSync(process.execPath, [...loader, cliEntrypoint, '--db-path', target, ...args, '--json'], {
+  return spawnSync(process.execPath, [...loader, cliEntrypoint, '--db-path', target, ...args, '--json'], {
     env: {
       ...process.env,
       AGENTMONITOR_CLAUDE_DIR: claudeDir,
@@ -34,6 +34,10 @@ function runCli(args: string[], target = dbPath) {
     encoding: 'utf8',
     timeout: 5_000,
   });
+}
+
+function runCli(args: string[], target = dbPath) {
+  const result = invokeCli(args, target);
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.doesNotMatch(result.stderr, /SQLITE_BUSY|database is locked/i);
   return { report: JSON.parse(result.stdout), stderr: result.stderr };
@@ -133,6 +137,9 @@ for (const args of [
   ['costs', 'check-claude-sessions', '--transcripts'],
   ['warehouse', 'publish', '--dry-run'],
   ['database', 'storage'],
+  ['database', 'storage', '--detailed'],
+  ['database', 'prune-live-bloat'],
+  ['database', 'scrub-otel-metadata'],
   ['database', 'prune-codex-fragments'],
   ['database', 'prune-git-cache'],
 ]) {
@@ -160,6 +167,20 @@ for (const args of [
       if (args[1] === 'check-sessions') {
         assert.equal(report.sources.codex.checked, 1);
       }
+      if (args[1] === 'storage') {
+        if (args.includes('--detailed')) {
+          assert.ok(report.table_pages > 0);
+          assert.ok(report.index_pages > 0);
+          assert.equal(report.bloat.empty_turns.rows, 0);
+        } else {
+          assert.equal(report.bloat, undefined);
+        }
+      }
+      if (args[1] === 'prune-live-bloat' || args[1] === 'scrub-otel-metadata') {
+        assert.equal(report.applied, false);
+        assert.equal(report.rows, 0);
+        assert.match(report.digest, /^[a-f0-9]{64}$/);
+      }
       assert.deepEqual(dbSnapshot(), before);
       assert.equal(writer.pragma('user_version', { simple: true }), 30);
     } finally {
@@ -167,6 +188,22 @@ for (const args of [
     }
   });
 }
+
+test('maintenance CLI rejects invalid apply and category flags before opening the database', () => {
+  const missing = path.join(fixture, 'invalid-arguments.db');
+  for (const [args, message] of [
+    [['prune-live-bloat', '--apply'], /preview first/],
+    [['scrub-otel-metadata', '--expect-digest', 'a'.repeat(64)], /preview first/],
+    [['scrub-otel-metadata', '--apply', '--expect-digest', 'invalid'], /64-character sha256/],
+    [['prune-live-bloat', '--category', 'empty-turns,unknown'], /unknown.*category/i],
+  ] as const) {
+    const result = invokeCli(['database', ...args], missing);
+    assert.equal(result.status, 2, result.error?.message ?? result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, message);
+    assert.equal(fs.existsSync(missing), false);
+  }
+});
 
 test('warehouse publish --dry-run reports pending summaries without backfilling them', () => {
   const db = getDb();

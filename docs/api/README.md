@@ -48,7 +48,10 @@ message with this JSON body.
 
 Subscribe without `agent_type` or `event_type` to receive this live-only message.
 Read `GET /api/health` after connecting or reconnecting to reconcile readiness
-if the transition occurred before the stream opened.
+if the transition occurred before the stream opened. Use `build.stale` on a
+tracked build to check whether the service still needs to load a rebuilt
+artifact. The [service operations guide](../system/OPERATIONS.md) covers
+rebuild and restart.
 
 ## v2 Canonical App Contract
 

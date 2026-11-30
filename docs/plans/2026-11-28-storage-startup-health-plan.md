@@ -3,7 +3,7 @@ date: 2026-11-28
 author: Antigravity
 topic: storage-startup-health
 stage: plan
-status: draft
+status: implemented
 source: conversation
 spec: docs/specs/2026-11-28-storage-startup-health-spec.md
 risk_profile: high
@@ -1538,6 +1538,19 @@ Task 2, Task 3, Task 4, Task 5, Task 6, Task 7, Task 8
 - Canonical docs reflect shipped Wave A behavior, all local and built-artifact
   gates pass with exit code `0`, and `tests/codebase/publication-hygiene.test.ts`
   reports zero hygiene violations (`SC-01`–`SC-12`, `EV-LEG-02`).
+
+## Implementation Status
+
+Wave A adds the diagnostics and maintenance commands in the
+[storage maintenance guide](../system/OPERATIONS.md#storage-maintenance).
+The Tier 2 benchmark and joint plan audit retained the current indexes.
+See the [measured decision](../project/BACKLOG.md#tier-2-index-consolidation)
+for the affected reads. Each installation adopts the new-write behavior
+through its ordinary rebuild and restart. Historical cleanup has its own
+preview and apply workflow. Rehearsals confirmed liveness and readiness on
+a disposable copy. The
+[cold-start timing follow-up](../project/BACKLOG.md#subsecond-startup-on-cold-multi-gigabyte-stores)
+tracks the one-second target for large cold stores.
 
 ## Risks And Mitigations
 

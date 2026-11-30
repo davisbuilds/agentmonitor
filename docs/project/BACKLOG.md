@@ -190,67 +190,37 @@ so later readers know what still needs checking.
   `HarnessAdapter` interface registered in one place rather than branching on
   agent names throughout core modules.
 
-### Storage, indexing, read-only `--dry-run`, startup readiness, and `amon service start` (Wave A)
+### Tier 2 index consolidation
 
-- **What**: Deliver fast steady-state server startup with non-blocking
-  post-listen warmup and `/api/health` `startup` readiness, strictly read-only
-  CLI previews/dry-runs, idempotent `amon service start`, Tier 1 `events` index
-  restructuring (keeping `sqlite_stat1` absent) plus pending-cost planner fixes
-  and a gated Tier 2 index benchmark, write-time live-projection and Codex OTEL
-  tool-result metadata bloat prevention, and read-only `database storage --detailed`
-  paired with digest-gated `database prune-live-bloat` and
-  `database scrub-otel-metadata`.
-- **Why or evidence**: observed during the 2026-11-27 Antigravity parity work
-  and expanded by a 2026-11-28 storage/startup audit of large multi-gigabyte
-  local databases and source inspection:
-  - **Unguarded boot-time table scans**: `initSchema()` (`src/db/schema.ts:458-463`)
-    runs two unguarded full-table `UPDATE events` sweeps (`payload_truncated IS
-    NULL` and `json_valid(metadata) = 0`) under `BEGIN IMMEDIATE` on every boot,
-    and `src/runtime.ts:121-148` runs synchronous trace-summary backfill,
-    pending-cost recalculation, stats warmup, and initial watcher hashing before
-    HTTP `/api/health` is ready.
-  - **Read-only/preview write locks and unintended dry-run mutations**: all five
-    `DRY_RUN_ROLLBACK` / `PREVIEW_ROLLBACK` previews (`src/pricing/recalc.ts`,
-    `src/import/claude-usage-repair.ts`, `src/import/antigravity-usage-repair.ts`,
-    `src/import/codex-reconcile.ts`, `src/import/project-repair.ts`) take write
-    locks; `amon warehouse publish --dry-run` (`src/cli/commands/warehouse.ts:89`)
-    calls `ensureSessionTraceSummaryBackfill()` unconditionally before checking
-    `options.dryRun`; `prune-codex-fragments` preview opens a read-write handle;
-    and preview/check commands in `src/cli/commands/maintenance.ts` call
-    `initSchema()`.
-  - **Planner bypasses and missing/redundant indexes**: without `sqlite_stat1`,
-    `recalculateEventCosts(..., { missingOnly: true })` (`src/pricing/recalc.ts:70-72`)
-    and `recentUnpricedUsageStatement` (`src/db/v2-queries.ts:5871`) bypass
-    partial index `idx_events_cost_pending`; `findMissingSessionProjections()`
-    (`src/watcher/index.ts:199-219`) performs an O(N×M) scan because
-    `browsing_sessions(file_path)` lacks a partial index; and three Tier 1
-    `events` indexes (`idx_events_usage_ts`, `idx_events_created_at`,
-    `idx_events_session_cost`) are redundant once all eight bare `created_at`
-    query sites and unpriced reads are aligned (with `idx_events_session_reconcile`,
-    `idx_events_agent_tool_order`, and `idx_events_observed_identity` evaluated
-    by the Task 8 benchmark/audit gate).
-  - **Write-time live-projection bloat, delete-then-insert session rewrites, and
-    OTEL metadata duplication**: `syncCodexSummaryLiveEvent` creates empty turns
-    when `buildCodexSummaryLiveItem()` returns `null`; `insertEvent` projects
-    `source = 'import'` Codex events into duplicate native-UUID browser twins;
-    Claude, Codex, and Antigravity transcript-backed live adapters create empty
-    turns for zero-item messages and equate `COUNT(*)` to resumption ordinals,
-    while `repairStoredLiveReasoning` leaves emptied turns behind;
-    `insertParsedSession` (`src/parser/claude-code.ts:776`) uses `DELETE FROM
-    browsing_sessions` + `INSERT` instead of `ON CONFLICT(id) DO UPDATE`,
-    blocking cascading foreign keys and safe child cleanup (preparing Wave B);
-    and `codex.tool_result` `events.metadata` duplicates `output` into
-    `content_preview` and stores unbounded outputs and raw `apply_patch` bodies.
-  - **Missing service symmetry**: `amon service` exposes `stop` and `restart`
-    without an idempotent `start` subcommand.
-- **Next**: Execute the formal Wave A
-  [Storage, Indexing, and Startup Health Spec](../specs/2026-11-28-storage-startup-health-spec.md)
-  and
-  [Execution Plan](../plans/2026-11-28-storage-startup-health-plan.md) once
-  high-risk review closure marks both artifacts `readiness: ready`. Wave B
-  convergence (v1/v2 live-projection unification, `HarnessAdapter`, and
-  `parser_version`/`source_ref`) remains tracked in its dedicated entries above
-  and below.
+- **Decision** — Retain `idx_events_session_reconcile`,
+  `idx_events_session_window`, `idx_events_observed_identity`, and the trailing
+  columns of `idx_events_agent_tool_order`. Keep the audited live turn and item
+  indexes.
+- The joint audit of `events`, `session_turns`, and `session_items` matched
+  715 SQL shapes, including 188 writers, to a catalog with `sqlite_stat1`
+  absent. It proposed zero drops.
+- Seven paired runs on a synthetic 300,000-event store confirmed the plan
+  regressions. A single merged session index raised the warm usage count
+  from 0.270 ms to 0.689 ms and lost two time-search terms. Dropping
+  observed identity changed a covering scan to a non-covering scan and
+  raised the unfiltered warm read from 393 ms to 481 ms. A summary-only
+  replacement undercounted observed sessions on a partially projected store.
+  Narrowing the tool index lost covering Monitor reads. Dropping both trailing columns raised
+  the warm agent/tool count from 1.35 ms to 34.95 ms.
+- Revisit if a candidate maintains output parity, keeps every audited
+  plan's coverage, and stays within the plan's latency threshold.
+  [Index verification procedure](../system/OPERATIONS.md#probing-the-installed-service)
+
+### Subsecond startup on cold, multi-gigabyte stores
+
+- The Wave A rehearsal reached HTTP 200 and full readiness on a compacted
+  copy. In a separate cold-copy control with watchers and scheduled imports
+  disabled, three matched launches of the installed baseline and candidate
+  took a median 6.70 s and 6.72 s to HTTP 200.
+- Break down time before bind on cold copies of current-schema stores and
+  verify the one-second liveness target with repeatable cold and warm runs.
+  Use `startup.ready` to measure the subsequent warmup separately.
+  [Startup readiness contract](../api/README.md#startup-health-and-readiness)
 
 ### Versioned parsers (`parser_version`) and persisted `source_ref` for deterministic re-ingestion
 
@@ -706,14 +676,10 @@ Follow-ups deferred from skill trigger health's first phase.
   then write while another process holds the write lock) fails in 0 ms
   deferred and succeeds after the other commit with `.immediate()`. The four
   sites above were read, not run, for this pattern.
-- **Next**: preview/dry-run paths for `recalc.ts`, `claude-usage-repair.ts`,
-  `antigravity-usage-repair.ts`, `codex-reconcile.ts`, and `project-repair.ts`
-  are moving off rollback write transactions onto strictly read-only opens in
-  the Wave A [Storage, Indexing, and Startup Health Plan](../plans/2026-11-28-storage-startup-health-plan.md)
-  (Task 3). For the remaining `--apply` write paths and
-  `backfillStaleSessionTitles`, give each `.immediate()` with a child-writer
-  test; for reconcile, check first whether the server's own import calls it,
-  where the lock holder is usually itself.
+- **Next**: Wave A moved previews and dry runs to dedicated read-only
+  connections. For the remaining `--apply` write paths and
+  `backfillStaleSessionTitles`, exercise `.immediate()` with a child writer.
+  For reconcile, first check whether the server's import owns the writer.
 
 ### Cost per outcome
 
@@ -921,28 +887,6 @@ AI-agent session aggregator — same archetype as agentmonitor) against this rep
 The report is held outside this repository and is agent-generated. All three
 items were checked against current code and a local store on 2026-10-01; the
 entries below record what was measured, not the report's claims.
-
-#### Codex OTEL `llm_request` events project item-less turns (selected for Wave A cleanup)
-- **What**: `syncCodexSummaryLiveEvent` creates one projected turn for every
-  Codex OTEL event, including `llm_request` and content-free `response` events
-  that yield no item.
-- **Decision**: revisit trigger met (maintainer, 2026-11-28) — superseded by the
-  Wave A [Storage, Indexing, and Startup Health Spec](../specs/2026-11-28-storage-startup-health-spec.md)
-  and [Execution Plan](../plans/2026-11-28-storage-startup-health-plan.md).
-  Write-time creation is skipped when `buildCodexSummaryLiveItem()` returns
-  `null`, and historical empty/dangling turns are removed via the
-  preview/digest/ownership-gated `amon database prune-live-bloat` command while
-  preserving session bounds and trace summaries.
-- **Why or evidence**: on a local store on 2026-11-25 there were 2,790
-  item-less Codex turns, about 5% of Codex turns, all titled `llm request` and
-  mapping one-to-one to `llm_request` events, which carry no tokens or cost,
-  and subsequent 2026-11-28 storage inspection showed empty/dangling
-  `session_turns` plus orphaned live rows compounding `session_turns` growth.
-  Turn creation had been unconditional since March. A read-only audit on
-  disposable fixtures showed that removing empty turns must recompute
-  `last_item_at`/`ended_at` and refresh `session_trace_summary` atomically,
-  which Wave A enforces inside `prune-live-bloat`.
-- **Next**: remove this entry once Wave A Tasks 4 and 7 land.
 
 #### Watcher re-sync still reads, hashes and summarizes the whole session
 - **What**: since 2026-10-07 a re-sync parses only the appended lines (see
