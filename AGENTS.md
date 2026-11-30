@@ -60,6 +60,16 @@ remote settings. These references hold intent, boundaries, and procedures:
 - **Investigating the installed store:** use `pnpm --silent verify probe <name> --json`
   (after `pnpm build`) instead of an ad hoc script against the real database; add a
   probe when one is missing.
+- **Measure telemetry changes before opening the PR.** For changes to ingestion,
+  normalization, retention, projection, or analytics, compare the baseline and
+  candidate on the same representative input. Use a disposable replay fixture
+  or a copy from `pnpm --silent verify probe snapshot --json`. Measure the
+  relevant row counts, bytes, or rates and verify the affected product consumers,
+  including joins, deduplication, and attribution where applicable. In the PR's
+  Evidence section, give the baseline, sample or time window, observed deltas,
+  parity results, and any limits. State whether existing data needs a backfill
+  and distinguish future-write savings from historical cleanup and file-size
+  recovery. Keep raw telemetry and private identifiers out of the PR.
 - **Never trust a test you haven't watched fail.** The bugs worth guarding here are
   silent (wrong costs, two chart series sharing a color, a test reading the real
   DB) and still render plausibly. Reintroduce the bug and confirm the test goes red;

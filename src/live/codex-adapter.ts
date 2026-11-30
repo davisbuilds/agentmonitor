@@ -15,6 +15,7 @@ import {
   ensureProjectedTurn,
   insertProjectedItem,
   insertProjectedTurn,
+  nextMessageTurnOrdinal,
   SUMMARY_LIVE_PROJECTION_CAPABILITIES,
   upsertProjectedSessionIncrement,
   upsertProjectedSessionSnapshot,
@@ -86,19 +87,12 @@ function deriveTimestamp(row: EventRow): string {
 }
 
 function deriveLiveStatus(row: EventRow, timestamp: string): string {
-  if (row.event_type === 'session_end' || row.source === 'import') return 'ended';
+  if (row.event_type === 'session_end') return 'ended';
   return liveStatusFromActivity(timestamp);
 }
 
 function integrationModeFor(row: EventRow): string {
-  switch (row.source) {
-    case 'otel':
-      return 'codex-otel';
-    case 'import':
-      return 'codex-import';
-    default:
-      return 'codex-summary';
-  }
+  return row.source === 'otel' ? 'codex-otel' : 'codex-summary';
 }
 
 function titleFor(row: EventRow, metadata: Record<string, unknown>): string {
@@ -333,16 +327,6 @@ export function normalizeCodexExporterRecord(input: {
 }
 
 /**
- * The source id of the item the summary projection writes for this row, or
- * null when the row projects a turn without an item.
- */
-export function codexSummaryItemSourceId(row: EventRow): string | null {
-  const item = buildCodexSummaryLiveItem(row, parseMetadata(row));
-  if (!item) return null;
-  return item.source_item_id ?? row.event_id ?? `codex-event:${row.id}`;
-}
-
-/**
  * A thread Codex runs on its own: an app job (named by its prompt) or an
  * approval review (named by its reviewer model, since it sends no prompt).
  * Neither leaves a rollout, and neither is a session someone started.
@@ -369,7 +353,7 @@ export function syncCodexSummaryLiveEvent(
 
   const normalizedItem = buildCodexSummaryLiveItem(row, metadata);
   const item = normalizedItem ? applyLivePrivacyPolicy(normalizedItem, privacyPolicy) : null;
-  const endedAt = row.event_type === 'session_end' || row.source === 'import' ? timestamp : null;
+  const endedAt = row.event_type === 'session_end' ? timestamp : null;
   const prompt = row.event_type === 'user_prompt' && typeof metadata.message === 'string'
     ? metadata.message
     : null;
@@ -396,24 +380,22 @@ export function syncCodexSummaryLiveEvent(
     clearEndedAtOnActive: true,
   });
 
+  let insertedTurns = 0;
   let insertedItems = 0;
-  const sourceTurnId = row.event_id ?? `codex-event:${row.id}`;
-  const ensuredTurn = ensureProjectedTurn(db, row.session_id, {
-    agent_type: row.agent_type,
-    source_turn_id: sourceTurnId,
-    status: row.status,
-    title: titleFor(row, metadata),
-    started_at: timestamp,
-    ended_at: endedAt ?? timestamp,
-  });
-  const turnId = ensuredTurn.id;
-  const insertedTurns = ensuredTurn.inserted ? 1 : 0;
-
   if (item) {
-    const sourceItemId = item.source_item_id ?? sourceTurnId;
-    insertedItems = ensureProjectedItem(db, row.session_id, turnId, {
+    const sourceTurnId = row.event_id ?? `codex-event:${row.id}`;
+    const turn = ensureProjectedTurn(db, row.session_id, {
+      agent_type: row.agent_type,
+      source_turn_id: sourceTurnId,
+      status: row.status,
+      title: titleFor(row, metadata),
+      started_at: timestamp,
+      ended_at: endedAt ?? timestamp,
+    });
+    insertedTurns = turn.inserted ? 1 : 0;
+    insertedItems = ensureProjectedItem(db, row.session_id, turn.id, {
       ordinal: 0,
-      source_item_id: sourceItemId,
+      source_item_id: item.source_item_id ?? sourceTurnId,
       kind: item.kind,
       status: item.status ?? row.status,
       payload: item.payload,
@@ -453,15 +435,12 @@ export function syncCodexLiveSession(
   options: LiveSyncOptions = {},
 ): ClaudeLiveSyncResult {
   const sessionId = parsed.metadata.session_id;
-  const existingTurnCount = (
-    db.prepare('SELECT COUNT(*) as c FROM session_turns WHERE session_id = ?').get(sessionId) as { c: number }
-  ).c;
-
+  const sourceTurnPrefix = 'codex-message:';
+  let startOrdinal = nextMessageTurnOrdinal(db, sessionId, sourceTurnPrefix);
   let reset = false;
-  let startOrdinal = existingTurnCount;
 
-  if (parsed.metadata.message_count < existingTurnCount
-    || (options.keptMessages !== undefined && options.keptMessages < existingTurnCount)) {
+  if (parsed.metadata.message_count < startOrdinal
+    || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     clearProjectedSessionStream(db, sessionId);
     reset = true;
     startOrdinal = 0;
@@ -478,8 +457,15 @@ export function syncCodexLiveSession(
 
   for (const message of parsed.messages) {
     if (message.ordinal < startOrdinal) continue;
-    const sourceTurnId = `codex-message:${message.ordinal}`;
     const blocks = parseMessageBlocks(message);
+    const items = blocks.map(block => normalizeClaudeBlock(
+      message.role === 'user' ? 'user' : 'assistant',
+      block,
+      block.timestamp ?? message.timestamp ?? undefined,
+    )).filter(item => item !== null);
+    if (items.length === 0) continue;
+
+    const sourceTurnId = `${sourceTurnPrefix}${message.ordinal}`;
     const titleBlock = blocks.find(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim());
     const title = titleBlock?.text?.trim().slice(0, 120) || `${message.role} message ${message.ordinal + 1}`;
 
@@ -493,14 +479,7 @@ export function syncCodexLiveSession(
     });
     insertedTurns++;
 
-    let itemOrdinal = 0;
-    for (const block of blocks) {
-      const normalizedItem = normalizeClaudeBlock(
-        message.role === 'user' ? 'user' : 'assistant',
-        block,
-        block.timestamp ?? message.timestamp ?? undefined,
-      );
-      if (!normalizedItem) continue;
+    for (const [itemOrdinal, normalizedItem] of items.entries()) {
       // WHY: Codex uses the developer role for injected instructions; showing it as an assistant
       // reply would misidentify the author.
       if (message.role === 'developer' && normalizedItem.kind === 'assistant_message') {
@@ -517,7 +496,6 @@ export function syncCodexLiveSession(
         created_at: normalized.created_at ?? message.timestamp,
       });
       insertedItems++;
-      itemOrdinal++;
     }
   }
 
@@ -525,7 +503,7 @@ export function syncCodexLiveSession(
   const turnFor = db.prepare('SELECT id FROM session_turns WHERE session_id = ? AND source_turn_id = ?');
   const itemCount = db.prepare('SELECT COUNT(*) AS n FROM session_items WHERE turn_id = ?');
   for (const receipt of parsed.receipts ?? []) {
-    const sourceTurnId = `codex-message:${receipt.ordinal}`;
+    const sourceTurnId = `${sourceTurnPrefix}${receipt.ordinal}`;
     const turn = turnFor.get(sessionId, sourceTurnId) as { id: number } | undefined;
     const normalizedItem = turn ? normalizeClaudeBlock('assistant', receipt.block, receipt.block.timestamp) : null;
     if (!turn || !normalizedItem) continue;

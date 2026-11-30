@@ -103,6 +103,12 @@ describe('sessionEventDetail', () => {
     expect(sessionEventDetail(event({ metadata: { arguments: { cmd: 'ls -la' } } }))).toBe('ls -la');
   });
 
+  it('shows Codex tool output ahead of command detail and keeps historical previews', () => {
+    const result = { otel_event_name: 'codex.tool_result', output: 'command output', arguments: { cmd: 'ls -la' } };
+    expect(sessionEventDetail(event({ metadata: result }))).toBe('command output');
+    expect(sessionEventDetail(event({ metadata: { ...result, content_preview: 'historical preview' } }))).toBe('historical preview');
+  });
+
   it('shows a prompt only on the prompt event', () => {
     expect(sessionEventDetail(event({ event_type: 'user_prompt', metadata: { message: 'fix the bug' } }))).toBe('fix the bug');
     expect(sessionEventDetail(event({ event_type: 'tool_use', metadata: { message: 'internal note' } }))).toBeNull();

@@ -70,7 +70,9 @@ export function sessionEventDetail(event: AgentEvent): string | null {
     const prompt = text(meta.message);
     if (prompt) return prompt;
   }
-  for (const key of ['content_preview', 'command', 'file_path', 'pattern', 'query', 'diff_preview', 'error']) {
+  const preview = text(meta.content_preview) ?? (meta.otel_event_name === 'codex.tool_result' ? text(meta.output) : null);
+  if (preview) return preview;
+  for (const key of ['command', 'file_path', 'pattern', 'query', 'diff_preview', 'error']) {
     const value = text(meta[key]);
     if (value) return value;
   }

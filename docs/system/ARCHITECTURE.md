@@ -317,8 +317,10 @@ history is persisted independently from event import so transcripts, turns, tool
 calls, search, and skill analytics can be rebuilt from their source files. A
 re-sync keeps the stored messages and tool calls that match the new parse and
 rewrites from the first difference, so an appended transcript writes only its new
-rows while a rewritten or truncated one is still replaced where it changed. The
-live turn projection is rebuilt from the start when an earlier message changed.
+rows while a rewritten or truncated one is still replaced where it changed.
+Claude, Codex, and Antigravity create turns only for transcript messages that
+produce live items. Live projection resumes after the highest stored message
+ordinal and rebuilds from the start when an earlier projected message changes.
 
 A session's live status says how recently it was active: live within five
 minutes, active within fifteen, ended after that (`src/live/live-status.ts`).
@@ -341,10 +343,11 @@ rank-1 `integrity-check` fail; `rebuildMessageSearchIndex` refills the index, an
 the tests compare it with one built from the view.
 
 The server also parses only what was appended. After each Claude or Codex parse
-it keeps an in-memory checkpoint: the bytes parsed, their hash, and the parser's
-running state. The next sync hashes the file and continues from the checkpoint
-only when the file still starts with exactly those bytes and the stored session
-still matches what that parse wrote. Otherwise, after a restart, under `--force`,
+it keeps an in-memory checkpoint with the bytes parsed, their hash, the parser's
+running state, and separate counts for transcript messages and stored turns.
+The next sync hashes the file and continues from the checkpoint only when the
+file still starts with exactly those bytes and the stored session still matches
+what that parse wrote. Otherwise, after a restart, under `--force`,
 or when the file ends inside a line, it parses the whole file. A Codex parse
 leaves no checkpoint while a later line could still change what it produced:
 before `session_meta`, before a subagent's own first turn, or after a catalog
@@ -358,9 +361,11 @@ conversation tail. Missing or invalid dependencies preserve the previous browser
 projection and report an error. This conversation projection intentionally differs
 from the usage ledger, which keeps the costs of discarded requests.
 
-Codex browser history has two existing identities: JSONL rollout basenames and
-native UUIDs from import/OTEL and API/hook-generated `codex-summary` rows.
-Session-list reads reconcile recognized aliases
+Codex browser history uses JSONL rollout basenames and native UUIDs. OTEL and
+API or hook events can create native-UUID summary projections, and earlier
+versions also created them from imported events. New Codex imports retain
+events and usage under the native UUID and leave transcript projection to the
+watcher. Session-list reads reconcile recognized aliases
 without rewriting either projection, messages, pins, or detail links. The JSONL
 representative wins; multiple JSONL projections use message count then ID as the
 tie-breaker. Reconciliation precedes date/project/message filters and pagination,

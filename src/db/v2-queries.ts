@@ -2062,6 +2062,7 @@ function monitorTranscriptDetail(event: MonitorTranscriptEvent): string | undefi
     const meta = JSON.parse(event.metadata || '{}') as Record<string, unknown>;
     if (typeof meta.message === 'string' && event.event_type === 'user_prompt') return meta.message;
     if (typeof meta.content_preview === 'string') return meta.content_preview;
+    if (meta.otel_event_name === 'codex.tool_result' && typeof meta.output === 'string' && meta.output) return meta.output;
     if (typeof meta.command === 'string') return meta.command;
     if (typeof meta.file_path === 'string') return meta.file_path;
     if (typeof meta.pattern === 'string') return meta.pattern;

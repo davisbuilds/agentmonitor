@@ -121,7 +121,7 @@ test('a live reasoning item carries the thinking text the transcript recorded', 
   assert.deepEqual(JSON.parse(reasoning[0].payload_json), { text: 'The lint step fails first' });
 });
 
-test('an empty thinking block projects no live item but keeps its turn', () => {
+test('an empty thinking block produces neither a live item nor a turn', () => {
   const db = getDb();
   const lines = [
     {
@@ -145,7 +145,7 @@ test('an empty thinking block projects no live item but keeps its turn', () => {
   insertParsedSession(db, parsed, '/tmp/live-claude-empty-thinking.jsonl', 256, 'hash-empty-thinking-1');
   const result = syncClaudeLiveSession(db, parsed);
 
-  assert.equal(result.inserted_turns, 3);
+  assert.equal(result.inserted_turns, 2);
   assert.equal(result.inserted_items, 2);
   const kinds = (db.prepare('SELECT kind FROM session_items WHERE session_id = ? ORDER BY id').all('live-claude-empty-thinking') as Array<{ kind: string }>)
     .map(item => item.kind);

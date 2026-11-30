@@ -1408,6 +1408,10 @@ function repairStoredLiveReasoning(db: Database): void {
   const messageContent = db.prepare('SELECT content FROM messages WHERE session_id = ? AND ordinal = ?');
   const update = db.prepare('UPDATE session_items SET payload_json = ? WHERE id = ?');
   const remove = db.prepare('DELETE FROM session_items WHERE id = ?');
+  const removeEmptyTurn = db.prepare(`
+    DELETE FROM session_turns
+    WHERE id = ? AND NOT EXISTS (SELECT 1 FROM session_items WHERE turn_id = session_turns.id)
+  `);
   const policy = {
     capturePrompts: config.live.capture.prompts,
     captureReasoning: config.live.capture.reasoning,
@@ -1452,6 +1456,7 @@ function repairStoredLiveReasoning(db: Database): void {
         remove.run(item.id);
       }
     });
+    if (turnId !== null) removeEmptyTurn.run(turnId);
   }
 }
 

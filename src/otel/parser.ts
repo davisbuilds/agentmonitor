@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import type { NormalizedIngestEvent, EventType } from '../contracts/event-contract.js';
 import { sliceWithoutSplittingSurrogates } from '../util/text.js';
+import { parsePatchMeta, slimCodexToolResultMetadata } from './tool-result-metadata.js';
+
+export { parsePatchMeta, type PatchMeta } from './tool-result-metadata.js';
 
 
 interface OtelKeyValue {
@@ -290,29 +293,6 @@ function splitCommaSeparatedList(value: string | undefined): string[] | undefine
     .map(item => item.trim())
     .filter(Boolean);
   return items.length > 0 ? items : undefined;
-}
-
-export interface PatchMeta {
-  file_path: string;
-  lines_added: number;
-  lines_removed: number;
-}
-
-/** Extract file path and line counts from a Codex apply_patch input string. */
-export function parsePatchMeta(input: string): PatchMeta | null {
-  const fileMatch = input.match(/\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)/);
-  if (!fileMatch) return null;
-
-  const filePath = fileMatch[1].trim();
-  let added = 0;
-  let removed = 0;
-
-  for (const line of input.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) added++;
-    else if (line.startsWith('-') && !line.startsWith('---')) removed++;
-  }
-
-  return { file_path: filePath, lines_added: added, lines_removed: removed };
 }
 
 const CLAUDE_EVENT_MAP: Record<string, EventType> = {
@@ -800,7 +780,9 @@ function parseLogRecord(
       }
       if (outputRaw !== undefined) {
         meta.output ??= outputRaw;
-        meta.content_preview ??= sliceWithoutSplittingSurrogates(outputRaw, 500);
+        if (resolvedEventName === 'codex.tool_decision') {
+          meta.content_preview ??= sliceWithoutSplittingSurrogates(outputRaw, 500);
+        }
       }
     }
 
@@ -858,7 +840,9 @@ function parseLogRecord(
     }
   }
 
-  if (toolName === 'apply_patch') {
+  if (agentType === 'codex' && resolvedEventName === 'codex.tool_result') {
+    metadata = slimCodexToolResultMetadata(meta, toolName);
+  } else if (toolName === 'apply_patch') {
     const meta = (typeof metadata === 'object' && metadata !== null) ? metadata as Record<string, unknown> : {};
     const patchInput = typeof meta.input === 'string'
       ? meta.input

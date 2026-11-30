@@ -517,6 +517,14 @@ function payloadStatusMessage(payload: Record<string, unknown> | undefined, stat
 function eventInputSummary(event: EventProjectionSource, metadata: Record<string, unknown> | undefined): string | null {
   if (!metadata) return null;
   if (event.event_type === 'tool_use') {
+    if (metadata.otel_event_name === 'codex.tool_result') {
+      const output = typeof metadata.output === 'string' ? metadata.output : undefined;
+      return summarizeRecord({
+        ...metadata,
+        content_preview: metadata.content_preview ?? output,
+        command: metadata.command ?? asRecord(metadata.arguments)?.cmd,
+      });
+    }
     return summarizeRecord(metadata);
   }
   if (event.event_type === 'user_prompt') {

@@ -201,6 +201,13 @@ export function extractCodexCommandFromEventMetadata(metadataJson: string | null
   return typeof input === 'string' ? input : undefined;
 }
 
+export function extractCodexEventCommandFingerprint(metadataJson: string | null): string | undefined {
+  const metadata = asRecord(parseJson(metadataJson));
+  if (metadata?.otel_event_name !== 'codex.tool_result') return undefined;
+  const fingerprint = metadata.command_fingerprint;
+  return typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint) ? fingerprint : undefined;
+}
+
 export function isAntigravityShellTool(toolName: string): boolean {
   return ANTIGRAVITY_SHELL_TOOLS.has(toolName);
 }
@@ -496,16 +503,20 @@ function extractSkillPathMatches(tokens: readonly ShellToken[]): Array<{ fullPat
   return matches;
 }
 
-export function extractCodexSkillNamesFromCommand(command: string): string[] {
-  const skillNames = new Set<string>();
+export function extractCodexSkillPathMatches(command: string): Array<{ fullPath: string; skillName: string }> {
+  const matches: Array<{ fullPath: string; skillName: string }> = [];
   const pattern = /(?:^|[\s'"])(~?\/[^\s'"]*\/([^/\s'"]+)\/SKILL\.md)(?=$|[\s'"])/g;
 
   for (const match of command.matchAll(pattern)) {
     const skillName = match[2]?.trim();
-    if (isConcreteSkillName(skillName)) skillNames.add(skillName);
+    if (isConcreteSkillName(skillName)) matches.push({ fullPath: match[1], skillName });
   }
 
-  return [...skillNames];
+  return matches;
+}
+
+export function extractCodexSkillNamesFromCommand(command: string): string[] {
+  return [...new Set(extractCodexSkillPathMatches(command).map(match => match.skillName))];
 }
 
 function extractFileReadSegmentTokens(command: string): ShellToken[][] {

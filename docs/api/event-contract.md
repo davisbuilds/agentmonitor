@@ -117,6 +117,19 @@ or session stay distinct; a cumulative series' next export differs by time.
 Operational rows stored before the key existed have none and are not
 retroactively collapsed.
 
+For new Codex `codex.tool_result` events, `metadata.output` holds up to 512
+UTF-16 code units of preview text. The event stores a single output preview.
+Shell tools (`exec`, `exec_command`, `shell`, and `shell_command`) store their
+command preview under `arguments.cmd`, capped at 1,024 UTF-16 code units.
+When a long command would lose detectable `SKILL.md` paths, the preview
+prioritizes whole paths that fit, in their original order. For truncated
+`exec` and `exec_command` previews that retain skill evidence, the event
+also stores the original command's SHA-256 fingerprint so Codex OTEL skill
+reads can match ordered rollout observations. `apply_patch` inputs
+are reduced to the extracted `file_path`, `lines_added`, and `lines_removed`
+when available. Call IDs, outcomes, decisions, and MCP provenance are retained
+within the general metadata payload limit.
+
 ## Browser Requests
 
 Ingest clients (hooks, OTLP exporters, the CLI) send no `Origin` header. A write

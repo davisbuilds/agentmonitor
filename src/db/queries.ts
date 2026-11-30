@@ -798,7 +798,7 @@ export function insertEvent(event: {
 
   // WHY: A historical benchmark can carry a real harness name; that alone cannot make it a live
   // session.
-  if (row.agent_type === 'codex' && !isBenchmark) {
+  if (row.agent_type === 'codex' && !isBenchmark && row.source !== 'import') {
     // WHY: Returning a write error after commit would tell the caller to retry a row already stored.
     try {
       syncCodexSummaryLiveEvent(db, row);
