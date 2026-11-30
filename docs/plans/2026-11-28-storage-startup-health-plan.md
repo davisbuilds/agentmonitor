@@ -1547,7 +1547,10 @@ The Tier 2 benchmark and joint plan audit retained the current indexes.
 See the [measured decision](../project/BACKLOG.md#tier-2-index-consolidation)
 for the affected reads. Each installation adopts the new-write behavior
 through its ordinary rebuild and restart. Historical cleanup has its own
-preview and apply workflow.
+preview and apply workflow. Rehearsals confirmed liveness and readiness on
+a disposable copy. The
+[cold-start timing follow-up](../project/BACKLOG.md#subsecond-startup-on-cold-multi-gigabyte-stores)
+tracks the one-second target for large cold stores.
 
 ## Risks And Mitigations
 

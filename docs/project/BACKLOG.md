@@ -211,6 +211,17 @@ so later readers know what still needs checking.
   plan's coverage, and stays within the plan's latency threshold.
   [Index verification procedure](../system/OPERATIONS.md#probing-the-installed-service)
 
+### Subsecond startup on cold, multi-gigabyte stores
+
+- The Wave A rehearsal reached HTTP 200 and full readiness on a compacted
+  copy. In a separate cold-copy control with watchers and scheduled imports
+  disabled, three matched launches of the installed baseline and candidate
+  took a median 6.70 s and 6.72 s to HTTP 200.
+- Break down time before bind on cold copies of current-schema stores and
+  verify the one-second liveness target with repeatable cold and warm runs.
+  Use `startup.ready` to measure the subsequent warmup separately.
+  [Startup readiness contract](../api/README.md#startup-health-and-readiness)
+
 ### Versioned parsers (`parser_version`) and persisted `source_ref` for deterministic re-ingestion
 
 - **What**: Persist a `parser_version` alongside `import_state` and
