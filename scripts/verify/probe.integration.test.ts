@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import Database from 'better-sqlite3';
 import { startSession, stopSession } from './session.js';
@@ -541,4 +541,47 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(digest(store), before);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+test('index-audit accepts several tables and checks a shared corpus without writes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-joint-audit-'));
+  try {
+    const store = path.join(dir, 'probe.db');
+    const corpus = path.join(dir, 'sql-corpus');
+    const db = new Database(store);
+    try {
+      db.exec(`
+        CREATE TABLE events(id INTEGER PRIMARY KEY, agent TEXT);
+        CREATE TABLE session_turns(id INTEGER PRIMARY KEY, session_id TEXT);
+        CREATE TABLE session_items(id INTEGER PRIMARY KEY, turn_id INTEGER);
+        CREATE INDEX ix_agent ON events(agent);
+        CREATE INDEX ix_session ON session_turns(session_id);
+        CREATE INDEX ix_turn ON session_items(turn_id);
+      `);
+    } finally { db.close(); }
+    const before = fs.readFileSync(store);
+    fs.mkdirSync(corpus);
+    fs.writeFileSync(path.join(corpus, 'routes.jsonl'), [
+      { sql: 'SELECT id FROM EVENTS WHERE agent = ?', params: '["codex"]' },
+      { sql: 'SELECT i.id FROM session_items i JOIN session_turns t ON i.turn_id = t.id WHERE t.session_id = ?', params: '["s"]' },
+      { sql: 'DELETE FROM session_items WHERE turn_id = ?', params: '[1]' },
+    ].map(entry => JSON.stringify(entry)).join('\n'));
+    const run = spawnSync(process.execPath, [
+      '--import', 'tsx', 'scripts/verify/cli.ts', 'probe', 'index-audit', '--db', store, '--corpus', corpus,
+      '--table', 'events', '--table', 'session_turns', '--table', 'session_items', '--json',
+    ], { encoding: 'utf8' });
+    const result = JSON.parse(run.stdout);
+    try {
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      assert.deepEqual(result.observations.tables, ['events', 'session_turns', 'session_items']);
+      const { control, corpus: coverage } = result.observations;
+      assert.equal(control.sqlite_stat1_present, false);
+      assert.equal(control.compared, 3);
+      assert.equal(control.mismatched, 0);
+      assert.equal(coverage.table_writers, 1);
+      assert.deepEqual(result.measurements.indexes.map((index: { name: string }) => index.name).sort(), ['ix_agent', 'ix_session', 'ix_turn']);
+      assert.deepEqual(result.measurements.drop_set, []);
+      assert.deepEqual(fs.readFileSync(store), before);
+    } finally { fs.rmSync(result.directory, { recursive: true, force: true }); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

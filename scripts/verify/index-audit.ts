@@ -82,7 +82,25 @@ function indexTerms(plan: string[]): Map<string, Set<string>> {
 }
 
 /** Names of a table's indexes, and which of them are partial (CREATE INDEX ... WHERE). */
-export interface TableIndexes { all: Set<string>; partial: Set<string> }
+export interface TableIndexes {
+  all: Set<string>;
+  partial: Set<string>;
+  candidatePartial?: Set<string>;
+}
+
+function countPlanIssues(sql: string, plan: string[]) {
+  const issues = new Map<string, { flag: Regression; count: number }>();
+  for (const step of plan) {
+    const flags: Regression[] = planFlags(sql, [step]);
+    if (/\bAUTOMATIC\b.*\bINDEX\b/.test(step)) flags.push('automatic_index');
+    const target = /^(?:SEARCH|SCAN) (\w+)/.exec(step)?.[1] ?? step;
+    for (const flag of flags) {
+      const key = `${flag}:${target}`;
+      issues.set(key, { flag, count: (issues.get(key)?.count ?? 0) + 1 });
+    }
+  }
+  return issues;
+}
 
 /**
  * What got worse from one plan to the next: a new plan hint, an index SQLite
@@ -91,25 +109,31 @@ export interface TableIndexes { all: Set<string>; partial: Set<string> }
  * but matches far more rows), or a partial index traded for a full one, which
  * keeps its search terms but visits every row the partial predicate skipped.
  */
-export function regressions(sql: string, before: string[], after: string[], indexes?: TableIndexes): Regression[] {
-  const had = new Set(planFlags(sql, before));
-  const found: Regression[] = planFlags(sql, after).filter(flag => !had.has(flag));
-  const automatic = (plan: string[]) => plan.some(step => /\bAUTOMATIC\b.*\bINDEX\b/.test(step));
-  if (automatic(after) && !automatic(before)) found.push('automatic_index');
+export function regressions(sql: string, before: string[], after: string[], indexes: TableIndexes[] = []): Regression[] {
+  if (before.length === after.length && before.every((step, i) => step === after[i])
+      && !indexes.some(table => table.candidatePartial)) return [];
+  const previous = countPlanIssues(sql, before);
+  const current = countPlanIssues(sql, after);
+  const found = new Set<Regression>();
+  for (const [key, { flag, count }] of current) {
+    if (count > (previous.get(key)?.count ?? 0)) found.add(flag);
+  }
   const termsBefore = indexTerms(before);
   const termsAfter = indexTerms(after);
   for (const [table, columns] of termsBefore) {
     const after = termsAfter.get(table) ?? new Set<string>();
-    if (after.size < columns.size) found.push('fewer_index_terms');
-    else if ([...columns].some(column => !after.has(column))) found.push('loses_search_column');
-    if (found.includes('fewer_index_terms') || found.includes('loses_search_column')) break;
+    if (after.size < columns.size) found.add('fewer_index_terms');
+    else if ([...columns].some(column => !after.has(column))) found.add('loses_search_column');
+    if (found.has('fewer_index_terms') || found.has('loses_search_column')) break;
   }
-  if (indexes) {
-    const usedAfter = indexesInPlan(after);
-    const lostPartial = indexesInPlan(before).some(name => indexes.partial.has(name) && !usedAfter.includes(name));
-    if (lostPartial && usedAfter.some(name => indexes.all.has(name) && !indexes.partial.has(name))) found.push('loses_partial_filter');
-  }
-  return found;
+  const usedBefore = indexesInPlan(before);
+  const usedAfter = indexesInPlan(after);
+  if (indexes.some(table => {
+    const candidatePartial = table.candidatePartial ?? table.partial;
+    return usedBefore.some(name => table.partial.has(name) && (!usedAfter.includes(name) || !candidatePartial.has(name)))
+      && usedAfter.some(name => table.all.has(name) && !candidatePartial.has(name));
+  })) found.add('loses_partial_filter');
+  return [...found];
 }
 
 /** A statement that names the index (INDEXED BY) no longer prepares without it. */
@@ -117,14 +141,17 @@ function planOrFailure(db: Database.Database, statement: AuditStatement): string
   try { return explain(db, statement); } catch { return null; }
 }
 
-function compare(statement: AuditStatement, before: string[], after: string[] | null, indexes?: TableIndexes): Regression[] {
+function compare(statement: AuditStatement, before: string[], after: string[] | null, indexes: TableIndexes[] = []): Regression[] {
   return after ? regressions(statement.sql, before, after, indexes) : ['statement_fails'];
 }
 
-function withDropped<T>(db: Database.Database, names: string[], run: () => T): T {
+interface IndexChange { drop: string[]; create?: string }
+
+function withIndexChange<T>(db: Database.Database, { drop, create }: IndexChange, run: () => T): T {
   db.exec('BEGIN');
   try {
-    for (const name of names) db.exec(`DROP INDEX "${name.replaceAll('"', '""')}"`);
+    for (const name of drop) db.exec(`DROP INDEX "${name.replaceAll('"', '""')}"`);
+    if (create) db.prepare(create).run();
     return run();
   } finally { db.exec('ROLLBACK'); }
 }
@@ -135,7 +162,7 @@ function firstRegression(
   db: Database.Database,
   statements: AuditStatement[],
   baseline: string[][],
-  indexes?: TableIndexes,
+  indexes: TableIndexes[] = [],
 ): { sql: string; regressions: Regression[] } | null {
   for (let i = 0; i < statements.length; i++) {
     const statement = statements[i];
@@ -158,29 +185,39 @@ function tableIndexSets(indexes: ReturnType<typeof listedIndexes>): TableIndexes
 }
 
 export function compareIndexRemoval(db: Database.Database, table: string, names: string[], statements: AuditStatement[]) {
+  return compareIndexChange(db, [table], { drop: names }, statements);
+}
+
+export function compareIndexChange(db: Database.Database, tables: string[], change: IndexChange, statements: AuditStatement[]) {
   const baseline = statements.map(statement => explain(db, statement));
-  const indexes = tableIndexSets(listedIndexes(db, table));
-  return withDropped(db, names, () => firstRegression(db, statements, baseline, indexes));
+  const indexes = tables.map(table => tableIndexSets(listedIndexes(db, table)));
+  return withIndexChange(db, change, () => {
+    if (change.create) {
+      for (let i = 0; i < tables.length; i++) {
+        const changed = tableIndexSets(listedIndexes(db, tables[i]));
+        indexes[i].all = changed.all;
+        indexes[i].candidatePartial = changed.partial;
+      }
+    }
+    return firstRegression(db, statements, baseline, indexes);
+  });
 }
 
 /**
- * Classify each index on `table` against the statements' plans on `db` (the
- * schema copy), then grow a drop set that leaves every statement's plan free of
- * regressions: unused indexes first, then replaceable ones, largest first,
- * re-checking all statements against the whole set each time.
+ * WHY: A joint drop set must recheck the statements after removing all its indexes at once.
  */
-export function auditIndexes(db: Database.Database, table: string, statements: AuditStatement[], bytes: Map<string, number> = new Map()) {
+export function auditIndexes(db: Database.Database, tables: string | string[], statements: AuditStatement[], bytes: Map<string, number> = new Map()) {
   const baseline = statements.map(statement => explain(db, statement));
-  const indexes = listedIndexes(db, table);
-  const tableIndexes = tableIndexSets(indexes);
+  const indexes = [tables].flat().map(table => listedIndexes(db, table));
+  const tableIndexes = indexes.map(tableIndexSets);
 
-  const verdicts: IndexVerdict[] = indexes.map(index => {
+  const verdicts: IndexVerdict[] = indexes.flat().map(index => {
     const unique = /^CREATE\s+UNIQUE\s/i.test(index.sql);
     const users = baseline.flatMap((plan, i) => indexesInPlan(plan).includes(index.name) ? [i] : []);
     const verdict: IndexVerdict = { name: index.name, unique, users: users.length, verdict: 'unused', replacements: [], regressions: [], plan_tests_only: false };
     if (unique) { verdict.verdict = 'constraint'; return verdict; }
     const replacements = new Set<string>();
-    withDropped(db, [index.name], () => {
+    withIndexChange(db, { drop: [index.name] }, () => {
       statements.forEach((statement, i) => {
         const after = planOrFailure(db, statement);
         if (users.includes(i)) for (const name of indexesInPlan(after ?? [])) replacements.add(name);
@@ -204,7 +241,7 @@ export function auditIndexes(db: Database.Database, table: string, statements: A
   const kept: Array<{ name: string; sql: string; regressions: Regression[] }> = [];
   for (const candidate of candidates) {
     const trial = [...dropSet, candidate.name];
-    const blocking = withDropped(db, trial, () => firstRegression(db, statements, baseline, tableIndexes));
+    const blocking = withIndexChange(db, { drop: trial }, () => firstRegression(db, statements, baseline, tableIndexes));
     if (blocking) kept.push({ name: candidate.name, ...blocking }); else dropSet.push(candidate.name);
   }
   return {

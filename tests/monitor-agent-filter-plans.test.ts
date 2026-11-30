@@ -108,6 +108,15 @@ test('an agent with an event type or tool reads that pair newest-first', () => {
   }
 });
 
+test('filtered Monitor tool counts and breakdowns keep covering index access', () => {
+  const { count } = queries.monitorEventsStatements({ agent: 'codex', tool_name: 'exec_command' });
+  const { statements } = queries.monitorStatsStatements({ agent: 'codex' });
+  for (const entry of [count, ...statements.filter(statement => statement.name === 'tool_breakdown')]) {
+    const detail = plan(entry.sql, entry.values);
+    assert.match(detail, /USING COVERING INDEX idx_events_agent_tool_order/, detail);
+  }
+});
+
 test('a combined model or session filter leads instead of the agent index', () => {
   for (const [filter, index] of [
     [{ model: 'gpt-5.5' }, 'idx_events_model'],

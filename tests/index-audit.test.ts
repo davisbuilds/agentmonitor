@@ -58,6 +58,29 @@ test('auditIndexes classifies each index and keeps one of two that only replace 
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index'`).get() as { n: number }).n, 8);
 });
 
+test('one drop set covers joined tables and retains each required access path', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE turns (id INTEGER PRIMARY KEY, session_id TEXT);
+      CREATE TABLE items (id INTEGER PRIMARY KEY, turn_id INTEGER, kind TEXT);
+      CREATE INDEX ix_turn ON turns(session_id);
+      CREATE INDEX ix_turn_copy ON turns(session_id);
+      CREATE INDEX ix_item ON items(turn_id);
+      CREATE INDEX ix_item_copy ON items(turn_id);
+      CREATE INDEX ix_kind ON items(kind);
+    `);
+    const joined = [{ sql: 'SELECT i.id FROM turns t JOIN items i ON i.turn_id = t.id WHERE t.session_id = ?', params: ['s'] }];
+    const result = auditIndexes(db, ['turns', 'items'], joined);
+    assert.equal(result.verdicts.length, 5);
+    assert.ok(result.drop_set.includes('ix_kind'));
+    assert.equal(result.drop_set.filter(name => name.startsWith('ix_turn')).length, 1);
+    assert.equal(result.drop_set.filter(name => /^ix_item/.test(name)).length, 1);
+    assert.equal(result.kept_by_joint_check.length, 2);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index'").pluck().get(), 5);
+  } finally { db.close(); }
+});
+
 test('the drop set takes unused indexes first, then replaceable ones largest first', () => {
   const replaceable = (sizes: Map<string, number>) => {
     const { drop_set: dropSet } = auditIndexes(fixture(), 'ev', statements, sizes);
@@ -154,6 +177,14 @@ test('regressions reports what a plan lost, not what it kept', () => {
   assert.deepEqual(regressions(sql, ['SCAN ev'], ['SCAN ev']), [], 'an existing scan is not new');
   assert.ok(regressions(sql, covering, ['SCAN ev', 'USE TEMP B-TREE FOR ORDER BY']).includes('temp_btree'));
   assert.ok(regressions(sql, ['SCAN s', 'SEARCH ev USING INDEX x (session=?)'], ['SCAN s', 'SEARCH ev USING AUTOMATIC COVERING INDEX (session=?)']).includes('automatic_index'));
+});
+
+test('a new lookup or scan is reported even if another part of the query already does it', () => {
+  const sql = 'SELECT COUNT(*) FROM events e JOIN session_items i ON e.id = i.turn_id';
+  const before = ['SCAN under', 'SEARCH e USING COVERING INDEX idx_agent (agent=?)', 'SEARCH i USING INDEX idx_turn (turn_id=?)'];
+  const after = ['SCAN under', 'SEARCH e USING INDEX idx_agent (agent=?)', 'SEARCH i USING INDEX idx_turn (turn_id=?)'];
+  assert.deepEqual(regressions(sql, before, after), ['row_lookups', 'aggregate_row_lookups']);
+  assert.ok(regressions(sql, before, [before[0], 'SCAN e', before[2]]).includes('full_scan'));
 });
 
 test('indexesInPlan names covering and plain index uses, not automatic ones', () => {

@@ -122,6 +122,35 @@ test('event-session reconciliation uses the dedicated composite index', () => {
   );
 });
 
+test('windowed usage session counts seek both session and normalized event time', async () => {
+  const { usageSessionEventCountStatement } = await import('../src/db/v2-queries.js');
+  const { sql, values } = usageSessionEventCountStatement(['session-1'], { date_from: '2026-05-02', date_to: '2026-05-06' });
+  const plan = queryPlan(sql, ...values);
+  assert.match(plan, /idx_events_session_window \(session_id=\? AND <expr>>\? AND <expr><\?\)/, plan);
+});
+
+test('observed session reads keep the dedicated event-evidence index across filters', async () => {
+  const { listObservedSessions } = await import('../src/db/v2-queries.js');
+  const db = getDb();
+  const prepare = db.prepare;
+  const plans: string[] = [];
+  db.prepare = function (sql) {
+    if (sql.includes('event_evidence AS')) {
+      const params = Array.from({ length: (sql.match(/\?/g) ?? []).length }, () => null);
+      plans.push((prepare.call(this, `EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>)
+        .map(row => row.detail).join(' | '));
+    }
+    return prepare.call(this, sql);
+  };
+  try {
+    assert.equal(listObservedSessions().total, 5);
+    assert.equal(listObservedSessions({ agent: 'codex' }).total, 0);
+    assert.equal(listObservedSessions({ date_from: '2026-05-01T00:00:00Z', date_to: '2026-06-01T00:00:00Z' }).total, 5);
+  } finally { db.prepare = prepare; }
+  assert.equal(plans.length, 3);
+  for (const plan of plans) assert.match(plan, /\bSCAN events USING (?:COVERING )?INDEX idx_events_observed_identity\b/, plan);
+});
+
 test('OTEL usage reconciliation seeks imported rows by session, agent and normalized timestamp', async () => {
   // WHY: The correlation spans multiple agents. A partial agent index cannot support that lookup.
   const { overlappingOtelUsageCondition } = await import('../src/db/usage-reconciliation.js');

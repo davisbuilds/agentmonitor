@@ -97,7 +97,7 @@ export const probes = [
   {
     id: 'index-audit',
     target: 'installed',
-    description: 'Which indexes on a table (--table, default events) the app\'s statements still need: record every statement the unit test suite runs, writers included (or reuse --corpus DIR), compare their plans with each index dropped on an empty copy of the schema, and propose a drop set that leaves no plan worse',
+    description: 'Which indexes on selected tables (repeatable --table, default events) the app\'s statements still need: record every statement the unit test suite runs, writers included (or reuse --corpus DIR), compare their plans with each index dropped on an empty copy of the schema, and propose a drop set that leaves no plan worse',
     limits: [
       'Reads the schema and index sizes through a read-only connection; plans are compared on an empty copy of the schema in the evidence directory, checked against the real database\'s plans',
       'Covers the statements the unit test suite runs, including the statements its plan tests explain; a variant no test reaches is not compared. Add the reads plans or hotspots recorded on a snapshot with --corpus <evidence>/sql-corpus',
@@ -130,7 +130,7 @@ export interface ProbeOptions {
   index?: string;
   indexSql?: string;
   corpus?: string[];
-  table?: string;
+  table?: string | string[];
   timeoutMs?: number;
   retainTranscripts?: boolean;
   claudeDir?: string;

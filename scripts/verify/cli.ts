@@ -20,7 +20,7 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify probe resync <transcript.jsonl> [--db SNAPSHOT] [--append-lines N] [--retain-transcripts] [--json]
   pnpm --silent verify probe plans --db SNAPSHOT (--index NAME | --index-sql 'CREATE INDEX ...') [--json]
   pnpm --silent verify probe hotspots --db SNAPSHOT [--json]
-  pnpm --silent verify probe index-audit [--table events] [--corpus DIR ...] [--db PATH] [--json]
+  pnpm --silent verify probe index-audit [--table NAME ...] [--corpus DIR ...] [--db PATH] [--json]
 
 start keeps a disposable compiled app running for up to one hour.
 run owns and stops its app unless --session is given. Evidence and fixtures
@@ -40,9 +40,9 @@ Hotspots runs the same routes on a snapshot and ranks every read they ran by tim
 Both report complete/partial coverage of their route sample and individual failures.
 Index-audit records every statement the unit test suite runs (a few minutes),
 checks an empty copy of the schema plans them as the database does, then
-reports which indexes on the table no plan needs and a drop set that leaves no
-plan worse. --corpus (repeatable) instead reads sql-corpus directories: an
-earlier index-audit's, and the route reads plans or hotspots saved.
+reports a joint drop set that leaves no plan worse. Repeat --table to audit
+multiple tables together. The default table is events. Repeat --corpus to read
+sql-corpus directories from earlier index-audit, plans or hotspots runs.
 sum_statement_medians_ms is a sum of separate timings, not endpoint latency.
 Ingestion scope comes from options, then the caller's environment, then defaults;
 it is recorded but is not asserted to match the running service's configuration.
@@ -60,7 +60,7 @@ try {
     db: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, since: { type: 'string' },
     runs: { type: 'string' }, 'append-lines': { type: 'string' }, 'timeout-ms': { type: 'string' },
     index: { type: 'string' }, 'index-sql': { type: 'string' },
-    corpus: { type: 'string', multiple: true }, table: { type: 'string' },
+    corpus: { type: 'string', multiple: true }, table: { type: 'string', multiple: true },
   }, allowPositionals: true, strict: true });
   json = values.json ?? false;
   if (values.help || positionals.length === 0) { process.stdout.write(help); }
@@ -105,7 +105,8 @@ try {
           db: values.db, url: values.url, agent: values.agent, since: values.since,
           runs: count(values.runs, '--runs'), appendLines: count(values['append-lines'], '--append-lines'),
           timeoutMs: count(values['timeout-ms'], '--timeout-ms'), transcript: positionals[2], signal: abort.signal,
-          index: values.index, indexSql: values['index-sql'], corpus: values.corpus, table: values.table,
+          index: values.index, indexSql: values['index-sql'], corpus: values.corpus,
+          table: values.table?.length === 1 ? values.table[0] : values.table,
         });
         output = result;
         process.exitCode = result.status === 'observed' ? 0 : 2;
