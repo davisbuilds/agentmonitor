@@ -7,6 +7,7 @@ import test, { after, beforeEach } from 'node:test';
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-quota-stale-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
 process.env.AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS = '30000';
+process.env.AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS = '120000';
 
 const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
@@ -140,6 +141,20 @@ test('a Codex app-server reading goes stale beyond three configured poll interva
   assert.equal(codex().stale, true);
   goodRead(2, 55);
   assert.equal(codex().stale, false);
+});
+
+test('a Claude OAuth usage reading goes stale beyond three configured poll intervals', () => {
+  const read = (minute: number) => {
+    upsertProviderQuotaSnapshot({
+      provider: 'claude',
+      source: 'claude-oauth-usage',
+      updated_at: at(minute),
+      primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
+    });
+    return getMonitorStats().quota_monitor.find(row => row.provider === 'claude')!;
+  };
+  assert.equal(read(-4).stale, true);
+  assert.equal(read(-3).stale, false);
 });
 
 test('an unavailable snapshot still clears the windows', () => {

@@ -41,6 +41,8 @@ export type InsightsProvider = 'openai' | 'anthropic' | 'gemini';
 
 interface QuotaConfig {
   codexPollIntervalMs: number;
+  claudePollIntervalMs: number;
+  claudePollEnabled: boolean;
 }
 
 interface GitConfig {
@@ -132,6 +134,8 @@ function resolveClaudeDir(env: EnvMap, cwd: string): string {
 function parseQuotaConfig(env: EnvMap): QuotaConfig {
   return {
     codexPollIntervalMs: parseEnvInt(env.AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS, 60_000, 1_000),
+    claudePollIntervalMs: parseEnvInt(env.AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS, 300_000, 1_000, 2_147_483_647),
+    claudePollEnabled: parseEnvBool(env.AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED, true),
   };
 }
 

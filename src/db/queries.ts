@@ -1341,12 +1341,19 @@ interface StoredQuotaReading {
   windows_observed_at: string | null;
 }
 
-export function upsertProviderQuotaSnapshot(input: ProviderQuotaSnapshotInput): void {
+export function upsertProviderQuotaSnapshot(
+  input: ProviderQuotaSnapshotInput,
+  { onlyIfNewer = false }: { onlyIfNewer?: boolean } = {},
+): void {
   const db = getDb();
-  db.transaction(() => writeProviderQuotaSnapshot(db, input))();
+  db.transaction(() => writeProviderQuotaSnapshot(db, input, onlyIfNewer))();
 }
 
-function writeProviderQuotaSnapshot(db: Database.Database, input: ProviderQuotaSnapshotInput): void {
+function writeProviderQuotaSnapshot(
+  db: Database.Database,
+  input: ProviderQuotaSnapshotInput,
+  onlyIfNewer: boolean,
+): void {
   const defaults = PROVIDER_DEFAULTS[input.provider];
   const primary = normalizeQuotaWindow(input.primary);
   const secondary = normalizeQuotaWindow(input.secondary);
@@ -1373,7 +1380,7 @@ function writeProviderQuotaSnapshot(db: Database.Database, input: ProviderQuotaS
       `).get(input.provider) as StoredQuotaReading | undefined
     : undefined;
 
-  db.prepare(`
+  const result = db.prepare(`
     INSERT INTO provider_quotas (
       provider, agent_type, status, source, updated_at, account_label, plan_type,
       limit_id, limit_name, error_message, primary_used_percent, primary_window_minutes,
@@ -1403,6 +1410,7 @@ function writeProviderQuotaSnapshot(db: Database.Database, input: ProviderQuotaS
       credits_balance = excluded.credits_balance,
       raw_payload = excluded.raw_payload,
       windows_observed_at = excluded.windows_observed_at
+    WHERE NOT ? OR provider_quotas.updated_at IS NULL OR excluded.updated_at > provider_quotas.updated_at
   `).run(
     input.provider,
     input.agent_type ?? defaults.agent_type,
@@ -1441,10 +1449,10 @@ function writeProviderQuotaSnapshot(db: Database.Database, input: ProviderQuotaS
           input.raw_payload == null ? null : JSON.stringify(input.raw_payload),
           primary || secondary ? updatedAt : null,
         ]),
+    onlyIfNewer ? 1 : 0,
   );
 
-
-  if (status === 'available' && (primary || secondary)) {
+  if (result.changes && status === 'available' && (primary || secondary)) {
     recordProviderQuotaSample(input.provider, updatedAt, input.plan_type ?? defaults.plan_type, primary, secondary);
   }
 }
@@ -1507,7 +1515,10 @@ function recordProviderQuotaSample(
 }
 
 const PUSH_QUOTA_FRESHNESS_MS = 60 * 60_000;
-const CODEX_QUOTA_FRESHNESS_MS = 3 * config.quotas.codexPollIntervalMs;
+const POLLED_QUOTA_FRESHNESS_MS = new Map([
+  ['codex-app-server', 3 * config.quotas.codexPollIntervalMs],
+  ['claude-oauth-usage', 3 * config.quotas.claudePollIntervalMs],
+]);
 
 export function getProviderQuotas(): ProviderQuotaSnapshot[] {
   const db = getDb();
@@ -1562,7 +1573,7 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
       window_minutes: row.secondary_window_minutes,
     });
     const hasWindows = primary !== null || secondary !== null;
-    const freshnessMs = row.source === 'codex-app-server' ? CODEX_QUOTA_FRESHNESS_MS : PUSH_QUOTA_FRESHNESS_MS;
+    const freshnessMs = POLLED_QUOTA_FRESHNESS_MS.get(row.source ?? '') ?? PUSH_QUOTA_FRESHNESS_MS;
     const stale = hasWindows && (
       row.status === 'error'
       || Date.parse(primary?.resets_at ?? '') < now

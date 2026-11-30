@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, before, beforeEach } from 'node:test';
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-claude-quota-'));
+const dbPath = path.join(tempDir, 'agentmonitor.db');
+process.env.AGENTMONITOR_DB_PATH = dbPath;
+
+const { createApp } = await import('../src/app.js');
+const { closeDb, getDb } = await import('../src/db/connection.js');
+const { initSchema } = await import('../src/db/schema.js');
+const { getProviderQuotas } = await import('../src/db/queries.js');
+const { pollClaudeQuotaSnapshot } = await import('../src/provider-quotas/claude.js');
+
+const marker = randomUUID();
+const securityPath = path.join(tempDir, 'security');
+const fiveHourReset = '2035-01-01T00:00:00.000Z';
+const sevenDayReset = '2035-01-07T00:00:00.000Z';
+const usage = {
+  five_hour: { utilization: 12.5, resets_at: fiveHourReset },
+  seven_day: { utilization: 33, resets_at: sevenDayReset },
+  seven_day_opus: null,
+  ignored: marker,
+};
+const claude = () => getProviderQuotas().find(row => row.provider === 'claude')!;
+const sampleCount = () => getDb().prepare('SELECT COUNT(*) AS count FROM provider_quota_samples').get();
+
+function credentials(expiresAt: number, subscriptionType = 'max', accessToken = marker) {
+  process.env.TEST_CLAUDE_KEYCHAIN_PAYLOAD = JSON.stringify({
+    claudeAiOauth: { accessToken, expiresAt, subscriptionType },
+  });
+}
+
+let requests: Array<{ url?: string; method?: string; beta?: string | string[]; contentType?: string; userAgent?: string; authenticated: boolean }>;
+let respond: (req: IncomingMessage, res: ServerResponse) => void;
+
+const usageServer = createServer((req, res) => {
+  requests.push({
+    url: req.url,
+    method: req.method,
+    beta: req.headers['anthropic-beta'],
+    contentType: req.headers['content-type'],
+    userAgent: req.headers['user-agent'],
+    authenticated: req.headers.authorization === `Bearer ${marker}`,
+  });
+  respond(req, res);
+});
+let app: Server;
+
+function url(server: Server) {
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+function poll(timeoutMs = 2_000) {
+  return pollClaudeQuotaSnapshot({ securityPath, baseUrl: url(usageServer), timeoutMs });
+}
+
+async function postStatusline() {
+  const response = await fetch(`${url(app)}/api/provider-quotas/claude/statusline`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rate_limits: { five_hour: { used_percentage: 42 } } }),
+  });
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { accepted: true });
+}
+
+before(async () => {
+  fs.writeFileSync(securityPath, `#!/bin/sh
+[ "$#" = 4 ] && [ "$1" = find-generic-password ] && [ "$2" = -s ] && [ "$3" = "Claude Code-credentials" ] && [ "$4" = -w ] || exit 2
+if [ "$TEST_CLAUDE_KEYCHAIN_FAILURE" = 1 ]; then
+  printf '%s' "$TEST_CLAUDE_KEYCHAIN_PAYLOAD" >&2
+  exit 1
+fi
+printf '%s' "$TEST_CLAUDE_KEYCHAIN_PAYLOAD"
+`, { mode: 0o700 });
+  initSchema();
+  app = createApp().listen(0, '127.0.0.1');
+  usageServer.listen(0, '127.0.0.1');
+  await Promise.all([once(app, 'listening'), once(usageServer, 'listening')]);
+});
+
+beforeEach(() => {
+  const db = getDb();
+  assert.equal(fs.realpathSync(db.name), fs.realpathSync(dbPath));
+  db.exec('DELETE FROM provider_quotas; DELETE FROM provider_quota_samples;');
+  delete process.env.TEST_CLAUDE_KEYCHAIN_FAILURE;
+  credentials(Date.now() + 60_000);
+  requests = [];
+  respond = (_, res) => res.end(JSON.stringify(usage));
+});
+
+after(async () => {
+  for (const server of [app, usageServer]) {
+    if (server?.listening) {
+      server.close();
+      server.closeAllConnections();
+      await once(server, 'close');
+    }
+  }
+  closeDb();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+test('Claude OAuth usage writes both plan windows and a history sample', async () => {
+  await poll();
+  assert.equal(claude().source, 'claude-oauth-usage');
+  assert.equal(claude().status, 'available');
+  assert.equal(claude().stale, false);
+  assert.equal(claude().windows_observed_at, claude().updated_at);
+  assert.deepEqual(claude().primary, {
+    used_percent: 12.5, remaining_percent: 87.5, resets_at: fiveHourReset, window_minutes: 300,
+  });
+  assert.deepEqual(claude().secondary, {
+    used_percent: 33, remaining_percent: 67, resets_at: sevenDayReset, window_minutes: 10080,
+  });
+  assert.deepEqual(sampleCount(), { count: 1 });
+  assert.deepEqual(requests, [{
+    url: '/api/oauth/usage', method: 'GET', beta: 'oauth-2025-04-20',
+    contentType: 'application/json', userAgent: requests[0]?.userAgent, authenticated: true,
+  }]);
+  assert.match(requests[0]?.userAgent ?? '', /^claude-code\//);
+
+  await postStatusline();
+  assert.equal(claude().source, 'claude-statusline');
+});
+
+test('expired, missing and non-plan credentials skip HTTP and leave the last reading intact', async () => {
+  await postStatusline();
+  const reading = claude();
+
+  credentials(Date.now() - 1);
+  await poll();
+  credentials(Date.now() + 60_000, 'api');
+  await poll();
+  credentials(Date.now() + 60_000, 'max', '');
+  await poll();
+
+  assert.equal(requests.length, 0);
+  assert.deepEqual(claude(), reading);
+  assert.deepEqual(sampleCount(), { count: 1 });
+});
+
+for (const status of [200, 401, 500]) {
+  test(`a delayed HTTP ${status} poll preserves the statusline observation made in flight`, async () => {
+    let reading: ReturnType<typeof claude> | undefined;
+    let push: Promise<void> | undefined;
+    respond = (_, res) => {
+      push = postStatusline().then(() => { reading = claude(); });
+      void push.then(() => res.writeHead(status).end(JSON.stringify(usage)), () => res.destroy());
+    };
+
+    await poll();
+    await push;
+    assert.equal(requests.length, 1);
+    assert.equal(reading?.source, 'claude-statusline');
+    assert.deepEqual(claude(), reading);
+    assert.deepEqual(sampleCount(), { count: 1 });
+  });
+}
+
+test('an HTTP body timeout preserves the previous successful poll', async () => {
+  await poll();
+  assert.equal(claude().source, 'claude-oauth-usage');
+  const reading = claude();
+  respond = (_, res) => res.writeHead(200).flushHeaders();
+  await poll(250);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(claude(), reading);
+});
+
+test('the bearer token is absent from process output and every SQLite file', async (t) => {
+  const output: string[] = [];
+  for (const stream of [process.stdout, process.stderr]) {
+    const write = stream.write;
+    t.mock.method(stream, 'write', (...args: unknown[]) => {
+      output.push(String(args[0]));
+      return Reflect.apply(write, stream, args);
+    });
+  }
+  const containsMarker = (bytes: Buffer) => bytes.includes(marker);
+  assert.equal(containsMarker(Buffer.from(`Authorization: Bearer ${marker}`)), true);
+
+  await poll();
+  const reading = claude();
+  respond = (_, res) => res.end(marker);
+  await poll();
+  process.env.TEST_CLAUDE_KEYCHAIN_FAILURE = '1';
+  await poll();
+
+  assert.equal(reading.source, 'claude-oauth-usage');
+  assert.deepEqual(claude(), reading);
+  assert.equal(requests.length, 2);
+  const files = fs.readdirSync(tempDir).filter(name => name.startsWith(path.basename(dbPath)));
+  assert.ok(files.includes(path.basename(dbPath)));
+  for (const file of files) {
+    assert.equal(containsMarker(fs.readFileSync(path.join(tempDir, file))), false, `credential in ${file}`);
+  }
+  assert.equal(containsMarker(Buffer.from(JSON.stringify(getProviderQuotas()))), false, 'credential in snapshot');
+  assert.equal(containsMarker(Buffer.from(output.join(''))), false, 'credential in stdout or stderr');
+});
