@@ -126,7 +126,9 @@ explicit:
   Stored shell commands are capped at 1,024 characters with room prioritized for
   skill paths. Patch results retain file and line-count metadata. Historical
   Codex JSONL import adds usage events, and the watcher builds browsing history
-  from the rollout.
+  from the rollout. The new-write limits take effect on deployment. Older data
+  can be measured and cleaned separately through the
+  [storage maintenance commands](OPERATIONS.md#storage-maintenance).
 - Codex rollout transcripts link each tool call to its output by Codex's call id.
   The output becomes a receipt on the call's message, so no message moves. The
   receipt carries:

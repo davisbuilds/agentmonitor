@@ -456,7 +456,49 @@ amon database storage
 ```
 
 It reports the database, WAL, free-page and search-index sizes. Reading a bloated
-search index takes a while, since every page of it is visited.
+search index takes a while, since every page of it is visited. Add `--detailed` to
+see SQLite table and index page totals, the largest objects, and historical bloat
+candidates. Add `--json` for structured output.
+
+```bash
+amon database storage --detailed --json
+amon database prune-live-bloat --json
+amon database scrub-otel-metadata --json
+```
+
+These previews can run beside the writing server. Detailed storage reports
+estimated row payload bytes for live projection bloat and compares the recorded
+and normalized JSON size for Codex OTEL tool results. A row can qualify for
+multiple prune categories. Compaction determines actual file-size recovery.
+
+`prune-live-bloat` defaults to `dangling-codex-turns`, `empty-turns`, and
+`orphaned-live`. Pass a comma-separated `--category` list to select categories.
+Orphaned rows are identified by database references. Native Codex import twins
+require explicit opt-in using `--category codex-import-twins`. Eligibility
+requires a matching rollout with equivalent coverage and zero native user or
+transcript references. The preview reports excluded twins.
+
+`scrub-otel-metadata` applies the same normalization as new Codex OTEL tool
+results. It keeps the event, call outcome, edit statistics, usage, and cost
+fields. The report includes skip counts when a row cannot be parsed or the
+preview limits would discard skill or structured evidence.
+
+Review the preview on the target database. To apply, stop the server and pass
+that preview's digest to the same command, using the same categories for a prune:
+
+```bash
+amon database prune-live-bloat --apply --expect-digest <sha256-from-preview>
+amon database scrub-otel-metadata --apply --expect-digest <sha256-from-preview>
+```
+
+Both commands require exclusive runtime ownership, verify the database file
+identity when opening it, and recompute the digest inside the write transaction.
+If the digest changed, preview again. The apply and derived summary updates
+commit together. To rehearse, use an online copy from
+[`verify probe snapshot`](#probing-the-installed-service) and point both previews
+and applies at that copy with the global `--db-path` flag. Remove the copy after
+verification. Historical cleanup is optional after upgrading and can be planned
+independently of service startup.
 
 To return free pages to the filesystem, stop the server, then compact:
 
@@ -1256,8 +1298,15 @@ or was killed, so nothing with database content is left behind. It needs free
 temporary space of about twice the database size. Timings are for the copy, not
 for compact on the installed database, which also writes and validates a backup.
 
-`index-audit` asks which indexes on a table (`--table`, default `events`) the
-app's statements still need. It runs the unit test suite with a preload that
+`index-audit` asks which indexes the app's statements still need. The default
+is `events`. Repeat `--table` to audit several tables against one corpus and
+check their combined drop set.
+
+```bash
+pnpm --silent verify probe index-audit --table events --table session_turns --table session_items --json
+```
+
+It runs the unit test suite with a preload that
 records each distinct statement, writers included, along with those its plan
 tests explain (a plan test pins a query shape on purpose). It then copies the
 installed database's schema, without rows, into the evidence directory. The
@@ -1280,8 +1329,13 @@ dropped. The recorded suite gets its own temp directory in the evidence
 directory, removed when the probe ends even if the deadline killed it. Add the
 route reads of a `hotspots` or `plans` run with
 `--corpus <evidence>/sql-corpus` (repeatable, replacing the test run). The audit
-compares plans, not timings; time a candidate's affected reads with `plans
---index` on a snapshot before dropping it.
+compares query plans. Time a candidate's affected reads on a disposable database
+before dropping it. The reproducible Tier 2 benchmark uses a populated synthetic
+store and compares output parity, query plans, and warm and cold reads.
+
+```bash
+node --import tsx scripts/verify/index-benchmark.ts
+```
 
 Monitor-stats and hotspots name their timing sum `sum_statement_medians_ms`.
 It adds separately measured statement medians; it is not endpoint latency or a
