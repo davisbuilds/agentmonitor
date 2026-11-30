@@ -23,7 +23,7 @@
     if (!value) return 'reset unavailable';
     const resetAt = parseTimestamp(value);
     const msRemaining = resetAt.getTime() - Date.now();
-    if (msRemaining <= 0) return 'resetting';
+    if (msRemaining <= 0) return 'reset passed';
     if (msRemaining < 60 * 60 * 1000) return `resets in ${Math.ceil(msRemaining / 60000)}m`;
     if (msRemaining < 24 * 60 * 60 * 1000) return `resets ${resetAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase()}`;
     return `resets ${resetAt.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
@@ -49,7 +49,7 @@
       >
         {#if entries.length > 0}
           {#each entries as entry (entry.provider)}
-            <span class="flex items-center gap-1.5" title={entry.stale ? `${entry.label}. Last good reading (latest refresh failed)` : entry.label}>
+            <span class="flex items-center gap-1.5" title={entry.stale ? `${entry.label}. Last known reading (stale)` : entry.label}>
               <span class="h-1.5 w-1.5 rounded-full {entry.stale ? 'bg-line-strong' : toneDot[entry.tone]}"></span>
               <AgentIcon agent={entry.provider} />
               <span class="tabular font-mono {entry.stale ? 'text-text-muted' : 'text-text'}">{entry.remainingPercent}%</span>
@@ -82,7 +82,7 @@
           {#if quotaShowsWindows(row)}
             {#if row.stale}
               <p class="text-meta text-warn">
-                Stale{#if row.windows_observed_at}: read {timeAgo(row.windows_observed_at)}{/if}{#if row.error_message}. Refresh failed: {row.error_message}{/if}
+                Stale{#if row.windows_observed_at}: read {timeAgo(row.windows_observed_at)}{/if}{#if row.status === 'error' && row.error_message}. Refresh failed: {row.error_message}{/if}
               </p>
             {/if}
             {#each windows(row) as window, index (index)}
@@ -98,7 +98,7 @@
           {/if}
 
           {#if row.updated_at}
-            <p class="text-meta text-text-faint">{row.stale ? 'last tried' : 'updated'} {timeAgo(row.updated_at)}</p>
+            <p class="text-meta text-text-faint">{row.status === 'error' && row.stale ? 'last tried' : 'updated'} {timeAgo(row.updated_at)}</p>
           {/if}
         </div>
       {/each}

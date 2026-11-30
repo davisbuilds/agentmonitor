@@ -1199,10 +1199,7 @@ export interface ProviderQuotaSnapshot {
   primary: ProviderQuotaWindow | null;
   secondary: ProviderQuotaWindow | null;
   credits: ProviderQuotaCredits | null;
-  /**
-   * The windows are the last good reading, kept through a failed refresh
-   * (`status: 'error'`): show them as stale, from `windows_observed_at`.
-   */
+  /** The windows are last known after a refresh error, a reset, or the source's freshness limit. */
   stale: boolean;
   /** When the windows were read; null without windows. */
   windows_observed_at: string | null;
@@ -1509,6 +1506,9 @@ function recordProviderQuotaSample(
   `).run({ provider, observed_at: observedAt, ...reading });
 }
 
+const PUSH_QUOTA_FRESHNESS_MS = 60 * 60_000;
+const CODEX_QUOTA_FRESHNESS_MS = 3 * config.quotas.codexPollIntervalMs;
+
 export function getProviderQuotas(): ProviderQuotaSnapshot[] {
   const db = getDb();
   const rows = db.prepare(`
@@ -1543,6 +1543,7 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
   }>;
 
   const byProvider = new Map(rows.map((row) => [row.provider, row]));
+  const now = Date.now();
 
   return (['claude', 'codex', 'antigravity'] as const).map((provider) => {
     const row = byProvider.get(provider);
@@ -1561,6 +1562,13 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
       window_minutes: row.secondary_window_minutes,
     });
     const hasWindows = primary !== null || secondary !== null;
+    const freshnessMs = row.source === 'codex-app-server' ? CODEX_QUOTA_FRESHNESS_MS : PUSH_QUOTA_FRESHNESS_MS;
+    const stale = hasWindows && (
+      row.status === 'error'
+      || Date.parse(primary?.resets_at ?? '') < now
+      || Date.parse(secondary?.resets_at ?? '') < now
+      || Date.parse(row.windows_observed_at ?? '') < now - freshnessMs
+    );
     return {
       provider,
       agent_type: row.agent_type,
@@ -1581,7 +1589,7 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
             unlimited: Boolean(row.credits_unlimited),
             balance: row.credits_balance,
           },
-      stale: row.status === 'error' && hasWindows,
+      stale,
       windows_observed_at: hasWindows ? row.windows_observed_at : null,
     };
   });

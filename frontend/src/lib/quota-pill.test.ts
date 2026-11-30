@@ -49,6 +49,7 @@ describe('quota pill', () => {
   it('leaves out providers without a usable snapshot', () => {
     expect(quotaPillEntries([
       row('claude', { status: 'unavailable' }),
+      row('antigravity', { status: 'unavailable', stale: true, primary: win(20) }),
       row('codex', { primary: null, secondary: null }),
       row('codex', { status: 'error', primary: win(10) }),
     ])).toEqual([]);
@@ -66,6 +67,12 @@ describe('quota pill', () => {
 });
 
 describe('a stale quota reading', () => {
+  it('marks an available reading stale when the server says it is stale', () => {
+    const entries = quotaPillEntries([row('claude', { stale: true, primary: win(25) })]);
+    expect(entries[0].stale).toBe(true);
+    expect(quotaPillLabel(entries)).toBe('Quota left: Claude 75% (stale)');
+  });
+
   it('keeps the last good windows of a failed refresh, marked stale', () => {
     const entries = quotaPillEntries([
       row('codex', { status: 'error', stale: true, primary: win(40), windows_observed_at: '2026-11-11T10:00:00Z' }),

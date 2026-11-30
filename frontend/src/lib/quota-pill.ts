@@ -6,7 +6,7 @@ export interface QuotaPillEntry {
   /** What is left of the provider's tightest window, 0-100. */
   remainingPercent: number;
   tone: 'ok' | 'warn' | 'danger';
-  /** The last good reading, kept through a failed refresh. */
+  /** The reading is stale according to the server. */
   stale: boolean;
 }
 
@@ -25,11 +25,12 @@ export function quotaWindows(row: QuotaMonitorData): QuotaMonitorWindow[] {
 }
 
 /**
- * Whether a snapshot's windows are worth showing: a current reading, or the
+ * Whether a snapshot's windows are worth showing: an available reading, or the
  * last good one kept through a failed refresh (shown as stale).
  */
 export function quotaShowsWindows(row: QuotaMonitorData): boolean {
-  return (row.status === 'available' || row.stale === true) && quotaWindows(row).length > 0;
+  return (row.status === 'available' || (row.status === 'error' && row.stale === true))
+    && quotaWindows(row).length > 0;
 }
 
 /**
@@ -47,7 +48,7 @@ export function quotaPillEntries(rows: QuotaMonitorData[]): QuotaPillEntry[] {
       label: quotaProviderLabel(row),
       remainingPercent: Math.round(worst.remaining_percent),
       tone: worst.used_percent >= 85 ? 'danger' : worst.used_percent >= 60 ? 'warn' : 'ok',
-      stale: row.status !== 'available',
+      stale: row.stale === true,
     });
   }
   return entries;

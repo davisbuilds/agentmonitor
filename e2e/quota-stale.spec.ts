@@ -67,7 +67,7 @@ test('a failed quota refresh keeps the last good reading, marked stale', async (
   const pill = page.getByRole('button', { name: 'Quota left: Claude 80%, Codex 60% (stale)' });
   await expect(pill).toBeVisible();
   await expect(pill.getByTitle('Claude', { exact: true }).locator('svg')).toBeVisible();
-  await expect(pill.getByTitle(/Codex.*Last good reading/).locator('svg')).toBeVisible();
+  await expect(pill.getByTitle(/Codex.*Last known reading/).locator('svg')).toBeVisible();
   for (const name of ['Claude', 'Codex']) {
     await expect(pill.getByText(name, { exact: true })).toHaveCount(0);
   }
@@ -83,4 +83,30 @@ test('a failed quota refresh keeps the last good reading, marked stale', async (
   await expect(detail.getByText('60% left')).toBeVisible();
   await expect(detail.getByText(/last tried/)).toBeVisible();
   if (process.env.QUOTA_STALE_SCREENSHOT) await page.screenshot({ path: process.env.QUOTA_STALE_SCREENSHOT });
+});
+
+test('a push-only quota reading past its reset stays visible as stale', async ({ page, request }) => {
+  const response = await request.post(`${baseUrl}/api/provider-quotas/claude/statusline`, {
+    data: {
+      rate_limits: {
+        five_hour: { used_percentage: 25, resets_at: Math.floor(Date.now() / 1000) - 60 },
+      },
+    },
+  });
+  expect(response.status()).toBe(202);
+  expect(await response.json()).toEqual({ accepted: true });
+
+  await page.goto(`${baseUrl}/app/`);
+  const pill = page.getByRole('button', { name: /Quota left: Claude 75% \(stale\)/ });
+  await expect(pill).toBeVisible();
+  await expect(pill.getByTitle(/Claude.*Last known reading/).locator('.bg-line-strong')).toBeVisible();
+
+  await pill.click();
+  const detail = page.getByRole('dialog', { name: 'Provider quota detail' });
+  const claude = detail.getByRole('heading', { name: 'Claude', exact: true }).locator('../..');
+  await expect(claude.getByText(/Stale: read /)).toBeVisible();
+  await expect(claude.getByText('75% left')).toBeVisible();
+  await expect(claude.getByText('reset passed')).toBeVisible();
+  await expect(claude.getByText(/updated /)).toBeVisible();
+  await expect(claude.getByText(/Refresh failed|last tried/)).toHaveCount(0);
 });

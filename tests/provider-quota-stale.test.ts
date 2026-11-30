@@ -6,6 +6,7 @@ import test, { after, beforeEach } from 'node:test';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-quota-stale-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
+process.env.AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS = '30000';
 
 const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
@@ -20,7 +21,8 @@ after(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-beforeEach(() => {
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at(3)) });
   const db = getDb();
   assert.equal(fs.realpathSync(db.name), fs.realpathSync(process.env.AGENTMONITOR_DB_PATH!));
   db.exec('DELETE FROM provider_quotas');
@@ -28,6 +30,23 @@ beforeEach(() => {
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 11, 10, minute)).toISOString();
 const codex = () => getProviderQuotas().find(row => row.provider === 'codex')!;
+
+function statuslineRead(
+  provider: 'claude' | 'antigravity',
+  observedAt: string,
+  resetsAt: string | null,
+  secondaryResetsAt: string | null = null,
+) {
+  upsertProviderQuotaSnapshot({
+    provider,
+    status: 'available',
+    source: `${provider}-statusline`,
+    updated_at: observedAt,
+    primary: { used_percent: 20, resets_at: resetsAt, window_minutes: 300 },
+    secondary: { used_percent: 10, resets_at: secondaryResetsAt, window_minutes: 10080 },
+  });
+  return getProviderQuotas().find(row => row.provider === provider)!;
+}
 
 function goodRead(minute: number, usedPercent: number) {
   upsertProviderQuotaSnapshot({
@@ -52,11 +71,13 @@ function failedRead(minute: number) {
   });
 }
 
-test('a failed refresh keeps the last good windows, marked stale with when they were read', () => {
+test('a failed refresh keeps the last good windows, marked stale with when they were read', (t) => {
+  t.mock.timers.setTime(Date.parse(at(0)));
   goodRead(0, 40);
   assert.equal(codex().stale, false);
   assert.equal(codex().windows_observed_at, at(0));
 
+  t.mock.timers.tick(60_000);
   failedRead(1);
   const row = codex();
   assert.equal(row.status, 'error');
@@ -69,6 +90,7 @@ test('a failed refresh keeps the last good windows, marked stale with when they 
   assert.equal(row.plan_type, 'pro');
   assert.deepEqual(row.credits, { has_credits: true, unlimited: false, balance: '5' });
 
+  t.mock.timers.tick(60_000);
   failedRead(2);
   assert.equal(codex().windows_observed_at, at(0));
   assert.equal(codex().primary?.used_percent, 40);
@@ -76,6 +98,7 @@ test('a failed refresh keeps the last good windows, marked stale with when they 
   const monitorCodex = getMonitorStats().quota_monitor.find(row => row.provider === 'codex')!;
   assert.deepEqual(monitorCodex, codex());
 
+  t.mock.timers.tick(60_000);
   goodRead(3, 55);
   assert.equal(codex().stale, false);
   assert.equal(codex().windows_observed_at, at(3));
@@ -89,6 +112,34 @@ test('a failed refresh with no earlier reading has no windows and is not stale',
   assert.equal(row.primary, null);
   assert.equal(row.stale, false);
   assert.equal(row.windows_observed_at, null);
+});
+
+test('an available statusline reading goes stale when its primary window resets', () => {
+  const row = statuslineRead('claude', at(2), at(2), at(60));
+  assert.equal(row.status, 'available');
+  assert.equal(row.windows_observed_at, at(2));
+  assert.equal(row.primary?.resets_at, at(2));
+  assert.equal(row.primary?.used_percent, 20);
+  assert.equal(row.stale, true);
+});
+
+test('a reset in the secondary window also makes the reading stale', () => {
+  assert.equal(statuslineRead('claude', at(2), at(60), at(2)).stale, true);
+});
+
+test('a statusline reading goes stale after an hour even without reset times', () => {
+  assert.equal(statuslineRead('antigravity', at(-58), null).stale, true);
+});
+
+test('a fresh statusline reading with unexpired windows stays current', () => {
+  assert.equal(statuslineRead('claude', at(-57), at(60), at(90)).stale, false);
+});
+
+test('a Codex app-server reading goes stale beyond three configured poll intervals', () => {
+  goodRead(1, 40);
+  assert.equal(codex().stale, true);
+  goodRead(2, 55);
+  assert.equal(codex().stale, false);
 });
 
 test('an unavailable snapshot still clears the windows', () => {

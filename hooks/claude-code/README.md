@@ -45,6 +45,8 @@ pnpm cli -- hooks install claude --uninstall --force
 
 AgentMonitor can ingest Claude's native subscriber quota data directly from the official Claude Code statusline payload. This replaces guessed token ceilings with Claude-reported 5-hour and 7-day windows.
 
+The bridge posts on each statusline render. AgentMonitor marks the last known reading as stale if any reported reset time has passed or the reading is more than 60 minutes old.
+
 If you already have a `statusLine.command` configured, wrap it with the bridge:
 
 ```bash
