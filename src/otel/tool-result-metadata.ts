@@ -73,6 +73,18 @@ function findCommand(inputs: readonly unknown[]): string | undefined {
   return undefined;
 }
 
+export function isCodexToolResultShellTool(toolName: string | undefined): boolean {
+  return toolName !== undefined && SHELL_TOOLS.has(toolName);
+}
+
+export function extractCodexToolResultCommand(metadata: Record<string, unknown>): string | undefined {
+  const payload = asRecord(metadata.payload);
+  return findCommand([
+    metadata.arguments, metadata.input, payload?.arguments, payload?.input,
+    metadata.cmd, metadata.command, payload?.cmd, payload?.command,
+  ]);
+}
+
 function boundedCommand(command: string): string {
   if (command.length <= MAX_COMMAND_LENGTH) return command;
   const prefix = (max: number) => sliceWithoutSplittingSurrogates(command, max - 1) + '…';
@@ -140,11 +152,8 @@ export function slimCodexToolResultMetadata(
       delete retainedPayload.patch;
       if (payloadBodyStats) delete retainedPayload.message;
     }
-  } else if (toolName && SHELL_TOOLS.has(toolName)) {
-    const command = findCommand([
-      metadata.arguments, metadata.input, payload?.arguments, payload?.input,
-      metadata.cmd, metadata.command, payload?.cmd, payload?.command,
-    ]);
+  } else if (isCodexToolResultShellTool(toolName)) {
+    const command = extractCodexToolResultCommand(metadata);
     if (command !== undefined) {
       const preview = boundedCommand(command);
       slimmed.arguments = { cmd: preview };

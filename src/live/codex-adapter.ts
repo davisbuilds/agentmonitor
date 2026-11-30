@@ -253,7 +253,7 @@ function buildCodexResponseItem(row: EventRow, metadata: Record<string, unknown>
   }
 }
 
-function buildCodexSummaryLiveItem(row: EventRow, metadata: Record<string, unknown>): CanonicalLiveItem | null {
+export function buildCodexSummaryLiveItem(row: EventRow, metadata = parseMetadata(row)): CanonicalLiveItem | null {
   const createdAt = deriveTimestamp(row);
 
   switch (row.event_type) {

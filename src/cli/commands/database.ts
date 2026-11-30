@@ -1,3 +1,4 @@
+import type { DetailedStorageReport } from '../../db/detailed-storage.js';
 import type { StorageReport } from '../../db/storage.js';
 import { parseOptionSet, rejectExtraPositionals } from '../args.js';
 import { registerCommand } from '../commands.js';
@@ -54,22 +55,29 @@ export function registerDatabaseCommands(): void {
   registerCommand({
     name: 'database storage',
     group: 'Data Commands',
-    summary: 'Report database, WAL, free-page and search-index sizes',
-    usage: 'database storage [--json]',
-    examples: ['database storage', 'database storage --json'],
+    summary: 'Report storage sizes and optionally inventory maintenance candidates',
+    usage: 'database storage [--detailed] [--json]',
+    examples: ['database storage', 'database storage --detailed --json'],
     async handler(ctx, args) {
-      const parsed = parseOptionSet(args, new Set(), new Set());
-      rejectExtraPositionals(parsed.positionals, 'amon database storage');
+      const parsed = parseOptionSet(args, new Set(), new Set(['--detailed']));
+      rejectExtraPositionals(parsed.positionals, 'amon database storage [--detailed]');
       const { resolveDbPath } = await import('../../db-path.js');
       const { openReadOnlyDb } = await import('../../db/connection.js');
       const { readStorageReport } = await import('../../db/storage.js');
-      let db;
+      let db: ReturnType<typeof openReadOnlyDb>;
       try {
         db = openReadOnlyDb(resolveDbPath(process.env));
       } catch (error) {
         throw new CliError(`Cannot open the database: ${messageForError(error)}`);
       }
       try {
+        if (parsed.flags.has('--detailed')) {
+          const { readDetailedStorageReport } = await import('../../db/detailed-storage.js');
+          const report = readDetailedStorageReport(db);
+          if (ctx.global.json) writeJson(ctx, report);
+          else writeHuman(ctx, formatDetailedStorageReport(report) + '\n');
+          return;
+        }
         const report = readStorageReport(db);
         if (ctx.global.json) {
           writeJson(ctx, report);
@@ -165,6 +173,96 @@ export function registerDatabaseCommands(): void {
   });
 
   registerCommand({
+    name: 'database prune-live-bloat',
+    group: 'Data Commands',
+    summary: 'Preview or prune redundant live projection rows',
+    usage: 'database prune-live-bloat [--category <list>] [--apply --expect-digest <sha256>] [--json]',
+    examples: [
+      'database prune-live-bloat --json',
+      'database prune-live-bloat --category codex-import-twins --json',
+      'database prune-live-bloat --apply --expect-digest <sha256-from-preview>',
+    ],
+    async handler(ctx, args) {
+      const parsed = parseOptionSet(args, new Set(['--category', '--expect-digest']), new Set(['--apply']));
+      rejectExtraPositionals(parsed.positionals, 'amon database prune-live-bloat [--category <list>] [--apply --expect-digest <sha256>]');
+      const expectDigest = parseApplyDigest(parsed.flags.has('--apply'), parsed.values.get('--expect-digest'));
+      const { LIVE_BLOAT_CATEGORIES, pruneLiveBloat } = await import('../../db/prune-live-bloat.js');
+      const categories = parsed.values.get('--category')?.split(',').map(value => {
+        const name = value.trim();
+        const category = LIVE_BLOAT_CATEGORIES.find(choice => choice === name);
+        if (!category) throw invalidUsage(`Unknown live-bloat category ${JSON.stringify(name)}. Choose from ${LIVE_BLOAT_CATEGORIES.join(', ')}.`);
+        return category;
+      });
+      const { resolveDbPath } = await import('../../db-path.js');
+      const { RuntimeOwnershipError } = await import('../../runtime-ownership.js');
+      try {
+        const result = pruneLiveBloat({ dbPath: resolveDbPath(process.env), categories, expectDigest });
+        if (ctx.global.json) {
+          writeJson(ctx, result);
+          return;
+        }
+        const exclusions = result.excluded.codex_import_twins;
+        writeHuman(ctx, [
+          result.applied ? 'Live projection bloat pruned' : 'Live projection prune preview',
+          `  rows: ${result.rows}`,
+          `  estimated payload reduction: ${formatBytes(result.bytes_reclaimable)}`,
+          ...formatBloatCounts(result.counts),
+          ...(result.categories.includes('codex-import-twins') ? [
+            `  Codex import twins excluded without a verified rollout: ${exclusions.no_rollout_twin}`,
+            `  Codex import twins excluded by coverage checks: ${exclusions.parity}`,
+            `  Codex import twins excluded with references: ${exclusions.referenced}`,
+          ] : []),
+          `  digest: ${result.digest}`,
+          ...result.next_commands.map(command => `  next: ${command}`),
+        ].join('\n') + '\n');
+      } catch (error) {
+        if (error instanceof RuntimeOwnershipError) {
+          throw new CliError(`${error.message}\nStop the server before applying the live projection prune.`);
+        }
+        throw new CliError(`Live projection prune failed: ${messageForError(error)}`);
+      }
+    },
+  });
+
+  registerCommand({
+    name: 'database scrub-otel-metadata',
+    group: 'Data Commands',
+    summary: 'Preview or bound stored Codex OTEL tool-result metadata',
+    usage: 'database scrub-otel-metadata [--apply --expect-digest <sha256>] [--json]',
+    examples: [
+      'database scrub-otel-metadata --json',
+      'database scrub-otel-metadata --apply --expect-digest <sha256-from-preview>',
+    ],
+    async handler(ctx, args) {
+      const expectDigest = parsePruneArgs(args, 'scrub-otel-metadata');
+      const { resolveDbPath } = await import('../../db-path.js');
+      const { scrubOtelMetadata } = await import('../../db/scrub-otel-metadata.js');
+      const { RuntimeOwnershipError } = await import('../../runtime-ownership.js');
+      try {
+        const result = scrubOtelMetadata({ dbPath: resolveDbPath(process.env), expectDigest });
+        if (ctx.global.json) {
+          writeJson(ctx, result);
+          return;
+        }
+        writeHuman(ctx, [
+          result.applied ? 'Codex OTEL metadata scrubbed' : 'Codex OTEL metadata scrub preview',
+          `  rows: ${result.rows}`,
+          `  metadata: ${formatBytes(result.bytes_before)} to ${formatBytes(result.bytes_after)}`,
+          `  payload reduction: ${formatBytes(result.bytes_reclaimable)}`,
+          ...Object.entries(result.skipped).filter(([, rows]) => rows > 0).map(([reason, rows]) => `  skipped ${reason}: ${rows}`),
+          `  digest: ${result.digest}`,
+          ...result.next_commands.map(command => `  next: ${command}`),
+        ].join('\n') + '\n');
+      } catch (error) {
+        if (error instanceof RuntimeOwnershipError) {
+          throw new CliError(`${error.message}\nStop the server before applying the OTEL metadata scrub.`);
+        }
+        throw new CliError(`OTEL metadata scrub failed: ${messageForError(error)}`);
+      }
+    },
+  });
+
+  registerCommand({
     name: 'database compact',
     group: 'Data Commands',
     summary: 'Back up, then reclaim free pages and dead search-index entries',
@@ -214,8 +312,11 @@ export function registerDatabaseCommands(): void {
 function parsePruneArgs(args: string[], command: string): string | undefined {
   const parsed = parseOptionSet(args, new Set(['--expect-digest']), new Set(['--apply']));
   rejectExtraPositionals(parsed.positionals, `amon database ${command} [--apply --expect-digest <sha256>]`);
-  const expectDigest = parsed.values.get('--expect-digest');
-  if (parsed.flags.has('--apply') !== (expectDigest !== undefined)) {
+  return parseApplyDigest(parsed.flags.has('--apply'), parsed.values.get('--expect-digest'));
+}
+
+function parseApplyDigest(apply: boolean, expectDigest: string | undefined): string | undefined {
+  if (apply !== (expectDigest !== undefined)) {
     throw invalidUsage('--apply and --expect-digest go together: preview first, then apply with its digest.');
   }
   if (expectDigest !== undefined && !/^[a-f0-9]{64}$/.test(expectDigest)) {
@@ -236,5 +337,27 @@ function formatStorageReport(report: StorageReport, indent = ''): string {
     `${indent}wal: ${formatBytes(report.wal_bytes)}`,
     `${indent}free pages: ${report.free_pages} (${formatBytes(report.free_bytes)})`,
     `${indent}search index: ${formatBytes(report.search_index_bytes)}`,
+  ].join('\n');
+}
+
+
+function formatBloatCounts(counts: Record<string, { rows: number; bytes_reclaimable: number } | undefined>): string[] {
+  return Object.entries(counts).flatMap(([name, count]) => count
+    ? [`  ${name}: ${count.rows} candidates, ${formatBytes(count.bytes_reclaimable)} estimated`]
+    : []);
+}
+
+function formatDetailedStorageReport(report: DetailedStorageReport): string {
+  return [
+    formatStorageReport(report),
+    `tables: ${report.table_pages} pages (${formatBytes(report.table_bytes)})`,
+    `indexes: ${report.index_pages} pages (${formatBytes(report.index_bytes)})`,
+    'Largest tables',
+    ...report.top_tables.map(item => `  ${JSON.stringify(item.name)}: ${formatBytes(item.bytes)}`),
+    'Largest indexes',
+    ...report.top_indexes.map(item => `  ${JSON.stringify(item.name)}: ${formatBytes(item.bytes)}`),
+    'Bloat candidates',
+    ...formatBloatCounts(report.bloat),
+    ...report.next_commands.map(command => `  next: ${command}`),
   ].join('\n');
 }

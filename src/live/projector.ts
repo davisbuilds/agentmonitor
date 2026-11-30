@@ -203,7 +203,7 @@ export function recountProjectedSummaryMessages(db: Database.Database, sessionId
 export function restoreProjectedSessionBounds(db: Database.Database, sessionId: string): void {
   db.prepare(`
     UPDATE browsing_sessions
-    SET ended_at = COALESCE(latest.at, ended_at),
+    SET ended_at = CASE WHEN ended_at IS NOT NULL THEN COALESCE(latest.at, ended_at) END,
         last_item_at = COALESCE(latest.at, last_item_at)
     FROM (
       SELECT MAX(COALESCE(ended_at, started_at)) AS at FROM session_turns WHERE session_id = @id
