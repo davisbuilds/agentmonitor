@@ -7,6 +7,7 @@ import {
   extractCanonicalCodexSessionId,
   extractCodexCommandFromEventMetadata,
   extractCodexCommandFromInputJson,
+  extractCodexEventCommandFingerprint,
   extractCodexSkillNamesFromCommand,
   extractExplicitSkillName,
   fingerprintAntigravitySkillCall,
@@ -382,7 +383,7 @@ export function selectSkillInvocationOccurrences(
       const skillNames = extractCodexSkillNamesFromCommand(command);
       if (skillNames.length === 0) continue;
       const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
-      const commandFingerprint = fingerprintCodexCommand(command);
+      const commandFingerprint = extractCodexEventCommandFingerprint(row.metadata) ?? fingerprintCodexCommand(command);
       for (const skillName of skillNames) {
         increment(otelReadsBySkill, `${canonicalSessionId}|${skillName}`);
         increment(otelReadsByCommand, `${canonicalSessionId}|${skillName}|${commandFingerprint}`);

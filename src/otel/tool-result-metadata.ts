@@ -1,4 +1,4 @@
-import { extractCodexSkillPathMatches } from '../skills/invocation-detection.js';
+import { extractCodexSkillPathMatches, fingerprintCodexCommand } from '../skills/invocation-detection.js';
 import { sliceWithoutSplittingSurrogates } from '../util/text.js';
 
 const SHELL_TOOLS = new Set(['exec', 'exec_command', 'shell', 'shell_command']);
@@ -145,8 +145,16 @@ export function slimCodexToolResultMetadata(
       metadata.arguments, metadata.input, payload?.arguments, payload?.input,
       metadata.cmd, metadata.command, payload?.cmd, payload?.command,
     ]);
-    if (command !== undefined) slimmed.arguments = { cmd: boundedCommand(command) };
-    else delete slimmed.arguments;
+    if (command !== undefined) {
+      const preview = boundedCommand(command);
+      slimmed.arguments = { cmd: preview };
+      if (preview !== command && (toolName === 'exec' || toolName === 'exec_command')
+        && extractCodexSkillPathMatches(preview).length > 0) {
+        slimmed.command_fingerprint = fingerprintCodexCommand(command);
+      }
+    } else {
+      delete slimmed.arguments;
+    }
     delete slimmed.input;
     delete slimmed.cmd;
     delete slimmed.command;

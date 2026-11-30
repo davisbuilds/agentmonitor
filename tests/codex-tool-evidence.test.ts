@@ -160,6 +160,55 @@ describe('a receipt for a call stored by an earlier sync', () => {
     assert.deepEqual(trace.observations.map(row => row.input_summary), Array(2).fill('x'.repeat(237) + '...'));
   });
 
+  test('a capped OTEL command still matches the original ordered transcript consultation', async () => {
+    const { parseOtelLogs } = await import('../src/otel/parser.js');
+    const { insertEvent } = await import('../src/db/queries.js');
+    const { selectSkillInvocationOccurrences } = await import('../src/skills/invocation-ledger.js');
+
+    const nativeId = '019f1111-0000-7000-8000-000000000002';
+    const command = `${'echo x; '.repeat(200)}cat /example/skills/check-build/SKILL.md`;
+    const file = path.join(dir, `rollout-2026-10-26T10-00-00-${nativeId}.jsonl`);
+    const header = { ...meta, payload: { id: nativeId, cwd: '/work/alpha', source: 'cli' } };
+    const execution = {
+      ...call('skill-call', 2),
+      payload: { type: 'function_call', name: 'exec_command', call_id: 'skill-call', arguments: JSON.stringify({ cmd: command }) },
+    };
+    fs.writeFileSync(file, jsonl([header, prompt, execution, reply]) + '\n');
+    const db = getDb();
+    assert.equal(watcher.syncCodexSessionFileDetailed(db, file).result, 'parsed');
+    const consultations = () => selectSkillInvocationOccurrences(db, { agent: 'codex' })
+      .filter(read => read.canonicalSessionId === nativeId);
+    const before = consultations();
+    assert.equal(before.length, 1);
+    assert.ok(before[0].matchedObservation);
+    assert.equal(before[0].detectionSource, 'codex_jsonl');
+
+    const attr = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+    const events = parseOtelLogs({ resourceLogs: [{
+      resource: { attributes: [attr('service.name', 'codex_cli_rs'), attr('session.id', nativeId)] },
+      scopeLogs: [{ logRecords: [{
+        timeUnixNano: (BigInt(Date.parse(at(5))) * 1_000_000n).toString(),
+        attributes: [
+          attr('event.name', 'codex.tool_result'),
+          attr('tool_name', 'exec_command'),
+          attr('call_id', 'skill-call'),
+          attr('arguments', JSON.stringify({ cmd: command })),
+        ],
+      }] }],
+    }] });
+    assert.equal(events.length, 1);
+    const stored = insertEvent(events[0]);
+    assert.ok(stored);
+    const preview = JSON.parse(stored.metadata).arguments.cmd as string;
+    assert.ok(preview.length <= 1024);
+
+    const after = consultations();
+    assert.equal(after.length, 1);
+    assert.equal(after[0].detectionSource, 'codex_otel');
+    assert.deepEqual(after[0].matchedObservation, before[0].matchedObservation);
+    assert.deepEqual(after[0].classificationCapability, before[0].classificationCapability);
+  });
+
   test('lands on the stored call message and its projected turn, in place', () => {
     const file = path.join(dir, `rollout-2026-10-26T10-00-00-${SESSION}.jsonl`);
     fs.writeFileSync(file, jsonl([meta, prompt, call('call-1', 2), reply]) + '\n');

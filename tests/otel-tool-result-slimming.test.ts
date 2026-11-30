@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { slimCodexToolResultMetadata } from '../src/otel/tool-result-metadata.js';
-import { extractCodexSkillNamesFromCommand } from '../src/skills/invocation-detection.js';
+import { extractCodexSkillNamesFromCommand, fingerprintCodexCommand } from '../src/skills/invocation-detection.js';
 
 const provenance = {
   otel_event_name: 'codex.tool_result',
@@ -65,7 +65,10 @@ for (const [tool, input] of [
     const result = slimCodexToolResultMetadata(original, tool);
     assert.deepEqual(
       result,
-      { ...provenance, arguments: result.arguments, output: 'x'.repeat(511) },
+      {
+        ...provenance, arguments: result.arguments, output: 'x'.repeat(511),
+        ...((tool === 'exec' || tool === 'exec_command') ? { command_fingerprint: fingerprintCodexCommand(command) } : {}),
+      },
     );
     const args = result.arguments as { cmd: string };
     assert.deepEqual(Object.keys(args), ['cmd']);

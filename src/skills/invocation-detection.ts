@@ -201,6 +201,13 @@ export function extractCodexCommandFromEventMetadata(metadataJson: string | null
   return typeof input === 'string' ? input : undefined;
 }
 
+export function extractCodexEventCommandFingerprint(metadataJson: string | null): string | undefined {
+  const metadata = asRecord(parseJson(metadataJson));
+  if (metadata?.otel_event_name !== 'codex.tool_result') return undefined;
+  const fingerprint = metadata.command_fingerprint;
+  return typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint) ? fingerprint : undefined;
+}
+
 export function isAntigravityShellTool(toolName: string): boolean {
   return ANTIGRAVITY_SHELL_TOOLS.has(toolName);
 }
