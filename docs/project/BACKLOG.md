@@ -423,9 +423,17 @@ Follow-ups deferred from skill trigger health's first phase.
   agent_type-only seek took about 3 s warm; the new plan takes about 0.15-0.25 s
   warm (1.3-1.8 s cold). Cost now grows with retained Codex tool calls, not all
   Codex events. `tests/monitor-agent-filter-plans.test.ts` pins the seek.
+- Wave A (2026-11-29) also exposed a correctness dependency on command text.
+  Capping a shell preview preserved its `SKILL.md` path but changed the
+  fingerprint used to match an ordered transcript consultation. The shipped
+  fix retains the original command fingerprint, covered by
+  `tests/codex-tool-evidence.test.ts`.
 - **Revisit when**: skill health latency becomes noticeable again. A LIKE on
   metadata cannot be indexed, so the next step would be recording SKILL.md
   reads as a column or a narrow table at ingest rather than another index.
+  When designing that representation, persist the original command fingerprint
+  and extracted skill evidence independently of display previews. Verify
+  ordered consultation matches when changing ingestion or historical scrubbing.
 
 #### Usage overview derived store remains a measured fallback
 - **What**: the event-derived `/api/v2/usage/overview` still folds matching usage
@@ -666,20 +674,23 @@ Follow-ups deferred from skill trigger health's first phase.
   writer: SQLite fails its first write as "database is locked" at once,
   regardless of the 30 s busy timeout. Commands run while the server writes hit
   this. `amon sessions repair-projects` was fixed (2026-11-07, `.immediate()`,
-  `tests/project-repair-lock.test.ts`). These still read first in a deferred
-  transaction: `costs recalc`'s preview (`src/pricing/recalc.ts`), the Claude
-  usage repair (`src/import/claude-usage-repair.ts`, the attribution pass),
-  `reconcileCodexSession` (`src/import/codex-reconcile.ts`), and
-  `backfillStaleSessionTitles` (`src/cli/commands/maintenance.ts`).
+  `tests/project-repair-lock.test.ts`). Wave A corrected preview and dry-run
+  paths. Remaining `--apply` paths and `backfillStaleSessionTitles`
+  (`src/cli/commands/maintenance.ts`) need a separate concurrency audit.
 - **Why or evidence**: on the live store, 2 of 5 timed `repair-projects`
   previews failed in 0.6 s with the server running; a standalone probe (read,
   then write while another process holds the write lock) fails in 0 ms
-  deferred and succeeds after the other commit with `.immediate()`. The four
-  sites above were read, not run, for this pattern.
+  deferred and succeeds after the other commit with `.immediate()`. Wave A's
+  read-only preview matrix does not establish apply-path behavior.
 - **Next**: Wave A moved previews and dry runs to dedicated read-only
   connections. For the remaining `--apply` write paths and
   `backfillStaleSessionTitles`, exercise `.immediate()` with a child writer.
   For reconcile, first check whether the server's import owns the writer.
+  At transaction boundaries, require helpers to receive the caller's database
+  handle explicitly. Wave A passes `db` to `maintainSessionTraceSummary`, whose
+  default still opens the global connection. A separate connection can contend
+  with the caller's write transaction and perform work outside its rollback.
+  Extend the audit to cover supplied-handle use and atomic rollback on failure.
 
 ### Cost per outcome
 
