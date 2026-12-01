@@ -675,6 +675,9 @@ export function insertEvent(event: {
   // WHY: Git resolution and filesystem reads can block; doing them under the write transaction would
   // stall other writers.
 
+  const gitBranch = options.gitBranch ?? null;
+  if (gitBranch && !event.branch) event.branch = gitBranch;
+
   if (!event.project || !event.branch) {
     const session = db.prepare('SELECT project, branch FROM sessions WHERE id = ?').get(event.session_id) as { project: string | null; branch: string | null } | undefined;
     if (session) {
@@ -682,9 +685,6 @@ export function insertEvent(event: {
       if (!event.branch && session.branch) event.branch = session.branch;
     }
   }
-
-  const gitBranch = options.gitBranch ?? null;
-  if (gitBranch && !event.branch) event.branch = gitBranch;
 
   let costSource: CostSource | null = event.cost_usd === undefined || event.cost_usd === null
     ? null

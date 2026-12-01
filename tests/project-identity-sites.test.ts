@@ -83,25 +83,37 @@ test('normalizeIngestEvent derives project purely from strings without touching 
   assert.equal(linkedWorktree.event.project, 'app', 'preserves locally canonicalized project from hook');
   assert.ok(!('cwd' in linkedWorktree.event), 'the cwd is not stored');
 
+  const externalAgentWorktree = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'codex',
+    event_type: 'tool_use',
+    project: 'canonical-repo',
+    cwd: '/home/user/.codex/worktrees/run/canonical-repo',
+  });
+  assert.ok(externalAgentWorktree.ok);
+  assert.equal(
+    externalAgentWorktree.event.project,
+    'canonical-repo',
+    'preserves producer-resolved project for external agent worktrees under home dir',
+  );
+
   const agentWorktree = normalizeIngestEvent({
     session_id: 's',
     agent_type: 'claude_code',
     event_type: 'tool_use',
-    project: 'agent-1',
     cwd: '/workspace/Dev/app/.claude/worktrees/agent-1',
   });
   assert.ok(agentWorktree.ok);
-  assert.equal(agentWorktree.event.project, 'app', 'folds .claude/worktrees purely by string');
+  assert.equal(agentWorktree.event.project, 'app', 'folds .claude/worktrees purely by string when project is omitted');
 
   const codexWorktree = normalizeIngestEvent({
     session_id: 's',
     agent_type: 'codex',
     event_type: 'tool_use',
-    project: 'run-2',
     cwd: '/workspace/Dev/app/.codex/worktrees/run-2/subdir',
   });
   assert.ok(codexWorktree.ok);
-  assert.equal(codexWorktree.event.project, 'app', 'folds .codex/worktrees purely by string');
+  assert.equal(codexWorktree.event.project, 'app', 'folds .codex/worktrees purely by string when project is omitted');
 
   const cwdOnly = normalizeIngestEvent({
     session_id: 's',

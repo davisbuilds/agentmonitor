@@ -238,8 +238,6 @@ export function normalizeIngestEvent(input: unknown): NormalizeEventResult {
     const classified = classifyProjectPath(cwd);
     if (classified.kind === 'scratch') {
       project = undefined;
-    } else if (classified.kind === 'agent-worktree') {
-      project = classified.project ?? undefined;
     } else {
       project = givenProject ?? classified.project ?? undefined;
     }

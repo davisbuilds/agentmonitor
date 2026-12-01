@@ -96,6 +96,45 @@ describe('resolveGitBranch hardening', () => {
 
       const row = db.prepare('SELECT branch FROM sessions WHERE id = ?').get('sess-explicit-branch') as { branch: string | null };
       assert.equal(row.branch, 'feat/worktree-own-branch');
+
+      insertEvent({
+        session_id: 'sess-branch-switch',
+        agent_type: 'claude_code',
+        event_type: 'tool_use',
+        status: 'success',
+        tokens_in: 0,
+        tokens_out: 0,
+        project: 'sample-repo',
+        branch: 'old-branch',
+        metadata: {},
+      });
+
+      const switched = insertEvent({
+        session_id: 'sess-branch-switch',
+        agent_type: 'claude_code',
+        event_type: 'tool_use',
+        status: 'success',
+        tokens_in: 0,
+        tokens_out: 0,
+        project: 'sample-repo',
+        metadata: {},
+      }, { gitBranch: 'new-branch' });
+
+      assert.equal(switched?.branch, 'new-branch');
+      const switchedSession = db.prepare('SELECT branch FROM sessions WHERE id = ?').get('sess-branch-switch') as { branch: string | null };
+      assert.equal(switchedSession.branch, 'new-branch');
+
+      const inherited = insertEvent({
+        session_id: 'sess-branch-switch',
+        agent_type: 'claude_code',
+        event_type: 'tool_use',
+        status: 'success',
+        tokens_in: 0,
+        tokens_out: 0,
+        project: 'sample-repo',
+        metadata: {},
+      });
+      assert.equal(inherited?.branch, 'new-branch');
     } finally {
       closeDb();
     }
