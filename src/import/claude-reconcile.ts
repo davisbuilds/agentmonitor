@@ -12,7 +12,7 @@ import { pricingRegistry } from '../pricing/index.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { sameCost } from './codex-reconcile.js';
-import { applySessionModes, setImportState } from './shared.js';
+import { applySessionModes, getImportState, setImportState } from './shared.js';
 import { claudeFileSourcePrefix } from './source-ref.js';
 
 interface StoredClaudeRow {
@@ -159,6 +159,23 @@ export function reconcileClaudeImportFile(
     "SELECT 1 FROM pragma_table_info('events') WHERE name = 'source_ref'",
   ).get() !== undefined;
   const sourceRefExpr = hasSourceRef ? 'source_ref' : 'NULL AS source_ref';
+
+  if (uniqueEvents.length === 0 && hasSourceRef) {
+    const hasImportStateTable = db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'import_state'",
+    ).get() !== undefined;
+    const previouslyImported = !hasImportStateTable || getImportState(filePath, db) !== undefined;
+    if (previouslyImported) {
+      const priorSessions = db.prepare(`
+        SELECT DISTINCT session_id
+        FROM events
+        WHERE agent_type = 'claude_code' AND source = 'import' AND source_ref LIKE ?
+      `).all(sourceLike) as Array<{ session_id: string }>;
+      for (const row of priorSessions) {
+        sessionIds.add(row.session_id);
+      }
+    }
+  }
 
   const selectSessionRows = db.prepare(`
     SELECT id, event_id, session_id, ${sourceRefExpr}, event_type, tool_name, status,

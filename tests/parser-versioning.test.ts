@@ -822,3 +822,90 @@ test('amon import --dry-run --json and amon sync sessions --dry-run --json repor
     0,
   );
 });
+
+test('reconcile removes stale child transcript rows when an agent-*.jsonl file becomes empty without touching parent or hook rows', () => {
+  const childDir = path.join(tempDir, 'claude-empty-child');
+  const projectDir = path.join(childDir, 'projects', 'demo');
+  fs.mkdirSync(projectDir, { recursive: true });
+  const sessionId = 'sess-empty-child';
+  const parentFile = path.join(projectDir, `${sessionId}.jsonl`);
+  const childFile = path.join(projectDir, 'agent-child-01.jsonl');
+
+  fs.writeFileSync(parentFile, `${JSON.stringify({
+    type: 'assistant',
+    sessionId,
+    uuid: 'parent-a1',
+    timestamp: '2026-11-24T10:00:00Z',
+    message: {
+      id: 'msg-parent-1',
+      model: 'claude-sonnet-4-6',
+      content: [{ type: 'text', text: 'parent reply' }],
+      usage: { input_tokens: 100, output_tokens: 20 },
+    },
+  })}\n`);
+  fs.writeFileSync(childFile, `${JSON.stringify({
+    type: 'assistant',
+    sessionId,
+    uuid: 'child-a1',
+    timestamp: '2026-11-24T10:01:00Z',
+    message: {
+      id: 'msg-child-1',
+      model: 'claude-sonnet-4-6',
+      content: [{ type: 'text', text: 'child reply' }],
+      usage: { input_tokens: 500, output_tokens: 80 },
+    },
+  })}\n`);
+
+  insertEvent({
+    event_id: 'hook-empty-child-1',
+    session_id: sessionId,
+    agent_type: 'claude_code',
+    event_type: 'tool_use',
+    tool_name: 'Bash',
+    status: 'success',
+    tokens_in: 0,
+    tokens_out: 0,
+    source: 'hook',
+    metadata: {},
+  });
+
+  const first = runImport({ source: 'claude-code', claudeDir: childDir });
+  assert.equal(first.totalEventsImported, 2);
+
+  const db = getDb();
+  const childPrefix = `cc:${fileSourceKey(childFile)}:`;
+  const parentPrefix = `cc:${fileSourceKey(parentFile)}:`;
+  assert.equal(
+    db.prepare('SELECT COUNT(*) FROM events WHERE session_id = ? AND source_ref LIKE ?').pluck().get(sessionId, `${childPrefix}%`),
+    1,
+  );
+
+  fs.writeFileSync(childFile, '');
+  const second = runImport({ source: 'claude-code', claudeDir: childDir });
+  const childResult = second.files.find(file => path.resolve(file.path) === path.resolve(childFile));
+  assert.ok(childResult);
+  assert.equal(childResult.eventsRemoved, 1);
+  assert.equal(second.totalEventsRemoved, 1);
+
+  assert.equal(
+    db.prepare('SELECT COUNT(*) FROM events WHERE session_id = ? AND source_ref LIKE ?').pluck().get(sessionId, `${childPrefix}%`),
+    0,
+  );
+  assert.equal(
+    db.prepare('SELECT COUNT(*) FROM events WHERE session_id = ? AND source_ref LIKE ?').pluck().get(sessionId, `${parentPrefix}%`),
+    1,
+  );
+  assert.equal(
+    db.prepare("SELECT COUNT(*) FROM events WHERE session_id = ? AND source = 'hook'").pluck().get(sessionId),
+    1,
+  );
+
+  const summary = db.prepare('SELECT tokens_in FROM session_trace_summary WHERE session_id = ?').get(sessionId) as {
+    tokens_in: number;
+  };
+  assert.equal(summary.tokens_in, 100);
+
+  const third = runImport({ source: 'claude-code', claudeDir: childDir });
+  const childRepeat = third.files.find(file => path.resolve(file.path) === path.resolve(childFile));
+  assert.equal(childRepeat?.skippedUnchanged, true);
+});
