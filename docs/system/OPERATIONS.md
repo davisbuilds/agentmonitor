@@ -433,8 +433,8 @@ already exists, is not a symbolic link, is owned by the current user, and is
 private (mode `0700` or stricter). It refuses source/sidecar paths and unsafe
 replacements, creates a mode-`0600` staged database through
 SQLite's online backup API, validates it, and publishes it atomically. Use
-`--replace` to replace an existing valid target. AgentMonitor does not choose a
-backup schedule or retention policy.
+`--replace` to replace an existing valid target. The operator manages
+[manual backup retention](#manual-backup-retention).
 
 Before a repair that rewrites the install database, stop duplicate runtimes, create
 the backup, and inspect ownership:
@@ -446,6 +446,32 @@ lsof -nP data/agentmonitor.db data/agentmonitor.db-wal data/agentmonitor.db-shm
 A raw forensic snapshot must keep the database, WAL, and SHM together. Copying a
 live main database alone is incomplete. Tests refuse to open the install database,
 but maintenance commands may mutate an explicitly selected database.
+
+### Manual Backup Retention
+
+1. Create a fresh validated rollback copy for each installation before a data
+   migration, repair, historical re-import, or other database rewrite. A
+   code-only deployment can roll back to the previous build. Treat a deployment
+   that migrates data or reprocesses history as a database change, even when the
+   rewrite happens at startup.
+2. Plan one pre-change rollback point for the maintenance window. For a
+   compaction-only window, use the validated backup created by
+   `amon database compact --backup`. When compaction follows a repair, keep the
+   pre-repair copy and record the command's additional pre-compaction copy as an
+   intermediate recovery point. Record the installation, exact path, creation
+   time, purpose, validation result, and review or retirement condition in the
+   local maintenance receipt.
+3. Check service health and the affected data before closing the job. Keep the
+   newest validated pre-change copy for each installation by default. Record a
+   reason and review date for any additional copy held for an unresolved
+   incident or a distinct recovery point. Remove the disposable rehearsal
+   copies you created once verification is complete.
+4. At closeout, preview retirement with the exact installation, paths, sizes,
+   and validated copy being retained. Get operator approval for the listed
+   files, verify identity again before removal, and record what was removed.
+   Scheduled backups and exports follow their own retention policies. Verify a
+   restore for the installation before relying on managed coverage to retire an
+   otherwise needed manual recovery point.
 
 ## Storage Maintenance
 
