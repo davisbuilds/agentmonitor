@@ -453,29 +453,23 @@ but maintenance commands may mutate an explicitly selected database.
 
 ### Manual Backup Retention
 
-1. Create a fresh validated rollback copy for each installation before a data
-   migration, repair, historical re-import, or other database rewrite. A
-   code-only deployment can roll back to the previous build. Treat a deployment
-   that migrates data or reprocesses history as a database change, even when the
-   rewrite happens at startup.
-2. Plan one pre-change rollback point for the maintenance window. For a
-   compaction-only window, use the validated backup created by
-   `amon database compact --backup`. When compaction follows a repair, keep the
-   pre-repair copy and record the command's additional pre-compaction copy as an
-   intermediate recovery point. Record the installation, exact path, creation
-   time, purpose, validation result, and review or retirement condition in the
-   local maintenance receipt.
-3. Check service health and the affected data before closing the job. Keep the
-   newest validated pre-change copy for each installation by default. Record a
-   reason and review date for any additional copy held for an unresolved
-   incident or a distinct recovery point. Remove the disposable rehearsal
-   copies you created once verification is complete.
-4. At closeout, preview retirement with the exact installation, paths, sizes,
-   and validated copy being retained. Get operator approval for the listed
-   files, verify identity again before removal, and record what was removed.
-   Scheduled backups and exports follow their own retention policies. Verify a
-   restore for the installation before relying on managed coverage to retire an
-   otherwise needed manual recovery point.
+Local copies created with `amon database backup` are short-lived rollback
+checkpoints for maintenance windows; durable long-term backups belong to your
+host's scheduled off-host or system backup mechanism.
+
+1. Create a validated rollback copy before a destructive database rewrite,
+   repair (`prune-live-bloat`, `scrub-otel-metadata`, `repair-*`), compaction,
+   or data-moving migration. Code-only deployments and purely additive column
+   migrations that rewrite zero rows do not need a retained local copy (if you
+   take a brief safety copy before restarting, remove it once health passes).
+2. Write to one fixed private file path per installation (for example
+   `<install>/data/backups/rollback.db` with `amon database backup --replace`)
+   instead of creating per-PR timestamped directories. For a compaction-only
+   window, use `amon database compact --backup` with that fixed target.
+3. Verify `/api/health` and the affected data after the change, then delete the
+   temporary `rollback.db` and any disposable rehearsal copies immediately. Keep
+   a local rollback copy past the maintenance window only for an active,
+   unresolved incident, and remove it once the incident closes.
 
 ## Storage Maintenance
 

@@ -35,11 +35,14 @@ remote settings. These references hold intent, boundaries, and procedures:
   `amon service status` shows it running, use `amon service restart`; a second
   `amon serve` on the same database is refused by the runtime lock. launchd reloads
   whatever `dist/` holds after a crash, so build experiments in a worktree.
-- **Close out database backups with the maintenance.** Take a validated rollback
-  copy before changing stored data. After verifying the service and the data, keep
-  the newest validated pre-change copy per installation by default. Record why
-  any extra copy is needed and when to review it. Follow the
-  [retention and retirement procedure](docs/system/OPERATIONS.md#manual-backup-retention).
+- **Clean up rollback copies after maintenance.** Before a destructive rewrite,
+  repair, `compact`, or data-moving migration, write a validated rollback copy
+  to one fixed private path (for example `data/backups/rollback.db` via
+  `amon database backup --replace`). Purely additive column migrations with zero
+  row rewrites do not require a retained local copy. Delete the rollback file
+  once service health and the affected data are verified, rather than keeping
+  timestamped copies on disk. See
+  [manual backup retention](docs/system/OPERATIONS.md#manual-backup-retention).
 - **Every gate reads `src/`; only the built server reads `dist/`.** `pnpm test`,
   `pnpm dev`, and `pnpm lint` run from source, so a bug in what the build emits
   passes all of them. One shipped stale pricing tables for five months, and an
