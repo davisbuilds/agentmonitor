@@ -909,3 +909,68 @@ test('reconcile removes stale child transcript rows when an agent-*.jsonl file b
   const childRepeat = third.files.find(file => path.resolve(file.path) === path.resolve(childFile));
   assert.equal(childRepeat?.skippedUnchanged, true);
 });
+
+test('watcher parser upgrade clears stale Claude and Codex projections when a reparse produces zero messages', () => {
+  const watchDir = path.join(tempDir, 'watcher-empty-upgrade');
+  const claudeFile = path.join(watchDir, 'claude', 'projects', 'demo', 'watch-empty-claude.jsonl');
+  const codexId = '019a0000-0000-7000-8000-000000000999';
+  const codexSessionId = `rollout-2026-11-24T10-00-00-${codexId}`;
+  const codexFile = path.join(watchDir, 'codex', 'sessions', '2026', '11', '24', `${codexSessionId}.jsonl`);
+  fs.mkdirSync(path.dirname(claudeFile), { recursive: true });
+  fs.mkdirSync(path.dirname(codexFile), { recursive: true });
+
+  fs.writeFileSync(claudeFile, `${JSON.stringify({
+    type: 'user',
+    sessionId: 'watch-empty-claude',
+    uuid: 'u-1',
+    timestamp: '2026-11-24T10:00:00Z',
+    message: { role: 'user', content: 'initial claude message' },
+  })}\n`);
+  fs.writeFileSync(codexFile, [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-11-24T10:00:00Z',
+      payload: { id: codexId, cwd: '/workspace/demo', timestamp: '2026-11-24T10:00:00Z' },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-11-24T10:00:01Z',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'initial codex message' }] },
+    }),
+  ].join('\n') + '\n');
+
+  const db = getDb();
+  assert.equal(syncSessionFileDetailed(db, claudeFile, { parserVersion: 1 }).result, 'parsed');
+  assert.equal(syncCodexSessionFileDetailed(db, codexFile, { parserVersion: 1 }).result, 'parsed');
+  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get('watch-empty-claude'), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get('watch-empty-claude'), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get('watch-empty-claude'), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get(codexSessionId), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(codexSessionId), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(codexSessionId), 1);
+
+  fs.writeFileSync(claudeFile, `${JSON.stringify({ type: 'progress', timestamp: '2026-11-24T10:05:00Z' })}\n`);
+  fs.writeFileSync(codexFile, `${JSON.stringify({
+    type: 'session_meta',
+    timestamp: '2026-11-24T10:00:00Z',
+    payload: { id: codexId, cwd: '/workspace/demo', timestamp: '2026-11-24T10:00:00Z' },
+  })}\n`);
+
+  const claudeUpgrade = syncSessionFileDetailed(db, claudeFile, { parserVersion: 2 });
+  assert.equal(claudeUpgrade.result, 'skipped');
+  assert.equal(claudeUpgrade.parserUpgrade, true);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get('watch-empty-claude'), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get('watch-empty-claude'), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_turns WHERE session_id = ?').pluck().get('watch-empty-claude'), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get('watch-empty-claude'), 0);
+  assert.equal(db.prepare('SELECT parser_version FROM watched_files WHERE file_path = ?').pluck().get(claudeFile), 2);
+
+  const codexUpgrade = syncCodexSessionFileDetailed(db, codexFile, { parserVersion: 2 });
+  assert.equal(codexUpgrade.result, 'skipped');
+  assert.equal(codexUpgrade.parserUpgrade, true);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get(codexSessionId), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(codexSessionId), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_turns WHERE session_id = ?').pluck().get(codexSessionId), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(codexSessionId), 0);
+  assert.equal(db.prepare('SELECT parser_version FROM watched_files WHERE file_path = ?').pluck().get(path.resolve(codexFile)), 2);
+});

@@ -15,7 +15,7 @@ import { antigravitySnapshotToParsedSession } from '../parser/antigravity-sessio
 import { syncClaudeLiveSession, type ClaudeLiveSyncResult } from '../live/claude-adapter.js';
 import { syncCodexLiveSession } from '../live/codex-adapter.js';
 import { preserveAntigravitySessionMetadata, syncAntigravityLiveSession } from '../live/antigravity-adapter.js';
-import type { ProjectionFidelity } from '../live/projector.js';
+import { clearProjectedSessionStream, type ProjectionFidelity } from '../live/projector.js';
 import { discoverAntigravityLogs, ingestAntigravitySnapshot } from '../import/antigravity.js';
 import { hashAntigravityConversation, readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
 import { getImportState, hasImportParserUpgrade } from '../import/shared.js';
@@ -334,6 +334,20 @@ function readSubagentDescription(filePath: string): string | null {
   }
 }
 
+function clearWatchedSessionProjection(db: Database.Database, sessionId: string): boolean {
+  const hadRow = db.prepare('SELECT 1 FROM browsing_sessions WHERE id = ?').get(sessionId) !== undefined
+    || db.prepare('SELECT 1 FROM messages WHERE session_id = ? LIMIT 1').get(sessionId) !== undefined
+    || db.prepare('SELECT 1 FROM session_turns WHERE session_id = ? LIMIT 1').get(sessionId) !== undefined
+    || db.prepare('SELECT 1 FROM session_items WHERE session_id = ? LIMIT 1').get(sessionId) !== undefined;
+  if (!hadRow) return false;
+  clearProjectedSessionStream(db, sessionId);
+  db.prepare('DELETE FROM tool_calls WHERE session_id = ?').run(sessionId);
+  db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+  db.prepare('DELETE FROM session_context_observations WHERE session_id = ?').run(sessionId);
+  db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(sessionId);
+  return true;
+}
+
 export function syncSessionFileDetailed(
   db: Database.Database,
   filePath: string,
@@ -371,7 +385,14 @@ export function syncSessionFileDetailed(
 
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedParserVersion);
+      const cleared = db.transaction(() => {
+        const didClear = (versionMismatch || existing?.status === 'parsed')
+          ? clearWatchedSessionProjection(db, sessionId)
+          : false;
+        upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedParserVersion);
+        return didClear;
+      })();
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync');
       return { result: 'skipped', session_id: sessionId, parserUpgrade: versionMismatch };
     }
 
@@ -537,13 +558,24 @@ export function syncCodexSessionFileDetailed(
     const appendFrom = read.checkpoint?.messageCount;
     const parsed = chunk.parsed;
 
+    const siblings = history ? members.filter(member => member.filePath !== filePath) : [];
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedParserVersion);
+      const cleared = db.transaction(() => {
+        const didClear = (versionMismatch || existing?.status === 'parsed')
+          ? clearWatchedSessionProjection(db, sessionId)
+          : false;
+        upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedParserVersion);
+        for (const sibling of siblings) {
+          upsertWatchedFile(db, sibling.filePath, fileHash, undefined, 'skipped', expectedParserVersion);
+        }
+        return didClear;
+      })();
+      for (const sibling of siblings) checkpoints.delete(sibling.filePath);
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync');
       return { result: 'skipped', session_id: sessionId, parserUpgrade: versionMismatch };
     }
 
-    const siblings = history ? members.filter(member => member.filePath !== filePath) : [];
     const live = db.transaction(() => {
       const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, {
         appendFrom,
@@ -695,7 +727,14 @@ export function syncAntigravitySessionFileDetailed(
       : undefined;
 
     if (rawParsed.messages.length === 0 && (ingested?.eventsFound ?? 0) === 0) {
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedWatcherVersion);
+      const cleared = db.transaction(() => {
+        const didClear = (watchedVersionMismatch || existing?.status === 'parsed')
+          ? clearWatchedSessionProjection(db, sessionId)
+          : false;
+        upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedWatcherVersion);
+        return didClear;
+      })();
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync');
       return { result: 'skipped', session_id: sessionId, parserUpgrade: watchedVersionMismatch };
     }
 
@@ -714,6 +753,8 @@ export function syncAntigravitySessionFileDetailed(
       fidelity = parsed.metadata.fidelity === 'full' ? 'full' : 'summary';
       integration_mode = parsed.metadata.integration_mode
         ?? (fidelity === 'full' ? 'antigravity-transcript' : 'antigravity-sqlite');
+    } else if (watchedVersionMismatch || existing?.status === 'parsed') {
+      clearWatchedSessionProjection(db, sessionId);
     }
     safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync');
 
