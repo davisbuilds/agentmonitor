@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { slimCodexToolResultMetadata } from '../src/otel/tool-result-metadata.js';
+import { codexOtelSkillReads, slimCodexToolResultMetadata } from '../src/otel/tool-result-metadata.js';
 import { extractCodexSkillNamesFromCommand, fingerprintCodexCommand } from '../src/skills/invocation-detection.js';
 
 const provenance = {
@@ -67,7 +67,10 @@ for (const [tool, input] of [
       result,
       {
         ...provenance, arguments: result.arguments, output: 'x'.repeat(511),
-        ...((tool === 'exec' || tool === 'exec_command') ? { command_fingerprint: fingerprintCodexCommand(command) } : {}),
+        ...((tool === 'exec' || tool === 'exec_command') ? {
+          command_fingerprint: fingerprintCodexCommand(command),
+          skill_reads: [{ commandFingerprint: fingerprintCodexCommand(command), skillNames: ['first', 'second'], wrapped: false }],
+        } : {}),
       },
     );
     const args = result.arguments as { cmd: string };
@@ -75,6 +78,9 @@ for (const [tool, input] of [
     assert.ok(args.cmd.length <= 1024);
     for (const path of paths) assert.ok(args.cmd.includes(path));
     assert.deepEqual(extractCodexSkillNamesFromCommand(args.cmd), ['first', 'second']);
+    if (tool === 'exec' || tool === 'exec_command') {
+      assert.deepEqual(codexOtelSkillReads(tool, result).flatMap(read => read.skillNames), ['first', 'second']);
+    }
     assert.deepEqual(slimCodexToolResultMetadata(result, tool), result);
   });
 }
@@ -131,4 +137,12 @@ test('keeps a usable historical preview when output is absent and preserves othe
 
   assert.deepEqual(result, { ...provenance, arguments: args, output: 'x'.repeat(512) });
   assert.deepEqual(slimCodexToolResultMetadata(result, 'search'), result);
+});
+
+test('a clipped historical command retains only reads proved by its prefix', () => {
+  const result = codexOtelSkillReads('exec_command', {
+    arguments: { cmd: 'cat /skills/visible/SKILL.md; echo partial…\n/fixture/noise/SKILL.md' },
+    command_fingerprint: fingerprintCodexCommand('the original long command'),
+  });
+  assert.deepEqual(result.map(read => read.skillNames), [['visible']]);
 });

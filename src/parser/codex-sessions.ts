@@ -9,10 +9,11 @@ import { codexRecord as asRecord } from '../skills/codex-catalog.js';
 import { CodexContextParser, type CodexContextParseState } from './codex-context.js';
 import {
   extractCodexCommandFromInputJson,
-  extractCodexSkillNamesFromCommand,
+  extractCodexSkillReads,
   fingerprintCodexCommand,
 } from '../skills/invocation-detection.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
+import { isFailedCodexToolResult } from '../util/codex-tool-result.js';
 
 interface CodexTokenUsage {
   input_tokens?: number;
@@ -21,27 +22,29 @@ interface CodexTokenUsage {
   total_tokens?: number;
 }
 
+interface CodexPayload {
+  id?: string;
+  cwd?: string;
+  originator?: string;
+  timestamp?: string;
+  role?: string;
+  content?: Array<{ type: string; text?: string }>;
+  name?: string;
+  input?: string;
+  arguments?: string;
+  type?: string;
+  info?: {
+    last_token_usage?: CodexTokenUsage;
+    total_token_usage?: CodexTokenUsage;
+    model_context_window?: number;
+  } | null;
+  [key: string]: unknown;
+}
+
 interface CodexLine {
   timestamp?: string;
   type?: string;
-  payload?: {
-    id?: string;
-    cwd?: string;
-    originator?: string;
-    timestamp?: string;
-    role?: string;
-    content?: Array<{ type: string; text?: string }>;
-    name?: string;
-    input?: string;
-    arguments?: string;
-    type?: string;
-    info?: {
-      last_token_usage?: CodexTokenUsage;
-      total_token_usage?: CodexTokenUsage;
-      model_context_window?: number;
-    } | null;
-    [key: string]: unknown;
-  };
+  payload?: CodexPayload;
 }
 
 function categorizeCodexToolName(toolName: string): string {
@@ -86,6 +89,16 @@ function extractTextBlock(value: unknown): string | null {
 const TOOL_OUTPUT_PREVIEW_CHARS = 2_000;
 /** Calls kept waiting for an output across continued parses; older ones are given up. */
 const OPEN_CALL_LIMIT = 1_000;
+const SOURCE_ORDINAL_WIDTH = 1_000;
+
+function toolCallId(payload: CodexPayload): string | undefined {
+  const callId = payload['call_id'];
+  return typeof callId === 'string' && callId ? callId : undefined;
+}
+
+function isToolResult(payload: CodexPayload): boolean {
+  return payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output';
+}
 
 /** A tool output's text: a plain string, or the text of its content parts. */
 function toolOutputText(output: unknown): string {
@@ -238,44 +251,17 @@ export function parseCodexSessionChunk(
     }
   }
   let latestCwd = state ? state.latestCwd : cwd;
-  const inspectConsultations = (
-    payload: Record<string, unknown>,
-    ordinal: number,
-    timestamp: string | null,
-  ): void => {
-    const payloadCwd = payload['cwd'];
-    if (typeof payloadCwd === 'string' && payloadCwd.trim()) latestCwd = payloadCwd;
-    const projectIdentity = projectIdentityFromCwd(latestCwd);
-    const type = payload['type'];
-    const name = payload['name'];
-    if (!payload['role'] && (type === 'function_call' || type === 'custom_tool_call' || type === undefined)
-      && typeof name === 'string' && ['exec_command', 'exec'].includes(name)) {
-      const input = typeof payload['input'] === 'string'
-        ? payload['input']
-        : typeof payload['arguments'] === 'string'
-          ? payload['arguments']
-          : null;
-      const command = extractCodexCommandFromInputJson(input);
-      if (command) {
-        const commandFingerprint = fingerprintCodexCommand(command);
-        for (const skillName of extractCodexSkillNamesFromCommand(command)) {
-          contextEvidence.emit({
-            ordinal,
-            kind: 'consultation',
-            source: 'codex_response_item',
-            timestamp,
-            skillName,
-            commandFingerprint,
-            projectIdentity: projectIdentity ?? undefined,
-          });
-        }
-      }
-    }
-
-  };
+  const toolResults = new Map<string, CodexPayload>();
+  const failedReads = new Set<string>();
+  for (const { line } of lines) {
+    if (line.type !== 'response_item' || !line.payload || !isToolResult(line.payload)) continue;
+    const callId = toolCallId(line.payload);
+    if (callId && !toolResults.has(callId)) toolResults.set(callId, line.payload);
+  }
 
   for (const [index, { line, ordinal }] of lines.entries()) {
-    contextEvidence.inspect(line, ordinal * 1000, latestCwd,
+    const contextOrdinal = ordinal * SOURCE_ORDINAL_WIDTH;
+    contextEvidence.inspect(line, contextOrdinal, latestCwd,
       ordinal <= (options?.inheritedThroughOrdinal ?? -1), lines[index + 1]?.line);
     const timestamp = line.timestamp ?? null;
     if (timestamp) {
@@ -301,15 +287,16 @@ export function parseCodexSessionChunk(
       latestCwd = line.payload.cwd;
     }
     if (line.type !== 'response_item' || !line.payload) continue;
-    inspectConsultations(line.payload as Record<string, unknown>, ordinal * 1000, timestamp);
+    const payloadCwd = line.payload.cwd;
+    if (typeof payloadCwd === 'string' && payloadCwd.trim()) latestCwd = payloadCwd;
 
     const role = line.payload.role;
     const contentBlocks = line.payload.content;
     const toolName = line.payload.name;
     const toolInput = parseToolInput(line.payload);
-    const callId = typeof line.payload['call_id'] === 'string' && line.payload['call_id'] ? line.payload['call_id'] : undefined;
+    const callId = toolCallId(line.payload);
 
-    if ((line.payload.type === 'function_call_output' || line.payload.type === 'custom_tool_call_output') && callId) {
+    if (isToolResult(line.payload) && callId) {
       const text = toolOutputText(line.payload['output']);
       const receipt: ContentBlock = {
         type: 'tool_result',
@@ -317,8 +304,7 @@ export function parseCodexSessionChunk(
         content: captureToolOutput ? text.slice(0, TOOL_OUTPUT_PREVIEW_CHARS) : '',
         ...(timestamp ? { timestamp } : {}),
         output_bytes: Buffer.byteLength(text, 'utf8'),
-        // WHY: Codex does not attach a trustworthy exit code to every tool result.
-        outcome: 'unrecorded',
+        ...(failedReads.has(callId) ? { is_error: true } : { outcome: 'unrecorded' }),
       };
       const index = chunkCalls.get(callId);
       if (index !== undefined) {
@@ -335,6 +321,37 @@ export function parseCodexSessionChunk(
     }
 
     if (toolName && !role) {
+      const inputJson = toolInput != null ? JSON.stringify(toolInput) : null;
+      const callType = line.payload.type;
+      if (callType === 'function_call' || callType === 'custom_tool_call' || callType === undefined) {
+        const command = inputJson?.includes('SKILL.md') ? extractCodexCommandFromInputJson(inputJson) : undefined;
+        const reads = command ? extractCodexSkillReads(toolName, command) : [];
+        const result = callId ? toolResults.get(callId) : undefined;
+        if (reads.length && callId && result && isFailedCodexToolResult(result, reads[0]!.wrapped)) {
+          failedReads.add(callId);
+        } else if (reads.length) {
+          // WHY: A later failure can invalidate a provisional read already published by this parse.
+          if (callId && !result) resumable = false;
+          if (reads.length > SOURCE_ORDINAL_WIDTH) contextEvidence.state.diagnostics.add('context_history_limit');
+          const projectIdentity = projectIdentityFromCwd(latestCwd) ?? undefined;
+          for (const [readIndex, read] of reads.slice(0, SOURCE_ORDINAL_WIDTH).entries()) {
+            const commandFingerprint = fingerprintCodexCommand(read.command);
+            for (const skillName of read.skillNames) {
+              contextEvidence.emit({
+                ordinal: contextOrdinal + readIndex,
+                kind: 'consultation',
+                source: 'codex_response_item',
+                timestamp,
+                skillName,
+                commandFingerprint,
+                projectIdentity,
+                metadata: { ...(callId ? { call_id: callId } : {}), read_index: readIndex },
+              });
+            }
+          }
+        }
+      }
+
       const blocks: ContentBlock[] = [{
         type: 'tool_use',
         ...(callId ? { id: callId } : {}),
@@ -347,7 +364,7 @@ export function parseCodexSessionChunk(
         tool_name: toolName,
         category: categorizeCodexToolName(toolName),
         tool_use_id: callId ?? null,
-        input_json: toolInput != null ? JSON.stringify(toolInput) : null,
+        input_json: inputJson,
         subagent_session_id: null,
         message_ordinal: ordinalBase + messages.length,
       });

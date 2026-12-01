@@ -17,6 +17,7 @@ import type {
   getSessionSkillContext as getSessionSkillContextType,
 } from '../src/skills/session-skill-context.js';
 import type { closeDb as closeDbType } from '../src/db/connection.js';
+import { CODEX_CONTEXT_EVIDENCE_VERSION } from '../src/skills/codex-evidence-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amon-session-skill-context-'));
 process.env['AGENTMONITOR_DB_PATH'] = path.join(tempDir, 'test.db');
@@ -68,7 +69,7 @@ function capabilities(options: {
       reason: 'instruction_load_signal_absent',
     },
     diagnostics: [],
-    codexEvidenceVersion: 1,
+    codexEvidenceVersion: CODEX_CONTEXT_EVIDENCE_VERSION,
   });
 }
 

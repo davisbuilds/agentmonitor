@@ -1,4 +1,5 @@
-import { extractCodexSkillPathMatches, fingerprintCodexCommand } from '../skills/invocation-detection.js';
+import { extractCodexSkillPathMatches, extractCodexSkillReads, fingerprintCodexCommand } from '../skills/invocation-detection.js';
+import { isFailedCodexToolResult } from '../util/codex-tool-result.js';
 import { sliceWithoutSplittingSurrogates } from '../util/text.js';
 
 const SHELL_TOOLS = new Set(['exec', 'exec_command', 'shell', 'shell_command']);
@@ -85,6 +86,52 @@ export function extractCodexToolResultCommand(metadata: Record<string, unknown>)
   ]);
 }
 
+export interface CodexSkillReadEvidence {
+  commandFingerprint: string;
+  skillNames: string[];
+  wrapped: boolean;
+}
+
+function skillReads(toolName: string, command: string): CodexSkillReadEvidence[] {
+  return extractCodexSkillReads(toolName, command).map(read => ({
+    commandFingerprint: fingerprintCodexCommand(read.command),
+    skillNames: read.skillNames,
+    wrapped: read.wrapped,
+  }));
+}
+
+function isSkillReadEvidence(value: unknown): value is CodexSkillReadEvidence {
+  const record = asRecord(value);
+  return record !== undefined && typeof record.commandFingerprint === 'string'
+    && /^[a-f0-9]{64}$/.test(record.commandFingerprint)
+    && typeof record.wrapped === 'boolean' && Array.isArray(record.skillNames)
+    && record.skillNames.every(name => typeof name === 'string' && name.length > 0);
+}
+
+export function codexOtelSkillReads(toolName: string, metadata: Record<string, unknown>): CodexSkillReadEvidence[] {
+  if (Array.isArray(metadata.skill_reads) && metadata.skill_reads.every(isSkillReadEvidence)) {
+    return metadata.skill_reads;
+  }
+  const command = extractCodexToolResultCommand(metadata);
+  if (!command?.includes('SKILL.md')) return [];
+  const fingerprint = metadata.command_fingerprint;
+  if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+    return skillReads(toolName, command);
+  }
+  const clipped = command.indexOf('…');
+  if (clipped === -1) return [];
+  const prefix = command.slice(0, clipped);
+  const complete = prefix.slice(0, Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf(' ')) + 1);
+  return skillReads(toolName, complete).map(read =>
+    read.wrapped ? read : { ...read, commandFingerprint: fingerprint },
+  );
+}
+
+export function codexOtelSkillReadFailed(metadata: Record<string, unknown>): boolean {
+  const payload = asRecord(metadata.payload);
+  return isFailedCodexToolResult(metadata) || (payload !== undefined && isFailedCodexToolResult(payload));
+}
+
 function boundedCommand(command: string): string {
   if (command.length <= MAX_COMMAND_LENGTH) return command;
   const prefix = (max: number) => sliceWithoutSplittingSurrogates(command, max - 1) + '…';
@@ -157,6 +204,17 @@ export function slimCodexToolResultMetadata(
     if (command !== undefined) {
       const preview = boundedCommand(command);
       slimmed.arguments = { cmd: preview };
+      if (preview !== command && command.includes('SKILL.md') && !metadata.command_fingerprint
+        && !Array.isArray(metadata.skill_reads) && (toolName === 'exec' || toolName === 'exec_command')) {
+        const reads: CodexSkillReadEvidence[] = [];
+        let bytes = 2;
+        for (const read of skillReads(toolName, command)) {
+          bytes += Buffer.byteLength(JSON.stringify(read)) + 1;
+          if (bytes > MAX_COMMAND_LENGTH) break;
+          reads.push(read);
+        }
+        if (reads.length > 0) slimmed.skill_reads = reads;
+      }
       if (preview !== command && (toolName === 'exec' || toolName === 'exec_command')
         && extractCodexSkillPathMatches(preview).length > 0) {
         slimmed.command_fingerprint = fingerprintCodexCommand(command);

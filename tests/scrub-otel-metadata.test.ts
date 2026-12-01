@@ -89,7 +89,7 @@ test('checks exact preview bytes and applies only metadata while preserving actu
   const cmd = `${'echo x\n'.repeat(200)}cat ~/.agents/skills/alpha/SKILL.md`;
   const output = '📁'.repeat(256) + 'tail'.repeat(1_000);
   const preview = '📁'.repeat(250);
-  const shellId = insertEvent('exec', { ...eventMetadata, arguments: { cmd }, output, content_preview: preview });
+  const shellId = insertEvent('exec', { ...eventMetadata, success: true, arguments: { cmd }, output, content_preview: preview });
   const patchId = insertEvent('apply_patch', {
     ...eventMetadata, call_id: 'call-patch', input: { patch }, file_path: 'src/example.ts', lines_added: 2, lines_removed: 1,
   });
@@ -156,7 +156,9 @@ test('checks exact preview bytes and applies only metadata while preserving actu
 
   const shell = JSON.parse(afterTargets[0].metadata);
   assert.deepEqual(shell, {
-    ...eventMetadata, arguments: shell.arguments, output: '📁'.repeat(256), command_fingerprint: longRead.commandFingerprint,
+    ...eventMetadata, success: true, arguments: shell.arguments, output: '📁'.repeat(256),
+    command_fingerprint: longRead.commandFingerprint,
+    skill_reads: [{ commandFingerprint: longRead.commandFingerprint, skillNames: ['alpha'], wrapped: false }],
   });
   assert.ok(shell.arguments.cmd.length <= 1024);
   assert.match(shell.arguments.cmd, /~\/\.agents\/skills\/alpha\/SKILL\.md/);

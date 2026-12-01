@@ -2,6 +2,8 @@ import { createHash, type Hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type Database from 'better-sqlite3';
 import {
+  codexOtelSkillReadFailed,
+  codexOtelSkillReads,
   extractCodexToolResultCommand,
   isCodexToolResultShellTool,
   slimCodexToolResultMetadata,
@@ -154,7 +156,9 @@ function inspectRow(row: CandidateRow): MetadataChange | SkipReason | undefined 
       return 'skill_evidence';
     }
     if ((tool === 'exec' || tool === 'exec_command')
-      && !isDeepStrictEqual(ledgerEvidence(before), ledgerEvidence(after))) {
+      && (!isDeepStrictEqual(ledgerEvidence(before), ledgerEvidence(after))
+        || !isDeepStrictEqual(codexOtelSkillReads(tool, metadata), codexOtelSkillReads(tool, slimmed))
+        || codexOtelSkillReadFailed(metadata) !== codexOtelSkillReadFailed(slimmed))) {
       return 'skill_evidence';
     }
   }

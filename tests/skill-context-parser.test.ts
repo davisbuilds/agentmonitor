@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseSessionMessages } from '../src/parser/claude-code.js';
-import { parseCodexSessionMessages } from '../src/parser/codex-sessions.js';
+import { parseSessionMessages, type ContentBlock } from '../src/parser/claude-code.js';
+import { parseCodexSessionChunk, parseCodexSessionMessages } from '../src/parser/codex-sessions.js';
+import { fingerprintCodexCommand } from '../src/skills/invocation-detection.js';
 
 const catalog = `<skills_instructions>
 <skills>
@@ -159,6 +160,70 @@ test('Codex retains the initial occurrence and reports uncorroborated compaction
     contextWindowIdentity: 'tokens:258400',
     representation: 'skills_instructions_xml',
   });
+});
+
+test('Codex observations identify the inner read, filter fixture mentions and ignore known failures', () => {
+  const command = 'cat /work/alpha/.agents/skills/example-skill/SKILL.md';
+  const call = (callId: string, cmd = command) => ({
+    type: 'response_item',
+    payload: { type: 'function_call', name: 'exec_command', call_id: callId, arguments: JSON.stringify({ cmd }) },
+  });
+  const result = (callId: string, output: string) => ({
+    type: 'response_item',
+    payload: { type: 'function_call_output', call_id: callId, output },
+  });
+  const records = [
+    { type: 'session_meta', payload: { cwd: '/work/alpha' } },
+    {
+      type: 'response_item',
+      payload: {
+        type: 'custom_tool_call', name: 'exec', call_id: 'wrapper',
+        input: `const first = await tools.exec_command({cmd: ${JSON.stringify(command)}});\n`
+          + `const second = await tools.exec_command({cmd: ${JSON.stringify(command)}});\ntext([first, second]);`,
+      },
+    },
+    { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'wrapper', output: 'Script completed' } },
+    call('fixture', `cat <<'EOF' > test.ts\n${command}\nEOF`),
+    call('failed'),
+    result('failed', 'Chunk ID: abc123\nWall time: 0.1 seconds\nProcess exited with code 1\nFinal output:\nFile unavailable'),
+    call('repeat'),
+    result('repeat', 'Output with no recorded exit code'),
+  ];
+  const parsed = parseCodexSessionMessages(records.map(record => JSON.stringify(record)).join('\n'), 'codex-read-evidence', undefined, {
+    captureToolOutput: false,
+  });
+  const consultations = parsed.skillContext?.observations.filter(item => item.kind === 'consultation');
+  assert.deepEqual(consultations?.map(item => [item.ordinal, item.skillName, item.commandFingerprint, item.metadata]), [
+    [1000, 'example-skill', fingerprintCodexCommand(command), { call_id: 'wrapper', read_index: 0 }],
+    [1001, 'example-skill', fingerprintCodexCommand(command), { call_id: 'wrapper', read_index: 1 }],
+    [6000, 'example-skill', fingerprintCodexCommand(command), { call_id: 'repeat', read_index: 0 }],
+  ]);
+  const blocks = parsed.messages.flatMap(message => JSON.parse(message.content) as ContentBlock[]);
+  assert.equal(blocks.find(block => block.type === 'tool_result' && block.tool_use_id === 'failed')?.is_error, true);
+  assert.equal(blocks.find(block => block.type === 'tool_result' && block.tool_use_id === 'repeat')?.outcome, 'unrecorded');
+});
+
+test('Codex preserves input-only evidence provisionally and replays if a late receipt reports failure', () => {
+  const records = [
+    { type: 'session_meta', payload: { cwd: '/work/alpha' } },
+    {
+      type: 'response_item',
+      payload: {
+        type: 'function_call', name: 'exec_command', call_id: 'late',
+        arguments: JSON.stringify({ cmd: 'cat /work/alpha/.agents/skills/example-skill/SKILL.md' }),
+      },
+    },
+  ];
+  const parse = (lines: unknown[]) => parseCodexSessionChunk(lines.map(line => JSON.stringify(line)).join('\n'), 'codex-late-receipt');
+  const initial = parse(records);
+  assert.equal(initial.parsed.skillContext?.observations.filter(item => item.kind === 'consultation').length, 1);
+  assert.equal(initial.resumable, false);
+
+  const finished = parse([...records, {
+    type: 'response_item', payload: { type: 'function_call_output', call_id: 'late', is_error: true, output: '' },
+  }]);
+  assert.equal(finished.parsed.skillContext?.observations.filter(item => item.kind === 'consultation').length, 0);
+  assert.equal(finished.resumable, true);
 });
 
 test('Codex parses entries from the runtime Markdown skill catalog', () => {

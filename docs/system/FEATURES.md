@@ -300,11 +300,13 @@ Skill analytics combine explicit Claude `Skill` calls, concrete Codex reads of
 recognized skill roots (`~/.gemini/config/skills`,
 `~/.gemini/antigravity-cli/builtin/skills`, `~/.agents/skills`, `~/.claude/skills`,
 `~/.codex/skills`, configured catalog directories, and repo-local skill roots).
-Shell variables, glob paths, prose mentions, edits, and failed or ambiguous
-unlinked reads do not count as consultations. A Codex
-read reported by both OTEL and its JSONL rollout counts once: OTEL is
-authoritative per session and skill, and the rollout adds only the reads OTEL
-did not report. Skill
+Shell variables, glob paths, prose mentions, edits, and known failed reads do
+not count as Codex consultations. Qualified shell reads can be observed in
+OTEL or in a native rollout. An OTEL wrapper and its matching shell execution
+count once, as does a read reported by both OTEL and the rollout. Distinct
+executions of the same command can count separately. Historical clipped
+commands need enough retained read evidence or a readable native rollout.
+Skills
 health distinguishes first reads, post-compaction rehydration, repeats without
 compaction, and unclassifiable observations by harness. Cross-harness evidence
 is not pooled as directly comparable because the observation mechanisms differ.
