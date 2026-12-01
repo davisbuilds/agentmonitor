@@ -169,7 +169,10 @@ function splitSync(agent: Agent, name: string, lines: string[], split: number): 
 
 const FIXTURES: Array<{ agent: Agent; name: string; lines: string[]; parses: string[] }> = [
   { agent: 'claude', name: 'claude', lines: CLAUDE_LINES, parses: Array(CLAUDE_LINES.length - 1).fill('resumed') },
-  { agent: 'codex', name: 'codex', lines: CODEX_LINES, parses: ['full', 'full', 'full', ...Array(CODEX_LINES.length - 4).fill('resumed')] },
+  {
+    agent: 'codex', name: 'codex', lines: CODEX_LINES,
+    parses: ['full', 'full', 'full', 'resumed', 'resumed', 'full', 'full', ...Array(CODEX_LINES.length - 8).fill('resumed')],
+  },
   { agent: 'codex', name: 'subagent', lines: SUBAGENT_LINES, parses: ['full', 'full', 'full', 'full', 'full', 'resumed'] },
 ];
 
@@ -226,6 +229,30 @@ describe('watcher parse resumes after the bytes it already parsed', () => {
 describe('watcher parse falls back to the whole file', () => {
   const base = CLAUDE_LINES.slice(0, 4);
   const rest = CLAUDE_LINES.slice(4);
+
+  test('a late Codex failure removes a provisional consultation and the next append resumes', () => {
+    const initial = CODEX_LINES.slice(0, 6);
+    const file = transcript('codex-late-read-failure', initial);
+    const countConsultations = getDb().prepare(`
+      SELECT COUNT(*) FROM session_context_observations
+      WHERE session_id = 'codex-late-read-failure' AND kind = 'consultation'
+    `).pluck();
+    assert.equal(sync('codex', file).parse, 'full');
+    assert.equal(countConsultations.get(), 1);
+
+    const failure = JSON.stringify({
+      type: 'response_item', timestamp: at(6),
+      payload: { type: 'function_call_output', call_id: 'call-1', is_error: true, output: '' },
+    });
+    append(file, [failure]);
+    assert.equal(sync('codex', file).parse, 'full');
+    assert.equal(countConsultations.get(), 0);
+
+    const later = CODEX_LINES[9];
+    append(file, [later]);
+    assert.equal(sync('codex', file).parse, 'resumed');
+    assert.deepEqual(snapshot(file), reference('codex', 'late-read-failure', [...initial, failure, later]));
+  });
 
   test('when an earlier line changed, even at the same length', () => {
     const file = transcript('fallback-rewrite', base);

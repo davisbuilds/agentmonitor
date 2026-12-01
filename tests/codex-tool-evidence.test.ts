@@ -117,7 +117,7 @@ describe('a receipt for a call stored by an earlier sync', () => {
           attr('event.name', 'codex.tool_result'),
           attr('arguments', JSON.stringify({ cmd: command })),
           attr('output', output),
-          { key: 'success', value: { boolValue: false } },
+          { key: 'success', value: { boolValue: tool === 'exec_command' } },
         ],
       }];
     });
@@ -137,7 +137,7 @@ describe('a receipt for a call stored by an earlier sync', () => {
     assert.equal(results.length, 2);
     for (const { metadata, status } of results) {
       const meta = JSON.parse(metadata ?? '{}');
-      assert.equal(status, 'error');
+      assert.equal(status, meta.call_id === 'call-exec_command' ? 'success' : 'error');
       assert.equal(meta.output, 'x'.repeat(512));
       assert.equal(meta.content_preview, undefined);
       assert.ok(meta.arguments.cmd.length <= 1024);
@@ -147,13 +147,11 @@ describe('a receipt for a call stored by an earlier sync', () => {
       .filter(read => read.sessionId === SESSION)
       .map(read => [read.detectionSource, read.skillName]);
     assert.deepEqual(reads.sort(), [
-      ['codex_otel', 'exec-first'],
-      ['codex_otel', 'exec-second'],
       ['codex_otel', 'exec_command-first'],
       ['codex_otel', 'exec_command-second'],
     ]);
     const summary = deriveSessionTraceSummary(SESSION, db);
-    assert.equal(summary.error_count, 2);
+    assert.equal(summary.error_count, 1);
     assert.equal(summary.coverage.tool_outcome_coverage, 'complete');
 
     const trace = projectTraceQuality({ sessionId: SESSION, agentType: 'codex', events: results });

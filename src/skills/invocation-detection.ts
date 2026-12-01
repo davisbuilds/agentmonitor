@@ -269,7 +269,7 @@ function parseHeredocDelimiter(
   return delimiter ? { delimiter, nextIdx: i } : null;
 }
 
-function splitShellSegments(command: string): string[] {
+function splitShellSegments(command: string, strict = false): string[] {
   const segments: string[] = [];
   const pendingHeredocs: Array<{ delimiter: string; stripTabs: boolean }> = [];
   let current = '';
@@ -300,6 +300,13 @@ function splitShellSegments(command: string): string[] {
     if (ch === "'" || ch === '"') {
       quote = ch;
       current += ch;
+      continue;
+    }
+    if (strict && (ch === '`' || ch === '(' || ch === ')')) return [];
+    if (strict && ch === '#' && (!current || /\s/.test(current[current.length - 1]!))) {
+      const newline = command.indexOf('\n', i);
+      if (newline < 0) break;
+      i = newline - 1;
       continue;
     }
     if (ch === '<' && command[i + 1] === '<') {
@@ -346,10 +353,13 @@ function splitShellSegments(command: string): string[] {
       current = '';
       continue;
     }
-    if (ch === '&' && command[i + 1] === '&') {
+    if (
+      ch === '&' && (command[i + 1] === '&'
+        || (strict && command[i + 1] !== '>' && command[i - 1] !== '>' && command[i - 1] !== '<'))
+    ) {
       if (current.trim()) segments.push(current);
       current = '';
-      i++;
+      if (command[i + 1] === '&') i++;
       continue;
     }
     if (ch === '|') {
@@ -370,11 +380,12 @@ function splitShellSegments(command: string): string[] {
     current += ch;
   }
 
+  if (strict && quote !== null) return [];
   if (current.trim()) segments.push(current);
   return segments;
 }
 
-function tokenizeShellSegment(segment: string): ShellToken[] {
+function tokenizeShellSegment(segment: string, strict = false): ShellToken[] {
   const tokens: ShellToken[] = [];
   let current = '';
   let hasContent = false;
@@ -400,8 +411,11 @@ function tokenizeShellSegment(segment: string): ShellToken[] {
     }
     if (quote === '"') {
       if (ch === '\\' && i + 1 < segment.length) {
-        current += segment[i + 1]!;
-        hasContent = true;
+        const escaped = segment[i + 1]!;
+        if (!strict || escaped !== '\n') {
+          current += strict && !/[$`"\\]/.test(escaped) ? ch + escaped : escaped;
+          hasContent = true;
+        }
         i++;
         continue;
       }
@@ -414,8 +428,10 @@ function tokenizeShellSegment(segment: string): ShellToken[] {
       continue;
     }
     if (ch === '\\' && i + 1 < segment.length) {
-      current += segment[i + 1]!;
-      hasContent = true;
+      if (!strict || segment[i + 1] !== '\n') {
+        current += segment[i + 1]!;
+        hasContent = true;
+      }
       i++;
       continue;
     }
@@ -519,23 +535,251 @@ export function extractCodexSkillNamesFromCommand(command: string): string[] {
   return [...new Set(extractCodexSkillPathMatches(command).map(match => match.skillName))];
 }
 
+const CODEX_SHELL_TOOLS = new Set(['exec_command', 'shell_command', 'shell']);
+const LEGACY_EXEC_SHELL_COMMANDS = new Set([...SHELL_READ_COMMANDS, 'cd', 'echo', 'printf', 'pwd', 'true']);
+
+function shellCommandTokens(segment: string, strict = false): { base: string; args: ShellToken[] } | undefined {
+  const tokens = tokenizeShellSegment(segment, strict);
+  const index = tokens.findIndex(token => token.isRedirect || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token.value));
+  if (index === -1 || tokens[index]!.isRedirect) return undefined;
+  return { base: path.posix.basename(tokens[index]!.value.replaceAll('\\', '/')), args: tokens.slice(index + 1) };
+}
+
+function codexSkillName(value: string): string | undefined {
+  if (!value.endsWith('/SKILL.md') || /[$*?[\]{}`\\\0\r\n]/.test(value)) return undefined;
+  const skillDir = path.posix.dirname(value);
+  if (!/^~?\//.test(value)) {
+    const root = path.posix.dirname(skillDir).replace(/^\.\//, '');
+    if (root !== 'skills' && !isRecognizedSkillRoot(root)) return undefined;
+  }
+  const skillName = path.posix.basename(skillDir).trim();
+  return isConcreteSkillName(skillName) ? skillName : undefined;
+}
+
+const READ_VALUE_FLAGS: Record<string, RegExp> = {
+  head: /^(?:-[nc]|--lines|--bytes)$/,
+  tail: /^(?:-[nc]|--lines|--bytes)$/,
+  nl: /^-[bdfhilsvw]$/,
+  bat: /^(?:-[lr]|--language|--style|--line-range|--theme|--paging)$/,
+  less: /^-[bBhjkoOpPtTxy]$/,
+  more: /^-[p]$/,
+};
+
+const READ_STANDALONE_FLAGS: Record<string, RegExp> = {
+  cat: /^(?:-[benstuvAET]+|--show-(?:all|ends|nonprinting|tabs)|--number(?:-nonblank)?|--squeeze-blank)$/,
+  head: /^(?:-\d+|-[nc].+|-[qvz]+|--(?:lines|bytes)=.+)$/,
+  tail: /^(?:-\d+|-[nc].+|-[fqrvFz]+|--(?:lines|bytes)=.+)$/,
+  nl: /^(?:-[bdfhilsvw].+|--[\w-]+=.+)$/,
+  bat: /^(?:-[pPn]+|--[\w-]+=.+|--(?:plain|number))$/,
+  less: /^(?:-[aAcCdeEfFGiIJmMnNqQrsSuUVwWX]+|-[bBhjkoOpPtTxy].+)$/,
+  more: /^-(?:[cdflrsu]+|\d+|p.+)$/,
+};
+
+function shellReadOperands(base: string, args: readonly ShellToken[]): string[] {
+  const files: string[] = [];
+  const outputPaths = new Set<string>();
+  let stdin: string | undefined;
+  let flags = true;
+  let sedScript = base !== 'sed';
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    const value = token.value;
+    if (token.isRedirect) {
+      const target = args[++i];
+      if (!target || target.isRedirect) return [];
+      if (/^0?</.test(value)) stdin = token.skipsNextToken ? undefined : target.value;
+      if (value.includes('>')) outputPaths.add(target.value);
+      continue;
+    }
+    if (flags && value === '--') {
+      flags = false;
+      continue;
+    }
+    if (flags && value.startsWith('-') && value !== '-') {
+      if (base === 'sed') {
+        if (/^(?:-[nErlsu]*[ef](?:.*)|--(?:expression|file)(?:=.*)?)$/.test(value)) {
+          if (/^(?:-[nErlsu]*[ef]|--(?:expression|file))$/.test(value) && (!args[++i] || args[i]!.isRedirect)) return [];
+          sedScript = true;
+        } else if (!/^-[nErlsu]+$/.test(value)) return [];
+      } else if (READ_VALUE_FLAGS[base]?.test(value)) {
+        if (!args[++i] || args[i]!.isRedirect) return [];
+      } else if (!READ_STANDALONE_FLAGS[base]?.test(value)) return [];
+      continue;
+    }
+    if (!sedScript) {
+      sedScript = true;
+      continue;
+    }
+    files.push(value);
+  }
+  if (stdin && sedScript && (files.length === 0 || files.includes('-'))) files.push(stdin);
+  return files.filter(value => !outputPaths.has(value));
+}
+
+function shellSkillNames(command: string, legacyExec = false): string[] {
+  const segments = splitShellSegments(command, true);
+  if (legacyExec && !LEGACY_EXEC_SHELL_COMMANDS.has(shellCommandTokens(segments[0] ?? '', true)?.base ?? '')) return [];
+  const names = new Set<string>();
+  for (const segment of segments) {
+    if (!segment.includes('SKILL.md')) continue;
+    const parsed = shellCommandTokens(segment, true);
+    if (!parsed || !SHELL_READ_COMMANDS.has(parsed.base)) continue;
+    for (const operand of shellReadOperands(parsed.base, parsed.args)) {
+      const name = codexSkillName(operand);
+      if (name) names.add(name);
+    }
+  }
+  return [...names];
+}
+
+interface JsToken {
+  text: string;
+  lineBreakBefore: boolean;
+}
+
+function tokenizeJsWrapper(source: string): JsToken[] | undefined {
+  const tokens: JsToken[] = [];
+  let lineBreakBefore = false;
+  const lexical = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|\s+|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|./gs;
+  for (const match of source.matchAll(lexical)) {
+    const value = match[0];
+    if (/^\s|^\/[/*]/.test(value)) {
+      lineBreakBefore ||= /[\r\n\u2028\u2029]/.test(value);
+      continue;
+    }
+    if (value === '/' || value === '"' || value === "'" || value === '`' || (value.startsWith('`') && value.includes('${'))) {
+      return undefined;
+    }
+    tokens.push({ text: value, lineBreakBefore });
+    lineBreakBefore = false;
+  }
+  return tokens;
+}
+
+const JS_END_DELIMITER = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
+
+function splitJsTokens(tokens: readonly JsToken[], separator: string, statements = false): JsToken[][] | undefined {
+  const groups: JsToken[][] = [];
+  const delimiters: string[] = [];
+  let group: JsToken[] = [];
+  for (const token of tokens) {
+    const value = token.text;
+    const previous = group.at(-1)?.text;
+    if (!delimiters.length && value === separator) {
+      if (group.length) groups.push(group);
+      group = [];
+      continue;
+    }
+    if (
+      statements && !delimiters.length && token.lineBreakBefore
+      && /^(?:await|const|let|var|text|tools|Promise|return|throw)$/.test(value)
+      && (
+        (previous === ')' && /^(?:await|const|let|var|text|tools|Promise)$/.test(group[0]?.text ?? ''))
+        || (previous === '}' && /^(?:if|for|while|function|try)$/.test(group[0]?.text ?? ''))
+      )
+    ) {
+      groups.push(group);
+      group = [];
+    }
+    const close = JS_END_DELIMITER.get(value);
+    if (close) delimiters.push(close);
+    if ((value === ')' || value === ']' || value === '}') && delimiters.pop() !== value) return undefined;
+    group.push(token);
+  }
+  if (delimiters.length) return undefined;
+  if (group.length) groups.push(group);
+  return groups;
+}
+
+function decodeJsString(token: JsToken | undefined): string | undefined {
+  const value = token?.text ?? '';
+  const quote = value[0];
+  if (quote !== '"' && quote !== "'" && quote !== '`') return undefined;
+  const body = value.slice(1, -1);
+  try {
+    const jsonBody = body.replace(/\\([\s\S])|["\r\n\t]/g, (match: string, escaped: string | undefined) => {
+      if (escaped === "'" || escaped === '`') return escaped;
+      if (escaped === '\n' || escaped === '\r') return '';
+      return escaped === undefined ? JSON.stringify(match).slice(1, -1) : match;
+    });
+    return JSON.parse(`"${jsonBody}"`) as string;
+  } catch {
+    return undefined;
+  }
+}
+
+function staticExecCommand(tokens: readonly JsToken[]): string | undefined {
+  const values = tokens.map(token => token.text);
+  if (
+    values[0] !== 'tools' || values[1] !== '.' || values[2] !== 'exec_command' || values[3] !== '('
+    || values[4] !== '{' || values.at(-2) !== '}' || values.at(-1) !== ')'
+  ) return undefined;
+  const properties = splitJsTokens(tokens.slice(5, -2), ',');
+  if (!properties) return undefined;
+  let command: string | undefined;
+  for (const property of properties) {
+    const rawKey = property[0]?.text ?? '';
+    const key = /^[$\w]+$/.test(rawKey) ? rawKey : decodeJsString(property[0]);
+    if (!key || property[1]?.text !== ':') return undefined;
+    if (key !== 'cmd') continue;
+    if (command !== undefined || property.length !== 3) return undefined;
+    command = decodeJsString(property[2]);
+    if (command === undefined) return undefined;
+  }
+  return command;
+}
+
+function wrappedShellCommands(source: string): string[] {
+  if (!source.includes('tools') || !source.includes('exec_command')) return [];
+  const tokens = tokenizeJsWrapper(source);
+  const statements = tokens && splitJsTokens(tokens, ';', true);
+  if (!statements) return [];
+  const commands: string[] = [];
+  for (let statement of statements) {
+    if (/^(?:return|throw|exit)$/.test(statement[0]!.text)) break;
+    if (/^(?:const|let|var)$/.test(statement[0]!.text)) {
+      if (/^(?:tools|Promise|text)$/.test(statement[1]?.text ?? '')) return [];
+      if (!/^[$\w]+$/.test(statement[1]?.text ?? '') || statement[2]?.text !== '=') continue;
+      statement = statement.slice(3);
+    }
+    if (statement[0]?.text === 'text' && statement[1]?.text === '(' && statement.at(-1)?.text === ')') {
+      statement = statement.slice(2, -1);
+    }
+    if (statement[0]?.text === 'await') statement = statement.slice(1);
+    const parallel = statement[0]?.text === 'Promise' && statement[1]?.text === '.'
+      && /^(?:all|allSettled)$/.test(statement[2]?.text ?? '') && statement[3]?.text === '('
+      && statement[4]?.text === '[' && statement.at(-2)?.text === ']' && statement.at(-1)?.text === ')';
+    const calls = parallel ? splitJsTokens(statement.slice(5, -2), ',') : [statement];
+    for (const call of calls ?? []) {
+      const command = staticExecCommand(call);
+      if (command !== undefined) commands.push(command);
+    }
+  }
+  return commands;
+}
+
+export function extractCodexSkillReads(
+  toolName: string,
+  command: string,
+): Array<{ command: string; skillNames: string[]; wrapped: boolean }> {
+  if (!command.includes('SKILL.md')) return [];
+  const wrapped = toolName === 'exec' ? wrappedShellCommands(command) : [];
+  if (wrapped.length) {
+    return wrapped.flatMap(command => {
+      const skillNames = shellSkillNames(command);
+      return skillNames.length ? [{ command, skillNames, wrapped: true }] : [];
+    });
+  }
+  const skillNames = CODEX_SHELL_TOOLS.has(toolName) || toolName === 'exec' ? shellSkillNames(command, toolName === 'exec') : [];
+  return skillNames.length ? [{ command, skillNames, wrapped: false }] : [];
+}
+
 function extractFileReadSegmentTokens(command: string): ShellToken[][] {
   const readSegments: ShellToken[][] = [];
   for (const segment of splitShellSegments(command)) {
     if (!segment.includes('SKILL.md')) continue;
-    const tokens = tokenizeShellSegment(segment);
-    let idx = 0;
-    while (
-      idx < tokens.length
-      && !tokens[idx]!.isRedirect
-      && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!.value)
-    ) {
-      idx++;
-    }
-    const cmdToken = tokens[idx];
-    if (!cmdToken || cmdToken.isRedirect) continue;
-    const base = path.posix.basename(cmdToken.value.replaceAll('\\', '/'));
-    if (SHELL_READ_COMMANDS.has(base)) readSegments.push(tokens.slice(idx + 1));
+    const parsed = shellCommandTokens(segment);
+    if (parsed && SHELL_READ_COMMANDS.has(parsed.base)) readSegments.push(parsed.args);
   }
   return readSegments;
 }

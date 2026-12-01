@@ -21,19 +21,27 @@ const wrapped = (skill: string) => `const r = await tools.exec_command({cmd:"${r
 let ordinal = 0;
 
 function otelRead(skill: string, at: string): void {
-  getDb().prepare(`
-    INSERT INTO events (session_id, agent_type, event_type, tool_name, status, created_at, client_timestamp, metadata, source)
-    VALUES (?, 'codex', 'tool_use', 'exec_command', 'success', ?, ?, ?, 'otel')
-  `).run(SESSION, at, at, JSON.stringify({ arguments: read(skill) }));
+  otelCommand('exec_command', read(skill), at);
 }
 
-function jsonlRead(command: string, at: string): void {
+function otelCommand(
+  tool: string, command: string, at: string, success = true, callId?: string, durationMs?: number,
+): void {
+  getDb().prepare(`
+    INSERT INTO events (session_id, agent_type, event_type, tool_name, status, created_at, client_timestamp, metadata, duration_ms, source)
+    VALUES (?, 'codex', 'tool_use', ?, 'success', ?, ?, ?, ?, 'otel')
+  `).run(SESSION, tool, at, at, JSON.stringify({
+    otel_event_name: 'codex.tool_result', arguments: command, success, call_id: callId,
+  }), durationMs ?? null);
+}
+
+function jsonlRead(command: string, at: string, callId?: string): void {
   const message = getDb().prepare(
     `INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES (?, ?, 'assistant', '[]', ?)`,
   ).run(JSONL_SESSION, ordinal++, at);
   getDb().prepare(
-    `INSERT INTO tool_calls (message_id, session_id, tool_name, input_json) VALUES (?, ?, 'exec', ?)`,
-  ).run(message.lastInsertRowid, JSONL_SESSION, JSON.stringify({ cmd: command }));
+    `INSERT INTO tool_calls (message_id, session_id, tool_name, input_json, tool_use_id) VALUES (?, ?, 'exec', ?, ?)`,
+  ).run(message.lastInsertRowid, JSONL_SESSION, JSON.stringify({ cmd: command }), callId ?? null);
 }
 
 function counts(): Record<string, number> {
@@ -91,4 +99,64 @@ describe('Codex OTEL and JSONL skill reads are reconciled per skill', () => {
       ['codex_otel', '2026-07-01T11:00:00Z'],
     ]);
   });
+  test('ignores paths in quoted fixture source in OTEL and native calls', () => {
+    const fixture = "cat > test.ts <<'FIXTURE'\ncat /examples/not-a-skill/SKILL.md\nFIXTURE";
+    const at = '2026-07-01T10:00:00Z';
+    otelCommand('exec_command', fixture, at);
+    jsonlRead(fixture, at);
+    otelRead('actual-skill', at);
+    assert.deepEqual(counts(), { 'actual-skill': 1 });
+  });
+
+  test('counts one read across wrapper, child and rollout while retaining identical subsequent reads', () => {
+    const at = '2026-07-01T10:00:00.001Z';
+    otelRead('skill-alpha', at);
+    otelCommand('exec', wrapped('skill-alpha'), '2026-07-01T10:00:00.003Z');
+    jsonlRead(wrapped('skill-alpha'), '2026-07-01T10:00:00.000Z');
+    jsonlRead(read('skill-alpha'), '2026-07-01T10:05:00.000Z');
+    const alpha = selectSkillInvocationOccurrences(getDb()).filter(o => o.skillName === 'skill-alpha');
+    assert.deepEqual(alpha.map(o => o.timestamp).sort(), [at, '2026-07-01T10:05:00.000Z']);
+  });
+
+  test('a failed child result prevents the wrapper and native call from counting', () => {
+    const command = wrapped('skill-alpha');
+    otelCommand('exec_command', read('skill-alpha'), '2026-07-01T10:00:00.001Z', false);
+    otelCommand('exec', command, '2026-07-01T10:00:00.003Z');
+    jsonlRead(command, '2026-07-01T10:00:00.000Z');
+    assert.deepEqual(counts(), {});
+  });
+
+  test('does not merge different IDs for nearby executions of the same command', () => {
+    const command = read('skill-alpha');
+    otelCommand('exec_command', command, '2026-07-01T10:00:00.000Z', true, 'otel-call');
+    jsonlRead(command, '2026-07-01T10:00:00.015Z', 'native-call');
+    assert.deepEqual(counts(), { 'skill-alpha': 2 });
+  });
+
+  for (const timing of ['OTEL duration', 'native start'] as const) {
+    test('reconciles an early child in a long wrapper using ' + timing, () => {
+      const command = wrapped('skill-alpha') + '; await tools.exec_command({cmd:"sleep 10"});';
+      const child = '2026-07-01T10:00:00.500Z';
+      otelCommand('exec_command', read('skill-alpha'), child, true, 'child-call');
+      otelCommand('exec', command, '2026-07-01T10:00:10.500Z', true, 'wrapper-call', timing === 'OTEL duration' ? 10_500 : undefined);
+      if (timing === 'native start') jsonlRead(command, '2026-07-01T10:00:00.000Z', 'wrapper-call');
+      const reads = selectSkillInvocationOccurrences(getDb());
+      assert.deepEqual(reads.map(row => row.timestamp), [child]);
+    });
+  }
+
+  test('keeps a second read after the recorded wrapper interval', () => {
+    const command = wrapped('skill-alpha') + '; await tools.exec_command({cmd:"sleep 10"});';
+    const child = '2026-07-01T10:00:00.500Z';
+    const standalone = '2026-07-01T10:00:10.520Z';
+    otelCommand('exec_command', read('skill-alpha'), child, true, 'child-call');
+    otelCommand('exec', command, '2026-07-01T10:00:10.500Z', true, 'wrapper-call', 10_500);
+    otelCommand('exec_command', read('skill-alpha'), standalone, true, 'standalone-call');
+    const reads = selectSkillInvocationOccurrences(getDb());
+    assert.deepEqual(reads.map(row => [row.timestamp, row.toolUseId]), [
+      [child, 'wrapper-call'],
+      [standalone, 'standalone-call'],
+    ]);
+  });
+
 });

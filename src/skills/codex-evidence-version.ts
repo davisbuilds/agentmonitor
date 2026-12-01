@@ -1,4 +1,4 @@
-export const CODEX_CONTEXT_EVIDENCE_VERSION = 1;
+export const CODEX_CONTEXT_EVIDENCE_VERSION = 2;
 
 export function hasCurrentCodexContextEvidence(value: unknown): boolean {
   if (typeof value === 'string') {

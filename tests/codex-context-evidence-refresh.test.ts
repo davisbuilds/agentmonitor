@@ -50,10 +50,11 @@ function fixture(compressed = false) {
   }) + '\n' + userMessage('previous message');
   fs.writeFileSync(filePath, compressed ? zstdCompressSync(Buffer.from(body)) : body);
   assert.equal(watcher.syncCodexSessionFileDetailed(db, filePath).result, 'parsed');
-  db.prepare(`
-    UPDATE browsing_sessions SET skill_context_capabilities_json =
-      json_remove(skill_context_capabilities_json, '$.codexEvidenceVersion') WHERE id = ?
-  `).run(sessionId);
+  const legacyVersion = compressed ? 1 : undefined;
+  const versionExpression = legacyVersion === undefined
+    ? "json_remove(skill_context_capabilities_json, '$.codexEvidenceVersion')"
+    : "json_set(skill_context_capabilities_json, '$.codexEvidenceVersion', 1)";
+  db.prepare(`UPDATE browsing_sessions SET skill_context_capabilities_json = ${versionExpression} WHERE id = ?`).run(sessionId);
   db.prepare(`
     INSERT INTO session_context_observations (session_id, ordinal, kind, source)
     VALUES (?, 42, 'catalog_presentation', 'legacy_unverified')
@@ -67,16 +68,16 @@ function fixture(compressed = false) {
   ).all(sessionId);
   const turns = () => db.prepare('SELECT title FROM session_turns WHERE session_id = ? ORDER BY id').all(sessionId);
   const version = () => JSON.parse(stored().skill_context_capabilities_json).codexEvidenceVersion as unknown;
-  return { db, codexHome, filePath, sync, stored, observations, turns, version };
+  return { db, codexHome, filePath, sync, stored, observations, turns, version, legacyVersion };
 }
 
 for (const compressed of [false, true]) {
   test(`normal sweep refreshes unchanged ${compressed ? 'compressed' : 'plain'} legacy evidence once`, () => {
     const fixtureState = fixture(compressed);
-    const { db, codexHome, filePath, stored, observations, version } = fixtureState;
+    const { db, codexHome, filePath, stored, observations, version, legacyVersion } = fixtureState;
     const mtime = fs.statSync(filePath).mtimeMs;
     const { file_hash: hash } = stored();
-    assert.equal(version(), undefined);
+    assert.equal(version(), legacyVersion);
     assert.deepEqual(observations(), [{ source: 'legacy_unverified' }]);
     assert.deepEqual(watcher.syncAllCodexFiles(db, codexHome), { parsed: 1, skipped: 0, errors: 0, total: 1 });
     assert.equal(version(), CODEX_CONTEXT_EVIDENCE_VERSION);
