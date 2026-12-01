@@ -3,14 +3,35 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after, beforeEach } from 'node:test';
 
-test('startup warns when a cached parsed transcript has no browsing projection', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-projection-warning-'));
-  const dbPath = path.join(root, 'test.db');
-  const claudeDir = path.join(root, 'claude');
-  const codexHome = path.join(root, 'codex');
-  const antigravityDir = path.join(root, 'antigravity');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-projection-warning-'));
+const dbPath = path.join(root, 'test.db');
+process.env.AGENTMONITOR_DB_PATH = dbPath;
+
+const { initSchema } = await import('../src/db/schema.js');
+const { closeDb, getDb } = await import('../src/db/connection.js');
+const { hashAntigravityDb } = await import('../src/watcher/index.js');
+const { startWatcher, stopWatcher } = await import('../src/watcher/service.js');
+initSchema();
+
+beforeEach(() => {
+  const db = getDb();
+  assert.equal(fs.realpathSync(db.name), fs.realpathSync(dbPath));
+  db.exec('DELETE FROM watched_files; DELETE FROM browsing_sessions; DELETE FROM messages; DELETE FROM events; DELETE FROM sessions;');
+});
+
+after(async () => {
+  await stopWatcher();
+  closeDb();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('startup warns when a cached parsed Claude transcript has no browsing projection', async () => {
+  const caseDir = path.join(root, 'claude-case');
+  const claudeDir = path.join(caseDir, 'claude');
+  const codexHome = path.join(caseDir, 'codex');
+  const antigravityDir = path.join(caseDir, 'antigravity');
   const projectDir = path.join(claudeDir, 'projects', '-proj');
   const filePath = path.join(projectDir, 'missing-projection.jsonl');
   const content = `${JSON.stringify({
@@ -25,12 +46,6 @@ test('startup warns when a cached parsed transcript has no browsing projection',
   fs.mkdirSync(path.join(codexHome, 'sessions'), { recursive: true });
   fs.mkdirSync(antigravityDir, { recursive: true });
   fs.writeFileSync(filePath, content);
-  process.env.AGENTMONITOR_DB_PATH = dbPath;
-
-  const { initSchema } = await import('../src/db/schema.js');
-  const { closeDb, getDb } = await import('../src/db/connection.js');
-  const { startWatcher, stopWatcher } = await import('../src/watcher/service.js');
-  initSchema();
 
   getDb().prepare(`
     INSERT INTO watched_files (file_path, file_hash, file_mtime, status)
@@ -47,13 +62,48 @@ test('startup warns when a cached parsed transcript has no browsing projection',
   try {
     await startWatcher({ claudeDir, codexHome, antigravityDir });
     assert.ok(warnings.some(message => (
-      message.includes('1 cached Claude/Codex session file(s)')
+      message.includes('1 cached session file(s)')
       && message.includes('amon sync sessions --source all --force')
     )));
   } finally {
     console.warn = originalWarn;
     await stopWatcher();
-    closeDb();
-    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('startup warns when a cached parsed Antigravity conversation has no browsing projection', async () => {
+  const caseDir = path.join(root, 'agr-case');
+  const claudeDir = path.join(caseDir, 'claude');
+  const codexHome = path.join(caseDir, 'codex');
+  const antigravityDir = path.join(caseDir, 'antigravity');
+  const conversationsDir = path.join(antigravityDir, 'conversations');
+  const filePath = path.join(conversationsDir, '11111111-2222-3333-4444-555555555555.db');
+
+  fs.mkdirSync(path.join(claudeDir, 'projects'), { recursive: true });
+  fs.mkdirSync(path.join(codexHome, 'sessions'), { recursive: true });
+  fs.mkdirSync(conversationsDir, { recursive: true });
+  fs.writeFileSync(filePath, '');
+
+  getDb().prepare(`
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, status)
+    VALUES (?, ?, ?, 'parsed')
+  `).run(
+    filePath,
+    hashAntigravityDb(filePath),
+    new Date().toISOString(),
+  );
+
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(' '));
+  try {
+    await startWatcher({ claudeDir, codexHome, antigravityDir });
+    assert.ok(warnings.some(message => (
+      message.includes('1 cached session file(s)')
+      && message.includes('amon sync sessions --source all --force')
+    )), `Expected missing-projection warning for Antigravity, got: ${JSON.stringify(warnings)}`);
+  } finally {
+    console.warn = originalWarn;
+    await stopWatcher();
   }
 });

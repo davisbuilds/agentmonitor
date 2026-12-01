@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { getDb } from './connection.js';
 import type { CostSource } from '../pricing/cost-provenance.js';
 import { config } from '../config.js';
-import { syncCodexSummaryLiveEvent } from '../live/codex-adapter.js';
+import { getHarnessAdapter } from '../harnesses/registry.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { resolveGitBranch } from '../util/git-branch.js';
 import type {
@@ -795,12 +795,15 @@ export function insertEvent(event: {
 
   // WHY: A historical benchmark can carry a real harness name; that alone cannot make it a live
   // session.
-  if (row.agent_type === 'codex' && !isBenchmark && row.source !== 'import') {
+  const harness = !isBenchmark && row.source !== 'import'
+    ? getHarnessAdapter(row.agent_type)
+    : undefined;
+  if (harness?.onEventIngested) {
     // WHY: Returning a write error after commit would tell the caller to retry a row already stored.
     try {
-      syncCodexSummaryLiveEvent(db, row);
+      harness.onEventIngested(db, row);
     } catch (err) {
-      console.error(`[ingest] Codex live projection failed for event ${row.id}:`, err);
+      console.error(`[ingest] ${harness.id} live projection failed for event ${row.id}:`, err);
     }
   }
 

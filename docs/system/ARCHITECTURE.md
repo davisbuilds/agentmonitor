@@ -180,9 +180,34 @@ content, usage or error. The parser drops them on both transports,
 (usage), `response.failed` (error) and every other response kind.
 
 `insertEvent` writes the agent, session, and event in one transaction, so a
-failed insert never leaves a session with no event. The Codex live projection
-runs after that commit; if it fails, the failure is logged and the stored event
-still stands.
+failed insert never leaves a session with no event. Live post-ingest hooks
+(`HarnessAdapter.onEventIngested`, such as Codex summary projection) run after
+that commit via the harness registry; if one fails, the failure is logged and
+the stored event still stands.
+
+### Harness Adapters (`src/harnesses/`)
+
+Each supported local agent harness (`claude`, `codex`, `antigravity`) is
+registered once in [`src/harnesses/registry.ts`](../../src/harnesses/registry.ts)
+behind the typed `HarnessAdapter` interface in
+[`src/harnesses/types.ts`](../../src/harnesses/types.ts). Adapters operate at
+the harness lifecycle unit — preserving Codex's cross-file rollout
+reconciliation and Antigravity's dual `conversations/` + late-attached `brain/`
+watchers without forcing a single-file abstraction:
+
+- Identity and defaults (`id`, `eventAgentType`, `importSource`,
+  `importParserVersion`, `watcherParserVersion`, `defaultIntegrationMode`,
+  `defaultFidelity`), backing `src/util/agent-identity.ts` and CLI `--source`
+  validation.
+- Root resolution, discovery, historical import (`importAll`), session-browser
+  sync (`syncFile`, `syncAll`, `syncAllAsync`), and optional post-sync
+  maintenance (`afterManualSync`).
+- Live filesystem watching and late attachment (`createWatchers`,
+  `notifyHarnessActivity`, `isSweepBusy`) consumed generically by
+  `src/watcher/service.ts`, including missing-projection checks across every
+  registered harness.
+- Optional post-ingest live projection (`onEventIngested`) dispatched from
+  `insertEvent`.
 
 Codex summary projections preserve producer timestamps when present. Their
 fallback is the event's database creation time: the known SQLite UTC format is
@@ -575,6 +600,7 @@ src/app.ts            Express app: `/api`, the `/` redirect, and the `/app/` sta
 src/api/              v1 and v2 route handlers and the local-origin guard
 src/contracts/        Event-ingest contract types and validation
 src/db/               Schema, migrations, v1/v2 queries, connection, storage maintenance
+src/harnesses/        Typed HarnessAdapter implementations and single harness registry
 src/import/           Claude Code, Codex, Antigravity, and benchmark importers
 src/watcher/          Session-file discovery and session-browser projection
 src/live/             Live session adapters and normalization

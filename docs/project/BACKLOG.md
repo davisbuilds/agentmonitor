@@ -173,23 +173,6 @@ so later readers know what still needs checking.
   enforce a single unified write path per provider snapshot that updates every
   derived read surface atomically.
 
-### Formal `HarnessAdapter` boundary and `turn_end` vs `session_end` lifecycle semantics
-
-- **What**: Separate per-turn `turn_end` from conversation-level `session_end`
-  in the shared event model and formalize a single `HarnessAdapter` contract
-  covering discovery, change tokens, snapshot reading, lifecycle mapping, and
-  late-watcher attachment.
-- **Why or evidence**: observed during the 2026-11-27 Antigravity parity work.
-  Onboarding a new provider touched roughly 15–20 core files with
-  provider-specific branches across import, watcher, quotas, trace quality, and
-  the frontend; in particular, `frontend/src/lib/stores/monitor.svelte.ts`
-  required an Antigravity-specific guard because per-turn `finish` steps mapped
-  onto `session_end`.
-- **Next**: introduce an explicit `turn_end` event type distinct from
-  `session_end` across backend and frontend consumers, and extract a typed
-  `HarnessAdapter` interface registered in one place rather than branching on
-  agent names throughout core modules.
-
 ### Tier 2 index consolidation
 
 - **Decision** — Retain `idx_events_session_reconcile`,
