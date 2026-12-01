@@ -265,6 +265,22 @@ describe('Shell hook scripts', () => {
     assert.equal(result.exitCode, 0, `stderr: ${result.stderr}`);
   });
 
+  test('session_end.sh emits turn_end for Stop or missing hook_event_name and session_end for SessionEnd', async () => {
+    const script = path.join(HOOKS_DIR, 'session_end.sh');
+    const missingName = JSON.stringify({ session_id: 'test-session-001', cwd: '/home/user/my-project' });
+    const sessionEnd = JSON.stringify({
+      session_id: 'test-session-001',
+      cwd: '/home/user/my-project',
+      hook_event_name: 'SessionEnd',
+    });
+    const payloads = await captureHookPayloads([
+      { executable: 'bash', args: [script], stdin: makeStopInput() },
+      { executable: 'bash', args: [script], stdin: missingName },
+      { executable: 'bash', args: [script], stdin: sessionEnd },
+    ]);
+    assert.deepEqual(payloads.map(payload => payload.event_type), ['turn_end', 'turn_end', 'session_end']);
+  });
+
   test('post_tool_use.sh exits 0 for Bash tool', () => {
     const result = runShellHook(
       'post_tool_use.sh',
@@ -352,6 +368,22 @@ describe('Python hook scripts', () => {
   test('session_end.py exits 0', () => {
     const result = runPythonHook('session_end.py', makeStopInput());
     assert.equal(result.exitCode, 0, `stderr: ${result.stderr}`);
+  });
+
+  test('session_end.py emits turn_end for Stop or missing hook_event_name and session_end for SessionEnd', async () => {
+    const script = path.join(PYTHON_DIR, 'session_end.py');
+    const missingName = JSON.stringify({ session_id: 'test-session-001', cwd: '/home/user/my-project' });
+    const sessionEnd = JSON.stringify({
+      session_id: 'test-session-001',
+      cwd: '/home/user/my-project',
+      hook_event_name: 'SessionEnd',
+    });
+    const payloads = await captureHookPayloads([
+      { executable: 'python3', args: [script], stdin: makeStopInput() },
+      { executable: 'python3', args: [script], stdin: missingName },
+      { executable: 'python3', args: [script], stdin: sessionEnd },
+    ]);
+    assert.deepEqual(payloads.map(payload => payload.event_type), ['turn_end', 'turn_end', 'session_end']);
   });
 
   test('post_tool_use.py exits 0 for Bash tool', () => {
@@ -447,6 +479,10 @@ describe('Hook payload contract validation', () => {
       project: 'my-project',
       model: 'claude-sonnet-4-5-20250929',
     });
+  });
+
+  test('turn_end payload passes contract', () => {
+    validatePayloadShape('turn_end', { project: 'my-project' });
   });
 
   test('session_end payload passes contract', () => {

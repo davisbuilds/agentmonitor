@@ -4,6 +4,7 @@ import { classifyProjectPath } from '../util/project-path.js';
 const EVENT_TYPES = [
   'tool_use',
   'session_start',
+  'turn_end',
   'session_end',
   'error',
   'llm_request',

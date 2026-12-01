@@ -1,0 +1,211 @@
+import fs from 'node:fs';
+import type { Database } from 'better-sqlite3';
+import { getDb } from '../db/connection.js';
+import { eventIdExists, insertEvent, refreshImportedUsage, resolveEventGitBranch, setSessionMode } from '../db/queries.js';
+import { reparseRequested } from '../db/reparse-marker.js';
+import { safelyMaintainTraceSummaryForEvent, safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
+import type { ParsedImportEvent } from './claude-code.js';
+
+export type ImportSource = 'claude-code' | 'codex' | 'antigravity' | 'all';
+
+export interface ImportOptions {
+  source: ImportSource;
+  from?: Date;
+  to?: Date;
+  dryRun?: boolean;
+  force?: boolean;
+  claudeDir?: string;
+  codexDir?: string;
+  antigravityDir?: string;
+  excludePatterns?: string[];
+}
+
+export interface ImportFileResult {
+  path: string;
+  source: string;
+  eventsFound: number;
+  eventsImported: number;
+  eventsRefreshed: number;
+  /** Stored Codex rows removed because the rollout no longer produces them. */
+  eventsRemoved: number;
+  skippedDuplicate: number;
+  skippedUnchanged: boolean;
+  /** An incomplete history was left untouched; other independent sessions can still import. */
+  error?: string;
+}
+
+export interface ImportResult {
+  files: ImportFileResult[];
+  totalFiles: number;
+  totalEventsFound: number;
+  totalEventsImported: number;
+  totalEventsRefreshed: number;
+  totalEventsRemoved: number;
+  totalDuplicates: number;
+  skippedFiles: number;
+}
+
+export interface ImportStateRow {
+  file_path: string;
+  file_hash: string;
+  file_size: number;
+  source: string;
+  events_imported: number;
+  imported_at: string;
+  file_mtime: string | null;
+}
+
+export interface DiskStamp {
+  size: number;
+  mtime: string;
+}
+
+export interface ImportStateCheckOptions {
+  from?: Date;
+  to?: Date;
+  dryRun?: boolean;
+  force?: boolean;
+}
+
+export function getImportState(filePath: string, db: Database): ImportStateRow | undefined {
+  return db.prepare('SELECT * FROM import_state WHERE file_path = ?').get(filePath) as ImportStateRow | undefined;
+}
+
+export function setImportState(
+  filePath: string,
+  hash: string,
+  size: number,
+  mtime: string | null,
+  source: string,
+  eventsImported: number,
+  db: Database = getDb(),
+): void {
+  db.prepare(`
+    INSERT INTO import_state (file_path, file_hash, file_size, file_mtime, source, events_imported, imported_at)
+    VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(file_path) DO UPDATE SET
+      file_hash = excluded.file_hash,
+      file_size = excluded.file_size,
+      file_mtime = excluded.file_mtime,
+      events_imported = excluded.events_imported,
+      imported_at = datetime('now')
+  `).run(filePath, hash, size, mtime, source, eventsImported);
+}
+
+export function diskStamp(filePath: string): DiskStamp {
+  const stat = fs.statSync(filePath, { bigint: true });
+  return { size: Number(stat.size), mtime: stat.mtimeNs.toString() };
+}
+
+export function isUnchangedOnDisk(
+  filePath: string,
+  stamp: DiskStamp,
+  options: ImportStateCheckOptions,
+  db: Database,
+): boolean {
+  if (options.force) return false;
+  const state = getImportState(filePath, db);
+  return state !== undefined
+    && !reparseRequested(state)
+    && state.file_mtime === stamp.mtime
+    && state.file_size === stamp.size;
+}
+
+export function isUnchanged(
+  filePath: string,
+  currentHash: string,
+  stamp: { mtime: string } | null,
+  options: ImportStateCheckOptions,
+  db: Database,
+): boolean {
+  if (options.force) return false;
+  const state = getImportState(filePath, db);
+  const unchanged = state !== undefined && state.file_hash === currentHash;
+  if (unchanged && stamp && state.file_mtime !== stamp.mtime && !options.dryRun) {
+    db.prepare('UPDATE import_state SET file_mtime = ? WHERE file_path = ?').run(stamp.mtime, filePath);
+  }
+  return unchanged;
+}
+
+export function unchangedResult(filePath: string, source: string): ImportFileResult {
+  return {
+    path: filePath,
+    source,
+    eventsFound: 0,
+    eventsImported: 0,
+    eventsRefreshed: 0,
+    eventsRemoved: 0,
+    skippedDuplicate: 0,
+    skippedUnchanged: true,
+  };
+}
+
+// WHY: Caching the hash of a date-limited import would suppress a later complete import of the same
+// file.
+export function recordImportState(
+  filePath: string,
+  hash: string,
+  size: number,
+  mtime: string | null,
+  source: string,
+  imported: number,
+  options: ImportStateCheckOptions,
+  db: Database = getDb(),
+): void {
+  const isDateScoped = options.from !== undefined || options.to !== undefined;
+  if (!options.dryRun && !isDateScoped) setImportState(filePath, hash, size, mtime, source, imported, db);
+}
+
+export function applySessionModes(events: ParsedImportEvent[]): void {
+  const sessionModes = new Map<string, 'interactive' | 'headless'>();
+  for (const event of events) {
+    if (event.mode) sessionModes.set(event.session_id, event.mode);
+  }
+  for (const [sessionId, mode] of sessionModes) {
+    setSessionMode(sessionId, mode);
+  }
+}
+
+export function importEvents(
+  events: ParsedImportEvent[],
+  dryRun: boolean,
+  bridgeLegacyIds = false,
+  refreshUsage = false,
+): { imported: number; duplicates: number; refreshed: number } {
+  let imported = 0;
+  let duplicates = 0;
+  let refreshed = 0;
+  const refreshedSessions = new Set<string>();
+
+  if (dryRun) {
+    return { imported: events.length, duplicates: 0, refreshed: 0 };
+  }
+
+  for (const event of events) {
+    if (bridgeLegacyIds && event.legacy_event_id && eventIdExists(event.legacy_event_id)) {
+      duplicates++;
+      continue;
+    }
+    const gitBranch = event.branch ? null : resolveEventGitBranch(event);
+    const row = insertEvent(event, { gitBranch });
+    if (row) {
+      imported++;
+      safelyMaintainTraceSummaryForEvent(row.id, 'historical import');
+      continue;
+    }
+    const refreshedId = refreshUsage && event.event_id ? refreshImportedUsage({ ...event, event_id: event.event_id }) : null;
+    if (refreshedId !== null) {
+      refreshed++;
+      refreshedSessions.add(event.session_id);
+    } else {
+      duplicates++;
+    }
+  }
+
+  // WHY: The summary already includes the earlier row, so adding its final usage would count the
+  // turn twice.
+  for (const sessionId of refreshedSessions) safelyMaintainTraceSummaryForSession(sessionId, 'import refresh');
+
+  applySessionModes(events);
+  return { imported, duplicates, refreshed };
+}

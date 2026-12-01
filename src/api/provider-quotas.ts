@@ -12,7 +12,7 @@ import { upsertAntigravityStatuslineContext, type AntigravityStatuslineContextIn
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import { broadcaster } from '../sse/emitter.js';
 import { deriveProjectNameFromPath } from '../util/project-path.js';
-import { notifyAntigravityActivity } from '../watcher/service.js';
+import { notifyHarnessActivity } from '../watcher/service.js';
 import { liveBroadcaster } from './v2/live-stream.js';
 
 export const providerQuotasRouter = Router();
@@ -314,7 +314,7 @@ providerQuotasRouter.post('/antigravity/statusline', (req: Request, res: Respons
     return;
   }
 
-  notifyAntigravityActivity();
+  notifyHarnessActivity('antigravity');
   res.status(202).json({ accepted: true });
 });
 

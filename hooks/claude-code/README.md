@@ -15,7 +15,8 @@ This registers hooks in `~/.claude/settings.json` that fire on:
 | Claude Code Event | AgentMonitor Event | Mode |
 |---|---|---|
 | `SessionStart` | `session_start` | async (non-blocking) |
-| `Stop` | `session_end` | async |
+| `Stop` | `turn_end` | async |
+| `SessionEnd` | `session_end` | async |
 | `PostToolUse` | `tool_use` | async |
 | `PreToolUse` (Bash only) | safety check | sync (can block destructive commands) |
 | `UserPromptSubmit` | `user_prompt` | async (non-blocking) |
@@ -167,7 +168,7 @@ export AGENTMONITOR_SAFETY=0
 |---|---|
 | `send_event.sh` | Shared helper (sourced, not executed directly) |
 | `session_start.sh` | Maps `SessionStart` -> `session_start` event |
-| `session_end.sh` | Maps `Stop` -> `session_end` event |
+| `session_end.sh` | Maps `Stop` -> `turn_end` and `SessionEnd` -> `session_end` |
 | `post_tool_use.sh` | Maps `PostToolUse` -> `tool_use` event |
 | `pre_tool_use.sh` | Safety checks + event on block |
 | `user_prompt_submit.sh` | Maps `UserPromptSubmit` -> `user_prompt` event |
@@ -181,7 +182,7 @@ Located in `python/` subdirectory. Uses only Python stdlib (no pip dependencies)
 |---|---|
 | `python/send_event.py` | Shared module (imported, not executed) |
 | `python/session_start.py` | Maps `SessionStart` -> `session_start` event |
-| `python/session_end.py` | Maps `Stop` -> `session_end` event |
+| `python/session_end.py` | Maps `Stop` -> `turn_end` and `SessionEnd` -> `session_end` |
 | `python/post_tool_use.py` | Maps `PostToolUse` -> `tool_use` event |
 | `python/pre_tool_use.py` | Safety checks + event on block |
 | `python/instructions_loaded.py` | Maps `InstructionsLoaded` -> content-free `instruction_load` event |
@@ -207,6 +208,18 @@ If you prefer to configure hooks manually, add this to `~/.claude/settings.json`
       }
     ],
     "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/agentmonitor/hooks/claude-code/session_end.sh",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
       {
         "hooks": [
           {

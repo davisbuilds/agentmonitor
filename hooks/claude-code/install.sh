@@ -156,6 +156,21 @@ jq --arg session_start "$SESSION_START" \
       }
     ]
   ) |
+  .hooks["SessionEnd"] = (
+    ((.hooks["SessionEnd"] // []) | without_agentmonitor) +
+    [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ("AGENTMONITOR_URL=" + $url + " " + $session_end),
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ]
+  ) |
   .hooks["PostToolUse"] = (
     ((.hooks["PostToolUse"] // []) | without_agentmonitor) +
     [
@@ -231,7 +246,8 @@ echo "  Server URL:   $AGENTMONITOR_URL"
 echo "  Hooks dir:    $HOOKS_DIR"
 echo ""
 echo "  SessionStart  -> session_start event (async)"
-echo "  Stop          -> session_end event (async)"
+echo "  Stop          -> turn_end event (async)"
+echo "  SessionEnd    -> session_end event (async)"
 echo "  PostToolUse   -> tool_use event (async)"
 echo "  PreToolUse    -> safety checks on Bash (sync, blocks destructive commands)"
 echo "  UserPromptSubmit -> user_prompt event (async)"

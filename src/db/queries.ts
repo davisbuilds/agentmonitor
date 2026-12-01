@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { getDb } from './connection.js';
 import type { CostSource } from '../pricing/cost-provenance.js';
 import { config } from '../config.js';
-import { syncCodexSummaryLiveEvent } from '../live/codex-adapter.js';
+import { getHarnessAdapter } from '../harnesses/registry.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { sanitizeProviderQuotaRawPayload } from '../provider-quotas/raw-payload.js';
 import { resolveGitBranch } from '../util/git-branch.js';
@@ -762,14 +762,11 @@ export function insertEvent(event: {
 
     if (result.changes === 0) throw DUPLICATE_EVENT_ID;
 
-    // WHY: Imported session-end markers may describe a snapshot rather than the end of a live
-    // process.
-    if (event.event_type === 'session_end' && leads && (event.source !== 'import' || isHistoricalImport)) {
-      if (event.agent_type === 'claude_code') {
-        idleSession(event.session_id);
-      } else {
-        endSession(event.session_id);
-      }
+    // WHY: Imported lifecycle markers may describe a snapshot rather than a live process transition.
+    if (event.event_type === 'turn_end' && leads && event.source !== 'import' && !isHistoricalImport) {
+      idleSession(event.session_id);
+    } else if (event.event_type === 'session_end' && leads && (event.source !== 'import' || isHistoricalImport)) {
+      endSession(event.session_id);
     }
 
     if (isHistoricalImport || isBenchmark) {
@@ -793,12 +790,15 @@ export function insertEvent(event: {
 
   // WHY: A historical benchmark can carry a real harness name; that alone cannot make it a live
   // session.
-  if (row.agent_type === 'codex' && !isBenchmark && row.source !== 'import') {
+  const harness = !isBenchmark && row.source !== 'import'
+    ? getHarnessAdapter(row.agent_type)
+    : undefined;
+  if (harness?.onEventIngested) {
     // WHY: Returning a write error after commit would tell the caller to retry a row already stored.
     try {
-      syncCodexSummaryLiveEvent(db, row);
+      harness.onEventIngested(db, row);
     } catch (err) {
-      console.error(`[ingest] Codex live projection failed for event ${row.id}:`, err);
+      console.error(`[ingest] ${harness.id} live projection failed for event ${row.id}:`, err);
     }
   }
 

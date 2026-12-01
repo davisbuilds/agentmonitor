@@ -1,0 +1,74 @@
+import type Database from 'better-sqlite3';
+import type { createConfig } from '../config.js';
+import type { EventRow } from '../db/queries.js';
+import type { ImportFileResult } from '../import/shared.js';
+import type { ProjectionFidelity } from '../live/projector.js';
+import type { SyncSessionOutcome, SyncStats } from '../watcher/index.js';
+
+export type HarnessId = 'claude' | 'codex' | 'antigravity';
+
+export type HarnessRuntimeConfig = Pick<ReturnType<typeof createConfig>, 'claudeDir'>;
+
+export interface HarnessRootOverrides {
+  claudeDir?: string;
+  codexDir?: string;
+  codexHome?: string;
+  antigravityDir?: string;
+}
+
+export interface HarnessDiscoveryOptions extends HarnessRootOverrides {
+  excludePatterns?: string[];
+  runtimeConfig?: HarnessRuntimeConfig;
+}
+
+export interface HarnessImportOptions extends HarnessDiscoveryOptions {
+  from?: Date;
+  to?: Date;
+  dryRun?: boolean;
+  force?: boolean;
+}
+
+export interface HarnessSyncOptions extends HarnessDiscoveryOptions {
+  force?: boolean;
+}
+
+export interface HarnessAsyncSyncOptions extends HarnessSyncOptions {
+  signal?: AbortSignal;
+}
+
+export interface HarnessWatchContext {
+  rootDir: string;
+  excludePatterns: string[];
+  onFileChange: (filePath: string) => void;
+  onLateAttachSweep?: () => void;
+  isActive: () => boolean;
+}
+
+export interface HarnessWatcherHandle {
+  watchedTargets(): string[];
+  waitForReady(signal: AbortSignal): Promise<void>;
+  ensureAttached?(options?: { syncExisting?: boolean }): boolean;
+  close(): Promise<void>;
+}
+
+export interface HarnessAdapter {
+  readonly id: HarnessId;
+  readonly eventAgentType: string;
+  readonly importSource: string;
+  readonly importParserVersion: number;
+  readonly watcherParserVersion: number;
+  readonly defaultIntegrationMode: string;
+  readonly defaultFidelity: ProjectionFidelity;
+  resolveRootDir(overrides?: HarnessRootOverrides, runtimeConfig?: HarnessRuntimeConfig): string;
+  discoverImportFiles(options?: HarnessDiscoveryOptions): string[];
+  discoverSessionFiles(options?: HarnessDiscoveryOptions): string[];
+  importAll(db: Database.Database, options?: HarnessImportOptions): ImportFileResult[];
+  syncFile(db: Database.Database, filePath: string, options?: { force?: boolean }): SyncSessionOutcome;
+  syncAll(db: Database.Database, options?: HarnessSyncOptions): SyncStats;
+  syncAllAsync(db: Database.Database, options?: HarnessAsyncSyncOptions): Promise<SyncStats>;
+  afterManualSync?(db: Database.Database): Record<string, unknown> | undefined;
+  createWatchers(ctx: HarnessWatchContext): HarnessWatcherHandle;
+  isSweepBusy?(): boolean;
+  sessionIdFromFilePath(filePath: string): string;
+  onEventIngested?(db: Database.Database, row: EventRow): void;
+}

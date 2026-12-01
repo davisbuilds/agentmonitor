@@ -1,31 +1,38 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { parseDateOption, parseOptionSet, rejectExtraPositionals } from '../args.js';
 import { registerCommand } from '../commands.js';
 import { initReadOnlyDb, initWriteDb } from '../db.js';
 import { CliError, invalidUsage, partialSuccess } from '../errors.js';
 import { writeJson, writeStdout } from '../output.js';
 import type { CliContext } from '../output.js';
-import type Database from 'better-sqlite3';
+import type { HarnessId } from '../../harnesses/types.js';
+import type { ImportSource } from '../../import/shared.js';
+import type { SyncStats } from '../../watcher/index.js';
 
-type ImportSource = 'claude-code' | 'codex' | 'antigravity' | 'all';
-type SyncSource = 'claude' | 'codex' | 'antigravity' | 'all';
+type SyncSource = HarnessId | 'all';
 
-function parseImportSource(value: string | undefined): ImportSource {
+async function parseImportSource(value: string | undefined): Promise<ImportSource> {
   const source = value ?? 'all';
-  if (source !== 'claude-code' && source !== 'codex' && source !== 'antigravity' && source !== 'all') {
-    throw invalidUsage(`Invalid --source: ${source}. Expected claude-code, codex, antigravity, or all.`);
+  if (source === 'all') return 'all';
+  const { getHarnessAdapter, HARNESS_ADAPTERS } = await import('../../harnesses/registry.js');
+  const adapter = getHarnessAdapter(source);
+  if (!adapter) {
+    const valid = [...HARNESS_ADAPTERS.map(item => item.importSource), 'all'].join(', ');
+    throw invalidUsage(`Invalid --source: ${source}. Expected ${valid}.`);
   }
-  return source;
+  return adapter.importSource as ImportSource;
 }
 
-function parseSyncSource(value: string | undefined): SyncSource {
+async function parseSyncSource(value: string | undefined): Promise<SyncSource> {
   const source = value ?? 'all';
-  if (source !== 'claude' && source !== 'codex' && source !== 'antigravity' && source !== 'all') {
-    throw invalidUsage(`Invalid --source: ${source}. Expected claude, codex, antigravity, or all.`);
+  if (source === 'all') return 'all';
+  const { getHarnessAdapter, HARNESS_ADAPTERS } = await import('../../harnesses/registry.js');
+  const adapter = getHarnessAdapter(source);
+  if (!adapter) {
+    const valid = [...HARNESS_ADAPTERS.map(item => item.id), 'all'].join(', ');
+    throw invalidUsage(`Invalid --source: ${source}. Expected ${valid}.`);
   }
-  return source;
+  return adapter.id;
 }
 
 function printSummary(ctx: CliContext, title: string, rows: Record<string, unknown>): void {
@@ -36,74 +43,6 @@ function printSummary(ctx: CliContext, title: string, rows: Record<string, unkno
   const render = (value: unknown) => (typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value));
   const lines = [title, ...Object.entries(rows).map(([key, value]) => `  ${key}: ${render(value)}`)];
   writeStdout(ctx, lines.join('\n'));
-}
-
-// eslint-disable-next-line no-control-regex
-const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*m/g;
-
-function cleanText(text: string): string {
-  return text.replace(ANSI_ESCAPE_RE, '').replace(/\s+/g, ' ').trim();
-}
-
-function derivePreviewFromText(text: string | null | undefined): string | null {
-  if (!text) return null;
-  if (text.includes('<local-command-caveat>')) return null;
-  if (text.includes('<command-name>')) return null;
-  if (text.includes('<local-command-stdout>')) return null;
-  if (text.includes('<local-command-stderr>')) return null;
-  return cleanText(text).slice(0, 200) || null;
-}
-
-function backfillStaleSessionTitles(db: Database.Database): { updated: number; fallbackOnly: number } {
-  const sessions = db.prepare(`
-    SELECT id
-    FROM browsing_sessions
-    WHERE first_message LIKE '%<local-command-caveat>%'
-       OR first_message LIKE '%<command-name>%'
-       OR first_message LIKE '%<local-command-stdout>%'
-       OR first_message LIKE '%<local-command-stderr>%'
-  `).all() as Array<{ id: string }>;
-
-  const listMessages = db.prepare(`
-    SELECT content
-    FROM messages
-    WHERE session_id = ?
-    ORDER BY ordinal
-  `);
-  const updateSession = db.prepare('UPDATE browsing_sessions SET first_message = ? WHERE id = ?');
-
-  let updated = 0;
-  let fallbackOnly = 0;
-
-  const txn = db.transaction(() => {
-    for (const session of sessions) {
-      const messages = listMessages.all(session.id) as Array<{ content: string }>;
-      let preview: string | null = null;
-
-      for (const message of messages) {
-        try {
-          const blocks = JSON.parse(message.content) as Array<{ type?: string; text?: string }>;
-          const textBlock = blocks.find(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim());
-          preview = derivePreviewFromText(textBlock?.text);
-        } catch {
-          preview = derivePreviewFromText(message.content);
-        }
-
-        if (preview) break;
-      }
-
-      if (!preview) {
-        preview = 'Local command activity';
-        fallbackOnly++;
-      }
-
-      updateSession.run(preview, session.id);
-      updated++;
-    }
-  });
-
-  txn();
-  return { updated, fallbackOnly };
 }
 
 /**
@@ -150,7 +89,7 @@ export function registerMaintenanceCommands(): void {
         new Set(['--dry-run', '--force']),
       );
       rejectExtraPositionals(parsed.positionals, 'amon import [options]');
-      const source = parseImportSource(parsed.values.get('--source'));
+      const source = await parseImportSource(parsed.values.get('--source'));
       const from = parseDateOption(parsed.values.get('--from'), '--from');
       const to = parseDateOption(parsed.values.get('--to'), '--to');
 
@@ -252,40 +191,35 @@ export function registerMaintenanceCommands(): void {
         new Set(['--dry-run', '--force']),
       );
       rejectExtraPositionals(parsed.positionals, 'amon sync sessions [options]');
-      const source = parseSyncSource(parsed.values.get('--source'));
+      const source = await parseSyncSource(parsed.values.get('--source'));
       const dryRun = parsed.flags.has('--dry-run');
       const { createConfig } = await import('../../config.js');
+      const { HARNESS_ADAPTERS, selectHarnessAdapters } = await import('../../harnesses/registry.js');
       const runtimeConfig = createConfig();
-      const claudeDir = parsed.values.get('--claude-dir') ?? runtimeConfig.claudeDir;
-      const codexHome = parsed.values.get('--codex-home') ?? process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex');
-      const antigravityDir = parsed.values.get('--antigravity-dir');
-      const {
-        discoverSessionFiles,
-        discoverCodexSessionFiles,
-        discoverAntigravitySessionFiles,
-        syncAllFiles,
-        syncAllCodexFiles,
-        syncAllAntigravitySessions,
-      } = await import('../../watcher/index.js');
+      const overrides = {
+        claudeDir: parsed.values.get('--claude-dir'),
+        codexHome: parsed.values.get('--codex-home'),
+        antigravityDir: parsed.values.get('--antigravity-dir'),
+      };
       const excludePatterns = runtimeConfig.sync.excludePatterns;
+      const selectedAdapters = selectHarnessAdapters(source);
 
       if (dryRun) {
-        const claudeFiles = source === 'claude' || source === 'all'
-          ? discoverSessionFiles(claudeDir, { excludePatterns })
-          : [];
-        const codexFiles = source === 'codex' || source === 'all'
-          ? discoverCodexSessionFiles(codexHome, { excludePatterns })
-          : [];
-        const antigravityFiles = source === 'antigravity' || source === 'all'
-          ? discoverAntigravitySessionFiles(antigravityDir, { excludePatterns })
-          : [];
+        const fileCounts: Record<string, number> = {};
+        for (const adapter of HARNESS_ADAPTERS) {
+          fileCounts[`${adapter.id}_files`] = 0;
+        }
+        let totalFiles = 0;
+        for (const adapter of selectedAdapters) {
+          const count = adapter.discoverSessionFiles({ ...overrides, excludePatterns, runtimeConfig }).length;
+          fileCounts[`${adapter.id}_files`] = count;
+          totalFiles += count;
+        }
         printSummary(ctx, 'Session sync preview', {
           dry_run: true,
           source,
-          claude_files: claudeFiles.length,
-          codex_files: codexFiles.length,
-          antigravity_files: antigravityFiles.length,
-          total_files: claudeFiles.length + codexFiles.length + antigravityFiles.length,
+          ...fileCounts,
+          total_files: totalFiles,
         });
         return;
       }
@@ -295,28 +229,38 @@ export function registerMaintenanceCommands(): void {
       initSchema();
       try {
         const db = getDb();
-        const claude = source === 'claude' || source === 'all'
-          ? syncAllFiles(db, claudeDir, { force: parsed.flags.has('--force'), excludePatterns })
-          : { parsed: 0, skipped: 0, errors: 0, total: 0 };
-        const staleTitleBackfill = source === 'claude' || source === 'all'
-          ? backfillStaleSessionTitles(db)
-          : { updated: 0, fallbackOnly: 0 };
-        const codex = source === 'codex' || source === 'all'
-          ? syncAllCodexFiles(db, codexHome, { force: parsed.flags.has('--force'), excludePatterns })
-          : { parsed: 0, skipped: 0, errors: 0, total: 0 };
-        const antigravity = source === 'antigravity' || source === 'all'
-          ? syncAllAntigravitySessions(db, antigravityDir, { force: parsed.flags.has('--force'), excludePatterns })
-          : { parsed: 0, skipped: 0, errors: 0, total: 0 };
+        const statsById: Record<string, SyncStats> = {};
+        for (const adapter of HARNESS_ADAPTERS) {
+          statsById[adapter.id] = { parsed: 0, skipped: 0, errors: 0, total: 0 };
+        }
+        let staleTitleBackfill: Record<string, unknown> = { updated: 0, fallbackOnly: 0 };
+        let totalFiles = 0;
+        let parsedCount = 0;
+        let skippedCount = 0;
+        let errorCount = 0;
+        for (const adapter of selectedAdapters) {
+          const stats = adapter.syncAll(db, {
+            ...overrides,
+            force: parsed.flags.has('--force'),
+            excludePatterns,
+            runtimeConfig,
+          });
+          statsById[adapter.id] = stats;
+          totalFiles += stats.total;
+          parsedCount += stats.parsed;
+          skippedCount += stats.skipped;
+          errorCount += stats.errors;
+          const backfill = adapter.afterManualSync?.(db);
+          if (backfill) staleTitleBackfill = backfill;
+        }
         const payload = {
           dry_run: false,
           source,
-          claude,
-          codex,
-          antigravity,
-          total_files: claude.total + codex.total + antigravity.total,
-          parsed: claude.parsed + codex.parsed + antigravity.parsed,
-          skipped: claude.skipped + codex.skipped + antigravity.skipped,
-          errors: claude.errors + codex.errors + antigravity.errors,
+          ...statsById,
+          total_files: totalFiles,
+          parsed: parsedCount,
+          skipped: skippedCount,
+          errors: errorCount,
           stale_title_backfill: staleTitleBackfill,
         };
         printSummary(ctx, 'Session sync results', payload);
@@ -460,7 +404,7 @@ export function registerMaintenanceCommands(): void {
     async handler(ctx, args) {
       const parsed = parseOptionSet(args, new Set(['--source', '--limit']), new Set());
       rejectExtraPositionals(parsed.positionals, 'amon costs check-sessions [--source claude-code|codex|antigravity|all] [--limit <n>]');
-      const source = parseImportSource(parsed.values.get('--source'));
+      const source = await parseImportSource(parsed.values.get('--source'));
       const limitValue = parsed.values.get('--limit');
       const limit = limitValue === undefined ? 20 : Number(limitValue);
       if (!Number.isInteger(limit) || limit < 1) throw invalidUsage('--limit must be a positive integer');

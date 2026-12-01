@@ -64,7 +64,7 @@ const TOOL_KINDS = new Set([
 export function stepKindToEvent(kind: string | undefined): { type: EventType; toolName?: string } {
   if (!kind) return { type: 'response' };
   if (USER_PROMPT_KINDS.has(kind)) return { type: 'user_prompt' };
-  if (kind === 'finish') return { type: 'session_end' };
+  if (kind === 'finish') return { type: 'turn_end' };
   if (kind === 'error_message') return { type: 'error' };
   if (kind === 'git_commit') return { type: 'git_commit', toolName: 'git_commit' };
   if (kind === 'checkpoint') return { type: 'plan_step' };
@@ -674,6 +674,7 @@ export function ingestAntigravitySnapshot(
 
     const migrateEventIdStmt = db.prepare('UPDATE events SET event_id = ? WHERE id = ?');
     const updateProject = db.prepare('UPDATE events SET project = ? WHERE id = ?');
+    const updateEventType = db.prepare('UPDATE events SET event_type = ? WHERE id = ?');
     const updateStepToolEvidence = db.prepare(`
       UPDATE events
       SET event_type = ?, tool_name = ?, status = ?, metadata = ?
@@ -719,6 +720,10 @@ export function ingestAntigravitySnapshot(
             JSON.stringify(event.metadata ?? {}),
             existing.id,
           );
+          rowUpdated = true;
+        } else if (existing.event_type === 'session_end' && event.event_type === 'turn_end') {
+          updateEventType.run(event.event_type, existing.id);
+          existing.event_type = event.event_type;
           rowUpdated = true;
         }
         if (

@@ -322,6 +322,42 @@ test('syncCodexSummaryLiveEvent clears stale ended_at when live OTEL activity re
   assert.equal(session.integration_mode, 'codex-otel');
 });
 
+test('syncCodexSummaryLiveEvent projects turn_end as a status item without stamping ended_at', () => {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const turnEndRow = makeEventRow({
+    id: 7,
+    event_id: 'codex-turn-end-007',
+    session_id: 'codex-summary-turn-end',
+    event_type: 'turn_end',
+    source: 'otel',
+    client_timestamp: nowIso,
+  });
+
+  const result = syncCodexSummaryLiveEvent(db, turnEndRow);
+  assert.equal(result.inserted_turns, 1);
+  assert.equal(result.inserted_items, 1);
+  assert.notEqual(result.live_status, 'ended');
+
+  const session = db.prepare(`
+    SELECT ended_at, live_status
+    FROM browsing_sessions
+    WHERE id = ?
+  `).get('codex-summary-turn-end') as { ended_at: string | null; live_status: string };
+  assert.equal(session.ended_at, null);
+  assert.notEqual(session.live_status, 'ended');
+
+  const turn = db.prepare(`
+    SELECT title FROM session_turns WHERE session_id = ?
+  `).get('codex-summary-turn-end') as { title: string };
+  assert.equal(turn.title, 'Turn ended');
+
+  const item = db.prepare(`
+    SELECT kind, status FROM session_items WHERE session_id = ?
+  `).get('codex-summary-turn-end') as { kind: string; status: string };
+  assert.deepEqual(item, { kind: 'status_change', status: 'turn_end' });
+});
+
 test('normalizeCodexExporterRecord preserves reserved richer item kinds for future exporters', () => {
   const planItem = normalizeCodexExporterRecord({
     type: 'turn/plan/updated',

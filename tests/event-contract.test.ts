@@ -112,6 +112,7 @@ test('normalizeIngestEvent rejects negative cost_usd', () => {
 
 test('normalizeIngestEvent accepts expanded event types', () => {
   for (const eventType of [
+    'turn_end',
     'llm_request',
     'llm_response',
     'file_change',

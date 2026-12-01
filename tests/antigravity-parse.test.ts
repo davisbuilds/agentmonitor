@@ -161,7 +161,7 @@ test('stepKindToEvent: explicit and generic mappings', () => {
   assert.deepEqual(stepKindToEvent('run_command'), { type: 'tool_use', toolName: 'run_command' });
   assert.deepEqual(stepKindToEvent('write_to_file'), { type: 'file_change', toolName: 'write_to_file' });
   assert.deepEqual(stepKindToEvent('browser_click_element'), { type: 'tool_use', toolName: 'browser_click_element' });
-  assert.deepEqual(stepKindToEvent('finish'), { type: 'session_end' });
+  assert.deepEqual(stepKindToEvent('finish'), { type: 'turn_end' });
   assert.deepEqual(stepKindToEvent(undefined), { type: 'response' });
 });
 
