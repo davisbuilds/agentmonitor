@@ -126,6 +126,10 @@ owns it. If launchd already reports a PID, `start` leaves that process running.
 server responds after a start. Output goes to
 `~/Library/Logs/agentmonitor/serve.log`, which nothing rotates.
 
+The service also records the installing Node executable. After upgrading Node,
+run `service install` with the new Node and the existing service settings in
+effect, then check `service status`. A restart alone keeps the recorded executable.
+
 `amon service status` asks the server's `/api/health` as well as launchd. A
 responding server reports `warming up` during startup or `warmup failed: <message>`
 after a failure. Both appear in `health_detail` with `responding: true` in JSON.
