@@ -251,6 +251,7 @@ interface CodexRead {
   wrapped: boolean;
   failed: boolean;
   linkedToolUseId?: string;
+  startedAtMs?: number;
 }
 
 function reconcileCodexReads(primary: CodexRead[], fallback: CodexRead[], maxDeltaMs: number): CodexRead[] {
@@ -284,13 +285,16 @@ function reconcileCodexReads(primary: CodexRead[], fallback: CodexRead[], maxDel
 
   for (const read of unmatched) {
     const instant = parseStoredTimestamp(read.invocation.timestamp)?.getTime() ?? NaN;
-    let closest = maxDeltaMs + 1;
+    let closest = Infinity;
     let match: CodexRead | undefined;
     for (const candidate of candidates.get(key(read)) ?? []) {
       if (consumed.has(candidate)) continue;
       if (read.wrapped === candidate.wrapped && read.invocation.toolUseId && candidate.invocation.toolUseId) continue;
-      const delta = Math.abs(times.get(candidate)! - instant);
-      if (delta < closest) {
+      const candidateTime = times.get(candidate)!;
+      const delta = Math.abs(candidateTime - instant);
+      const withinWindow = read.startedAtMs === undefined
+        ? delta <= maxDeltaMs : candidateTime >= read.startedAtMs && candidateTime <= instant;
+      if (withinWindow && delta < closest) {
         match = candidate;
         closest = delta;
       }
@@ -333,6 +337,8 @@ export function codexSkillEventStatement(params: AnalyticsParams): { sql: string
         session_id,
         project,
         tool_name,
+        client_timestamp,
+        duration_ms,
         COALESCE(client_timestamp, created_at) AS timestamp,
         metadata
       FROM events
@@ -425,49 +431,11 @@ export function selectSkillInvocationOccurrences(
       session_id: string;
       project: string | null;
       tool_name: string;
+      client_timestamp: string | null;
+      duration_ms: number | null;
       timestamp: string | null;
       metadata: string | null;
     }>;
-
-    const directOtel: CodexRead[] = [];
-    const wrappedOtel: CodexRead[] = [];
-    for (const row of eventRows) {
-      if (params.project && row.project !== params.project) continue;
-      if (!row.timestamp || !isDateWithinRange(localDayOf(row.timestamp) ?? row.timestamp.slice(0, 10), params)) continue;
-      if (!row.metadata) continue;
-      let metadata: Record<string, unknown>;
-      try {
-        const parsed: unknown = JSON.parse(row.metadata);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-        metadata = parsed as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-      const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
-      const toolUseId = typeof metadata.call_id === 'string' ? metadata.call_id : null;
-      const failed = codexOtelSkillReadFailed(metadata);
-      for (const { skillNames, commandFingerprint, wrapped } of codexOtelSkillReads(row.tool_name, metadata)) {
-        const reads = wrapped ? wrappedOtel : directOtel;
-        for (const skillName of skillNames) {
-          reads.push({
-            wrapped,
-            failed,
-            invocation: {
-              skillName,
-              timestamp: row.timestamp,
-              project: row.project,
-              harness: 'codex',
-              sessionId: row.session_id,
-              canonicalSessionId,
-              messageOrdinal: null,
-              toolUseId,
-              detectionSource: 'codex_otel',
-              commandFingerprint,
-            },
-          });
-        }
-      }
-    }
 
     const jsonlFilters = [
       "bs.agent = 'codex'",
@@ -525,12 +493,17 @@ export function selectSkillInvocationOccurrences(
     }>;
 
     const jsonlReads: CodexRead[] = [];
+    const nativeStarts = new Map<string, number>();
     for (const row of jsonlRows) {
       if (params.project && row.project !== params.project) continue;
       if (!row.timestamp || !isDateWithinRange(localDayOf(row.timestamp) ?? row.timestamp.slice(0, 10), params)) continue;
       const command = extractCodexCommandFromInputJson(row.input_json);
       if (!command) continue;
       const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
+      if (row.tool_use_id) {
+        const start = parseStoredTimestamp(row.timestamp)?.getTime();
+        if (start !== undefined) nativeStarts.set([canonicalSessionId, row.tool_use_id].join('\0'), start);
+      }
       for (const read of extractCodexSkillReads(row.tool_name, command)) {
         const commandFingerprint = fingerprintCodexCommand(read.command);
         for (const skillName of read.skillNames) {
@@ -554,7 +527,61 @@ export function selectSkillInvocationOccurrences(
       }
     }
 
-    // WHY: A wrapper has its own ID. Only reconcile the exact nested command, one for one, with a nearby child.
+    const directOtel: CodexRead[] = [];
+    const wrappedOtel: CodexRead[] = [];
+    for (const row of eventRows) {
+      if (params.project && row.project !== params.project) continue;
+      if (!row.timestamp || !isDateWithinRange(localDayOf(row.timestamp) ?? row.timestamp.slice(0, 10), params)) continue;
+      if (!row.metadata) continue;
+      let metadata: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(row.metadata);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        metadata = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
+      const toolUseId = typeof metadata.call_id === 'string' ? metadata.call_id : null;
+      const failed = codexOtelSkillReadFailed(metadata);
+      const completedAtMs = metadata.otel_event_name === 'codex.tool_result' && row.client_timestamp
+        ? parseStoredTimestamp(row.client_timestamp)?.getTime() : undefined;
+      const nativeStart = toolUseId ? nativeStarts.get([canonicalSessionId, toolUseId].join('\0')) : undefined;
+      const durationMs = row.duration_ms;
+      let startedAtMs: number | undefined;
+      if (completedAtMs !== undefined) {
+        if (nativeStart !== undefined && nativeStart <= completedAtMs) {
+          startedAtMs = nativeStart;
+        } else if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
+          // WHY: The exporter stamps the result after the measured duration and result formatting.
+          startedAtMs = completedAtMs - durationMs - 25;
+        }
+      }
+      for (const { skillNames, commandFingerprint, wrapped } of codexOtelSkillReads(row.tool_name, metadata)) {
+        const reads = wrapped ? wrappedOtel : directOtel;
+        for (const skillName of skillNames) {
+          reads.push({
+            wrapped,
+            failed,
+            startedAtMs: wrapped ? startedAtMs : undefined,
+            invocation: {
+              skillName,
+              timestamp: row.timestamp,
+              project: row.project,
+              harness: 'codex',
+              sessionId: row.session_id,
+              canonicalSessionId,
+              messageOrdinal: null,
+              toolUseId,
+              detectionSource: 'codex_otel',
+              commandFingerprint,
+            },
+          });
+        }
+      }
+    }
+
+    // WHY: Wrapper and child IDs differ. Match exact nested commands in the recorded execution interval when possible.
     const otelReads = reconcileCodexReads(directOtel, wrappedOtel, 250);
     const reconciled = reconcileCodexReads(otelReads, jsonlReads, 2_000);
     reconciled.sort((left, right) =>
