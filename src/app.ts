@@ -20,6 +20,7 @@ export function createApp({ bindHost = config.host }: { bindHost?: string } = {}
   // it.
   app.use('/api/events', express.text({ limit: '1mb', type: jsonLikeContentTypes }));
   app.use('/api/otel', express.text({ limit: '5mb', type: jsonLikeContentTypes }));
+  app.use('/api/provider-quotas', express.json({ limit: '64kb', strict: false }));
   app.use(express.json({ limit: '1mb', strict: false }));
   app.use('/api', apiRouter);
 

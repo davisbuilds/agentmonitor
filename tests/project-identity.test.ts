@@ -117,3 +117,27 @@ test('a worktree container itself has no project', () => {
   fs.mkdirSync(path.join(dev, '.worktrees'), { recursive: true });
   assert.equal(projectNameFromCwd(path.join(dev, '.worktrees')), null);
 });
+
+test('privacy-protected paths never trigger filesystem probing and fall back to pure path derivation', (t) => {
+  const statSpy = t.mock.method(fs, 'statSync', () => {
+    throw new Error('must not stat privacy-protected paths');
+  });
+  const desktopProject = path.join(os.homedir(), 'Desktop', 'design-deck');
+  const desktopWorktree = path.join(os.homedir(), 'Desktop', 'design-deck', '.claude', 'worktrees', 'agent-2');
+  const cloudStorageProject = path.join(os.homedir(), 'Library', 'CloudStorage', 'Drive', 'notes');
+
+  assert.equal(projectNameFromCwd(desktopProject), 'design-deck');
+  assert.equal(projectNameFromCwd(desktopWorktree), 'design-deck');
+  assert.equal(projectNameFromCwd(cloudStorageProject), 'notes');
+  assert.equal(statSpy.mock.callCount(), 0);
+});
+
+test('project-identity caches stay bounded under high cardinality paths', async () => {
+  const { getProjectIdentityCacheSizesForTests } = await import('../src/util/project-identity.js');
+  for (let i = 0; i < 2300; i += 1) {
+    assert.equal(projectNameFromCwd(path.join(dev, `synthetic-dir-${i}`)), `synthetic-dir-${i}`);
+  }
+  const sizes = getProjectIdentityCacheSizesForTests();
+  assert.ok(sizes.resolved <= 2048, `resolved cache exceeded bound: ${sizes.resolved}`);
+  assert.ok(sizes.reposByParent <= 2048, `reposByParent cache exceeded bound: ${sizes.reposByParent}`);
+});

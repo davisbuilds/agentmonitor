@@ -3,7 +3,7 @@ import path from 'path';
 import type { Database } from 'better-sqlite3';
 import { readTranscriptFile } from '../util/transcript-file.js';
 import { getDb } from '../db/connection.js';
-import { eventIdExists, insertEvent, listImportedCodexRows, refreshImportedUsage, setSessionMode } from '../db/queries.js';
+import { eventIdExists, insertEvent, listImportedCodexRows, refreshImportedUsage, resolveEventGitBranch, setSessionMode } from '../db/queries.js';
 import { discoverClaudeCodeLogs, parseClaudeCodeFile, hashFile as hashClaudeFile } from './claude-code.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { discoverCodexLogs, hashContent as hashCodexContent } from './codex.js';
@@ -146,7 +146,8 @@ function importEvents(
       duplicates++;
       continue;
     }
-    const row = insertEvent(event);
+    const gitBranch = event.branch ? null : resolveEventGitBranch(event);
+    const row = insertEvent(event, { gitBranch });
     if (row) {
       imported++;
       safelyMaintainTraceSummaryForEvent(row.id, 'historical import');

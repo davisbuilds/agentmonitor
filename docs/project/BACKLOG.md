@@ -237,22 +237,6 @@ so later readers know what still needs checking.
   stable `source_ref` provenance on imported events so bumping a parser version
   cleanly replaces superseded projections without one-off repair scripts.
 
-### Separate pure string path normalization from filesystem-probing resolvers at HTTP boundaries
-
-- **What**: Split pure string path/project-identity normalization from
-  filesystem-probing helpers across `src/util/`, and enforce a central field
-  allowlist and payload size cap on `provider_quotas.raw_payload` for all
-  providers.
-- **Why or evidence**: observed during the 2026-11-27 Antigravity parity work.
-  Passing untrusted HTTP `req.body` paths into filesystem-probing helpers such
-  as `src/util/project-identity.ts` creates path-taint risks at API boundaries,
-  and raw statusline payloads can store large unvalidated blobs in
-  `provider_quotas.raw_payload`.
-- **Next**: audit `src/util/` helpers called from HTTP routes so route handlers
-  only invoke pure string normalizers (leaving filesystem probing strictly to
-  local importers/watchers), and apply a shared allowlist and byte cap before
-  persisting `provider_quotas.raw_payload`.
-
 ### Codex thread names and app-job detection
 
 - **What**: Codex sessions are titled by their first real prompt, or a subagent
@@ -765,12 +749,13 @@ stream, Monitor reload, Quality detail and session viewer
 (`frontend/src/lib/stores/latest-request.ts`). What remains, from source
 tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 
-#### Provider quota status is an open string
-- **What**: `POST /api/provider-quotas/:provider` stores any `status` string,
-  and readers cast it to `'available' | 'unavailable' | 'error'`.
-  `error_message` also carries Codex's `rateLimitReachedType` on available rows,
-  which the pill never shows.
-- **Next**: validate `status` against a constant vocabulary on the POST route.
+#### Codex available quota rows overload `error_message`
+- **What**: `POST /api/provider-quotas/:provider` now validates `status` against
+  `'available' | 'unavailable' | 'error'`, but Codex's app-server adapter still
+  stores `rateLimitReachedType` in `error_message` on available rows, which the
+  pill never shows.
+- **Next**: decide whether `rateLimitReachedType` belongs in its own field or
+  should only surface when quota is exhausted.
 
 #### Runtime lock: stale-lock removal can race (hypothesis, unmeasured)
 - **What**: in `src/runtime-ownership.ts`, a contender that read a stale lock
