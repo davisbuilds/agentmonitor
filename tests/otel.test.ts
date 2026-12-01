@@ -368,26 +368,38 @@ describe('POST /api/otel/v1/logs', () => {
     assert.equal(events.total, 3);
   });
 
-  test('session_start and session_end event names are recognized', async () => {
-    const payload = buildLogPayload({
+  test('session_start, turn_end, and session_end event names are recognized', async () => {
+    const claudePayload = buildLogPayload({
       serviceName: 'claude_code',
       resourceAttrs: [
         { key: 'gen_ai.session.id', value: { stringValue: 'sess-lifecycle' } },
       ],
       logRecords: [
         { eventName: 'claude_code.session_start' },
+        { eventName: 'claude_code.turn_end' },
         { eventName: 'claude_code.session_end' },
       ],
     });
+    const codexPayload = buildLogPayload({
+      serviceName: 'codex',
+      resourceAttrs: [
+        { key: 'conversation.id', value: { stringValue: 'codex-lifecycle' } },
+      ],
+      logRecords: [
+        { eventName: 'codex.turn_end' },
+      ],
+    });
 
-    const res = await postJson(`${baseUrl}/api/otel/v1/logs`, payload);
-    assert.equal(res.status, 200);
+    const resClaude = await postJson(`${baseUrl}/api/otel/v1/logs`, claudePayload);
+    assert.equal(resClaude.status, 200);
+    const resCodex = await postJson(`${baseUrl}/api/otel/v1/logs`, codexPayload);
+    assert.equal(resCodex.status, 200);
 
     const events = await getEvents();
-    assert.equal(events.total, 2);
+    assert.equal(events.total, 4);
 
     const types = events.events.map(e => e.event_type).sort();
-    assert.deepEqual(types, ['session_end', 'session_start']);
+    assert.deepEqual(types, ['session_end', 'session_start', 'turn_end', 'turn_end']);
   });
 
   test('sets error status when severity is ERROR', async () => {

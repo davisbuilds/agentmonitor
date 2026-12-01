@@ -767,14 +767,11 @@ export function insertEvent(event: {
 
     if (result.changes === 0) throw DUPLICATE_EVENT_ID;
 
-    // WHY: Imported session-end markers may describe a snapshot rather than the end of a live
-    // process.
-    if (event.event_type === 'session_end' && leads && (event.source !== 'import' || isHistoricalImport)) {
-      if (event.agent_type === 'claude_code') {
-        idleSession(event.session_id);
-      } else {
-        endSession(event.session_id);
-      }
+    // WHY: Imported lifecycle markers may describe a snapshot rather than a live process transition.
+    if (event.event_type === 'turn_end' && leads && event.source !== 'import' && !isHistoricalImport) {
+      idleSession(event.session_id);
+    } else if (event.event_type === 'session_end' && leads && (event.source !== 'import' || isHistoricalImport)) {
+      endSession(event.session_id);
     }
 
     if (isHistoricalImport || isBenchmark) {

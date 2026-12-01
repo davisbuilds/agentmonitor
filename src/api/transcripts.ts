@@ -38,6 +38,7 @@ function extractDetail(event: TranscriptEvent): string | undefined {
 function mapRole(eventType: string): 'system' | 'user' | 'assistant' | 'tool' {
   switch (eventType) {
     case 'session_start':
+    case 'turn_end':
     case 'session_end':
       return 'system';
     case 'user_prompt':

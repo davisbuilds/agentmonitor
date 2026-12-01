@@ -4,6 +4,7 @@ import { projectNameFromCwd } from '../util/project-identity.js';
 const EVENT_TYPES = [
   'tool_use',
   'session_start',
+  'turn_end',
   'session_end',
   'error',
   'llm_request',

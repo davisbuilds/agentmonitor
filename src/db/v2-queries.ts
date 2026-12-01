@@ -2086,6 +2086,7 @@ function monitorTranscriptDetail(event: MonitorTranscriptEvent): string | undefi
 function monitorTranscriptRole(eventType: string): MonitorTranscriptEntry['role'] {
   switch (eventType) {
     case 'session_start':
+    case 'turn_end':
     case 'session_end':
       return 'system';
     case 'user_prompt':

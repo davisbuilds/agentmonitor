@@ -118,6 +118,7 @@ function titleFor(row: EventRow, metadata: Record<string, unknown>): string {
     return `Model response (${row.model})`;
   }
   if (row.event_type === 'session_start') return 'Session started';
+  if (row.event_type === 'turn_end') return 'Turn ended';
   if (row.event_type === 'session_end') return 'Session ended';
   if (row.event_type === 'error') return 'Error';
   return row.event_type.replace(/_/g, ' ');
@@ -299,6 +300,7 @@ export function buildCodexSummaryLiveItem(row: EventRow, metadata = parseMetadat
         },
       });
     case 'session_start':
+    case 'turn_end':
     case 'session_end':
     case 'error':
       return normalizeCodexItem({

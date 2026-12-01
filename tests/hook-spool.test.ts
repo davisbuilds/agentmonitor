@@ -142,7 +142,7 @@ function postLive(json: string): void {
 test('a late Stop does not idle a session that has worked since', () => {
   postLive(lifecycle('live-tool', { event_type: 'tool_use', tool_name: 'Bash' }));
   const before = replaySession();
-  spooled('1762839000-old-stop.json', lifecycle('old-stop', { event_type: 'session_end', client_timestamp: minutesAgo(2) }));
+  spooled('1762839000-old-stop.json', lifecycle('old-stop', { event_type: 'turn_end', client_timestamp: minutesAgo(2) }));
 
   assert.deepEqual(drainHookSpool(spool), { ingested: 1, duplicates: 0, rejected: 0, errors: 0 });
   assert.deepEqual(replaySession(), before, 'still active, still last active when it was');
@@ -150,7 +150,7 @@ test('a late Stop does not idle a session that has worked since', () => {
 
 test('a late tool call does not reactivate a session that has stopped since', () => {
   postLive(lifecycle('live-tool-2', { event_type: 'tool_use', tool_name: 'Bash' }));
-  postLive(lifecycle('live-stop', { event_type: 'session_end' }));
+  postLive(lifecycle('live-stop', { event_type: 'turn_end' }));
   assert.equal(replaySession().status, 'idle');
   spooled('1762839000-old-tool.json', lifecycle('old-tool', { event_type: 'tool_use', tool_name: 'Read', client_timestamp: minutesAgo(2) }));
 
@@ -161,7 +161,7 @@ test('a late tool call does not reactivate a session that has stopped since', ()
 test('spooled events of one session replay in the order they happened', () => {
   // WHY: Finer event timestamps preserve ordering within one second even when IDs sort differently.
   const at = minutesAgo(1);
-  spooled('1762839000000200-aaaa.json', lifecycle('stop-later', { event_type: 'session_end', client_timestamp: at }));
+  spooled('1762839000000200-aaaa.json', lifecycle('stop-later', { event_type: 'turn_end', client_timestamp: at }));
   spooled('1762839000000100-zzzz.json', lifecycle('tool-first', { event_type: 'tool_use', tool_name: 'Edit', client_timestamp: at }));
 
   drainHookSpool(spool);
@@ -188,6 +188,6 @@ test('a tool call and the Stop right after it, spooled by the real hooks, replay
 
   assert.equal(drainHookSpool(spool).ingested, 2);
   assert.deepEqual(getDb().prepare("SELECT event_type FROM events WHERE session_id = 'burst' ORDER BY id").all(),
-    [{ event_type: 'tool_use' }, { event_type: 'session_end' }]);
+    [{ event_type: 'tool_use' }, { event_type: 'turn_end' }]);
   assert.equal((getDb().prepare("SELECT status FROM sessions WHERE id = 'burst'").get() as { status: string }).status, 'idle');
 });

@@ -227,15 +227,54 @@ describe('live events under the agent filter', () => {
     expect(store.getStats().total_events).toBe(1);
   });
 
-  it('keeps an active imported Antigravity session card active across per-turn finish steps', () => {
+  it('handles turn_end and session_end uniformly by event_type and source without provider branching', () => {
     store.setFilters({});
     store.applyLiveEvent(ev(1, {
       agent_type: 'antigravity',
-      session_id: 'agr-live-1',
+      session_id: 'agr-import-turn',
+      event_type: 'turn_end',
+      source: 'import',
+    }));
+    store.applyLiveEvent(ev(2, {
+      agent_type: 'codex',
+      session_id: 'codex-import-end',
       event_type: 'session_end',
       source: 'import',
     }));
-    expect(store.getSessions()[0]?.status).toBe('active');
+    store.applyLiveEvent(ev(3, {
+      agent_type: 'claude_code',
+      session_id: 'claude-live-turn',
+      event_type: 'turn_end',
+      source: 'hook',
+    }));
+    store.applyLiveEvent(ev(4, {
+      agent_type: 'codex',
+      session_id: 'codex-live-turn',
+      event_type: 'turn_end',
+      source: 'otel',
+    }));
+    store.applyLiveEvent(ev(5, {
+      agent_type: 'claude_code',
+      session_id: 'claude-live-end',
+      event_type: 'session_end',
+      source: 'hook',
+    }));
+    store.applyLiveEvent(ev(6, {
+      agent_type: 'codex',
+      session_id: 'codex-live-end',
+      event_type: 'session_end',
+      source: 'otel',
+    }));
+
+    const byId = Object.fromEntries(store.getSessions().map(s => [s.id, s.status]));
+    expect(byId).toEqual({
+      'agr-import-turn': 'active',
+      'codex-import-end': 'active',
+      'claude-live-turn': 'idle',
+      'codex-live-turn': 'idle',
+      'claude-live-end': 'ended',
+      'codex-live-end': 'ended',
+    });
   });
 });
 

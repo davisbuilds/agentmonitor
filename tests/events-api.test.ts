@@ -346,33 +346,74 @@ test('a prompt over the cap keeps its opening words, so a Codex app job is still
   assert.ok(metadata.message?.startsWith('Generate a concise, single-line task title'), String(event.metadata));
 });
 
-test('session_end transitions to idle, subsequent events reactivate', async () => {
-  const sessionId = 'session-ended-1';
+test('turn_end transitions live sessions to idle across all agents without ended_at, and subsequent events reactivate', async () => {
+  for (const agentType of ['claude_code', 'codex', 'antigravity']) {
+    const sessionId = `session-turn-end-${agentType}`;
 
-  await postJson(`${baseUrl}/api/events`, {
-    session_id: sessionId,
-    agent_type: 'claude_code',
-    event_type: 'session_start',
-  });
-  await postJson(`${baseUrl}/api/events`, {
-    session_id: sessionId,
-    agent_type: 'claude_code',
-    event_type: 'session_end',
-  });
-  await postJson(`${baseUrl}/api/events`, {
-    session_id: sessionId,
-    agent_type: 'claude_code',
-    event_type: 'tool_use',
-    tool_name: 'Read',
-  });
+    await postJson(`${baseUrl}/api/events`, {
+      session_id: sessionId,
+      agent_type: agentType,
+      event_type: 'session_start',
+      source: 'hook',
+    });
+    const turnEndRes = await postJson(`${baseUrl}/api/events`, {
+      session_id: sessionId,
+      agent_type: agentType,
+      event_type: 'turn_end',
+      source: 'hook',
+    });
+    assert.equal(turnEndRes.status, 201);
 
-  const sessionsRes = await fetch(`${baseUrl}/api/sessions?limit=10`);
-  assert.equal(sessionsRes.status, 200);
-  const body = await sessionsRes.json() as { sessions: Array<{ id: string; status: string }> };
+    const idleRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+    assert.equal(idleRes.status, 200);
+    const idleBody = await idleRes.json() as { sessions: Array<{ id: string; status: string; ended_at: string | null }> };
+    const idled = idleBody.sessions.find(item => item.id === sessionId);
+    assert.ok(idled);
+    assert.equal(idled.status, 'idle');
+    assert.equal(idled.ended_at, null);
 
-  const session = body.sessions.find(item => item.id === sessionId);
-  assert.ok(session);
-  assert.equal(session.status, 'active');
+    await postJson(`${baseUrl}/api/events`, {
+      session_id: sessionId,
+      agent_type: agentType,
+      event_type: 'tool_use',
+      tool_name: 'Read',
+      source: 'hook',
+    });
+
+    const activeRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+    assert.equal(activeRes.status, 200);
+    const activeBody = await activeRes.json() as { sessions: Array<{ id: string; status: string }> };
+    const reactivated = activeBody.sessions.find(item => item.id === sessionId);
+    assert.ok(reactivated);
+    assert.equal(reactivated.status, 'active');
+  }
+});
+
+test('session_end ends live sessions uniformly across all agents including claude_code', async () => {
+  for (const agentType of ['claude_code', 'codex', 'antigravity']) {
+    const sessionId = `session-ended-uniform-${agentType}`;
+
+    await postJson(`${baseUrl}/api/events`, {
+      session_id: sessionId,
+      agent_type: agentType,
+      event_type: 'session_start',
+      source: 'hook',
+    });
+    await postJson(`${baseUrl}/api/events`, {
+      session_id: sessionId,
+      agent_type: agentType,
+      event_type: 'session_end',
+      source: 'hook',
+    });
+
+    const allRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+    assert.equal(allRes.status, 200);
+    const body = await allRes.json() as { sessions: Array<{ id: string; status: string; ended_at: string | null }> };
+    const ended = body.sessions.find(item => item.id === sessionId);
+    assert.ok(ended);
+    assert.equal(ended.status, 'ended');
+    assert.notEqual(ended.ended_at, null);
+  }
 });
 
 test('stale idle sessions are finalized to ended on read even with ended_at already set', async () => {

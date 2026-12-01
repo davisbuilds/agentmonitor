@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""session_end.py - Claude Code Stop hook -> AgentMonitor session_end event."""
+"""session_end.py - Claude Code Stop/SessionEnd hook -> AgentMonitor turn_end/session_end event."""
 
 import sys
 import os
@@ -9,10 +9,12 @@ from send_event import read_hook_input, extract, get_project, send_event
 
 read_hook_input()
 
+event_type = "session_end" if extract("hook_event_name") == "SessionEnd" else "turn_end"
+
 send_event({
     "session_id": extract("session_id"),
     "agent_type": "claude_code",
-    "event_type": "session_end",
+    "event_type": event_type,
     "project": get_project(),
     "cwd": extract("cwd"),
     "source": "hook",

@@ -466,6 +466,8 @@ function eventName(event: EventProjectionSource): string {
       return event.model ? `LLM request: ${event.model}` : 'LLM request';
     case 'session_start':
       return 'Session start';
+    case 'turn_end':
+      return 'Turn end';
     case 'session_end':
       return 'Session end';
     case 'error':

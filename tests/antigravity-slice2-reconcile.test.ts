@@ -769,4 +769,35 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
     ]);
     assert.equal(repairAntigravityImportUsage(getDb(), { antigravityDir: home, apply: true }).sessions_changed, 0);
   });
+
+  test('re-importing an Antigravity finish step upgrades legacy session_end rows to turn_end in place', () => {
+    const home = path.join(tempDir, 'home-turn-end-upgrade');
+    const convDir = path.join(home, 'conversations');
+    fs.mkdirSync(convDir, { recursive: true });
+
+    const sessionId = '55555555-2222-3333-4444-555555555599';
+    const dbPath = path.join(convDir, `${sessionId}.db`);
+    const ts = Math.floor(Date.now() / 1000) - 60;
+    {
+      const convDb = new Database(dbPath);
+      convDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload, metadata BLOB);');
+      convDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+      convDb.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)')
+        .run(0, 14, 3, stepBlob(14, 19), stepMetaBlob(ts));
+      convDb.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)')
+        .run(1, 7, 3, stepBlob(7, 12), stepMetaBlob(ts + 5));
+      convDb.close();
+    }
+
+    const legacyFinishEventId = legacyAgrEventId(sessionId, 'step:1');
+    getDb().prepare(`
+      INSERT INTO events (event_id, session_id, agent_type, event_type, status, tokens_in, tokens_out, metadata, source, client_timestamp)
+      VALUES (?, ?, 'antigravity', 'session_end', 'success', 0, 0, '{"_source":"antigravity_db","kind":"finish"}', 'import', ?)
+    `).run(legacyFinishEventId, sessionId, new Date((ts + 5) * 1000).toISOString());
+
+    runImport({ source: 'antigravity', antigravityDir: home, force: true });
+
+    const upgraded = getDb().prepare('SELECT event_type FROM events WHERE event_id = ?').get(legacyFinishEventId) as { event_type: string } | undefined;
+    assert.equal(upgraded?.event_type, 'turn_end');
+  });
 });

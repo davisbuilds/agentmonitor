@@ -108,6 +108,10 @@ test('installer registers both instruction-load modes and preserves unrelated se
     assert.match(shellInstruction.hooks?.[0]?.command ?? '', /AGENTMONITOR_URL=http:\/\/127\.0\.0\.1:3999/);
     assert.ok(commandsFor(shellSettings, 'SessionStart').some(command =>
       command.includes('AGENTMONITOR_INSTRUCTION_LOAD_INSTRUMENTED=1')));
+    assert.ok(commandsFor(shellSettings, 'Stop').some(command =>
+      command.endsWith('/session_end.sh')));
+    assert.ok(commandsFor(shellSettings, 'SessionEnd').some(command =>
+      command.endsWith('/session_end.sh')));
     assert.ok(commandsFor(shellSettings, 'SessionStart').includes('/opt/unrelated/session-start.sh'));
     assert.ok(commandsFor(shellSettings, 'SessionStart').includes(
       'AGENTMONITOR_URL=http://127.0.0.1:7777 /opt/custom/session-audit.sh',
@@ -121,6 +125,14 @@ test('installer registers both instruction-load modes and preserves unrelated se
       command.includes('python/instructions_loaded.py')));
     assert.equal(commandsFor(pythonSettings, 'InstructionsLoaded').some(command =>
       command.endsWith('/instructions_loaded.sh')), false);
+    assert.ok(commandsFor(pythonSettings, 'Stop').some(command =>
+      command.includes('python/session_end.py')));
+    assert.equal(commandsFor(pythonSettings, 'Stop').some(command =>
+      command.endsWith('/session_end.sh')), false);
+    assert.ok(commandsFor(pythonSettings, 'SessionEnd').some(command =>
+      command.includes('python/session_end.py')));
+    assert.equal(commandsFor(pythonSettings, 'SessionEnd').some(command =>
+      command.endsWith('/session_end.sh')), false);
     assert.ok(commandsFor(pythonSettings, 'SessionStart').includes('/opt/unrelated/session-start.sh'));
     assert.ok(commandsFor(pythonSettings, 'SessionStart').includes(
       'AGENTMONITOR_URL=http://127.0.0.1:7777 /opt/custom/session-audit.sh',
@@ -129,6 +141,8 @@ test('installer registers both instruction-load modes and preserves unrelated se
 
     runInstaller(['--uninstall'], configDir);
     const uninstalled = readSettings(configDir);
+    assert.deepEqual(commandsFor(uninstalled, 'Stop'), []);
+    assert.deepEqual(commandsFor(uninstalled, 'SessionEnd'), []);
     assert.deepEqual(commandsFor(uninstalled, 'SessionStart'), [
       '/opt/unrelated/session-start.sh',
       'AGENTMONITOR_URL=http://127.0.0.1:7777 /opt/custom/session-audit.sh',

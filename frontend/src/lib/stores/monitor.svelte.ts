@@ -219,15 +219,11 @@ let editCountNeedsRefetch = false;
  */
 function applyLiveEventAggregate(session: Session, event: AgentEvent, countKnown = true): Session {
   const metadata = parseEventMetadata(event);
-  const nextStatus = event.event_type === 'session_end'
-    ? (
-      event.agent_type === 'claude_code'
-        ? 'idle'
-        : event.agent_type === 'antigravity' && event.source === 'import'
-          ? 'active'
-          : 'ended'
-    )
-    : 'active';
+  const nextStatus = event.event_type === 'turn_end'
+    ? (event.source === 'import' ? 'active' : 'idle')
+    : event.event_type === 'session_end'
+      ? (event.source === 'import' ? 'active' : 'ended')
+      : 'active';
   const next: Session = {
     ...session,
     last_event_at: event.created_at,

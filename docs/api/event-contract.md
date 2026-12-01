@@ -9,6 +9,7 @@ Canonical ingest contract for `POST /api/events` and `POST /api/events/batch`.
 - `event_type` (enum):
   - `tool_use`
   - `session_start`
+  - `turn_end`
   - `session_end`
   - `error`
   - `llm_request`
@@ -62,6 +63,13 @@ rejected with field-specific validation errors.
 - `client_timestamp`: optional client-provided timestamp (normalized to ISO-8601 UTC)
 
 Both are persisted on events so ingestion latency and client-vs-server ordering can be analyzed later.
+
+## Lifecycle Semantics (`turn_end` vs `session_end`)
+
+Lifecycle transitions apply uniformly across all agents and depend only on `event_type` and `source`:
+
+- `turn_end`: marks the end of a turn while the session remains open (for example Claude Code's `Stop` hook or an Antigravity `finish` step). Live (`source != 'import'`) events transition the session to `idle` without setting `ended_at`; subsequent activity reactivates it. Imported (`source = 'import'`) events do not alter live status on their own.
+- `session_end`: marks the end of the session itself (for example Claude Code's `SessionEnd` hook or a historical rollout close). Live (`source != 'import'`) and historical import events transition the session to `ended` and stamp `ended_at`. Recent (`source = 'import'`) snapshots do not force an active session to `ended`.
 
 ## Batch Semantics
 
