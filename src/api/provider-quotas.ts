@@ -11,6 +11,7 @@ import {
 import { upsertAntigravityStatuslineContext, type AntigravityStatuslineContextInput } from '../live/projector.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import { broadcaster } from '../sse/emitter.js';
+import { deriveProjectNameFromPath } from '../util/project-path.js';
 import { notifyAntigravityActivity } from '../watcher/service.js';
 import { liveBroadcaster } from './v2/live-stream.js';
 
@@ -18,6 +19,46 @@ export const providerQuotasRouter = Router();
 
 function isProviderName(value: string): value is ProviderName {
   return value === 'claude' || value === 'codex' || value === 'antigravity';
+}
+
+function isAgentType(value: unknown): value is 'claude_code' | 'codex' | 'antigravity' {
+  return value === 'claude_code' || value === 'codex' || value === 'antigravity';
+}
+
+function isQuotaStatus(value: unknown): value is 'available' | 'unavailable' | 'error' {
+  return value === 'available' || value === 'unavailable' || value === 'error';
+}
+
+function optionalStringOrNull(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return typeof value === 'string' ? value : undefined;
+}
+
+function parseWindowInput(value: unknown): ProviderQuotaSnapshotInput['primary'] {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const win = asRecord(value);
+  if (!win) return undefined;
+  return {
+    used_percent: typeof win.used_percent === 'number' || win.used_percent === null ? win.used_percent : undefined,
+    resets_at: typeof win.resets_at === 'string' || typeof win.resets_at === 'number' || win.resets_at === null
+      ? win.resets_at
+      : undefined,
+    window_minutes: typeof win.window_minutes === 'number' || win.window_minutes === null ? win.window_minutes : undefined,
+  };
+}
+
+function parseCreditsInput(value: unknown): ProviderQuotaSnapshotInput['credits'] {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const credits = asRecord(value);
+  if (!credits) return undefined;
+  return {
+    has_credits: typeof credits.has_credits === 'boolean' || credits.has_credits === null ? credits.has_credits : undefined,
+    unlimited: typeof credits.unlimited === 'boolean' || credits.unlimited === null ? credits.unlimited : undefined,
+    balance: typeof credits.balance === 'string' || credits.balance === null ? credits.balance : undefined,
+  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -37,27 +78,6 @@ function positiveFinite(value: unknown): number | null {
 
 function nonNegativeFinite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-function isWindowsDrivePrefix(segment: string): boolean {
-  if (segment.length !== 2 || segment[1] !== ':') return false;
-  const code = segment.charCodeAt(0);
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function projectNameFromWorkspacePath(rawPath: string | null): string | null {
-  if (!rawPath) return null;
-  const trimmed = rawPath.trim();
-  let end = trimmed.length;
-  while (end > 0 && (trimmed[end - 1] === '/' || trimmed[end - 1] === '\\')) {
-    end--;
-  }
-  if (end === 0) return null;
-  const withoutTrailing = trimmed.slice(0, end);
-  const lastSep = Math.max(withoutTrailing.lastIndexOf('/'), withoutTrailing.lastIndexOf('\\'));
-  const last = withoutTrailing.slice(lastSep + 1);
-  if (!last || last === '.' || last === '..' || isWindowsDrivePrefix(last)) return null;
-  return last;
 }
 
 interface AntigravityQuotaBucket {
@@ -104,15 +124,6 @@ function buildAntigravityWindow(
   };
 }
 
-function sanitizeAntigravityRawPayload(data: Record<string, unknown>): Record<string, unknown> {
-  const sanitized: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(data)) {
-    if (key === 'email' || key === 'subagents') continue;
-    sanitized[key] = value;
-  }
-  return sanitized;
-}
-
 function parseAntigravityStatuslinePayload(payload: unknown): ProviderQuotaSnapshotInput | null {
   const data = asRecord(payload);
   if (!data) return null;
@@ -135,7 +146,7 @@ function parseAntigravityStatuslinePayload(payload: unknown): ProviderQuotaSnaps
     plan_type: nonEmptyString(data.plan_tier),
     primary: buildAntigravityWindow(primaryBucket, 300),
     secondary: buildAntigravityWindow(secondaryBucket, 10080),
-    raw_payload: sanitizeAntigravityRawPayload(data),
+    raw_payload: data,
   };
 }
 
@@ -179,7 +190,7 @@ function parseAntigravityStatuslineContext(
   const workspaceDir = nonEmptyString(workspace?.project_dir)
     ?? nonEmptyString(workspace?.current_dir)
     ?? nonEmptyString(data.cwd);
-  const project = projectNameFromWorkspacePath(workspaceDir);
+  const project = deriveProjectNameFromPath(workspaceDir);
 
   const rawTitle = nonEmptyString(data.conversation_title);
   const title = rawTitle ? rawTitle.replace(/\s+/g, ' ').trim().slice(0, 200) || null : null;
@@ -314,14 +325,37 @@ providerQuotasRouter.post('/:provider', (req: Request, res: Response) => {
     res.status(404).json({ error: 'Unknown provider' });
     return;
   }
-  if (!req.body || typeof req.body !== 'object') {
+  const body = asRecord(req.body);
+  if (!body) {
     res.status(400).json({ error: 'Expected JSON object body' });
     return;
   }
+  if (body.status !== undefined && !isQuotaStatus(body.status)) {
+    res.status(400).json({ error: 'Invalid quota status' });
+    return;
+  }
+  if (body.agent_type !== undefined && !isAgentType(body.agent_type)) {
+    res.status(400).json({ error: 'Invalid agent_type' });
+    return;
+  }
 
-  upsertProviderQuotaSnapshot({
-    ...(req.body as Omit<ProviderQuotaSnapshotInput, 'provider'>),
+  const snapshot: ProviderQuotaSnapshotInput = {
     provider,
-  });
+    agent_type: body.agent_type,
+    status: body.status,
+    source: optionalStringOrNull(body.source),
+    updated_at: optionalStringOrNull(body.updated_at !== undefined ? body.updated_at : body.observed_at),
+    account_label: optionalStringOrNull(body.account_label),
+    plan_type: optionalStringOrNull(body.plan_type),
+    limit_id: optionalStringOrNull(body.limit_id),
+    limit_name: optionalStringOrNull(body.limit_name),
+    error_message: optionalStringOrNull(body.error_message),
+    primary: parseWindowInput(body.primary),
+    secondary: parseWindowInput(body.secondary),
+    credits: parseCreditsInput(body.credits),
+    raw_payload: body.raw_payload,
+  };
+
+  upsertProviderQuotaSnapshot(snapshot);
   res.status(202).json({ accepted: true });
 });

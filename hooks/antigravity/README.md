@@ -79,7 +79,11 @@ JSON payloads to:
 POST /api/provider-quotas/antigravity/statusline
 ```
 
-`email` and `subagents` fields are stripped before persisting `raw_payload`.
+Requests to `/api/provider-quotas/*` are capped at 64 KB. Before persisting
+`provider_quotas.raw_payload`, AgentMonitor filters the payload through a
+central per-provider field allowlist (retaining only quota and product/version
+metadata and dropping `email`, `subagents`, and other unallowlisted fields) and
+enforces a 4 KB UTF-8 byte cap.
 
 ## Fidelity
 

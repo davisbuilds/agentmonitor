@@ -277,13 +277,17 @@ test('POST /api/events stores client_timestamp while keeping server created_at',
   assert.notEqual(event.created_at, event.client_timestamp);
 });
 
-test('session branch refreshes from current git head when incoming branch is stale', async () => {
-  const sessionId = 'session-branch-refresh';
+test('POST /api/events preserves caller-supplied branch without probing local git repos', async () => {
+  const sessionId = 'session-branch-preserve';
   const project = path.basename(process.cwd());
   const currentBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
     cwd: process.cwd(),
     encoding: 'utf-8',
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
   }).trim();
+  const worktreeBranch = currentBranch === 'feature/worktree-branch'
+    ? 'feature/worktree-branch-alt'
+    : 'feature/worktree-branch';
 
   const response = await postJson(`${baseUrl}/api/events`, {
     session_id: sessionId,
@@ -291,14 +295,29 @@ test('session branch refreshes from current git head when incoming branch is sta
     event_type: 'tool_use',
     tool_name: 'exec_command',
     project,
-    branch: 'feature/stale-branch-test',
+    branch: worktreeBranch,
   });
   assert.equal(response.status, 201);
 
   const detailRes = await fetch(`${baseUrl}/api/sessions/${sessionId}`);
   assert.equal(detailRes.status, 200);
   const detail = await detailRes.json() as { session: { branch: string | null } };
-  assert.equal(detail.session.branch, currentBranch);
+  assert.equal(detail.session.branch, worktreeBranch);
+
+  const noBranchSessionId = 'session-no-implicit-git-branch';
+  const noBranchRes = await postJson(`${baseUrl}/api/events`, {
+    session_id: noBranchSessionId,
+    agent_type: 'codex',
+    event_type: 'tool_use',
+    tool_name: 'exec_command',
+    project,
+  });
+  assert.equal(noBranchRes.status, 201);
+
+  const noBranchDetailRes = await fetch(`${baseUrl}/api/sessions/${noBranchSessionId}`);
+  assert.equal(noBranchDetailRes.status, 200);
+  const noBranchDetail = await noBranchDetailRes.json() as { session: { branch: string | null } };
+  assert.equal(noBranchDetail.session.branch, null);
 });
 
 test('POST /api/events stores byte-capped metadata and payload_truncated marker', async () => {

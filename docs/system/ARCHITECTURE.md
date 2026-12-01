@@ -61,7 +61,15 @@ releasing ownership.
   than embed query logic.
 - The external event-ingest contract is defined by
   [`src/contracts/event-contract.ts`](../../src/contracts/event-contract.ts) and
-  documented in [event-contract.md](../api/event-contract.md).
+  documented in [event-contract.md](../api/event-contract.md). HTTP ingest
+  handlers normalize `cwd` and workspace paths purely as strings
+  (`src/util/project-path.ts`) without filesystem probing or implicit Git
+  subprocesses; filesystem-based repository resolution stays confined to local
+  importers, watchers, and CLI commands (`src/util/project-identity.ts`).
+- `/api/provider-quotas/*` enforces a 64 KB JSON body limit, explicitly picks
+  and validates accepted snapshot fields, and persists `provider_quotas.raw_payload`
+  only through a central per-provider allowlist and 4 KB UTF-8 byte cap
+  (`src/provider-quotas/raw-payload.ts`).
 - [`src/api/local-origin.ts`](../../src/api/local-origin.ts) guards every `/api`
   request: writes with a foreign `Origin` and, on a loopback bind, any request with
   a non-loopback `Host` are refused. Local clients stay trusted; web pages do not.
