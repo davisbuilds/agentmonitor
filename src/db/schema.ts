@@ -141,7 +141,8 @@ function initSchemaLocked(db: Database): void {
       source TEXT DEFAULT 'api',
       study_id TEXT,
       study TEXT,
-      cost_source TEXT CHECK (cost_source IN ('reported', 'estimated'))
+      cost_source TEXT CHECK (cost_source IN ('reported', 'estimated')),
+      source_ref TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_events_event_type ON events(event_type);
@@ -157,7 +158,8 @@ function initSchemaLocked(db: Database): void {
       source TEXT NOT NULL,
       events_imported INTEGER NOT NULL DEFAULT 0,
       imported_at TEXT NOT NULL DEFAULT (datetime('now')),
-      file_mtime TEXT
+      file_mtime TEXT,
+      parser_version INTEGER NOT NULL DEFAULT 1
     );
   `);
   const importStateColumns = new Set<string>(
@@ -165,6 +167,9 @@ function initSchemaLocked(db: Database): void {
   );
   if (!importStateColumns.has('file_mtime')) {
     db.exec('ALTER TABLE import_state ADD COLUMN file_mtime TEXT');
+  }
+  if (!importStateColumns.has('parser_version')) {
+    db.exec('ALTER TABLE import_state ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 1');
   }
 
   db.exec(`
@@ -360,6 +365,9 @@ function initSchemaLocked(db: Database): void {
   if (!eventColumns.has('cost_source')) {
     db.exec("ALTER TABLE events ADD COLUMN cost_source TEXT CHECK (cost_source IN ('reported', 'estimated'))");
   }
+  if (!eventColumns.has('source_ref')) {
+    db.exec('ALTER TABLE events ADD COLUMN source_ref TEXT');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_events_study_id ON events(study_id) WHERE study_id IS NOT NULL');
 
   const providerQuotaColumns = new Set<string>(
@@ -488,7 +496,8 @@ function initSchemaLocked(db: Database): void {
         source TEXT DEFAULT 'api',
         study_id TEXT,
         study TEXT,
-        cost_source TEXT CHECK (cost_source IN ('reported', 'estimated'))
+        cost_source TEXT CHECK (cost_source IN ('reported', 'estimated')),
+        source_ref TEXT
       );
 
       INSERT INTO events_migrated (
@@ -496,7 +505,7 @@ function initSchemaLocked(db: Database): void {
         status, tokens_in, tokens_out, branch, project, duration_ms,
         created_at, client_timestamp, metadata, payload_truncated,
         model, cost_usd, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, source, study_id, study,
-        cost_source
+        cost_source, source_ref
       )
       SELECT
         id, event_id, schema_version, session_id, agent_type, event_type, tool_name,
@@ -505,7 +514,7 @@ function initSchemaLocked(db: Database): void {
         model, cost_usd,
         COALESCE(cache_read_tokens, 0), COALESCE(cache_write_tokens, 0), COALESCE(cache_write_1h_tokens, 0),
         COALESCE(source, 'api'), study_id, study,
-        cost_source
+        cost_source, source_ref
       FROM events;
 
       DROP TABLE events;
@@ -966,12 +975,16 @@ function initSchemaLocked(db: Database): void {
       file_mtime TEXT,
       file_size INTEGER,
       status TEXT NOT NULL DEFAULT 'parsed',
-      last_parsed_at TEXT NOT NULL DEFAULT (datetime('now'))
+      last_parsed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      parser_version INTEGER NOT NULL DEFAULT 1
     );
   `);
 
   if (!db.prepare("SELECT 1 FROM pragma_table_info('watched_files') WHERE name = 'file_size'").get()) {
     db.exec('ALTER TABLE watched_files ADD COLUMN file_size INTEGER');
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('watched_files') WHERE name = 'parser_version'").get()) {
+    db.exec('ALTER TABLE watched_files ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 1');
   }
 
   db.exec(`
@@ -1081,7 +1094,7 @@ function messageSearchIsCurrent(stored: (name: string) => string | undefined): b
     && MESSAGE_SEARCH_TRIGGERS.every(name => stored(name) !== undefined);
 }
 
-const DATA_SCHEMA_VERSION = 31;
+const DATA_SCHEMA_VERSION = 32;
 const REQUIRED_SCHEMA_TABLES = [
   'execution_receipts', 'agents', 'sessions', 'events', 'import_state',
   'provider_quotas', 'provider_quota_samples', 'git_repos', 'git_commits',
@@ -1111,6 +1124,9 @@ function hasCurrentSchema(db: Database): boolean {
   return REQUIRED_SCHEMA_TABLES.every(name => byName.get(name)?.type === 'table')
     && messageSearchIsCurrent(stored)
     && /\bfile_size\s+INTEGER\b/i.test(stored('watched_files') ?? '')
+    && /\bparser_version\s+INTEGER\b/i.test(stored('watched_files') ?? '')
+    && /\bparser_version\s+INTEGER\b/i.test(stored('import_state') ?? '')
+    && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
     && !hasLegacyExportForeignKeys(stored('trace_quality_export_state'));

@@ -238,7 +238,7 @@ test('concurrent built local reads initialize an older database before querying'
     }
 
     const upgraded = new Database(dbPath, { readonly: true });
-    assert.equal(upgraded.pragma('user_version', { simple: true }), 31);
+    assert.equal(upgraded.pragma('user_version', { simple: true }), 32);
     upgraded.close();
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });

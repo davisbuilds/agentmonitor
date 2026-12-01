@@ -171,5 +171,5 @@ test('v30 dates the windows a store already holds by their update time', async (
   db.exec('UPDATE provider_quotas SET windows_observed_at = NULL; PRAGMA user_version = 29');
   runDataMigrations(db);
   assert.equal(codex().windows_observed_at, at(0));
-  assert.equal(db.pragma('user_version', { simple: true }), 31);
+  assert.equal(db.pragma('user_version', { simple: true }), 32);
 });
