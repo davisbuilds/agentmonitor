@@ -79,6 +79,7 @@ export function setSessionMode(sessionId: string, mode: 'interactive' | 'headles
 export interface ImportedCodexRow {
   id: number;
   event_id: string;
+  source_ref: string | null;
   event_type: string;
   tool_name: string | null;
   status: string;
@@ -92,35 +93,32 @@ export interface ImportedCodexRow {
   metadata: string;
 }
 
-/**
- * A Codex session's rows minted by the Codex importer. The `import-cdx-` id is
- * the importer's own namespace; the source and agent predicates keep every
- * other producer's rows for the same session out of reach.
- */
 export function listImportedCodexRows(sessionId: string, db = getDb()): ImportedCodexRow[] {
+  const hasSourceRef = db.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'source_ref'").get() !== undefined;
+  const sourceRefExpr = hasSourceRef ? 'source_ref' : 'NULL AS source_ref';
   return db.prepare(`
-    SELECT id, event_id, event_type, tool_name, status, tokens_in, tokens_out, cache_read_tokens,
+    SELECT id, event_id, ${sourceRefExpr}, event_type, tool_name, status, tokens_in, tokens_out, cache_read_tokens,
            cache_write_tokens, model, cost_usd, client_timestamp, metadata
     FROM events
     WHERE session_id = ? AND source = 'import' AND agent_type = 'codex' AND event_id LIKE 'import-cdx-%'
   `).all(sessionId) as ImportedCodexRow[];
 }
 
-/** The `metadata` column value `insertEvent` would store for this metadata. */
 export function serializeEventMetadata(metadata: unknown): string {
   return truncateMetadata(metadata).value;
 }
 
-/**
- * Rewrite an imported Codex row from a fresh parse, in place: the row keeps its
- * id and `created_at`. The Codex importer prices from our tables, so a cost it
- * supplies is an estimate.
- */
+export function truncateEventMetadata(metadata: unknown): { value: string; truncated: boolean } {
+  return truncateMetadata(metadata);
+}
+
 export function updateImportedCodexRow(id: number, event: NormalizedIngestEvent): EventRow | null {
   const metadata = truncateMetadata(event.metadata);
   const row = getDb().prepare(`
     UPDATE events
-    SET event_type = @eventType, tool_name = @toolName, status = @status,
+    SET event_id = COALESCE(@eventId, event_id),
+        source_ref = COALESCE(@sourceRef, source_ref),
+        event_type = @eventType, tool_name = @toolName, status = @status,
         tokens_in = @tokensIn, tokens_out = @tokensOut,
         cache_read_tokens = @cacheRead, cache_write_tokens = @cacheWrite,
         model = @model, cost_usd = @cost,
@@ -130,6 +128,8 @@ export function updateImportedCodexRow(id: number, event: NormalizedIngestEvent)
     RETURNING *
   `).get({
     id,
+    eventId: event.event_id ?? null,
+    sourceRef: event.source_ref ?? null,
     eventType: event.event_type,
     toolName: event.tool_name ?? null,
     status: event.status,
@@ -412,6 +412,7 @@ export interface EventRow {
   cache_read_tokens: number;
   cache_write_tokens: number;
   source: EventSource;
+  source_ref?: string | null;
 }
 
 function isHistoricalImportedEvent(event: {
@@ -647,6 +648,7 @@ export function insertEvent(event: {
   study?: string;
   /** Who produced `cost_usd`; defaults to 'reported' when a cost is supplied. */
   cost_source?: CostSource;
+  source_ref?: string | null;
 }, options: {
   /**
    * The branch already resolved by `resolveEventGitBranch`. A caller that wraps
@@ -719,14 +721,16 @@ export function insertEvent(event: {
       upsertReplayedSession(event.session_id, agentId, event.agent_type, occurredAt, event.project, event.branch, event.mode);
     }
 
+    const eventSource = event.source || 'api';
+    const sourceRef = eventSource === 'import' ? (event.source_ref ?? null) : null;
     let result: Database.RunResult;
     try {
       result = db.prepare(`
         INSERT INTO events (event_id, session_id, agent_type, event_type, tool_name, status,
           tokens_in, tokens_out, branch, project, duration_ms, created_at, client_timestamp,
           metadata, payload_truncated, model, cost_usd, cache_read_tokens, cache_write_tokens,
-          cache_write_1h_tokens, source, study_id, study, cost_source)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          cache_write_1h_tokens, source, study_id, study, cost_source, source_ref)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         event.event_id || null,
         event.session_id,
@@ -747,10 +751,11 @@ export function insertEvent(event: {
         event.cache_read_tokens ?? 0,
         event.cache_write_tokens ?? 0,
         event.cache_write_1h_tokens ?? 0,
-        event.source || 'api',
+        eventSource,
         event.study_id ?? null,
         event.study ?? null,
-        costSource
+        costSource,
+        sourceRef
       );
     } catch (err: unknown) {
       // WHY: Only a duplicate event ID proves a concurrent writer already ingested the event.

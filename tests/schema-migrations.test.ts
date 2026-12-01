@@ -79,9 +79,31 @@ test('initSchema upgrades legacy event and provider quota tables in place', () =
     'study_id',
     'study',
     'cost_source',
+    'source_ref',
   ]) {
     assert.ok(eventColumns.has(column), `missing migrated events.${column}`);
   }
+
+  assert.equal(db.pragma('user_version', { simple: true }), 32);
+
+  const importStateColumns = new Set(
+    (db.prepare('PRAGMA table_info(import_state)').all() as Array<{ name: string }>).map(col => col.name),
+  );
+  assert.ok(importStateColumns.has('parser_version'), 'missing migrated import_state.parser_version');
+
+  const watchedFilesColumns = new Set(
+    (db.prepare('PRAGMA table_info(watched_files)').all() as Array<{ name: string }>).map(col => col.name),
+  );
+  assert.ok(watchedFilesColumns.has('parser_version'), 'missing migrated watched_files.parser_version');
+
+  const eventIndexes = (db.prepare(
+    "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events'",
+  ).all() as Array<{ name: string; sql: string | null }>);
+  assert.equal(
+    eventIndexes.some(idx => idx.sql?.includes('source_ref')),
+    false,
+    'events.source_ref must not introduce a new index on events',
+  );
 
   const eventSql = (db.prepare(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",

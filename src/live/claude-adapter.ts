@@ -21,6 +21,7 @@ export interface LiveSyncOptions {
    * that changed, so the stream is projected again from the start.
    */
   keptMessages?: number;
+  forceResetLive?: boolean;
 }
 
 export interface ClaudeLiveSyncResult {
@@ -53,7 +54,8 @@ export function syncClaudeLiveSession(
   let startOrdinal = nextMessageTurnOrdinal(db, sessionId, sourceTurnPrefix);
   let reset = false;
 
-  if (parsed.metadata.message_count < startOrdinal
+  if (options.forceResetLive
+    || parsed.metadata.message_count < startOrdinal
     || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     resetLiveSession(db, sessionId);
     reset = true;

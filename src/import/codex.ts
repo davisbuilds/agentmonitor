@@ -10,6 +10,13 @@ import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
 import { readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
 import { codexInvocationMode } from '../util/invocation-mode.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
+import {
+  codexEndSourceRef,
+  codexLineSourceRef,
+  codexMetaSourceRef,
+  codexResponseSourceRef,
+  fileSourceKey,
+} from './source-ref.js';
 
 interface CodexTokenUsage {
   input_tokens?: number;
@@ -123,6 +130,7 @@ export function parseCodexFile(
   },
 ): NormalizedIngestEvent[] {
   const events: NormalizedIngestEvent[] = [];
+  const fileKey = fileSourceKey(filePath);
   const content = options?.content ?? readTranscriptFile(filePath).toString('utf-8');
   const lines = content.split('\n').filter(l => l.trim());
 
@@ -316,6 +324,7 @@ export function parseCodexFile(
         usage_observed: true,
       },
       source: 'import',
+      source_ref: codexResponseSourceRef(fileKey, record.response_id),
     });
   }
 
@@ -349,6 +358,7 @@ export function parseCodexFile(
           ...(boundary.kind === 'none' ? {} : { _subagent_boundary: boundary.kind }),
         },
         source: 'import',
+        source_ref: codexMetaSourceRef(fileKey),
       });
       continue;
     }
@@ -458,6 +468,7 @@ export function parseCodexFile(
           usage_observed: true,
         },
         source: 'import',
+        source_ref: codexLineSourceRef(fileKey, lineIndex),
       });
 
       eventIndex++;
@@ -512,6 +523,7 @@ export function parseCodexFile(
               lines_removed: patchMeta.lines_removed,
             },
             source: 'import',
+            source_ref: codexLineSourceRef(fileKey, lineIndex),
           });
 
           eventIndex++;
@@ -562,6 +574,7 @@ export function parseCodexFile(
         ...(compactionsUnbilled > 0 ? { _compactions_unbilled: compactionsUnbilled } : {}),
       },
       source: 'import',
+      source_ref: codexEndSourceRef(fileKey),
     });
   }
 

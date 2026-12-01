@@ -33,9 +33,9 @@ export function readCodexRollout(filePath: string): CodexRolloutRead {
  */
 export function reconcileCodexRollout(
   filePath: string,
-  options: { apply: boolean; codexDir?: string; inventory?: CodexRolloutInventory; previewDb?: Database },
+  options: { apply: boolean; codexDir?: string; inventory?: CodexRolloutInventory; previewDb?: Database; parserVersion?: number },
   read: CodexRolloutRead = readCodexRollout(filePath),
-): { events: ParsedImportEvent[]; counts: CodexReconcileCounts } {
+): { events: ParsedImportEvent[]; counts: CodexReconcileCounts; malformedLines: number } {
   filePath = path.resolve(filePath);
   const parsed = parseCodexSessionRollouts(filePath, { ...options, read });
   const { events } = parsed;
@@ -43,8 +43,13 @@ export function reconcileCodexRollout(
   // deletion.
   if (parsed.malformedLines > 0) {
     const sessionId = events.find(event => event.event_type === 'session_start')?.session_id ?? null;
-    return { events, counts: { reconciled: false, session_id: sessionId, inserted: 0, updated: 0, deleted: 0, unchanged: 0 } };
+    return {
+      events,
+      counts: { reconciled: false, session_id: sessionId, inserted: 0, updated: 0, deleted: 0, unchanged: 0 },
+      malformedLines: parsed.malformedLines,
+    };
   }
+  const parserVersion = options.parserVersion ?? 1;
   // WHY: Recording the hash before a failed backfill would make later runs skip that repair.
   const counts = reconcileCodexImport(events, {
     apply: options.apply,
@@ -60,9 +65,11 @@ export function reconcileCodexRollout(
           snapshot.mtime,
           'codex',
           committed.inserted,
+          undefined,
+          parserVersion,
         );
       }
     },
   });
-  return { events, counts };
+  return { events, counts, malformedLines: parsed.malformedLines };
 }

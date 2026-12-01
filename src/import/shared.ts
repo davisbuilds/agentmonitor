@@ -18,6 +18,11 @@ export interface ImportOptions {
   codexDir?: string;
   antigravityDir?: string;
   excludePatterns?: string[];
+  parserVersion?: number;
+}
+
+export interface AsyncImportOptions extends ImportOptions {
+  signal?: AbortSignal;
 }
 
 export interface ImportFileResult {
@@ -26,11 +31,10 @@ export interface ImportFileResult {
   eventsFound: number;
   eventsImported: number;
   eventsRefreshed: number;
-  /** Stored Codex rows removed because the rollout no longer produces them. */
   eventsRemoved: number;
   skippedDuplicate: number;
   skippedUnchanged: boolean;
-  /** An incomplete history was left untouched; other independent sessions can still import. */
+  parserUpgrade?: boolean;
   error?: string;
 }
 
@@ -43,6 +47,7 @@ export interface ImportResult {
   totalEventsRemoved: number;
   totalDuplicates: number;
   skippedFiles: number;
+  parserUpgrades?: number;
 }
 
 export interface ImportStateRow {
@@ -53,6 +58,7 @@ export interface ImportStateRow {
   events_imported: number;
   imported_at: string;
   file_mtime: string | null;
+  parser_version?: number;
 }
 
 export interface DiskStamp {
@@ -65,6 +71,7 @@ export interface ImportStateCheckOptions {
   to?: Date;
   dryRun?: boolean;
   force?: boolean;
+  parserVersion?: number;
 }
 
 export function getImportState(filePath: string, db: Database): ImportStateRow | undefined {
@@ -79,22 +86,31 @@ export function setImportState(
   source: string,
   eventsImported: number,
   db: Database = getDb(),
+  parserVersion = 1,
 ): void {
   db.prepare(`
-    INSERT INTO import_state (file_path, file_hash, file_size, file_mtime, source, events_imported, imported_at)
-    VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+    INSERT INTO import_state (file_path, file_hash, file_size, file_mtime, source, events_imported, imported_at, parser_version)
+    VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
     ON CONFLICT(file_path) DO UPDATE SET
       file_hash = excluded.file_hash,
       file_size = excluded.file_size,
       file_mtime = excluded.file_mtime,
       events_imported = excluded.events_imported,
-      imported_at = datetime('now')
-  `).run(filePath, hash, size, mtime, source, eventsImported);
+      imported_at = datetime('now'),
+      parser_version = excluded.parser_version
+  `).run(filePath, hash, size, mtime, source, eventsImported, parserVersion);
 }
 
 export function diskStamp(filePath: string): DiskStamp {
   const stat = fs.statSync(filePath, { bigint: true });
   return { size: Number(stat.size), mtime: stat.mtimeNs.toString() };
+}
+
+export function hasImportParserUpgrade(
+  state: ImportStateRow | undefined,
+  expectedParserVersion = 1,
+): boolean {
+  return state !== undefined && (state.parser_version ?? 1) !== expectedParserVersion;
 }
 
 export function isUnchangedOnDisk(
@@ -107,6 +123,7 @@ export function isUnchangedOnDisk(
   const state = getImportState(filePath, db);
   return state !== undefined
     && !reparseRequested(state)
+    && !hasImportParserUpgrade(state, options.parserVersion ?? 1)
     && state.file_mtime === stamp.mtime
     && state.file_size === stamp.size;
 }
@@ -120,7 +137,9 @@ export function isUnchanged(
 ): boolean {
   if (options.force) return false;
   const state = getImportState(filePath, db);
-  const unchanged = state !== undefined && state.file_hash === currentHash;
+  const unchanged = state !== undefined
+    && !hasImportParserUpgrade(state, options.parserVersion ?? 1)
+    && state.file_hash === currentHash;
   if (unchanged && stamp && state.file_mtime !== stamp.mtime && !options.dryRun) {
     db.prepare('UPDATE import_state SET file_mtime = ? WHERE file_path = ?').run(stamp.mtime, filePath);
   }
@@ -137,6 +156,39 @@ export function unchangedResult(filePath: string, source: string): ImportFileRes
     eventsRemoved: 0,
     skippedDuplicate: 0,
     skippedUnchanged: true,
+    parserUpgrade: false,
+  };
+}
+
+export function summarizeImportResults(files: ImportFileResult[]): ImportResult {
+  let totalEventsFound = 0;
+  let totalEventsImported = 0;
+  let totalEventsRefreshed = 0;
+  let totalEventsRemoved = 0;
+  let totalDuplicates = 0;
+  let skippedFiles = 0;
+  let parserUpgrades = 0;
+
+  for (const f of files) {
+    totalEventsFound += f.eventsFound;
+    totalEventsImported += f.eventsImported;
+    totalEventsRefreshed += f.eventsRefreshed;
+    totalEventsRemoved += f.eventsRemoved;
+    totalDuplicates += f.skippedDuplicate;
+    if (f.skippedUnchanged) skippedFiles++;
+    if (f.parserUpgrade) parserUpgrades++;
+  }
+
+  return {
+    files,
+    totalFiles: files.length,
+    totalEventsFound,
+    totalEventsImported,
+    totalEventsRefreshed,
+    totalEventsRemoved,
+    totalDuplicates,
+    skippedFiles,
+    parserUpgrades,
   };
 }
 
@@ -153,7 +205,9 @@ export function recordImportState(
   db: Database = getDb(),
 ): void {
   const isDateScoped = options.from !== undefined || options.to !== undefined;
-  if (!options.dryRun && !isDateScoped) setImportState(filePath, hash, size, mtime, source, imported, db);
+  if (!options.dryRun && !isDateScoped) {
+    setImportState(filePath, hash, size, mtime, source, imported, db, options.parserVersion ?? 1);
+  }
 }
 
 export function applySessionModes(events: ParsedImportEvent[]): void {

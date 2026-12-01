@@ -6,6 +6,7 @@ import type { NormalizedIngestEvent, EventType } from '../contracts/event-contra
 import { discoverJsonlFilesRecursive } from '../util/file-discovery.js';
 import { claudeInvocationMode } from '../util/invocation-mode.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
+import { claudeLineSourceRef, fileSourceKey } from './source-ref.js';
 
 interface ClaudeCodeUsage {
   input_tokens?: number;
@@ -80,13 +81,14 @@ export type ParsedImportEvent = NormalizedIngestEvent & { legacy_event_id?: stri
 
 export function parseClaudeCodeFile(
   filePath: string,
-  options?: { from?: Date; to?: Date },
+  options?: { from?: Date; to?: Date; diagnostics?: { malformedLines: number } },
 ): ParsedImportEvent[] {
   const events: ParsedImportEvent[] = [];
   const content = fs.readFileSync(filePath, 'utf-8');
   const lines = content.split('\n').filter(l => l.trim());
 
   const fileBasename = path.basename(filePath, '.jsonl');
+  const fileKey = fileSourceKey(filePath);
 
   // WHY: Child-agent files report their parent's session ID; the filename identifies the physical
   // child.
@@ -96,13 +98,16 @@ export function parseClaudeCodeFile(
 
   // WHY: Each content-block line repeats the whole turn's usage, so billing every line would
   // multiply the cost.
+  let malformedLines = 0;
   const parsed = lines.map(text => {
     try {
       return JSON.parse(text) as ClaudeCodeLogLine;
     } catch {
+      malformedLines++;
       return undefined;
     }
   });
+  if (options?.diagnostics) options.diagnostics.malformedLines = malformedLines;
   const finalUsage = new Map<string, NonNullable<ClaudeCodeLogLine['usage']>>();
   for (const line of parsed) {
     const usage = line?.usage ?? line?.message?.usage;
@@ -270,6 +275,7 @@ export function parseClaudeCodeFile(
       client_timestamp: line.timestamp,
       metadata: Object.keys(metadataObj).length > 0 ? metadataObj : {},
       source: 'import',
+      source_ref: claudeLineSourceRef(fileKey, i, line.uuid),
       mode: claudeInvocationMode(line.entrypoint, line.promptSource),
     };
 

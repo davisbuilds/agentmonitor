@@ -26,10 +26,17 @@ export interface HarnessImportOptions extends HarnessDiscoveryOptions {
   to?: Date;
   dryRun?: boolean;
   force?: boolean;
+  parserVersion?: number;
+}
+
+export interface HarnessAsyncImportOptions extends HarnessImportOptions {
+  signal?: AbortSignal;
 }
 
 export interface HarnessSyncOptions extends HarnessDiscoveryOptions {
   force?: boolean;
+  parserVersion?: number;
+  importParserVersion?: number;
 }
 
 export interface HarnessAsyncSyncOptions extends HarnessSyncOptions {
@@ -63,7 +70,12 @@ export interface HarnessAdapter {
   discoverImportFiles(options?: HarnessDiscoveryOptions): string[];
   discoverSessionFiles(options?: HarnessDiscoveryOptions): string[];
   importAll(db: Database.Database, options?: HarnessImportOptions): ImportFileResult[];
-  syncFile(db: Database.Database, filePath: string, options?: { force?: boolean }): SyncSessionOutcome;
+  importAllAsync(db: Database.Database, options?: HarnessAsyncImportOptions): Promise<ImportFileResult[]>;
+  syncFile(
+    db: Database.Database,
+    filePath: string,
+    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number },
+  ): SyncSessionOutcome;
   syncAll(db: Database.Database, options?: HarnessSyncOptions): SyncStats;
   syncAllAsync(db: Database.Database, options?: HarnessAsyncSyncOptions): Promise<SyncStats>;
   afterManualSync?(db: Database.Database): Record<string, unknown> | undefined;

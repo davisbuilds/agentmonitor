@@ -15,9 +15,10 @@ import { antigravitySnapshotToParsedSession } from '../parser/antigravity-sessio
 import { syncClaudeLiveSession, type ClaudeLiveSyncResult } from '../live/claude-adapter.js';
 import { syncCodexLiveSession } from '../live/codex-adapter.js';
 import { preserveAntigravitySessionMetadata, syncAntigravityLiveSession } from '../live/antigravity-adapter.js';
-import type { ProjectionFidelity } from '../live/projector.js';
+import { clearProjectedSessionStream, type ProjectionFidelity } from '../live/projector.js';
 import { discoverAntigravityLogs, ingestAntigravitySnapshot } from '../import/antigravity.js';
 import { hashAntigravityConversation, readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
+import { getImportState, hasImportParserUpgrade } from '../import/shared.js';
 import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
 import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
@@ -154,6 +155,8 @@ interface SyncOptions {
   excludePatterns?: string[];
   /** Reuse one stat-cached header inventory during a Codex sweep. */
   codexInventory?: CodexRolloutInventory;
+  parserVersion?: number;
+  importParserVersion?: number;
 }
 
 interface AsyncSyncOptions extends SyncOptions {
@@ -170,6 +173,7 @@ export interface SyncSessionOutcome {
   fidelity?: ProjectionFidelity;
   ingestedEvents?: EventRow[];
   sessionStatus?: 'active' | 'idle' | 'ended';
+  parserUpgrade?: boolean;
 }
 
 interface WatchedFileState {
@@ -177,6 +181,7 @@ interface WatchedFileState {
   file_mtime: string | null;
   file_size: number | null;
   status: SyncResult;
+  parser_version?: number;
 }
 
 interface FileStamp {
@@ -193,8 +198,25 @@ function hasSameStamp(existing: WatchedFileState, stamp: FileStamp): boolean {
   return existing.file_mtime === stamp.mtime && existing.file_size === stamp.size;
 }
 
-function canSkipFileRead(existing: WatchedFileState | undefined, stamp: FileStamp): boolean {
-  return Boolean(existing && existing.status !== 'error' && !reparseRequested(existing) && hasSameStamp(existing, stamp));
+function hasWatcherParserUpgrade(
+  existing: WatchedFileState | undefined,
+  expectedParserVersion: number,
+): boolean {
+  return existing !== undefined && (existing.parser_version ?? 1) !== expectedParserVersion;
+}
+
+function canSkipFileRead(
+  existing: WatchedFileState | undefined,
+  stamp: FileStamp,
+  expectedParserVersion: number,
+): boolean {
+  return Boolean(
+    existing
+    && existing.status !== 'error'
+    && !reparseRequested(existing)
+    && !hasWatcherParserUpgrade(existing, expectedParserVersion)
+    && hasSameStamp(existing, stamp),
+  );
 }
 
 interface MissingProjectionRow {
@@ -203,8 +225,42 @@ interface MissingProjectionRow {
 
 function getWatchedFileState(db: Database.Database, filePath: string): WatchedFileState | undefined {
   return db.prepare(
-    'SELECT file_hash, file_mtime, file_size, status FROM watched_files WHERE file_path = ?'
+    'SELECT * FROM watched_files WHERE file_path = ?',
   ).get(filePath) as WatchedFileState | undefined;
+}
+
+export function countPendingWatcherUpgrades(
+  db: Database.Database,
+  filePaths: readonly string[],
+  expectedParserVersion: number,
+): number {
+  if (filePaths.length === 0) return 0;
+  const hasTable = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'watched_files'",
+  ).get() !== undefined;
+  if (!hasTable) return 0;
+  const hasParserVersion = db.prepare(
+    "SELECT 1 FROM pragma_table_info('watched_files') WHERE name = 'parser_version'",
+  ).get() !== undefined;
+  const lookup = db.prepare(
+    hasParserVersion
+      ? 'SELECT parser_version FROM watched_files WHERE file_path = ?'
+      : 'SELECT 1 AS parser_version FROM watched_files WHERE file_path = ?',
+  );
+  let upgrades = 0;
+  for (const filePath of filePaths) {
+    let row = lookup.get(filePath) as { parser_version?: number } | undefined;
+    if (!row) {
+      const resolved = path.resolve(filePath);
+      if (resolved !== filePath) {
+        row = lookup.get(resolved) as { parser_version?: number } | undefined;
+      }
+    }
+    if (row && (row.parser_version ?? 1) !== expectedParserVersion) {
+      upgrades++;
+    }
+  }
+  return upgrades;
 }
 
 function updateVerifiedStamp(db: Database.Database, filePath: string, existing: WatchedFileState, stamp: FileStamp): void {
@@ -220,17 +276,19 @@ function upsertWatchedFile(
   fileHash: string,
   stamp: FileStamp | undefined,
   status: SyncResult,
+  parserVersion = 1,
 ): void {
   db.prepare(`
-    INSERT INTO watched_files (file_path, file_hash, file_mtime, file_size, status, last_parsed_at)
-    VALUES (?, ?, ?, ?, ?, datetime('now'))
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, file_size, status, last_parsed_at, parser_version)
+    VALUES (?, ?, ?, ?, ?, datetime('now'), ?)
     ON CONFLICT(file_path) DO UPDATE SET
       file_hash = excluded.file_hash,
       file_mtime = excluded.file_mtime,
       file_size = excluded.file_size,
       status = excluded.status,
-      last_parsed_at = datetime('now')
-  `).run(filePath, fileHash, stamp?.mtime ?? null, stamp?.size ?? null, status);
+      last_parsed_at = datetime('now'),
+      parser_version = excluded.parser_version
+  `).run(filePath, fileHash, stamp?.mtime ?? null, stamp?.size ?? null, status, parserVersion);
 }
 
 /**
@@ -276,6 +334,20 @@ function readSubagentDescription(filePath: string): string | null {
   }
 }
 
+function clearWatchedSessionProjection(db: Database.Database, sessionId: string): boolean {
+  const hadRow = db.prepare('SELECT 1 FROM browsing_sessions WHERE id = ?').get(sessionId) !== undefined
+    || db.prepare('SELECT 1 FROM messages WHERE session_id = ? LIMIT 1').get(sessionId) !== undefined
+    || db.prepare('SELECT 1 FROM session_turns WHERE session_id = ? LIMIT 1').get(sessionId) !== undefined
+    || db.prepare('SELECT 1 FROM session_items WHERE session_id = ? LIMIT 1').get(sessionId) !== undefined;
+  if (!hadRow) return false;
+  clearProjectedSessionStream(db, sessionId);
+  db.prepare('DELETE FROM tool_calls WHERE session_id = ?').run(sessionId);
+  db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+  db.prepare('DELETE FROM session_context_observations WHERE session_id = ?').run(sessionId);
+  db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(sessionId);
+  return true;
+}
+
 export function syncSessionFileDetailed(
   db: Database.Database,
   filePath: string,
@@ -283,19 +355,23 @@ export function syncSessionFileDetailed(
 ): SyncSessionOutcome {
   let fileHash = 'error';
   let stamp: FileStamp | undefined;
+  let existing: WatchedFileState | undefined;
+  const expectedParserVersion = options.parserVersion ?? 1;
   try {
     stamp = readFileStamp(filePath);
-    const existing = getWatchedFileState(db, filePath);
-    if (!options.force && canSkipFileRead(existing, stamp)) return { result: 'skipped' };
+    existing = getWatchedFileState(db, filePath);
+    const versionMismatch = hasWatcherParserUpgrade(existing, expectedParserVersion);
+    const replay = Boolean(options.force || versionMismatch);
+    if (!replay && canSkipFileRead(existing, stamp, expectedParserVersion)) return { result: 'skipped' };
 
     const bytes = fs.readFileSync(filePath);
     const sessionId = path.basename(filePath, '.jsonl');
-    const read = options.force
+    const read = replay
       ? { fileHash: hashBytes(bytes), checkpoint: undefined }
       : readCheckpoint<ClaudeParseState>(db, filePath, sessionId, bytes);
     fileHash = read.fileHash;
 
-    if (!options.force && existing?.file_hash === fileHash && existing.status !== 'error') {
+    if (!replay && existing?.file_hash === fileHash && existing.status !== 'error') {
       updateVerifiedStamp(db, filePath, existing, stamp);
       return { result: 'skipped' };
     }
@@ -309,24 +385,43 @@ export function syncSessionFileDetailed(
 
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped');
-      return { result: 'skipped', session_id: sessionId };
+      const cleared = db.transaction(() => {
+        const didClear = (versionMismatch || existing?.status === 'parsed')
+          ? clearWatchedSessionProjection(db, sessionId)
+          : false;
+        upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedParserVersion);
+        return didClear;
+      })();
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync');
+      return { result: 'skipped', session_id: sessionId, parserUpgrade: versionMismatch };
     }
 
-    const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash, { appendFrom });
-    const live = syncClaudeLiveSession(db, parsed, { keptMessages: messagesKept });
+    const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash, {
+      appendFrom,
+      forceResetLive: versionMismatch,
+    });
+    const live = syncClaudeLiveSession(db, parsed, {
+      keptMessages: messagesKept,
+      forceResetLive: versionMismatch,
+    });
     if (parsed.metadata.mode) setSessionMode(parsed.metadata.session_id, parsed.metadata.mode);
     safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync');
 
-    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed');
+    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed', expectedParserVersion);
     settleCheckpoint(db, filePath, bytes, fileHash, chunk);
 
-    return { result: 'parsed', live, session_id: sessionId, parse: appendFrom === undefined ? 'full' : 'resumed' };
+    return {
+      result: 'parsed',
+      live,
+      session_id: sessionId,
+      parse: appendFrom === undefined ? 'full' : 'resumed',
+      parserUpgrade: versionMismatch,
+    };
   } catch (err) {
     checkpoints.delete(filePath);
     console.error(`[watcher] Failed to sync ${filePath}:`, err);
     try {
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'error');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'error', existing?.parser_version ?? 1);
     } catch (dbErr) {
       console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
     }
@@ -343,21 +438,23 @@ export interface SyncStats {
   skipped: number;
   errors: number;
   total: number;
+  parserUpgrades: number;
 }
 
-function syncFiles(files: string[], syncFile: (filePath: string) => SyncResult): SyncStats {
-  const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length };
+function syncFiles(files: string[], syncFile: (filePath: string) => SyncSessionOutcome): SyncStats {
+  const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length, parserUpgrades: 0 };
   for (const filePath of files) {
-    const result = syncFile(filePath);
-    stats[result === 'error' ? 'errors' : result]++;
+    const outcome = syncFile(filePath);
+    stats[outcome.result === 'error' ? 'errors' : outcome.result]++;
+    if (outcome.parserUpgrade) stats.parserUpgrades++;
   }
   return stats;
 }
 
 async function syncFilesAsync(
-  files: string[], syncFile: (filePath: string) => SyncResult, signal?: AbortSignal,
+  files: string[], syncFile: (filePath: string) => SyncSessionOutcome, signal?: AbortSignal,
 ): Promise<SyncStats> {
-  const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length };
+  const stats: SyncStats = { parsed: 0, skipped: 0, errors: 0, total: files.length, parserUpgrades: 0 };
   for (const [index, filePath] of files.entries()) {
     if (index > 0 && !signal?.aborted) {
       try {
@@ -367,19 +464,20 @@ async function syncFilesAsync(
       }
     }
     if (signal?.aborted) break;
-    const result = syncFile(filePath);
-    stats[result === 'error' ? 'errors' : result]++;
+    const outcome = syncFile(filePath);
+    stats[outcome.result === 'error' ? 'errors' : outcome.result]++;
+    if (outcome.parserUpgrade) stats.parserUpgrades++;
   }
   return stats;
 }
 
 export function syncAllFiles(db: Database.Database, claudeDir: string, options: SyncOptions = {}): SyncStats {
-  return syncFiles(discoverSessionFiles(claudeDir, options), filePath => syncSessionFile(db, filePath, options));
+  return syncFiles(discoverSessionFiles(claudeDir, options), filePath => syncSessionFileDetailed(db, filePath, options));
 }
 
 export function syncAllFilesAsync(db: Database.Database, claudeDir: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
   const files = options.signal?.aborted ? [] : discoverSessionFiles(claudeDir, options);
-  return syncFilesAsync(files, filePath => syncSessionFile(db, filePath, options), options.signal);
+  return syncFilesAsync(files, filePath => syncSessionFileDetailed(db, filePath, options), options.signal);
 }
 
 export function discoverCodexSessionFiles(codexHome?: string, options: SyncOptions = {}): string[] {
@@ -407,6 +505,8 @@ export function syncCodexSessionFileDetailed(
 ): SyncSessionOutcome {
   let fileHash = 'error';
   let stamp: FileStamp | undefined;
+  let existing: WatchedFileState | undefined;
+  const expectedParserVersion = options.parserVersion ?? 1;
   try {
     filePath = path.resolve(filePath);
     const inventory = codexInventoryForFile(filePath, options);
@@ -430,13 +530,14 @@ export function syncCodexSessionFileDetailed(
     stamp = currentStamp;
     const original = active && inventory.byRolloutId.get(active.sessionId)?.find(candidate => candidate.sessionId === active.sessionId);
     const sessionId = transcriptBaseName(history ? original?.filePath ?? history.segments.find(segment => segment.sessionId === history.sessionId)?.filePath ?? filePath : filePath);
-    const existing = getWatchedFileState(db, filePath);
+    existing = getWatchedFileState(db, filePath);
     const storedCapabilities = existing?.status === 'parsed' ? db.prepare(`
       SELECT skill_context_capabilities_json FROM browsing_sessions WHERE id = ?
     `).pluck().get(sessionId) : undefined;
     const refreshContext = existing?.status === 'parsed' && !hasCurrentCodexContextEvidence(storedCapabilities);
-    const replay = options.force || refreshContext;
-    if (!replay && !paginated && canSkipFileRead(existing, stamp)) return { result: 'skipped' };
+    const versionMismatch = hasWatcherParserUpgrade(existing, expectedParserVersion);
+    const replay = Boolean(options.force || refreshContext || versionMismatch);
+    if (!replay && !paginated && canSkipFileRead(existing, stamp, expectedParserVersion)) return { result: 'skipped' };
     const bytes = history?.bytes ?? readTranscriptFile(filePath);
     const read = replay
       ? { fileHash: hashBytes(bytes), checkpoint: undefined }
@@ -457,25 +558,42 @@ export function syncCodexSessionFileDetailed(
     const appendFrom = read.checkpoint?.messageCount;
     const parsed = chunk.parsed;
 
+    const siblings = history ? members.filter(member => member.filePath !== filePath) : [];
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped');
-      return { result: 'skipped', session_id: sessionId };
+      const cleared = db.transaction(() => {
+        const didClear = (versionMismatch || existing?.status === 'parsed')
+          ? clearWatchedSessionProjection(db, sessionId)
+          : false;
+        upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedParserVersion);
+        for (const sibling of siblings) {
+          upsertWatchedFile(db, sibling.filePath, fileHash, undefined, 'skipped', expectedParserVersion);
+        }
+        return didClear;
+      })();
+      for (const sibling of siblings) checkpoints.delete(sibling.filePath);
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync');
+      return { result: 'skipped', session_id: sessionId, parserUpgrade: versionMismatch };
     }
 
-    const siblings = history ? members.filter(member => member.filePath !== filePath) : [];
     const live = db.transaction(() => {
-      const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, { appendFrom });
-      const projection = syncCodexLiveSession(db, parsed, { keptMessages: messagesKept });
+      const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, {
+        appendFrom,
+        forceResetLive: versionMismatch,
+      });
+      const projection = syncCodexLiveSession(db, parsed, {
+        keptMessages: messagesKept,
+        forceResetLive: versionMismatch,
+      });
       // WHY: Monitor uses native session UUIDs while the watcher indexes physical filenames.
       if (parsed.metadata.mode) {
         const uuid = sessionId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
         setSessionMode(uuid?.[1] ?? sessionId, parsed.metadata.mode);
       }
-      upsertWatchedFile(db, filePath, fileHash, currentStamp, 'parsed');
+      upsertWatchedFile(db, filePath, fileHash, currentStamp, 'parsed', expectedParserVersion);
       for (const sibling of siblings) {
         // WHY: The stored hash covers the active history, not this sibling's own file bytes.
-        upsertWatchedFile(db, sibling.filePath, fileHash, undefined, 'skipped');
+        upsertWatchedFile(db, sibling.filePath, fileHash, undefined, 'skipped', expectedParserVersion);
       }
       return projection;
     })();
@@ -483,12 +601,18 @@ export function syncCodexSessionFileDetailed(
     safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync');
     settleCheckpoint(db, filePath, bytes, fileHash, chunk);
 
-    return { result: 'parsed', live, session_id: sessionId, parse: appendFrom === undefined ? 'full' : 'resumed' };
+    return {
+      result: 'parsed',
+      live,
+      session_id: sessionId,
+      parse: appendFrom === undefined ? 'full' : 'resumed',
+      parserUpgrade: versionMismatch,
+    };
   } catch (err) {
     checkpoints.delete(filePath);
     console.error(`[watcher] Failed to sync Codex ${filePath}:`, err);
     try {
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'error');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'error', existing?.parser_version ?? 1);
     } catch (dbErr) {
       console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
     }
@@ -500,7 +624,11 @@ export function syncCodexSessionFile(db: Database.Database, filePath: string, op
   return syncCodexSessionFileDetailed(db, filePath, options).result;
 }
 
-function createCodexSweep(db: Database.Database, options: SyncOptions, codexInventory: CodexRolloutInventory): (filePath: string) => SyncResult {
+function createCodexSweep(
+  db: Database.Database,
+  options: SyncOptions,
+  codexInventory: CodexRolloutInventory,
+): (filePath: string) => SyncSessionOutcome {
   const syncedLeaves = new Set<string>();
   return filePath => {
     const entry = codexInventory.byFilePath.get(path.resolve(filePath));
@@ -511,9 +639,9 @@ function createCodexSweep(db: Database.Database, options: SyncOptions, codexInve
       // WHY: Detailed sync records this lookup failure for both batch scans and single-file
       // notifications.
     }
-    if (syncedLeaves.has(target)) return 'skipped';
+    if (syncedLeaves.has(target)) return { result: 'skipped' };
     syncedLeaves.add(target);
-    return syncCodexSessionFileDetailed(db, filePath, { ...options, codexInventory }).result;
+    return syncCodexSessionFileDetailed(db, filePath, { ...options, codexInventory });
   };
 }
 
@@ -539,28 +667,75 @@ export function syncAntigravitySessionFileDetailed(
 ): SyncSessionOutcome {
   let fileHash = 'error';
   let stamp: FileStamp | undefined;
+  let existing: WatchedFileState | undefined;
+  const expectedWatcherVersion = options.parserVersion ?? 1;
+  const expectedImportVersion = options.importParserVersion ?? 1;
   try {
     stamp = readFileStamp(filePath);
     fileHash = hashAntigravityDb(filePath);
 
-    const existing = getWatchedFileState(db, filePath);
-    if (!options.force && existing?.file_hash === fileHash && existing.status !== 'error') {
-      updateVerifiedStamp(db, filePath, existing, stamp);
+    existing = getWatchedFileState(db, filePath);
+    const existingImport = getImportState(filePath, db);
+    const watchedVersionMismatch = hasWatcherParserUpgrade(existing, expectedWatcherVersion);
+    const importVersionMismatch = hasImportParserUpgrade(existingImport, expectedImportVersion);
+    const watcherUpToDate = !options.force
+      && existing !== undefined
+      && existing.file_hash === fileHash
+      && existing.status !== 'error'
+      && !watchedVersionMismatch;
+    const importUpToDate = !options.force
+      && existingImport !== undefined
+      && existingImport.file_hash === fileHash
+      && !importVersionMismatch;
+
+    const sessionId = path.basename(filePath, '.db');
+    if (watcherUpToDate && importUpToDate) {
+      updateVerifiedStamp(db, filePath, existing!, stamp);
       return { result: 'skipped' };
     }
 
-    const sessionId = path.basename(filePath, '.db');
+    if (watcherUpToDate && !importUpToDate) {
+      const snapshot = readAntigravityConversationSnapshot(filePath, {
+        includeTranscript: false,
+        includeSummary: true,
+        throwOnError: true,
+      });
+      const ingested = ingestAntigravitySnapshot(db, snapshot, {
+        importStateHash: fileHash,
+        parserVersion: expectedImportVersion,
+      });
+      updateVerifiedStamp(db, filePath, existing!, stamp);
+      return {
+        result: 'skipped',
+        session_id: sessionId,
+        ingestedEvents: ingested.ingestedEvents,
+        sessionStatus: ingested.sessionStatus,
+      };
+    }
+
     const snapshot = readAntigravityConversationSnapshot(filePath, {
       includeTranscript: true,
       includeSummary: true,
       throwOnError: true,
     });
     const rawParsed = antigravitySnapshotToParsedSession(snapshot);
-    const ingested = ingestAntigravitySnapshot(db, snapshot, { importStateHash: fileHash });
+    const ingested = !importUpToDate
+      ? ingestAntigravitySnapshot(db, snapshot, {
+          importStateHash: fileHash,
+          parserVersion: expectedImportVersion,
+        })
+      : undefined;
 
-    if (rawParsed.messages.length === 0 && ingested.eventsFound === 0) {
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped');
-      return { result: 'skipped', session_id: sessionId };
+    if (rawParsed.messages.length === 0 && (ingested?.eventsFound ?? 0) === 0) {
+      const cleared = db.transaction(() => {
+        const didClear = (watchedVersionMismatch || existing?.status === 'parsed')
+          ? clearWatchedSessionProjection(db, sessionId)
+          : false;
+        upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedWatcherVersion);
+        return didClear;
+      })();
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync');
+      return { result: 'skipped', session_id: sessionId, parserUpgrade: watchedVersionMismatch };
     }
 
     let live: ClaudeLiveSyncResult | undefined;
@@ -568,15 +743,22 @@ export function syncAntigravitySessionFileDetailed(
     let fidelity: ProjectionFidelity = 'summary';
     if (rawParsed.messages.length > 0) {
       const parsed = preserveAntigravitySessionMetadata(db, rawParsed);
-      const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash);
-      live = syncAntigravityLiveSession(db, parsed, { keptMessages: messagesKept });
+      const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash, {
+        forceResetLive: watchedVersionMismatch,
+      });
+      live = syncAntigravityLiveSession(db, parsed, {
+        keptMessages: messagesKept,
+        forceResetLive: watchedVersionMismatch,
+      });
       fidelity = parsed.metadata.fidelity === 'full' ? 'full' : 'summary';
       integration_mode = parsed.metadata.integration_mode
         ?? (fidelity === 'full' ? 'antigravity-transcript' : 'antigravity-sqlite');
+    } else if (watchedVersionMismatch || existing?.status === 'parsed') {
+      clearWatchedSessionProjection(db, sessionId);
     }
     safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync');
 
-    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed');
+    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed', expectedWatcherVersion);
 
     return {
       result: 'parsed',
@@ -584,13 +766,14 @@ export function syncAntigravitySessionFileDetailed(
       session_id: sessionId,
       integration_mode,
       fidelity,
-      ingestedEvents: ingested.ingestedEvents,
-      sessionStatus: ingested.sessionStatus,
+      ingestedEvents: ingested?.ingestedEvents,
+      sessionStatus: ingested?.sessionStatus,
+      parserUpgrade: watchedVersionMismatch,
     };
   } catch (err) {
     console.error(`[watcher] Failed to sync Antigravity ${filePath}:`, err);
     try {
-      upsertWatchedFile(db, filePath, fileHash, stamp, 'error');
+      upsertWatchedFile(db, filePath, fileHash, stamp, 'error', existing?.parser_version ?? 1);
     } catch (dbErr) {
       console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
     }
@@ -603,12 +786,12 @@ export function discoverAntigravitySessionFiles(dir?: string, options: SyncOptio
 }
 
 export function syncAllAntigravityFiles(db: Database.Database, dir?: string, options: SyncOptions = {}): SyncStats {
-  return syncFiles(discoverAntigravitySessionFiles(dir, options), filePath => syncAntigravitySessionFileDetailed(db, filePath, options).result);
+  return syncFiles(discoverAntigravitySessionFiles(dir, options), filePath => syncAntigravitySessionFileDetailed(db, filePath, options));
 }
 
 export function syncAllAntigravityFilesAsync(db: Database.Database, dir?: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
   const files = options.signal?.aborted ? [] : discoverAntigravitySessionFiles(dir, options);
-  return syncFilesAsync(files, filePath => syncAntigravitySessionFileDetailed(db, filePath, options).result, options.signal);
+  return syncFilesAsync(files, filePath => syncAntigravitySessionFileDetailed(db, filePath, options), options.signal);
 }
 
 export function syncAllAntigravitySessions(db: Database.Database, dir?: string, options: SyncOptions = {}): SyncStats {

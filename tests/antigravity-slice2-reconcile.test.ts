@@ -672,8 +672,8 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
     assert.equal(rowsAfterImport[2].tokens_in, 300, 'new generation C stored with clean uncached tokens');
 
     const repaired = repairAntigravityImportUsage(getDb(), { antigravityDir: home, apply: true });
-    assert.equal(repaired.sessions_changed, 1);
-    assert.equal(repaired.rows_updated, 2, 'legacy A and B rows still repaired after ID migration');
+    assert.equal(repaired.sessions_changed, 0, 'legacy A and B rows were already reconciled during full import');
+    assert.equal(repaired.rows_updated, 0);
 
     const totals = getDb().prepare(`
       SELECT COUNT(*) AS c, COALESCE(SUM(tokens_in), 0) AS tokens_in, COALESCE(SUM(tokens_out), 0) AS tokens_out

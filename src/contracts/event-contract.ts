@@ -65,6 +65,7 @@ export interface NormalizedIngestEvent {
   mode?: 'interactive' | 'headless';
   // WHY: Clients cannot claim that a supplied cost came from AgentMonitor's pricing tables.
   cost_source?: CostSource;
+  source_ref?: string;
 }
 
 export interface ContractValidationError {

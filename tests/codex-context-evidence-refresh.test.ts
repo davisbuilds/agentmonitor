@@ -79,12 +79,12 @@ for (const compressed of [false, true]) {
     const { file_hash: hash } = stored();
     assert.equal(version(), legacyVersion);
     assert.deepEqual(observations(), [{ source: 'legacy_unverified' }]);
-    assert.deepEqual(watcher.syncAllCodexFiles(db, codexHome), { parsed: 1, skipped: 0, errors: 0, total: 1 });
+    assert.deepEqual(watcher.syncAllCodexFiles(db, codexHome), { parsed: 1, skipped: 0, errors: 0, total: 1, parserUpgrades: 0 });
     assert.equal(version(), CODEX_CONTEXT_EVIDENCE_VERSION);
     assert.deepEqual(observations(), []);
     assert.equal(stored().file_hash, hash);
     assert.equal(fs.statSync(filePath).mtimeMs, mtime);
-    assert.deepEqual(watcher.syncAllCodexFiles(db, codexHome), { parsed: 0, skipped: 1, errors: 0, total: 1 });
+    assert.deepEqual(watcher.syncAllCodexFiles(db, codexHome), { parsed: 0, skipped: 1, errors: 0, total: 1, parserUpgrades: 0 });
   });
 }
 
