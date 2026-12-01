@@ -490,8 +490,8 @@ describe('Hook payload contract validation', () => {
 });
 
 describe('Hook working directory', () => {
-  // WHY: A worktree’s folder is not its project identity, so the server needs the working directory
-  // to resolve the canonical project.
+  // WHY: A worktree’s folder is not its project identity, so hooks send both the locally resolved
+  // canonical project and the working directory.
   test('every hook payload carries the session cwd', async () => {
     const prompt = JSON.stringify({ session_id: 'test-session-001', cwd: '/home/user/my-project', prompt: 'hello' });
     const warned = makePreToolUseInput('Read', { file_path: '/home/user/my-project/.env' });
@@ -513,6 +513,42 @@ describe('Hook working directory', () => {
     const payloads = await captureHookPayloads(runs);
     assert.equal(payloads.length, runs.length);
     assert.deepEqual(payloads.map(payload => payload.cwd), runs.map(() => '/home/user/my-project'));
+  });
+
+  test('shell and Python hooks resolve linked worktrees and repo subdirectories to the main repository name', async () => {
+    const tmpRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-hook-project-')));
+    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+    try {
+      const repoDir = path.join(tmpRoot, 'Dev', 'canonical-repo');
+      const subDir = path.join(repoDir, 'packages', 'sub');
+      const linkedWt = path.join(tmpRoot, 'Dev', '.worktrees', 'canonical-repo-feature');
+      const linkedWtSub = path.join(linkedWt, 'src');
+      execFileSync('git', ['init', '-q', '-b', 'main', repoDir], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test User'], { env: gitEnv });
+      writeFileSync(path.join(repoDir, 'README.md'), 'hello\n');
+      execFileSync('git', ['-C', repoDir, 'add', 'README.md'], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'commit', '-q', '-m', 'init'], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'worktree', 'add', '-q', '-b', 'feat/hook-wt', linkedWt], { env: gitEnv });
+      execFileSync('mkdir', ['-p', subDir, linkedWtSub]);
+
+      const forCwd = (dir: string) => JSON.stringify({ ...JSON.parse(makeSessionStartInput()), cwd: dir });
+      const payloads = await captureHookPayloads([
+        { executable: 'bash', args: [path.join(HOOKS_DIR, 'session_start.sh')], stdin: forCwd(linkedWt), env: { GIT_CONFIG_GLOBAL: '/dev/null' } },
+        { executable: 'bash', args: [path.join(HOOKS_DIR, 'session_start.sh')], stdin: forCwd(linkedWtSub), env: { GIT_CONFIG_GLOBAL: '/dev/null' } },
+        { executable: 'bash', args: [path.join(HOOKS_DIR, 'session_start.sh')], stdin: forCwd(subDir), env: { GIT_CONFIG_GLOBAL: '/dev/null' } },
+        { executable: 'python3', args: [path.join(PYTHON_DIR, 'session_start.py')], stdin: forCwd(linkedWt), env: { GIT_CONFIG_GLOBAL: '/dev/null' } },
+        { executable: 'python3', args: [path.join(PYTHON_DIR, 'session_start.py')], stdin: forCwd(linkedWtSub), env: { GIT_CONFIG_GLOBAL: '/dev/null' } },
+        { executable: 'python3', args: [path.join(PYTHON_DIR, 'session_start.py')], stdin: forCwd(subDir), env: { GIT_CONFIG_GLOBAL: '/dev/null' } },
+      ]);
+      assert.deepEqual(
+        payloads.map(payload => payload.project),
+        ['canonical-repo', 'canonical-repo', 'canonical-repo', 'canonical-repo', 'canonical-repo', 'canonical-repo'],
+      );
+      assert.equal(payloads[0]?.branch, 'feat/hook-wt');
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
 

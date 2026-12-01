@@ -43,10 +43,14 @@ Canonical ingest contract for `POST /api/events` and `POST /api/events/batch`.
   when the model is known (`cost_source: "estimated"`).
 - `branch` (string)
 - `project` (string)
-- `cwd` (string). The producer's working directory. When present, the server
-  names the project from it (the repository it belongs to, with worktrees in a
-  worktree area folded into their repository) instead of using `project`. The
-  directory itself is not stored.
+- `cwd` (string). The producer's working directory. At the HTTP boundary, `cwd`
+  is normalized purely as a string and never triggers server-side filesystem
+  probing or Git execution: scratch roots (for example `/tmp`, `/var/folders`,
+  `~/Library`, or bare worktree containers) suppress `project`, agent worktree
+  paths (`.../<repo>/.(claude|codex)/worktrees/<run>`) fold to `<repo>`, and
+  all other valid paths preserve a caller-supplied `project` (such as a
+  hook-resolved linked worktree repository) or fall back to the final path
+  segment. The directory itself is not stored.
 - `duration_ms` (non-negative integer)
 - `metadata` (any JSON value or string)
 - `client_timestamp` (ISO timestamp string)

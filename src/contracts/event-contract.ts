@@ -1,5 +1,5 @@
 import type { CostSource } from '../pricing/cost-provenance.js';
-import { projectNameFromCwd } from '../util/project-identity.js';
+import { classifyProjectPath } from '../util/project-path.js';
 
 const EVENT_TYPES = [
   'tool_use',
@@ -233,7 +233,17 @@ export function normalizeIngestEvent(input: unknown): NormalizeEventResult {
   const branch = getOptionalString(input, 'branch', errors);
   const cwd = getOptionalString(input, 'cwd', errors);
   const givenProject = getOptionalString(input, 'project', errors);
-  const project = cwd?.trim() ? projectNameFromCwd(cwd) ?? undefined : givenProject;
+  let project = givenProject;
+  if (cwd) {
+    const classified = classifyProjectPath(cwd);
+    if (classified.kind === 'scratch') {
+      project = undefined;
+    } else if (classified.kind === 'agent-worktree') {
+      project = classified.project ?? undefined;
+    } else {
+      project = givenProject ?? classified.project ?? undefined;
+    }
+  }
   const model = getOptionalString(input, 'model', errors);
   const durationMs = getOptionalNonNegativeInt(input, 'duration_ms', errors);
   const tokensIn = getOptionalNonNegativeInt(input, 'tokens_in', errors) ?? 0;

@@ -54,10 +54,48 @@ def extract_nested(path: str, default: str = "") -> str:
     return str(obj) if obj is not None else default
 
 
+def _in_worktree_area(toplevel: str) -> bool:
+    parent_name = Path(toplevel).parent.name
+    if parent_name == ".worktrees" or parent_name.endswith("-worktrees"):
+        return True
+    posix = toplevel.replace("\\", "/")
+    return "/.claude/worktrees/" in f"{posix}/" or "/.codex/worktrees/" in f"{posix}/"
+
+
 def get_project() -> str:
-    """Derive project name from cwd (basename of working directory)."""
+    """Derive canonical project name locally from cwd (folding linked worktrees)."""
     cwd = extract("cwd")
-    return Path(cwd).name if cwd else ""
+    if not cwd:
+        return ""
+    if os.path.isdir(cwd):
+        try:
+            top = subprocess.run(
+                ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            toplevel = top.stdout.strip() if top.returncode == 0 else ""
+            if toplevel:
+                if _in_worktree_area(toplevel):
+                    common = subprocess.run(
+                        ["git", "-C", toplevel, "rev-parse", "--git-common-dir"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                    )
+                    commondir = common.stdout.strip() if common.returncode == 0 else ""
+                    if commondir:
+                        common_path = Path(commondir)
+                        if not common_path.is_absolute():
+                            common_path = Path(toplevel) / common_path
+                        common_path = common_path.resolve()
+                        if common_path.name == ".git" and common_path.parent.name:
+                            return common_path.parent.name
+                return Path(toplevel).name
+        except Exception:
+            pass
+    return Path(cwd).name
 
 
 # WHY: The server must look in the same directory when replaying events after an outage.

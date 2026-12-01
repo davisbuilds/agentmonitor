@@ -1,6 +1,13 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { isPrivacyProtectedPath } from './privacy-protected.js';
+import {
+  deriveProjectNameFromPath,
+  getEffectiveScratchRoots,
+  isInsideScratchRoot,
+  isWorktreeContainerName,
+  setScratchRootsOverrideForTests,
+} from './project-path.js';
 
 /**
  * Canonical project identity: the git repository a working directory belongs
@@ -20,6 +27,7 @@ import path from 'node:path';
 // WHY: Expiring the cache lets a running server observe filesystem changes without resolving every
 // path on every import.
 const CACHE_TTL_MS = 30_000;
+const MAX_CACHE_ENTRIES = 2048;
 const resolved = new Map<string, { name: string | null; at: number }>();
 const reposByParent = new Map<string, { repos: string[]; at: number }>();
 
@@ -27,9 +35,26 @@ function fresh<T extends { at: number }>(entry: T | undefined): T | undefined {
   return entry && Date.now() - entry.at < CACHE_TTL_MS ? entry : undefined;
 }
 
+function setBoundedCache<T extends { at: number }>(map: Map<string, T>, key: string, entry: T): void {
+  map.delete(key);
+  if (map.size >= MAX_CACHE_ENTRIES) {
+    const now = Date.now();
+    for (const [existingKey, existingValue] of map) {
+      if (now - existingValue.at >= CACHE_TTL_MS) {
+        map.delete(existingKey);
+      }
+    }
+    while (map.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, entry);
+}
+
 function isWorktreeContainer(dir: string): boolean {
-  const name = path.basename(dir);
-  return name === '.worktrees' || name.endsWith('-worktrees');
+  return isWorktreeContainerName(path.basename(dir));
 }
 
 function inWorktreeArea(dir: string): boolean {
@@ -38,6 +63,7 @@ function inWorktreeArea(dir: string): boolean {
 }
 
 function statOrNull(target: string): fs.Stats | null {
+  if (isPrivacyProtectedPath(target)) return null;
   try {
     return fs.statSync(target);
   } catch {
@@ -47,6 +73,7 @@ function statOrNull(target: string): fs.Stats | null {
 
 /** The main repository root a gitfile's worktree belongs to, or null. */
 function worktreeMainRoot(gitfile: string): string | null {
+  if (isPrivacyProtectedPath(gitfile)) return null;
   let gitdir: string;
   try {
     const match = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(gitfile, 'utf8'));
@@ -55,6 +82,7 @@ function worktreeMainRoot(gitfile: string): string | null {
   } catch {
     return null;
   }
+  if (isPrivacyProtectedPath(gitdir)) return null;
   let commondir: string;
   try {
     commondir = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim());
@@ -67,6 +95,7 @@ function worktreeMainRoot(gitfile: string): string | null {
 /** The repository root containing an existing directory, or null. */
 function gitRoot(dir: string): string | null {
   for (let current = dir; ; current = path.dirname(current)) {
+    if (isPrivacyProtectedPath(current)) return null;
     const marker = statOrNull(path.join(current, '.git'));
     if (marker?.isDirectory()) return current;
     if (marker?.isFile()) {
@@ -79,17 +108,23 @@ function gitRoot(dir: string): string | null {
 
 /** Repository directories directly under `parent`, longest name first. */
 function siblingRepos(parent: string): string[] {
+  if (isPrivacyProtectedPath(parent)) return [];
   let repos = fresh(reposByParent.get(parent))?.repos;
   if (!repos) {
     try {
       repos = fs.readdirSync(parent, { withFileTypes: true })
-        .filter(entry => entry.isDirectory() && statOrNull(path.join(parent, entry.name, '.git')) !== null)
+        .filter(entry => {
+          if (!entry.isDirectory()) return false;
+          const childDir = path.join(parent, entry.name);
+          if (isPrivacyProtectedPath(childDir)) return false;
+          return statOrNull(path.join(childDir, '.git')) !== null;
+        })
         .map(entry => entry.name)
         .sort((a, b) => b.length - a.length);
     } catch {
       repos = [];
     }
-    reposByParent.set(parent, { repos, at: Date.now() });
+    setBoundedCache(reposByParent, parent, { repos, at: Date.now() });
   }
   return repos;
 }
@@ -117,17 +152,6 @@ function resolveRoot(dir: string): string {
   return dir;
 }
 
-let scratchRootsOverride: string[] | null = null;
-
-/** Where throwaway work happens: temp roots and app-support folders. */
-function scratchRoots(): string[] {
-  if (scratchRootsOverride) return scratchRootsOverride;
-  return [...new Set([
-    '/tmp', '/private/tmp', '/var/folders', '/private/var/folders',
-    os.tmpdir(), path.join(os.homedir(), 'Library'),
-  ])];
-}
-
 /**
  * Scratch work names no project: a directory no repository holds that is a
  * worktree container itself, or sits in a temp root or an app-support folder.
@@ -137,13 +161,20 @@ function scratchRoots(): string[] {
 function isScratch(root: string): boolean {
   if (statOrNull(path.join(root, '.git'))) return false;
   if (isWorktreeContainer(root)) return true;
-  return scratchRoots().some(scratch => root === scratch || root.startsWith(`${scratch}${path.sep}`));
+  return isInsideScratchRoot(root, getEffectiveScratchRoots());
 }
 
 /** Replace the scratch roots for a test; null restores the defaults. */
 export function setScratchRootsForTests(roots: string[] | null): void {
-  scratchRootsOverride = roots;
+  setScratchRootsOverrideForTests(roots);
   resolved.clear();
+}
+
+export function getProjectIdentityCacheSizesForTests(): { resolved: number; reposByParent: number } {
+  return {
+    resolved: resolved.size,
+    reposByParent: reposByParent.size,
+  };
 }
 
 /** The project a working directory belongs to, or null without one. */
@@ -153,8 +184,13 @@ export function projectNameFromCwd(cwd: string | null | undefined): string | nul
   const dir = path.resolve(trimmed);
   const cached = fresh(resolved.get(dir));
   if (cached) return cached.name;
+  if (isPrivacyProtectedPath(dir)) {
+    const name = deriveProjectNameFromPath(dir);
+    setBoundedCache(resolved, dir, { name, at: Date.now() });
+    return name;
+  }
   const root = resolveRoot(dir);
   const name = isScratch(root) ? null : path.basename(root) || null;
-  resolved.set(dir, { name, at: Date.now() });
+  setBoundedCache(resolved, dir, { name, at: Date.now() });
   return name;
 }
