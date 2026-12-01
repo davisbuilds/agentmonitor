@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { after } from 'node:test';
+import test, { after, mock } from 'node:test';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-project-sites-')));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -61,15 +61,92 @@ test('imported Claude and Codex events name the repository', () => {
   assert.deepEqual([...new Set(codex.map(event => event.project))], ['app']);
 });
 
-test('an ingested event with a cwd is named from it', () => {
-  const base = { session_id: 's', agent_type: 'claude_code', event_type: 'tool_use', project: 'app-task' };
-  const withCwd = normalizeIngestEvent({ ...base, cwd });
-  assert.ok(withCwd.ok);
-  assert.equal(withCwd.event.project, 'app');
-  assert.ok(!('cwd' in withCwd.event), 'the cwd is not stored');
-  const without = normalizeIngestEvent(base);
+test('normalizeIngestEvent derives project purely from strings without touching the filesystem', (t) => {
+  const statSpy = t.mock.method(fs, 'statSync', () => {
+    throw new Error('normalizeIngestEvent must not call fs.statSync');
+  });
+  const readSpy = t.mock.method(fs, 'readFileSync', () => {
+    throw new Error('normalizeIngestEvent must not call fs.readFileSync');
+  });
+  const readdirSpy = t.mock.method(fs, 'readdirSync', () => {
+    throw new Error('normalizeIngestEvent must not call fs.readdirSync');
+  });
+
+  const linkedWorktree = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'claude_code',
+    event_type: 'tool_use',
+    project: 'app',
+    cwd: '/workspace/Dev/.worktrees/app-task',
+  });
+  assert.ok(linkedWorktree.ok);
+  assert.equal(linkedWorktree.event.project, 'app', 'preserves locally canonicalized project from hook');
+  assert.ok(!('cwd' in linkedWorktree.event), 'the cwd is not stored');
+
+  const externalAgentWorktree = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'codex',
+    event_type: 'tool_use',
+    project: 'canonical-repo',
+    cwd: '/home/user/.codex/worktrees/run/canonical-repo',
+  });
+  assert.ok(externalAgentWorktree.ok);
+  assert.equal(
+    externalAgentWorktree.event.project,
+    'canonical-repo',
+    'preserves producer-resolved project for external agent worktrees under home dir',
+  );
+
+  const agentWorktree = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'claude_code',
+    event_type: 'tool_use',
+    cwd: '/workspace/Dev/app/.claude/worktrees/agent-1',
+  });
+  assert.ok(agentWorktree.ok);
+  assert.equal(agentWorktree.event.project, 'app', 'folds .claude/worktrees purely by string when project is omitted');
+
+  const codexWorktree = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'codex',
+    event_type: 'tool_use',
+    cwd: '/workspace/Dev/app/.codex/worktrees/run-2/subdir',
+  });
+  assert.ok(codexWorktree.ok);
+  assert.equal(codexWorktree.event.project, 'app', 'folds .codex/worktrees purely by string when project is omitted');
+
+  const cwdOnly = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'claude_code',
+    event_type: 'tool_use',
+    cwd: '/workspace/Dev/plain-app/',
+  });
+  assert.ok(cwdOnly.ok);
+  assert.equal(cwdOnly.event.project, 'plain-app', 'derives basename when only cwd is supplied');
+
+  const without = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'claude_code',
+    event_type: 'tool_use',
+    project: 'app-task',
+  });
   assert.ok(without.ok);
   assert.equal(without.event.project, 'app-task', 'without a cwd the given project stands');
+
+  const scratch = normalizeIngestEvent({
+    session_id: 's',
+    agent_type: 'claude_code',
+    event_type: 'tool_use',
+    project: 'ephemeral-run',
+    cwd: '/tmp/ephemeral-run',
+  });
+  assert.ok(scratch.ok);
+  assert.equal(scratch.event.project, undefined, 'suppresses scratch cwd even when project was sent');
+
+  assert.equal(statSpy.mock.callCount(), 0);
+  assert.equal(readSpy.mock.callCount(), 0);
+  assert.equal(readdirSpy.mock.callCount(), 0);
+  mock.restoreAll();
 });
 
 test('every site names no project for scratch work', () => {

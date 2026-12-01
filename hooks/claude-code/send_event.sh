@@ -42,12 +42,53 @@ extract_json_field() {
   fi
 }
 
-get_project() {
-  local cwd
-  cwd="$(extract_field cwd)"
-  if [ -n "$cwd" ]; then
-    basename "$cwd"
+is_worktree_area() {
+  local dir="$1"
+  local parent_name
+  parent_name="$(basename "$(dirname "$dir")")"
+  if [ "$parent_name" = ".worktrees" ]; then
+    return 0
   fi
+  case "$parent_name" in
+    *-worktrees) return 0 ;;
+  esac
+  case "$dir/" in
+    */.claude/worktrees/*|*/.codex/worktrees/*) return 0 ;;
+  esac
+  return 1
+}
+
+get_project() {
+  local cwd toplevel commondir common_parent
+  cwd="$(extract_field cwd)"
+  [ -n "$cwd" ] || return 0
+  if [ -d "$cwd" ] && command -v git >/dev/null 2>&1; then
+    toplevel="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$toplevel" ]; then
+      if is_worktree_area "$toplevel"; then
+        commondir="$(git -C "$toplevel" rev-parse --git-common-dir 2>/dev/null || true)"
+        if [ -n "$commondir" ]; then
+          case "$commondir" in
+            /*) ;;
+            *) commondir="$toplevel/$commondir" ;;
+          esac
+          if [ -d "$commondir" ]; then
+            commondir="$(cd "$commondir" 2>/dev/null && pwd -P)" || commondir=""
+          fi
+          if [ -n "$commondir" ] && [ "$(basename "$commondir")" = ".git" ]; then
+            common_parent="$(basename "$(dirname "$commondir")")"
+            if [ -n "$common_parent" ]; then
+              printf '%s\n' "$common_parent"
+              return 0
+            fi
+          fi
+        fi
+      fi
+      basename "$toplevel"
+      return 0
+    fi
+  fi
+  basename "$cwd"
 }
 
 # WHY: Hooks call this under set -e; a detached or missing repository must still allow delivery.

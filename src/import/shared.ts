@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import type { Database } from 'better-sqlite3';
 import { getDb } from '../db/connection.js';
-import { eventIdExists, insertEvent, refreshImportedUsage, setSessionMode } from '../db/queries.js';
+import { eventIdExists, insertEvent, refreshImportedUsage, resolveEventGitBranch, setSessionMode } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
 import { safelyMaintainTraceSummaryForEvent, safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -186,7 +186,8 @@ export function importEvents(
       duplicates++;
       continue;
     }
-    const row = insertEvent(event);
+    const gitBranch = event.branch ? null : resolveEventGitBranch(event);
+    const row = insertEvent(event, { gitBranch });
     if (row) {
       imported++;
       safelyMaintainTraceSummaryForEvent(row.id, 'historical import');

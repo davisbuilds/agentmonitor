@@ -4,6 +4,7 @@ import type { CostSource } from '../pricing/cost-provenance.js';
 import { config } from '../config.js';
 import { getHarnessAdapter } from '../harnesses/registry.js';
 import { pricingRegistry } from '../pricing/index.js';
+import { sanitizeProviderQuotaRawPayload } from '../provider-quotas/raw-payload.js';
 import { resolveGitBranch } from '../util/git-branch.js';
 import type {
   EventStatus,
@@ -602,15 +603,17 @@ export function refreshImportedUsage(event: {
 }
 
 /**
- * The branch `insertEvent` would record for this event. It may run `git`, so it
- * must be called outside any write transaction.
+ * The branch `insertEvent` can fall back to for local importers when an event
+ * carries no branch of its own. It may run `git`, so it must be called outside
+ * any write transaction and never on untrusted HTTP input.
  */
 export function resolveEventGitBranch(event: {
   project?: string;
+  branch?: string;
   source?: string;
   client_timestamp?: string;
 }): string | null {
-  if (!event.project || event.source === 'benchmark') return null;
+  if (!event.project || event.branch || event.source === 'benchmark') return null;
   if (event.source === 'import' && isHistoricalImportedEvent(event)) return null;
   return resolveGitBranch(event.project);
 }
@@ -672,6 +675,9 @@ export function insertEvent(event: {
   // WHY: Git resolution and filesystem reads can block; doing them under the write transaction would
   // stall other writers.
 
+  const gitBranch = options.gitBranch ?? null;
+  if (gitBranch && !event.branch) event.branch = gitBranch;
+
   if (!event.project || !event.branch) {
     const session = db.prepare('SELECT project, branch FROM sessions WHERE id = ?').get(event.session_id) as { project: string | null; branch: string | null } | undefined;
     if (session) {
@@ -679,9 +685,6 @@ export function insertEvent(event: {
       if (!event.branch && session.branch) event.branch = session.branch;
     }
   }
-
-  const gitBranch = options.gitBranch !== undefined ? options.gitBranch : resolveEventGitBranch(event);
-  if (gitBranch && !event.branch) event.branch = gitBranch;
 
   let costSource: CostSource | null = event.cost_usd === undefined || event.cost_usd === null
     ? null
@@ -714,14 +717,6 @@ export function insertEvent(event: {
       upsertSession(event.session_id, agentId, event.agent_type, event.project, event.branch, event.mode);
     } else {
       upsertReplayedSession(event.session_id, agentId, event.agent_type, occurredAt, event.project, event.branch, event.mode);
-    }
-
-    if (gitBranch) {
-      db.prepare(`
-        UPDATE sessions
-        SET branch = ?
-        WHERE id = ? AND (branch IS NULL OR branch != ?)
-      `).run(gitBranch, event.session_id, gitBranch);
     }
 
     let result: Database.RunResult;
@@ -1433,7 +1428,7 @@ function writeProviderQuotaSnapshot(
           lastGood.credits_has_credits,
           lastGood.credits_unlimited,
           lastGood.credits_balance,
-          lastGood.raw_payload,
+          sanitizeProviderQuotaRawPayload(input.provider, lastGood.raw_payload),
           lastGood.windows_observed_at,
         ]
       : [
@@ -1446,7 +1441,7 @@ function writeProviderQuotaSnapshot(
           credits ? (credits.has_credits ? 1 : 0) : null,
           credits ? (credits.unlimited ? 1 : 0) : null,
           credits?.balance ?? null,
-          input.raw_payload == null ? null : JSON.stringify(input.raw_payload),
+          sanitizeProviderQuotaRawPayload(input.provider, input.raw_payload),
           primary || secondary ? updatedAt : null,
         ]),
     onlyIfNewer ? 1 : 0,
