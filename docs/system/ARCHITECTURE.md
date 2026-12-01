@@ -227,16 +227,44 @@ producer timestamps must not be relabeled UTC based on appearance alone.
 ### Historical Sources
 
 `src/import/` maps Claude Code JSONL, Codex session JSONL, Antigravity conversation
-databases, and explicit benchmark results into the local model. Import hashes make
-normal reruns idempotent; `--force` is the deliberate recovery path. A Claude or
-Codex file whose size and nanosecond mtime match the state recorded with its hash
-is skipped without a read; a cleared hash (how migrations force a re-import) still
-reads it. Antigravity importer and watcher share one read-only SQLite snapshot
+databases, and explicit benchmark results into the local model. Import hashes and
+per-provider `parser_version` columns (`import_state.parser_version` and
+`watched_files.parser_version`, sourced from `HarnessAdapter.importParserVersion`
+and `watcherParserVersion`) make normal reruns idempotent and version bumps
+deterministic; `--force` remains the manual override. A Claude or Codex file whose
+size, nanosecond mtime, and `parser_version` match the recorded state is skipped
+without a read; a cleared hash or a `parser_version` mismatch forces a full
+re-parse (bypassing in-memory watcher checkpoints and forcing live
+`session_turns`/`session_items` rebuilds even when `messages.content` is
+unchanged). Scheduled runtime auto-import runs via `runImportAsync`, yielding
+between files with `setImmediate` and honoring `AbortSignal`, while
+`amon import --dry-run` and `amon sync sessions --dry-run` preview pending
+`parser_upgrades` on a read-only SQLite handle.
+
+Imported events carry compact, opaque `source_ref` provenance
+(`src/import/source-ref.ts`: `cc:<12hex>:u:<uuid>` or `cc:<12hex>:L<line>` for
+Claude Code, `cdx:<12hex>:r:<response_id>`/`L<line>`/`meta`/`end` for Codex, and
+`agr:start`/`agr:step:<idx>`/`agr:gen:<idx>` for Antigravity; `NULL` for
+`hook`/`otel`/`api`/`benchmark` rows, with no extra index on `events`). Complete
+(non-date-scoped, well-formed) imports across all three harnesses reconcile
+transactionally per file via `idx_events_session_reconcile`, matching by
+`event_id`, then `source_ref`, then one-time legacy fallback when `source_ref` is
+`NULL`. Reconciliation updates canonical `event_id` renames and field corrections
+in place, deletes stale rows owned by that physical file, refreshes
+`session_trace_summary`, and commits `import_state` atomically — while strictly
+isolating non-import rows (`source != 'import'`), parent versus `agent-*.jsonl`
+child transcripts sharing a `session_id`, and resumed-transcript `event_id`
+collisions. Date-scoped or malformed files fall back to append-only without
+deleting rows or bumping stored `parser_version`.
+
+Antigravity importer and watcher share one read-only SQLite snapshot
 reader with bounded `SQLITE_BUSY` retries (`src/import/antigravity/snapshot.ts`)
 and one WAL-aware hash token folding `.db`, `.db-wal`, `.db-shm`,
 `conversation_summaries.db` (+ `-wal`), and `transcript_full.jsonl` /
 `transcript.jsonl`, so WAL-only writes update both browser and event/usage
-projections without waiting for a checkpoint. Antigravity generation events key
+projections without waiting for a checkpoint, while keeping
+`watched_files.parser_version` and `import_state.parser_version` independent so
+each pipeline can upgrade without forcing a full re-parse of the other. Antigravity generation events key
 by stable identity (`messageId`, then `providerAssignedMessageId`, then
 `gen_metadata.idx`) while bridging legacy ordinal `gen:i` IDs against duplicates,
 and `amon costs repair-antigravity-usage` atomically reconciles legacy rows,

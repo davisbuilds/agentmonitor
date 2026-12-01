@@ -205,21 +205,6 @@ so later readers know what still needs checking.
   Use `startup.ready` to measure the subsequent warmup separately.
   [Startup readiness contract](../api/README.md#startup-health-and-readiness)
 
-### Versioned parsers (`parser_version`) and persisted `source_ref` for deterministic re-ingestion
-
-- **What**: Persist a `parser_version` alongside `import_state` and
-  `watched_files` and store a structured `source_ref` on imported events so
-  decoder fixes or ID migrations can re-project affected rows deterministically.
-- **Why or evidence**: observed during the 2026-11-27 Antigravity parity work.
-  Because `import_state` hashes source files and `events` deduplicates via
-  `INSERT OR IGNORE`, changing decoder logic or canonical event IDs (such as
-  Antigravity enum accounting fixes and ordinal-to-canonical ID migration)
-  currently requires bespoke `repair-*` CLI commands with fragile row-pairing
-  heuristics.
-- **Next**: add `parser_version` tracking to ingestion state tables and record
-  stable `source_ref` provenance on imported events so bumping a parser version
-  cleanly replaces superseded projections without one-off repair scripts.
-
 ### Codex thread names and app-job detection
 
 - **What**: Codex sessions are titled by their first real prompt, or a subagent
