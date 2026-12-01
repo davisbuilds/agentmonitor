@@ -740,6 +740,7 @@ export interface InsertParsedSessionOptions {
    * only the new ones. Stored rows are kept without being compared.
    */
   appendFrom?: number;
+  forceResetLive?: boolean;
 }
 
 export function insertParsedSession(
@@ -753,10 +754,12 @@ export function insertParsedSession(
   const txn = db.transaction((): InsertParsedSessionResult => {
     const { metadata, messages, toolCalls } = parsed;
     const skillContext = parsed.skillContext;
-    const appending = options.appendFrom !== undefined;
-    const { keep, storedIds } = appending
-      ? { keep: options.appendFrom!, storedIds: [] }
-      : storedPrefixLength(db, metadata.session_id, messages, toolCalls);
+    const appending = !options.forceResetLive && options.appendFrom !== undefined;
+    const { keep, storedIds } = options.forceResetLive
+      ? { keep: 0, storedIds: [] }
+      : appending
+        ? { keep: options.appendFrom!, storedIds: [] }
+        : storedPrefixLength(db, metadata.session_id, messages, toolCalls);
 
     if (!appending) {
       db.prepare(`

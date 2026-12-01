@@ -112,6 +112,7 @@ export function registerMaintenanceCommands(): void {
           source,
           total_files: result.totalFiles,
           skipped_files: result.skippedFiles,
+          parser_upgrades: result.parserUpgrades ?? 0,
           events_found: result.totalEventsFound,
           events_imported: result.totalEventsImported,
           events_refreshed: result.totalEventsRefreshed,
@@ -209,17 +210,38 @@ export function registerMaintenanceCommands(): void {
         for (const adapter of HARNESS_ADAPTERS) {
           fileCounts[`${adapter.id}_files`] = 0;
         }
+        const discoveredByAdapter = new Map<string, string[]>();
         let totalFiles = 0;
         for (const adapter of selectedAdapters) {
-          const count = adapter.discoverSessionFiles({ ...overrides, excludePatterns, runtimeConfig }).length;
-          fileCounts[`${adapter.id}_files`] = count;
-          totalFiles += count;
+          const files = adapter.discoverSessionFiles({ ...overrides, excludePatterns, runtimeConfig });
+          discoveredByAdapter.set(adapter.id, files);
+          fileCounts[`${adapter.id}_files`] = files.length;
+          totalFiles += files.length;
+        }
+        let parserUpgrades = 0;
+        const { resolveDbPath } = await import('../../db-path.js');
+        const configuredDbPath = resolveDbPath();
+        if (configuredDbPath !== ':memory:' && fs.existsSync(configuredDbPath)) {
+          const { countPendingWatcherUpgrades } = await import('../../watcher/index.js');
+          const { db, closeDb } = await initReadOnlyDb();
+          try {
+            for (const adapter of selectedAdapters) {
+              parserUpgrades += countPendingWatcherUpgrades(
+                db,
+                discoveredByAdapter.get(adapter.id) ?? [],
+                adapter.watcherParserVersion,
+              );
+            }
+          } finally {
+            closeDb();
+          }
         }
         printSummary(ctx, 'Session sync preview', {
           dry_run: true,
           source,
           ...fileCounts,
           total_files: totalFiles,
+          parser_upgrades: parserUpgrades,
         });
         return;
       }
@@ -231,13 +253,14 @@ export function registerMaintenanceCommands(): void {
         const db = getDb();
         const statsById: Record<string, SyncStats> = {};
         for (const adapter of HARNESS_ADAPTERS) {
-          statsById[adapter.id] = { parsed: 0, skipped: 0, errors: 0, total: 0 };
+          statsById[adapter.id] = { parsed: 0, skipped: 0, errors: 0, total: 0, parserUpgrades: 0 };
         }
         let staleTitleBackfill: Record<string, unknown> = { updated: 0, fallbackOnly: 0 };
         let totalFiles = 0;
         let parsedCount = 0;
         let skippedCount = 0;
         let errorCount = 0;
+        let parserUpgradesCount = 0;
         for (const adapter of selectedAdapters) {
           const stats = adapter.syncAll(db, {
             ...overrides,
@@ -250,6 +273,7 @@ export function registerMaintenanceCommands(): void {
           parsedCount += stats.parsed;
           skippedCount += stats.skipped;
           errorCount += stats.errors;
+          parserUpgradesCount += stats.parserUpgrades;
           const backfill = adapter.afterManualSync?.(db);
           if (backfill) staleTitleBackfill = backfill;
         }
@@ -261,6 +285,7 @@ export function registerMaintenanceCommands(): void {
           parsed: parsedCount,
           skipped: skippedCount,
           errors: errorCount,
+          parser_upgrades: parserUpgradesCount,
           stale_title_backfill: staleTitleBackfill,
         };
         printSummary(ctx, 'Session sync results', payload);

@@ -86,7 +86,8 @@ export function syncAntigravityLiveSession(
 
   // WHY: A rewritten earlier step invalidates an appended projection even when some final steps
   // still match.
-  if (parsed.metadata.message_count < startOrdinal
+  if (options.forceResetLive
+    || parsed.metadata.message_count < startOrdinal
     || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     clearProjectedSessionStream(db, sessionId);
     reset = true;

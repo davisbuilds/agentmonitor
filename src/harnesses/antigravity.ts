@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
 import { watch, type FSWatcher } from 'chokidar';
 import {
@@ -9,8 +10,13 @@ import {
   ingestAntigravitySnapshot,
 } from '../import/antigravity.js';
 import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
-import { isUnchanged, unchangedResult, type ImportFileResult } from '../import/shared.js';
-import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
+import {
+  getImportState,
+  hasImportParserUpgrade,
+  isUnchanged,
+  unchangedResult,
+  type ImportFileResult,
+} from '../import/shared.js';
 import { shouldExcludePath } from '../util/path-excludes.js';
 import {
   discoverAntigravitySessionFiles,
@@ -20,6 +26,7 @@ import {
 } from '../watcher/index.js';
 import type {
   HarnessAdapter,
+  HarnessAsyncImportOptions,
   HarnessAsyncSyncOptions,
   HarnessDiscoveryOptions,
   HarnessImportOptions,
@@ -88,12 +95,15 @@ function processAntigravityFile(
   filePath: string,
   options: HarnessImportOptions,
   db: Database.Database,
+  expectedParserVersion: number,
 ): ImportFileResult {
   try {
+    const checkOptions = { ...options, parserVersion: expectedParserVersion };
+    const parserUpgrade = hasImportParserUpgrade(getImportState(filePath, db), expectedParserVersion);
     // WHY: Antigravity can write changes only to the WAL sidecar, leaving the main database's size and
     // mtime unchanged.
     const currentHash = hashAntigravityFile(filePath);
-    if (isUnchanged(filePath, currentHash, null, options, db)) return unchangedResult(filePath, 'antigravity');
+    if (isUnchanged(filePath, currentHash, null, checkOptions, db)) return unchangedResult(filePath, 'antigravity');
 
     const snapshot = readAntigravityConversationSnapshot(filePath, {
       includeTranscript: false,
@@ -106,10 +116,8 @@ function processAntigravityFile(
       to: options.to,
       dryRun: options.dryRun,
       importStateHash: !options.dryRun && !isDateScoped ? currentHash : undefined,
+      parserVersion: expectedParserVersion,
     });
-    if (!options.dryRun && (result.eventsImported > 0 || result.eventsRefreshed > 0)) {
-      safelyMaintainTraceSummaryForSession(snapshot.sessionId, 'historical antigravity import');
-    }
 
     return {
       path: filePath,
@@ -117,9 +125,10 @@ function processAntigravityFile(
       eventsFound: result.eventsFound,
       eventsImported: result.eventsImported,
       eventsRefreshed: result.eventsRefreshed,
-      eventsRemoved: 0,
+      eventsRemoved: result.eventsRemoved,
       skippedDuplicate: result.duplicates,
       skippedUnchanged: false,
+      parserUpgrade,
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -302,18 +311,49 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
 
   importAll(db: Database.Database, options: HarnessImportOptions = {}): ImportFileResult[] {
     const files = this.discoverImportFiles(options);
-    return files.map(filePath => processAntigravityFile(filePath, options, db));
+    const parserVersion = options.parserVersion ?? this.importParserVersion;
+    return files.map(filePath => processAntigravityFile(filePath, options, db, parserVersion));
   },
 
-  syncFile(db: Database.Database, filePath: string, options?: { force?: boolean }) {
+  async importAllAsync(db: Database.Database, options: HarnessAsyncImportOptions = {}): Promise<ImportFileResult[]> {
+    const signal = options.signal;
+    if (signal?.aborted) return [];
+    const files = this.discoverImportFiles(options);
+    const parserVersion = options.parserVersion ?? this.importParserVersion;
+    const results: ImportFileResult[] = [];
+    for (const [index, filePath] of files.entries()) {
+      if (index > 0 && !signal?.aborted) {
+        try {
+          await nextTurn(undefined, { signal });
+        } catch (error) {
+          if (!signal?.aborted) throw error;
+        }
+      }
+      if (signal?.aborted) break;
+      results.push(processAntigravityFile(filePath, options, db, parserVersion));
+    }
+    return results;
+  },
+
+  syncFile(
+    db: Database.Database,
+    filePath: string,
+    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number },
+  ) {
     if (!fs.existsSync(filePath)) return { result: 'skipped' };
-    return syncAntigravitySessionFileDetailed(db, filePath, options);
+    return syncAntigravitySessionFileDetailed(db, filePath, {
+      force: options?.force,
+      parserVersion: options?.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options?.importParserVersion ?? this.importParserVersion,
+    });
   },
 
   syncAll(db: Database.Database, options: HarnessSyncOptions = {}) {
     return syncAllAntigravitySessions(db, options.antigravityDir, {
       force: options.force,
       excludePatterns: options.excludePatterns,
+      parserVersion: options.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options.importParserVersion ?? this.importParserVersion,
     });
   },
 
@@ -321,6 +361,8 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
     return syncAllAntigravityFilesAsync(db, options.antigravityDir, {
       force: options.force,
       excludePatterns: options.excludePatterns,
+      parserVersion: options.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options.importParserVersion ?? this.importParserVersion,
       signal: options.signal,
     });
   },

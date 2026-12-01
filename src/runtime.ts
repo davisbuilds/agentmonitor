@@ -17,7 +17,7 @@ import {
 import { liveBroadcaster } from './api/v2/live-stream.js';
 import { broadcaster } from './sse/emitter.js';
 import { createApp } from './app.js';
-import { runImport } from './import/index.js';
+import { runImportAsync } from './import/index.js';
 import { startProviderQuotaPolling, stopProviderQuotaPolling } from './provider-quotas/service.js';
 import { startGitActivityPolling, stopGitActivityPolling } from './git/service.js';
 import { acquireRuntimeOwnership } from './runtime-ownership.js';
@@ -50,6 +50,8 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
   let sessionChecker: ReturnType<typeof setInterval> | undefined;
   let autoImportTimer: ReturnType<typeof setInterval> | undefined;
   let autoImportDelay: ReturnType<typeof setTimeout> | undefined;
+  let autoImportController: AbortController | undefined;
+  let activeAutoImport: Promise<void> | undefined;
   let searchIndexMaintenance: SearchIndexMaintenance | undefined;
   let closing = false;
   let warmupError: string | null = null;
@@ -73,23 +75,32 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     });
   }
 
-  function autoImportAll() {
-    try {
-      const result = runImport({ source: 'all' });
-      if (result.totalEventsImported > 0 || result.totalEventsRefreshed > 0 || result.totalEventsRemoved > 0) {
-        console.log(`Auto-import: imported ${result.totalEventsImported}, refreshed ${result.totalEventsRefreshed} and removed ${result.totalEventsRemoved} events from ${result.totalFiles - result.skippedFiles} file(s)`);
-        if (broadcaster.clientCount > 0) {
-          broadcaster.broadcast('session_update', {
-            type: 'auto_import',
-            imported: result.totalEventsImported,
-            refreshed: result.totalEventsRefreshed,
-            removed: result.totalEventsRemoved,
-          });
+  function autoImportAll(): void {
+    if (closing || activeAutoImport) return;
+    const controller = new AbortController();
+    autoImportController = controller;
+    activeAutoImport = runImportAsync({ source: 'all', signal: controller.signal })
+      .then(result => {
+        if (closing || controller.signal.aborted) return;
+        if (result.totalEventsImported > 0 || result.totalEventsRefreshed > 0 || result.totalEventsRemoved > 0) {
+          console.log(`Auto-import: imported ${result.totalEventsImported}, refreshed ${result.totalEventsRefreshed} and removed ${result.totalEventsRemoved} events from ${result.totalFiles - result.skippedFiles} file(s)`);
+          if (broadcaster.clientCount > 0) {
+            broadcaster.broadcast('session_update', {
+              type: 'auto_import',
+              imported: result.totalEventsImported,
+              refreshed: result.totalEventsRefreshed,
+              removed: result.totalEventsRemoved,
+            });
+          }
         }
-      }
-    } catch (err) {
-      console.error('Auto-import error:', err);
-    }
+      })
+      .catch(err => {
+        if (!controller.signal.aborted) console.error('Auto-import error:', err);
+      })
+      .finally(() => {
+        if (autoImportController === controller) autoImportController = undefined;
+        activeAutoImport = undefined;
+      });
   }
 
   function recordWarmupFailure(phase: string, error: unknown): void {
@@ -180,6 +191,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       stopSessionSweepBroadcast();
       if (autoImportTimer) clearInterval(autoImportTimer);
       if (autoImportDelay) clearTimeout(autoImportDelay);
+      autoImportController?.abort();
 
       // WHY: EventSource reconnects automatically. Close the listener first so a client cannot
       // reconnect during shutdown.
@@ -197,6 +209,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       server?.closeIdleConnections();
 
       await attempt(stopWatcher);
+      await attempt(() => activeAutoImport);
       await attempt(() => warmupPromise);
       if (!options.noQuotaPolling) await attempt(stopProviderQuotaPolling);
       await attempt(stopGitActivityPolling);

@@ -97,9 +97,9 @@ export function reconciledEvent(row: ImportedCodexRow | undefined, event: Normal
   return { ...event, model: row.model, cost_usd };
 }
 
-/** True when the stored row already says what the parse says. */
 export function importedRowMatches(row: ImportedCodexRow, event: NormalizedIngestEvent): boolean {
-  return row.event_type === event.event_type
+  return row.event_id === (event.event_id ?? row.event_id)
+    && row.event_type === event.event_type
     && row.tool_name === (event.tool_name ?? null)
     && row.status === event.status
     && row.tokens_in === event.tokens_in
@@ -109,7 +109,44 @@ export function importedRowMatches(row: ImportedCodexRow, event: NormalizedInges
     && row.model === (event.model ?? null)
     && sameCost(row.cost_usd, event.cost_usd)
     && row.client_timestamp === (event.client_timestamp ?? null)
-    && row.metadata === serializeEventMetadata(event.metadata);
+    && row.metadata === serializeEventMetadata(event.metadata)
+    && (event.source_ref === undefined || row.source_ref === event.source_ref);
+}
+
+function matchCodexImportRows(
+  parsed: ReadonlyMap<string, NormalizedIngestEvent>,
+  storedRows: readonly ImportedCodexRow[],
+  db: Database,
+): { matched: Map<string, ImportedCodexRow>; stale: ImportedCodexRow[] } {
+  const storedById = new Map(storedRows.map(row => [row.event_id, row]));
+  const storedBySourceRef = new Map<string, ImportedCodexRow>();
+  for (const row of storedRows) {
+    if (row.source_ref) storedBySourceRef.set(row.source_ref, row);
+  }
+  const claimed = new Set<number>();
+  const matched = new Map<string, ImportedCodexRow>();
+
+  for (const [id] of parsed) {
+    const hit = storedById.get(id);
+    if (hit && !claimed.has(hit.id)) {
+      claimed.add(hit.id);
+      matched.set(id, hit);
+    }
+  }
+
+  for (const [id, parsedEvent] of parsed) {
+    if (matched.has(id) || !parsedEvent.source_ref) continue;
+    const hit = storedBySourceRef.get(parsedEvent.source_ref);
+    if (!hit || claimed.has(hit.id)) continue;
+    if (hit.event_type !== parsedEvent.event_type) continue;
+    if (parsedEvent.event_type === 'tool_use' && hit.tool_name !== (parsedEvent.tool_name ?? null)) continue;
+    if (id !== hit.event_id && !storedById.has(id) && eventIdExists(id, db)) continue;
+    claimed.add(hit.id);
+    matched.set(id, hit);
+  }
+
+  const stale = storedRows.filter(row => !claimed.has(row.id));
+  return { matched, stale };
 }
 
 function previewCodexImport(
@@ -123,10 +160,11 @@ function previewCodexImport(
     if (browsingMode !== null && !SUMMARY_MODES.has(browsingMode)) return counts;
     counts.reconciled = true;
 
-    const stored = new Map(listImportedCodexRows(sessionId, db).map(row => [row.event_id, row]));
-    counts.deleted = [...stored.keys()].filter(id => !parsed.has(id)).length;
+    const storedRows = listImportedCodexRows(sessionId, db);
+    const { matched, stale } = matchCodexImportRows(parsed, storedRows, db);
+    counts.deleted = stale.length;
     for (const [id, parsedEvent] of parsed) {
-      const row = stored.get(id);
+      const row = matched.get(id);
       if (!row) {
         if (!eventIdExists(id, db)) counts.inserted++;
       } else if (importedRowMatches(row, reconciledEvent(row, parsedEvent))) {
@@ -186,14 +224,15 @@ export function reconcileCodexImport(
   if (browsingMode !== null && !SUMMARY_MODES.has(browsingMode)) return counts;
   counts.reconciled = true;
 
-  const stored = new Map(listImportedCodexRows(sessionId, db).map(row => [row.event_id, row]));
-  const additions = [...parsed.values()].filter(event => !stored.has(event.event_id!));
+  const storedRows = listImportedCodexRows(sessionId, db);
+  const { matched: preMatched } = matchCodexImportRows(parsed, storedRows, db);
+  const additions = [...parsed.values()].filter(event => !preMatched.has(event.event_id!));
   const newest = additions.at(-1);
   const gitBranch = newest ? resolveEventGitBranch(newest) : null;
 
   db.transaction(() => {
-    const rows = new Map(listImportedCodexRows(sessionId, db).map(row => [row.event_id, row]));
-    const stale = [...rows.values()].filter(row => !parsed.has(row.event_id));
+    const rows = listImportedCodexRows(sessionId, db);
+    const { matched, stale } = matchCodexImportRows(parsed, rows, db);
     deleteImportedCodexRows(stale.map(row => row.id));
     const touched = stale.map(row => row.event_id);
     let projectionChanged = false;
@@ -204,7 +243,7 @@ export function reconcileCodexImport(
     options.onAfterDelete?.();
 
     for (const parsedEvent of parsed.values()) {
-      const existing = rows.get(parsedEvent.event_id!);
+      const existing = matched.get(parsedEvent.event_id!);
       const event = reconciledEvent(existing, parsedEvent);
       if (!existing) {
         const inserted = insertEvent({ ...event }, { gitBranch });
@@ -222,6 +261,7 @@ export function reconcileCodexImport(
       if (!updated) continue;
       counts.updated++;
       touched.push(existing.event_id);
+      if (event.event_id && event.event_id !== existing.event_id) touched.push(event.event_id);
       if (removeProjectedSourceEvent(db, sessionId, existing.event_id)) projectionChanged = true;
     }
 

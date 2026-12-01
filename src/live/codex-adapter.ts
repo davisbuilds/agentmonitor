@@ -441,7 +441,8 @@ export function syncCodexLiveSession(
   let startOrdinal = nextMessageTurnOrdinal(db, sessionId, sourceTurnPrefix);
   let reset = false;
 
-  if (parsed.metadata.message_count < startOrdinal
+  if (options.forceResetLive
+    || parsed.metadata.message_count < startOrdinal
     || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     clearProjectedSessionStream(db, sessionId);
     reset = true;

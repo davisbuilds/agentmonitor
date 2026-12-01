@@ -5,10 +5,17 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { config } from '../config.js';
 import type { EventType } from '../contracts/event-contract.js';
-import { insertEvent, markStatsDirty, resolveEventGitBranch, type EventRow } from '../db/queries.js';
+import { insertEvent, markStatsDirty, resolveEventGitBranch, truncateEventMetadata, type EventRow } from '../db/queries.js';
 import { pricingRegistry } from '../pricing/index.js';
+import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { discoverDbFilesRecursive } from '../util/file-discovery.js';
 import type { ParsedImportEvent } from './claude-code.js';
+import { sameCost } from './codex-reconcile.js';
+import {
+  ANTIGRAVITY_START_SOURCE_REF,
+  antigravityGenSourceRef,
+  antigravityStepSourceRef,
+} from './source-ref.js';
 import { deriveBillingTokens } from './antigravity/proto.js';
 import {
   hashAntigravityConversation,
@@ -139,6 +146,7 @@ export function antigravitySnapshotToEvents(
     client_timestamp: iso(firstTs),
     metadata: { _source: 'antigravity_db' },
     source: 'import',
+    source_ref: ANTIGRAVITY_START_SOURCE_REF,
   });
 
   for (const step of steps) {
@@ -163,6 +171,7 @@ export function antigravitySnapshotToEvents(
         ...(outcomeUnrecorded ? { outcome: 'unrecorded' } : {}),
       },
       source: 'import',
+      source_ref: antigravityStepSourceRef(step.idx),
     });
   }
 
@@ -214,6 +223,7 @@ export function antigravitySnapshotToEvents(
         usage_observed: true,
       },
       source: 'import',
+      source_ref: antigravityGenSourceRef(gen.idx),
     });
   });
 
@@ -459,18 +469,21 @@ export interface AntigravityIngestOptions {
   dryRun?: boolean;
   nowMs?: number;
   importStateHash?: string;
+  parserVersion?: number;
 }
 
 export interface AntigravityIngestResult {
   eventsFound: number;
   eventsImported: number;
   eventsRefreshed: number;
+  eventsRemoved: number;
   duplicates: number;
   ingestedEvents: EventRow[];
   sessionStatus: 'active' | 'idle' | 'ended';
 }
 
 interface ExistingAntigravityRow extends LegacyGenerationRowCandidate {
+  source_ref: string | null;
   event_type: string;
   tool_name: string | null;
   status: string;
@@ -583,17 +596,135 @@ export function upsertAntigravityImportState(
   filePath: string,
   fileHash: string,
   eventsImported: number,
+  parserVersion = 1,
 ): void {
   db.prepare(`
-    INSERT INTO import_state (file_path, file_hash, file_size, file_mtime, source, events_imported, imported_at)
-    VALUES (?, ?, ?, NULL, 'antigravity', ?, datetime('now'))
+    INSERT INTO import_state (file_path, file_hash, file_size, file_mtime, source, events_imported, imported_at, parser_version)
+    VALUES (?, ?, ?, NULL, 'antigravity', ?, datetime('now'), ?)
     ON CONFLICT(file_path) DO UPDATE SET
       file_hash = excluded.file_hash,
       file_size = excluded.file_size,
       file_mtime = excluded.file_mtime,
       events_imported = excluded.events_imported,
-      imported_at = datetime('now')
-  `).run(filePath, fileHash, safeFileSize(filePath), eventsImported);
+      imported_at = datetime('now'),
+      parser_version = excluded.parser_version
+  `).run(filePath, fileHash, safeFileSize(filePath), eventsImported, parserVersion);
+}
+
+function antigravityRowMatches(
+  existing: ExistingAntigravityRow,
+  event: ParsedImportEvent,
+  metadataValue: string,
+  nextProject: string | null,
+): boolean {
+  return existing.event_id === (event.event_id ?? existing.event_id)
+    && existing.source_ref === (event.source_ref ?? null)
+    && existing.event_type === event.event_type
+    && existing.tool_name === (event.tool_name ?? null)
+    && existing.status === event.status
+    && existing.tokens_in === event.tokens_in
+    && existing.tokens_out === event.tokens_out
+    && existing.cache_read_tokens === (event.cache_read_tokens ?? 0)
+    && existing.cache_write_tokens === (event.cache_write_tokens ?? 0)
+    && existing.model === (event.model ?? null)
+    && existing.project === nextProject
+    && sameCost(existing.cost_usd, event.cost_usd)
+    && existing.cost_source === (event.cost_source ?? null)
+    && existing.client_timestamp === (event.client_timestamp ?? null)
+    && (existing.metadata ?? '{}') === metadataValue;
+}
+
+function planAntigravityReconcile(
+  existingRows: readonly ExistingAntigravityRow[],
+  events: readonly ParsedImportEvent[],
+  fullEvents: readonly ParsedImportEvent[],
+  snapshot: AntigravityConversationSnapshot,
+  isDateScoped: boolean,
+): { matchedByEvent: Map<ParsedImportEvent, ExistingAntigravityRow>; staleRows: ExistingAntigravityRow[] } {
+  const existingById = new Map(existingRows.map((row) => [row.event_id, row]));
+  const existingBySourceRef = new Map<string, ExistingAntigravityRow>();
+  for (const row of existingRows) {
+    if (row.source_ref) existingBySourceRef.set(row.source_ref, row);
+  }
+
+  const claimedRowIds = new Set<number>();
+  const matchedByEvent = new Map<ParsedImportEvent, ExistingAntigravityRow>();
+
+  for (const event of events) {
+    if (!event.event_id) continue;
+    const hit = existingById.get(event.event_id);
+    if (hit && !claimedRowIds.has(hit.id)) {
+      claimedRowIds.add(hit.id);
+      matchedByEvent.set(event, hit);
+    }
+  }
+
+  for (const event of events) {
+    if (matchedByEvent.has(event) || !event.source_ref) continue;
+    const hit = existingBySourceRef.get(event.source_ref);
+    if (hit && !claimedRowIds.has(hit.id)) {
+      claimedRowIds.add(hit.id);
+      matchedByEvent.set(event, hit);
+    }
+  }
+
+  const fullCanonicalIds = new Set(
+    fullEvents.map((event) => event.event_id).filter((id): id is string => Boolean(id)),
+  );
+  const protectedCanonicalRowIds = new Set<number>(claimedRowIds);
+  if (isDateScoped) {
+    for (const row of existingRows) {
+      if (fullCanonicalIds.has(row.event_id)) protectedCanonicalRowIds.add(row.id);
+    }
+  }
+
+  const unmatchedLlmEvents = events.filter(
+    (event) => !matchedByEvent.has(event) && event.event_type === 'llm_response' && Boolean(event.event_id),
+  );
+  const unclaimedLegacyLlms = existingRows.filter(
+    (row) => row.event_type === 'llm_response' && row.source_ref === null && !protectedCanonicalRowIds.has(row.id),
+  );
+  const legacyMatchByEventId = matchLegacyAntigravityRows(
+    snapshot.sessionId,
+    unmatchedLlmEvents,
+    unclaimedLegacyLlms,
+    generationIdentityMetadataByEventId(snapshot),
+    { ordinalBound: existingRows.length + fullEvents.length },
+  );
+  for (const event of unmatchedLlmEvents) {
+    if (!event.event_id) continue;
+    const hit = legacyMatchByEventId.get(event.event_id);
+    if (hit && !claimedRowIds.has(hit.id)) {
+      claimedRowIds.add(hit.id);
+      matchedByEvent.set(event, hit);
+    }
+  }
+
+  const staleRows = isDateScoped
+    ? []
+    : existingRows.filter((row) => (
+      !claimedRowIds.has(row.id)
+      && (row.source_ref?.startsWith('agr:') || (row.source_ref === null && row.event_id.startsWith('import-agr-')))
+    ));
+
+  return { matchedByEvent, staleRows };
+}
+
+function loadExistingAntigravityRows(db: Database.Database, sessionId: string): ExistingAntigravityRow[] {
+  const hasSourceRef = db.prepare(
+    "SELECT 1 FROM pragma_table_info('events') WHERE name = 'source_ref'",
+  ).get() !== undefined;
+  const sourceRefExpr = hasSourceRef ? 'source_ref' : 'NULL AS source_ref';
+  return db.prepare(`
+    SELECT id, event_id, ${sourceRefExpr}, event_type, tool_name, status, project, client_timestamp,
+           COALESCE(tokens_in, 0) AS tokens_in,
+           COALESCE(tokens_out, 0) AS tokens_out,
+           COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
+           COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
+           model, cost_usd, cost_source, metadata
+    FROM events
+    WHERE session_id = ? AND agent_type = 'antigravity' AND source = 'import' AND event_id IS NOT NULL
+  `).all(sessionId) as ExistingAntigravityRow[];
 }
 
 export function ingestAntigravitySnapshot(
@@ -604,13 +735,53 @@ export function ingestAntigravitySnapshot(
   const events = antigravitySnapshotToEvents(snapshot, { from: options.from, to: options.to });
   const nowMs = options.nowMs ?? Date.now();
   const isDateScoped = options.from !== undefined || options.to !== undefined;
+  const fullEvents = isDateScoped ? antigravitySnapshotToEvents(snapshot) : events;
 
   if (options.dryRun) {
+    const hasEventsTable = db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'",
+    ).get() !== undefined;
+    if (!hasEventsTable) {
+      return {
+        eventsFound: events.length,
+        eventsImported: events.length,
+        eventsRefreshed: 0,
+        eventsRemoved: 0,
+        duplicates: 0,
+        ingestedEvents: [],
+        sessionStatus: targetAntigravitySessionStatus(snapshot.latestActivityIso, undefined, nowMs),
+      };
+    }
+    const existingRows = loadExistingAntigravityRows(db, snapshot.sessionId);
+    const { matchedByEvent, staleRows } = planAntigravityReconcile(
+      existingRows,
+      events,
+      fullEvents,
+      snapshot,
+      isDateScoped,
+    );
+    let eventsImported = 0;
+    let eventsRefreshed = 0;
+    let duplicates = 0;
+    for (const event of events) {
+      const existing = matchedByEvent.get(event);
+      if (existing) {
+        const meta = truncateEventMetadata(event.metadata);
+        const nextProject = event.project ?? existing.project;
+        if (!isDateScoped && !antigravityRowMatches(existing, event, meta.value, nextProject)) {
+          eventsRefreshed++;
+        }
+        duplicates++;
+      } else {
+        eventsImported++;
+      }
+    }
     return {
       eventsFound: events.length,
-      eventsImported: events.length,
-      eventsRefreshed: 0,
-      duplicates: 0,
+      eventsImported,
+      eventsRefreshed,
+      eventsRemoved: staleRows.length,
+      duplicates,
       ingestedEvents: [],
       sessionStatus: targetAntigravitySessionStatus(snapshot.latestActivityIso, undefined, nowMs),
     };
@@ -632,77 +803,121 @@ export function ingestAntigravitySnapshot(
 
   let eventsImported = 0;
   let eventsRefreshed = 0;
+  let eventsRemoved = 0;
   let duplicates = 0;
   const ingestedEvents: EventRow[] = [];
   let sessionStatus: 'active' | 'idle' | 'ended' = preliminaryStatus;
 
   const txn = db.transaction(() => {
-    const existingRows = db.prepare(`
-      SELECT id, event_id, event_type, tool_name, status, project, client_timestamp,
-             COALESCE(tokens_in, 0) AS tokens_in,
-             COALESCE(tokens_out, 0) AS tokens_out,
-             COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
-             COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
-             model, cost_usd, cost_source, metadata
-      FROM events
-      WHERE session_id = ? AND source = 'import' AND agent_type = 'antigravity' AND event_id IS NOT NULL
-    `).all(snapshot.sessionId) as ExistingAntigravityRow[];
-    const existingById = new Map(existingRows.map((row) => [row.event_id, row]));
-
-    const fullEvents = isDateScoped ? antigravitySnapshotToEvents(snapshot) : events;
-    const fullCanonicalIds = new Set(
-      fullEvents.map((event) => event.event_id).filter((id): id is string => Boolean(id)),
+    const existingRows = loadExistingAntigravityRows(db, snapshot.sessionId);
+    const { matchedByEvent, staleRows } = planAntigravityReconcile(
+      existingRows,
+      events,
+      fullEvents,
+      snapshot,
+      isDateScoped,
     );
-    const canonicalMatchedRowIds = new Set<number>();
-    for (const row of existingRows) {
-      if (fullCanonicalIds.has(row.event_id)) canonicalMatchedRowIds.add(row.id);
+
+    if (!isDateScoped && staleRows.length > 0) {
+      const deleteStale = db.prepare(`
+        DELETE FROM events
+        WHERE id = ? AND session_id = ? AND agent_type = 'antigravity' AND source = 'import'
+      `);
+      for (const row of staleRows) {
+        deleteStale.run(row.id, snapshot.sessionId);
+      }
+      eventsRemoved = staleRows.length;
     }
-    const unmatchedLlmEvents = events.filter(
-      (event) => event.event_type === 'llm_response' && event.event_id && !existingById.has(event.event_id),
-    );
 
-    const unclaimedLlms = existingRows.filter(
-      (row) => row.event_type === 'llm_response' && !canonicalMatchedRowIds.has(row.id),
+    const findGlobalEventId = db.prepare('SELECT id FROM events WHERE event_id = ?');
+    const updateFullRow = db.prepare(`
+      UPDATE events
+      SET event_id = @eventId,
+          source_ref = @sourceRef,
+          event_type = @eventType,
+          tool_name = @toolName,
+          status = @status,
+          tokens_in = @tokensIn,
+          tokens_out = @tokensOut,
+          cache_read_tokens = @cacheRead,
+          cache_write_tokens = @cacheWrite,
+          model = @model,
+          project = @project,
+          cost_usd = @costUsd,
+          cost_source = @costSource,
+          client_timestamp = @clientTimestamp,
+          metadata = @metadata,
+          payload_truncated = @truncated
+      WHERE id = @id AND session_id = @sessionId AND agent_type = 'antigravity' AND source = 'import'
+    `);
+    const migrateEventIdStmt = db.prepare(
+      "UPDATE events SET event_id = ?, source_ref = COALESCE(source_ref, ?) WHERE id = ? AND session_id = ? AND agent_type = 'antigravity' AND source = 'import'",
     );
-    const legacyMatchByEventId = matchLegacyAntigravityRows(
-      snapshot.sessionId,
-      unmatchedLlmEvents,
-      unclaimedLlms,
-      generationIdentityMetadataByEventId(snapshot),
-      { ordinalBound: existingRows.length + fullEvents.length },
+    const updateProject = db.prepare(
+      "UPDATE events SET project = ? WHERE id = ? AND session_id = ? AND agent_type = 'antigravity' AND source = 'import'",
     );
-
-    const migrateEventIdStmt = db.prepare('UPDATE events SET event_id = ? WHERE id = ?');
-    const updateProject = db.prepare('UPDATE events SET project = ? WHERE id = ?');
-    const updateEventType = db.prepare('UPDATE events SET event_type = ? WHERE id = ?');
+    const updateEventType = db.prepare(
+      "UPDATE events SET event_type = ? WHERE id = ? AND session_id = ? AND agent_type = 'antigravity' AND source = 'import'",
+    );
     const updateStepToolEvidence = db.prepare(`
       UPDATE events
       SET event_type = ?, tool_name = ?, status = ?, metadata = ?
-      WHERE id = ?
+      WHERE id = ? AND session_id = ? AND agent_type = 'antigravity' AND source = 'import'
     `);
     const updateLateAttributedGen = db.prepare(`
       UPDATE events
       SET client_timestamp = ?, model = ?, cost_usd = ?, cost_source = ?, metadata = ?
-      WHERE id = ?
+      WHERE id = ? AND session_id = ? AND agent_type = 'antigravity' AND source = 'import'
     `);
 
     for (const event of events) {
-      let existing = event.event_id ? existingById.get(event.event_id) : undefined;
-      let rowUpdated = false;
-      if (!existing && event.event_id) {
-        const legacyMatch = legacyMatchByEventId.get(event.event_id);
-        if (legacyMatch && !existingById.has(event.event_id)) {
-          migrateEventIdStmt.run(event.event_id, legacyMatch.id);
-          existingById.delete(legacyMatch.event_id);
-          legacyMatch.event_id = event.event_id;
-          existingById.set(event.event_id, legacyMatch);
-          existing = legacyMatch;
+      const existing = matchedByEvent.get(event);
+      if (existing) {
+        if (event.event_id && event.event_id !== existing.event_id) {
+          const conflict = findGlobalEventId.get(event.event_id) as { id: number } | undefined;
+          if (conflict && conflict.id !== existing.id) {
+            duplicates++;
+            continue;
+          }
+        }
+        if (!isDateScoped) {
+          const meta = truncateEventMetadata(event.metadata);
+          const nextProject = event.project ?? existing.project;
+          if (!antigravityRowMatches(existing, event, meta.value, nextProject)) {
+            updateFullRow.run({
+              id: existing.id,
+              sessionId: snapshot.sessionId,
+              eventId: event.event_id ?? existing.event_id,
+              sourceRef: event.source_ref ?? null,
+              eventType: event.event_type,
+              toolName: event.tool_name ?? null,
+              status: event.status,
+              tokensIn: event.tokens_in,
+              tokensOut: event.tokens_out,
+              cacheRead: event.cache_read_tokens ?? 0,
+              cacheWrite: event.cache_write_tokens ?? 0,
+              model: event.model ?? null,
+              project: nextProject,
+              costUsd: event.cost_usd ?? null,
+              costSource: event.cost_source ?? null,
+              clientTimestamp: event.client_timestamp ?? null,
+              metadata: meta.value,
+              truncated: meta.truncated ? 1 : 0,
+            });
+            eventsRefreshed++;
+          }
+          duplicates++;
+          continue;
+        }
+
+        let rowUpdated = false;
+        if (event.event_id && event.event_id !== existing.event_id) {
+          migrateEventIdStmt.run(event.event_id, event.source_ref ?? null, existing.id, snapshot.sessionId);
+          existing.event_id = event.event_id;
           rowUpdated = true;
         }
-      }
-      if (existing) {
         if (existing.project == null && event.project != null) {
-          updateProject.run(event.project, existing.id);
+          updateProject.run(event.project, existing.id, snapshot.sessionId);
           rowUpdated = true;
         }
         if (
@@ -719,10 +934,11 @@ export function ingestAntigravitySnapshot(
             event.status ?? existing.status,
             JSON.stringify(event.metadata ?? {}),
             existing.id,
+            snapshot.sessionId,
           );
           rowUpdated = true;
         } else if (existing.event_type === 'session_end' && event.event_type === 'turn_end') {
-          updateEventType.run(event.event_type, existing.id);
+          updateEventType.run(event.event_type, existing.id, snapshot.sessionId);
           existing.event_type = event.event_type;
           rowUpdated = true;
         }
@@ -738,6 +954,7 @@ export function ingestAntigravitySnapshot(
             event.cost_source ?? null,
             JSON.stringify(event.metadata ?? {}),
             existing.id,
+            snapshot.sessionId,
           );
           rowUpdated = true;
         }
@@ -759,14 +976,24 @@ export function ingestAntigravitySnapshot(
       sessionStatus = reconcileAntigravitySessionLifecycle(db, snapshot, { nowMs, branch: gitBranch });
     }
 
+    if (eventsImported > 0 || eventsRefreshed > 0 || eventsRemoved > 0) {
+      maintainSessionTraceSummary(snapshot.sessionId, db);
+    }
+
     if (options.importStateHash !== undefined && !isDateScoped) {
-      upsertAntigravityImportState(db, snapshot.filePath, options.importStateHash, eventsImported);
+      upsertAntigravityImportState(
+        db,
+        snapshot.filePath,
+        options.importStateHash,
+        eventsImported,
+        options.parserVersion ?? 1,
+      );
     }
   });
 
   txn();
 
-  if (eventsImported > 0 || eventsRefreshed > 0) {
+  if (eventsImported > 0 || eventsRefreshed > 0 || eventsRemoved > 0) {
     markStatsDirty();
   }
 
@@ -774,6 +1001,7 @@ export function ingestAntigravitySnapshot(
     eventsFound: events.length,
     eventsImported,
     eventsRefreshed,
+    eventsRemoved,
     duplicates,
     ingestedEvents,
     sessionStatus,

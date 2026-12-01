@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
 import { listImportedCodexRows, type EventRow } from '../db/queries.js';
 import type { ParsedImportEvent } from '../import/claude-code.js';
@@ -16,6 +17,7 @@ import { parseCodexSessionRollouts } from '../import/codex-session.js';
 import {
   diskStamp,
   getImportState,
+  hasImportParserUpgrade,
   importEvents,
   isUnchanged,
   isUnchangedOnDisk,
@@ -27,6 +29,7 @@ import { syncCodexSummaryLiveEvent } from '../live/codex-adapter.js';
 import {
   codexRolloutDependencyStamp,
   createCodexRolloutInventory,
+  createCodexRolloutInventoryAsync,
   type CodexRolloutInventory,
 } from '../util/codex-rollout-history.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, transcriptBaseName } from '../util/transcript-file.js';
@@ -38,6 +41,7 @@ import {
 } from '../watcher/index.js';
 import type {
   HarnessAdapter,
+  HarnessAsyncImportOptions,
   HarnessAsyncSyncOptions,
   HarnessDiscoveryOptions,
   HarnessImportOptions,
@@ -62,6 +66,7 @@ function appendCodexEvents(
   result: ImportFileResult,
   inventory: CodexRolloutInventory | undefined,
   db: Database.Database,
+  recordState = true,
 ): ImportFileResult {
   // WHY: An insert-only import cannot remove the old instrument's rows and would bill both.
   const end = events.find(event => event.event_type === 'session_end');
@@ -115,7 +120,9 @@ function appendCodexEvents(
   const { imported, duplicates } = importEvents(events, options.dryRun ?? false);
   result.eventsImported = imported;
   result.skippedDuplicate = duplicates;
-  recordImportState(filePath, read.hash, read.size, read.mtime, 'codex', imported, options, db);
+  if (recordState) {
+    recordImportState(filePath, read.hash, read.size, read.mtime, 'codex', imported, options, db);
+  }
   return result;
 }
 
@@ -123,19 +130,27 @@ function processCodexFile(
   filePath: string,
   options: HarnessImportOptions,
   db: Database.Database,
+  expectedParserVersion: number,
   inventory?: CodexRolloutInventory,
 ): ImportFileResult {
+  const checkOptions = { ...options, parserVersion: expectedParserVersion };
   const entry = inventory?.entries.find(item => item.filePath === filePath);
   const members = entry ? inventory?.bySessionId.get(entry.sessionId) ?? [entry] : [];
   const paginated = members.length > 1 || !!entry?.historyBase || (entry !== undefined && entry.rolloutId !== entry.sessionId);
+  const parserUpgrade = paginated
+    ? members.some(member => hasImportParserUpgrade(getImportState(member.filePath, db), expectedParserVersion))
+    : hasImportParserUpgrade(getImportState(filePath, db), expectedParserVersion);
   if (paginated) {
     const stamp = codexRolloutDependencyStamp(members, inventory!);
-    if (members.every(member => isUnchangedOnDisk(member.filePath, diskStamp(member.filePath), options, db)
-      && getImportState(member.filePath, db)?.file_hash.startsWith(CODEX_LINEAGE_VERSION)
-      && getImportState(member.filePath, db)?.file_hash.endsWith(`:${stamp}`))) return unchangedResult(filePath, 'codex');
-  } else if (isUnchangedOnDisk(filePath, diskStamp(filePath), options, db)) return unchangedResult(filePath, 'codex');
+    if (members.every(member => {
+      const state = getImportState(member.filePath, db);
+      return isUnchangedOnDisk(member.filePath, diskStamp(member.filePath), checkOptions, db)
+        && state?.file_hash.startsWith(CODEX_LINEAGE_VERSION)
+        && state?.file_hash.endsWith(`:${stamp}`);
+    })) return unchangedResult(filePath, 'codex');
+  } else if (isUnchangedOnDisk(filePath, diskStamp(filePath), checkOptions, db)) return unchangedResult(filePath, 'codex');
   const read = readCodexRollout(filePath);
-  if (!paginated && isUnchanged(filePath, read.hash, read, options, db)) return unchangedResult(filePath, 'codex');
+  if (!paginated && isUnchanged(filePath, read.hash, read, checkOptions, db)) return unchangedResult(filePath, 'codex');
   const result: ImportFileResult = {
     path: filePath,
     source: 'codex',
@@ -145,14 +160,25 @@ function processCodexFile(
     eventsRemoved: 0,
     skippedDuplicate: 0,
     skippedUnchanged: false,
+    parserUpgrade,
   };
 
   // WHY: A date-scoped import can add evidence but cannot prove that any row outside its window is
   // stale.
   const isDateScoped = options.from !== undefined || options.to !== undefined;
   const codexDir = options.codexDir ?? options.codexHome;
-  if (!options.dryRun && !isDateScoped) {
-    const { events, counts } = reconcileCodexRollout(filePath, { apply: true, codexDir, inventory }, read);
+  if (!isDateScoped) {
+    const { events, counts, malformedLines } = reconcileCodexRollout(
+      filePath,
+      {
+        apply: !options.dryRun,
+        codexDir,
+        inventory,
+        previewDb: options.dryRun ? db : undefined,
+        parserVersion: expectedParserVersion,
+      },
+      read,
+    );
     result.eventsFound = events.length;
     if (counts.reconciled) {
       result.eventsImported = counts.inserted;
@@ -161,7 +187,16 @@ function processCodexFile(
       result.skippedDuplicate = counts.unchanged;
       return result;
     }
-    return appendCodexEvents(filePath, events, read, options, result, inventory, db);
+    return appendCodexEvents(
+      filePath,
+      events,
+      read,
+      checkOptions,
+      result,
+      inventory,
+      db,
+      malformedLines === 0 && !parserUpgrade,
+    );
   }
 
   const { events } = parseCodexSessionRollouts(filePath, { ...options, codexDir, inventory, read });
@@ -171,7 +206,7 @@ function processCodexFile(
     filePath,
     events,
     read,
-    paginated ? { ...options, from: options.from ?? new Date(0) } : options,
+    paginated ? { ...checkOptions, from: options.from ?? new Date(0) } : checkOptions,
     result,
     inventory,
     db,
@@ -206,6 +241,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
   importAll(db: Database.Database, options: HarnessImportOptions = {}): ImportFileResult[] {
     const codexFiles = this.discoverImportFiles(options);
     const inventory = createCodexRolloutInventory(codexFiles);
+    const parserVersion = options.parserVersion ?? this.importParserVersion;
     const handled = new Set<string>();
     const results: ImportFileResult[] = [];
     for (const filePath of codexFiles) {
@@ -220,7 +256,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
       }
       if (entry) handled.add(entry.sessionId);
       try {
-        results.push(processCodexFile(filePath, options, db, inventory));
+        results.push(processCodexFile(filePath, options, db, parserVersion, inventory));
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (!detail.startsWith('Invalid Codex rollout history:')) throw error;
@@ -231,14 +267,58 @@ export const codexHarnessAdapter: HarnessAdapter = {
     return results;
   },
 
-  syncFile(db: Database.Database, filePath: string, options?: { force?: boolean }) {
-    return syncCodexSessionFileDetailed(db, filePath, options);
+  async importAllAsync(db: Database.Database, options: HarnessAsyncImportOptions = {}): Promise<ImportFileResult[]> {
+    const signal = options.signal;
+    if (signal?.aborted) return [];
+    const codexFiles = this.discoverImportFiles(options);
+    const inventory = await createCodexRolloutInventoryAsync(codexFiles, signal);
+    if (signal?.aborted) return [];
+    const parserVersion = options.parserVersion ?? this.importParserVersion;
+    const handled = new Set<string>();
+    const results: ImportFileResult[] = [];
+    for (const [index, filePath] of codexFiles.entries()) {
+      if (index > 0 && !signal?.aborted) {
+        try {
+          await nextTurn(undefined, { signal });
+        } catch (error) {
+          if (!signal?.aborted) throw error;
+        }
+      }
+      if (signal?.aborted) break;
+      if (filePath.endsWith(COMPRESSED_ROLLOUT_SUFFIX) && fs.existsSync(filePath.slice(0, -'.zst'.length))) {
+        results.push(unchangedResult(filePath, 'codex'));
+        continue;
+      }
+      const entry = inventory.entries.find(item => item.filePath === filePath);
+      if (entry && handled.has(entry.sessionId)) {
+        results.push(unchangedResult(filePath, 'codex'));
+        continue;
+      }
+      if (entry) handled.add(entry.sessionId);
+      try {
+        results.push(processCodexFile(filePath, options, db, parserVersion, inventory));
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        if (!detail.startsWith('Invalid Codex rollout history:')) throw error;
+        console.warn(`[import] Codex history left unchanged: ${detail}`);
+        results.push({ ...unchangedResult(filePath, 'codex'), skippedUnchanged: false, error: detail });
+      }
+    }
+    return results;
+  },
+
+  syncFile(db: Database.Database, filePath: string, options?: { force?: boolean; parserVersion?: number }) {
+    return syncCodexSessionFileDetailed(db, filePath, {
+      force: options?.force,
+      parserVersion: options?.parserVersion ?? this.watcherParserVersion,
+    });
   },
 
   syncAll(db: Database.Database, options: HarnessSyncOptions = {}) {
     return syncAllCodexFiles(db, resolveCodexRoot(options), {
       force: options.force,
       excludePatterns: options.excludePatterns,
+      parserVersion: options.parserVersion ?? this.watcherParserVersion,
     });
   },
 
@@ -247,6 +327,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
     return syncAllCodexFilesAsync(db, resolveCodexRoot(options), {
       force: options.force,
       excludePatterns: options.excludePatterns,
+      parserVersion: options.parserVersion ?? this.watcherParserVersion,
       signal: options.signal,
     }).finally(() => {
       codexSweepInProgress = false;

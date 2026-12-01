@@ -143,7 +143,7 @@ test('a discovered sweep resolves pagination once and stores one complete browse
   const f = fixture();
   f.writeLeaf();
   assert.deepEqual(watcher.syncAllCodexFiles(connection.getDb(), path.dirname(f.dir)), {
-    parsed: 1, skipped: 1, errors: 0, total: 2,
+    parsed: 1, skipped: 1, errors: 0, total: 2, parserUpgrades: 0,
   });
   assert.deepEqual(f.contents(), ['original request', 'continued request']);
   assert.deepEqual(watcher.findMissingSessionProjections(connection.getDb(), [f.root, f.leaf]), []);
