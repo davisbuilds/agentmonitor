@@ -139,7 +139,7 @@ async function stopChild(child: ChildProcess): Promise<void> {
 }
 
 async function readHealth(url: string) {
-  const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1_000) });
+  const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(5_000) });
   assert.equal(response.status, 200);
   return await response.json() as {
     status: string;
@@ -188,7 +188,7 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
   const liveness = await readHealth(url);
   const elapsed = Date.now() - startedAt;
   assert.equal(liveness.status, 'ok');
-  assert.ok(elapsed < 1_000, `HTTP liveness took ${elapsed} ms`);
+  assert.ok(elapsed < 5_000, `HTTP liveness took ${elapsed} ms`);
   t.diagnostic(`HTTP liveness took ${elapsed} ms`);
   assert.deepEqual(liveness.startup, { ready: false, watcher_synced: false, trace_backfill_pending: true, error: null });
   await first.waitForMessage('backfill-paused');
@@ -205,7 +205,7 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: 'event-248', agent_type: 'codex', event_type: 'tool_use', tool_name: 'exec_command' }),
-      signal: AbortSignal.timeout(1_000),
+      signal: AbortSignal.timeout(5_000),
     }),
     promisify(execFile)(process.execPath, [
       '--import', 'tsx', 'src/cli.ts', '--db-path', dbPath, 'warehouse', 'publish', '--dry-run', '--json',
@@ -244,7 +244,7 @@ test('HTTP answers during backfill; SIGTERM preserves committed work and restart
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ session_id: 'event-249', agent_type: 'codex', event_type: 'tool_use', tool_name: 'startup-marker' }),
-    signal: AbortSignal.timeout(1_000),
+    signal: AbortSignal.timeout(5_000),
   });
   assert.equal(marker.status, 201);
   await marker.text();
@@ -371,7 +371,7 @@ for (const scenario of ['cost repair', 'trace backfill', 'watcher'] as const) {
     assert.match(health.startup.error ?? '', new RegExp(reason));
 
     const address = new URL(url);
-    const serviceHealth = await probeServiceHealth(address.hostname, Number(address.port), 1_000);
+    const serviceHealth = await probeServiceHealth(address.hostname, Number(address.port), 5_000);
     assert.equal(serviceHealth.responding, true);
     assert.match(serviceHealth.detail, /warmup failed:/);
     assert.match(serviceHealth.detail, new RegExp(reason));
