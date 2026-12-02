@@ -309,3 +309,150 @@ test('each live adapter projects again when an earlier message changed', async (
     assert.equal(result.reset, true, agent);
   }
 });
+
+test('Claude hooks project a claude-hook summary row, upgrade cleanly to claude-jsonl, and never regress transcript rows', async () => {
+  const db = getDb();
+  const { insertEvent } = await import('../src/db/queries.js');
+  const sessionId = 'live-claude-hook-upgrade';
+  const t1 = new Date(Date.now() - 20_000).toISOString();
+  const t2 = new Date(Date.now() - 10_000).toISOString();
+  const t3 = new Date().toISOString();
+
+  insertEvent({
+    event_id: 'claude-hook-evt-1',
+    session_id: sessionId,
+    agent_type: 'claude_code',
+    event_type: 'user_prompt',
+    status: 'success',
+    tokens_in: 0,
+    tokens_out: 0,
+    project: 'demo-app',
+    source: 'hook',
+    client_timestamp: t1,
+    metadata: { prompt: 'Check failing lint rule' },
+  });
+  insertEvent({
+    event_id: 'claude-hook-evt-2',
+    session_id: sessionId,
+    agent_type: 'claude_code',
+    event_type: 'tool_use',
+    tool_name: 'Read',
+    status: 'success',
+    tokens_in: 0,
+    tokens_out: 0,
+    project: 'demo-app',
+    source: 'hook',
+    client_timestamp: t2,
+    metadata: { tool_input: { file_path: 'src/index.ts' } },
+  });
+
+  const beforeUpgrade = db.prepare(`
+    SELECT agent, project, first_message, integration_mode, fidelity, capabilities_json,
+           live_status, message_count, user_message_count, file_path
+    FROM browsing_sessions WHERE id = ?
+  `).get(sessionId) as {
+    agent: string;
+    project: string | null;
+    first_message: string | null;
+    integration_mode: string | null;
+    fidelity: string | null;
+    capabilities_json: string | null;
+    live_status: string | null;
+    message_count: number;
+    user_message_count: number;
+    file_path: string | null;
+  } | undefined;
+  assert.ok(beforeUpgrade);
+  assert.equal(beforeUpgrade.agent, 'claude');
+  assert.equal(beforeUpgrade.project, 'demo-app');
+  assert.equal(beforeUpgrade.first_message, 'Check failing lint rule');
+  assert.equal(beforeUpgrade.integration_mode, 'claude-hook');
+  assert.equal(beforeUpgrade.fidelity, 'summary');
+  assert.deepEqual(JSON.parse(beforeUpgrade.capabilities_json ?? '{}'), {
+    history: 'none',
+    search: 'none',
+    tool_analytics: 'none',
+    live_items: 'summary',
+  });
+  assert.equal(beforeUpgrade.live_status, 'live');
+  assert.equal(beforeUpgrade.message_count, 1);
+  assert.equal(beforeUpgrade.user_message_count, 1);
+  assert.equal(beforeUpgrade.file_path, null);
+
+  const hookTurns = db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ? ORDER BY id')
+    .pluck().all(sessionId) as string[];
+  assert.equal(hookTurns.length, 2);
+  assert.ok(hookTurns.every(id => id.startsWith('claude-hook:')));
+
+  const jsonl = makeSession(sessionId, [
+    {
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text: 'Check failing lint rule' }] },
+      timestamp: t1,
+    },
+    {
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Inspecting now.' }] },
+      timestamp: t2,
+    },
+  ]);
+  const parsed = parseSessionMessages(jsonl, sessionId, `/tmp/${sessionId}.jsonl`);
+  insertParsedSession(db, parsed, `/tmp/${sessionId}.jsonl`, 512, 'hash-upgrade-1');
+  const upgraded = syncClaudeLiveSession(db, parsed);
+  assert.equal(upgraded.reset, true);
+  assert.equal(upgraded.inserted_turns, 2);
+  assert.equal(upgraded.inserted_items, 2);
+
+  const upgradedTurns = db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ? ORDER BY id')
+    .pluck().all(sessionId) as string[];
+  assert.deepEqual(upgradedTurns, ['claude-message:0', 'claude-message:1']);
+
+  insertEvent({
+    event_id: 'claude-hook-evt-3',
+    session_id: sessionId,
+    agent_type: 'claude_code',
+    event_type: 'session_end',
+    status: 'success',
+    tokens_in: 0,
+    tokens_out: 0,
+    project: 'other-project',
+    source: 'hook',
+    client_timestamp: t3,
+    metadata: {},
+  });
+
+  const afterHook = db.prepare(`
+    SELECT project, integration_mode, fidelity, capabilities_json, live_status,
+           last_item_at, ended_at, message_count, user_message_count
+    FROM browsing_sessions WHERE id = ?
+  `).get(sessionId) as {
+    project: string | null;
+    integration_mode: string | null;
+    fidelity: string | null;
+    capabilities_json: string | null;
+    live_status: string | null;
+    last_item_at: string | null;
+    ended_at: string | null;
+    message_count: number;
+    user_message_count: number;
+  };
+  assert.equal(afterHook.project, 'agentmonitor');
+  assert.equal(afterHook.integration_mode, 'claude-jsonl');
+  assert.equal(afterHook.fidelity, 'full');
+  assert.deepEqual(JSON.parse(afterHook.capabilities_json ?? '{}'), {
+    history: 'full',
+    search: 'full',
+    tool_analytics: 'full',
+    live_items: 'full',
+  });
+  assert.equal(afterHook.live_status, 'ended');
+  assert.equal(afterHook.last_item_at, t3);
+  assert.equal(afterHook.ended_at, t3);
+  assert.equal(afterHook.message_count, 2);
+  assert.equal(afterHook.user_message_count, 1);
+
+  const turnsAfterHook = db.prepare('SELECT COUNT(*) FROM session_turns WHERE session_id = ?').pluck().get(sessionId);
+  const itemsAfterHook = db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(sessionId);
+  assert.equal(turnsAfterHook, 2);
+  assert.equal(itemsAfterHook, 2);
+});

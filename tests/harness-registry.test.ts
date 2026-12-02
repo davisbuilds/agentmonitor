@@ -238,8 +238,24 @@ test('insertEvent dispatches onEventIngested through the harness registry while 
     metadata: {},
   });
   assert.ok(liveClaude);
+  assert.deepEqual(
+    db.prepare('SELECT id, agent, integration_mode, fidelity FROM browsing_sessions WHERE id = ?').get('reg-claude-live'),
+    { id: 'reg-claude-live', agent: 'claude', integration_mode: 'claude-hook', fidelity: 'summary' },
+  );
+
+  insertEvent({
+    event_id: 'reg-claude-import-1',
+    session_id: 'reg-claude-import',
+    agent_type: 'claude_code',
+    event_type: 'user_prompt',
+    status: 'success',
+    tokens_in: 0,
+    tokens_out: 0,
+    source: 'import',
+    metadata: { message: 'imported claude prompt' },
+  });
   assert.equal(
-    db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get('reg-claude-live'),
+    db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get('reg-claude-import'),
     undefined,
   );
 });

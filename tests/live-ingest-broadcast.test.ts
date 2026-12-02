@@ -338,3 +338,63 @@ test('drainHookSpool broadcasts live updates for new events and offline imports 
     fs.rmSync(spoolDir, { recursive: true, force: true });
   }
 });
+
+test('POST /api/events for Claude hooks broadcasts summary stream then presence-only after claude-jsonl upgrade', async () => {
+  const capture = captureLiveFrames();
+  const db = getDb();
+  const sessionId = 'live-claude-hook-sse';
+  const earlier = new Date(Date.now() - 30_000).toISOString();
+  const later = new Date().toISOString();
+  try {
+    const hookRes = await fetch(`${baseUrl}/api/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event_id: 'claude-sse-1',
+        session_id: sessionId,
+        agent_type: 'claude_code',
+        event_type: 'user_prompt',
+        status: 'success',
+        source: 'hook',
+        client_timestamp: earlier,
+        metadata: { prompt: 'Run checks' },
+      }),
+    });
+    assert.equal(hookRes.status, 201);
+    assert.deepEqual(capture.frames.map(f => f.type), ['session_presence', 'turn_update', 'item_delta']);
+    assert.equal(capture.frames[0].payload?.integration_mode, 'claude-hook');
+    assert.equal(capture.frames[0].payload?.fidelity, 'summary');
+
+    const liveGet = await fetch(`${baseUrl}/api/v2/live/sessions/${sessionId}`);
+    assert.equal(liveGet.status, 200);
+
+    db.prepare(`
+      UPDATE browsing_sessions
+      SET integration_mode = 'claude-jsonl', fidelity = 'full', file_path = '/tmp/live-claude-hook-sse.jsonl'
+      WHERE id = ?
+    `).run(sessionId);
+
+    capture.frames.length = 0;
+    const afterRes = await fetch(`${baseUrl}/api/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event_id: 'claude-sse-2',
+        session_id: sessionId,
+        agent_type: 'claude_code',
+        event_type: 'tool_use',
+        tool_name: 'Bash',
+        status: 'success',
+        source: 'hook',
+        client_timestamp: later,
+        metadata: { tool_input: { command: 'pnpm test' } },
+      }),
+    });
+    assert.equal(afterRes.status, 201);
+    assert.deepEqual(capture.frames.map(f => f.type), ['session_presence']);
+    assert.equal(capture.frames[0].payload?.integration_mode, 'claude-jsonl');
+    assert.equal(capture.frames[0].payload?.fidelity, 'full');
+  } finally {
+    capture.detach();
+  }
+});

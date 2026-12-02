@@ -326,7 +326,7 @@ export function upsertProjectedSessionIncrement(
 ): void {
   const encoded = serializeContract(contract);
   const clearEndedAtOnActive = options.clearEndedAtOnActive === true;
-  const isTranscriptBacked = `(browsing_sessions.file_path IS NOT NULL OR browsing_sessions.integration_mode = 'codex-jsonl')`;
+  const isTranscriptBacked = `(browsing_sessions.file_path IS NOT NULL OR browsing_sessions.integration_mode IN ('codex-jsonl', 'claude-jsonl', 'antigravity-transcript'))`;
 
   db.prepare(`
     INSERT INTO browsing_sessions (
@@ -335,14 +335,11 @@ export function upsertProjectedSessionIncrement(
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = CASE
-        WHEN ${isTranscriptBacked} THEN browsing_sessions.project
+        WHEN ${isTranscriptBacked} THEN COALESCE(browsing_sessions.project, excluded.project)
         ELSE COALESCE(excluded.project, browsing_sessions.project)
       END,
       agent = COALESCE(excluded.agent, browsing_sessions.agent),
-      first_message = CASE
-        WHEN ${isTranscriptBacked} THEN browsing_sessions.first_message
-        ELSE COALESCE(browsing_sessions.first_message, excluded.first_message)
-      END,
+      first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
       relationship_type = COALESCE(browsing_sessions.relationship_type, excluded.relationship_type),
       started_at = COALESCE(browsing_sessions.started_at, excluded.started_at),
       ended_at = CASE

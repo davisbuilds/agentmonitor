@@ -2,6 +2,8 @@ import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
 import { config } from '../config.js';
+import type { EventRow } from '../db/queries.js';
+import { syncClaudeHookLiveEvent } from '../live/claude-adapter.js';
 import {
   discoverClaudeCodeLogs,
   hashFile as hashClaudeFile,
@@ -264,5 +266,19 @@ export const claudeHarnessAdapter: HarnessAdapter = {
 
   sessionIdFromFilePath(filePath: string): string {
     return transcriptBaseName(filePath);
+  },
+
+  onEventIngested(db: Database.Database, row: EventRow) {
+    const result = syncClaudeHookLiveEvent(db, row);
+    return {
+      session_id: row.session_id,
+      integration_mode: result.integration_mode,
+      fidelity: result.fidelity,
+      live_status: result.live_status,
+      last_item_at: result.last_item_at,
+      inserted_turns: result.inserted_turns,
+      inserted_items: result.inserted_items,
+      reset: false,
+    };
   },
 };

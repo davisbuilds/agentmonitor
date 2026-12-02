@@ -45,6 +45,7 @@ test('getCapabilityEntries lists every capability in a fixed order with a readab
 
 test('sessionSourceLabel names where a session came from', () => {
   assert.equal(sessionSourceLabel('claude-jsonl'), 'Claude Code transcript');
+  assert.equal(sessionSourceLabel('claude-hook'), 'Claude Code hooks');
   assert.equal(sessionSourceLabel('codex-jsonl'), 'Codex rollout file');
   assert.equal(sessionSourceLabel('codex-otel'), 'Codex telemetry');
   assert.equal(sessionSourceLabel('codex-import'), 'Codex history import');
