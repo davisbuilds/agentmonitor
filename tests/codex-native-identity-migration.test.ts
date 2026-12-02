@@ -673,7 +673,7 @@ test('uppercase native Codex UUIDs normalize across migration, ingestion boundar
   assert.equal((requestUsage[0]?.tokens_in ?? 0) + (requestUsage[0]?.tokens_out ?? 0), 120);
 });
 
-test('replacement rollout with distinct physical filename UUID resolves from session_meta and avoids duplicate rows on reparse', () => {
+test('replacement rollout with distinct physical filename UUID resolves from session_meta and avoids duplicate rows on reparse', async () => {
   clearAllTables();
   const nativeUuid = '019c0000-0000-7000-8000-000000000701';
   const physicalUuid = '019c0000-0000-7000-8000-000000000702';
@@ -717,6 +717,11 @@ test('replacement rollout with distinct physical filename UUID resolves from ses
   assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(physicalUuid), undefined);
   assert.equal(db.prepare("SELECT session_id FROM events WHERE event_id = 'ev-replacement-1'").pluck().get(), nativeUuid);
   assert.deepEqual(db.prepare('SELECT id FROM sessions').pluck().all(), [nativeUuid]);
+
+  const replacementRes = await fetch(`${baseUrl}/api/v2/sessions/${replacementId}`);
+  assert.equal(replacementRes.status, 200);
+  const replacementBody = await replacementRes.json() as { id: string };
+  assert.equal(replacementBody.id, nativeUuid);
 
   db.prepare(`
     INSERT INTO browsing_sessions (

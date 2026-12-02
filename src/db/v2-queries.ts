@@ -531,24 +531,40 @@ export function getBrowsingSession(id: string): BrowsingSessionRow | undefined {
   };
 }
 
+export function resolveRetiredSessionAlias(db: Database, id: string): string | null {
+  const hasTable = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_session_aliases'",
+  ).get() !== undefined;
+  if (!hasTable) return null;
+  const row = db.prepare(
+    'SELECT canonical_session_id FROM retired_session_aliases WHERE legacy_session_id = ?',
+  ).get(id) as { canonical_session_id: string } | undefined;
+  return row?.canonical_session_id ?? null;
+}
+
 export function getToolTimingSession(id: string): { session_id: string; agent: string; file_path: string | null } | undefined {
   const db = getDb();
+  const retired = resolveRetiredSessionAlias(db, id);
   const normalized = normalizeCodexSessionId(id);
-  const canonical = normalized !== id ? normalized : null;
+  const candidates = [...new Set([retired, normalized !== id ? normalized : null].filter((v): v is string => v !== null && v !== id))];
   const selectBrowser = db.prepare(`
     SELECT id AS session_id, agent, file_path
     FROM browsing_sessions
     WHERE id = ?
     LIMIT 1
   `);
-  const row = (selectBrowser.get(id) ?? (canonical ? selectBrowser.get(canonical) : undefined)) as
-    | { session_id: string; agent: string; file_path: string | null }
-    | undefined;
+  let row = selectBrowser.get(id) as { session_id: string; agent: string; file_path: string | null } | undefined;
+  for (const candidate of candidates) {
+    if (row) break;
+    row = selectBrowser.get(candidate) as { session_id: string; agent: string; file_path: string | null } | undefined;
+  }
   if (row) return row;
   const selectLive = db.prepare('SELECT id, agent_type FROM sessions WHERE id = ? LIMIT 1');
-  const live = (selectLive.get(id) ?? (canonical ? selectLive.get(canonical) : undefined)) as
-    | { id: string; agent_type: string }
-    | undefined;
+  let live = selectLive.get(id) as { id: string; agent_type: string } | undefined;
+  for (const candidate of candidates) {
+    if (live) break;
+    live = selectLive.get(candidate) as { id: string; agent_type: string } | undefined;
+  }
   return live && { session_id: live.id, agent: browserAgentName(live.agent_type), file_path: null };
 }
 

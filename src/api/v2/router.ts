@@ -19,6 +19,7 @@ import {
   getLiveSession,
   getSessionTurns,
   getSessionItems,
+  resolveRetiredSessionAlias,
   searchMessages,
   getMonitorToolStats,
   listMonitorSessions,
@@ -134,8 +135,6 @@ function resolveSessionIdParam(
   id: string,
   table: 'browsing_sessions' | 'sessions' | 'events' = 'browsing_sessions',
 ): string {
-  const canonical = normalizeCodexSessionId(id);
-  if (canonical === id) return id;
   const db = getDb();
   const sql = table === 'browsing_sessions'
     ? 'SELECT 1 FROM browsing_sessions WHERE id = ? LIMIT 1'
@@ -143,7 +142,11 @@ function resolveSessionIdParam(
       ? 'SELECT 1 FROM sessions WHERE id = ? LIMIT 1'
       : 'SELECT 1 FROM events WHERE session_id = ? LIMIT 1';
   if (db.prepare(sql).get(id)) return id;
-  return db.prepare(sql).get(canonical) ? canonical : id;
+  const retired = resolveRetiredSessionAlias(db, id);
+  if (retired && db.prepare(sql).get(retired)) return retired;
+  const canonical = normalizeCodexSessionId(id);
+  if (canonical !== id && db.prepare(sql).get(canonical)) return canonical;
+  return id;
 }
 
 function expectedRealizationInvalidStatus(
