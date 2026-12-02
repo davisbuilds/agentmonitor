@@ -24,13 +24,21 @@ test('a new record type is reported as unknown, apart from read and known-unused
 test('Codex lines are kinded by payload type, and an older role-only response item is a message', () => {
   const tally = tallyRecordTypes(jsonl([
     { type: 'event_msg', payload: { type: 'token_count' } },
+    { type: 'event_msg', payload: { type: 'agent_reasoning' } },
     { type: 'event_msg', payload: { type: 'agent_reasoning_v2' } },
+    { type: 'event_msg', payload: { type: 'task_started' } },
     { type: 'response_item', payload: { role: 'user', content: [] } },
     { type: 'response_item', payload: { type: 'reasoning' } },
     { type: 'session_meta', payload: {} },
   ]), codexRecordKind, CODEX_RECORD_TYPES, emptyRecordTypeTally());
-  assert.deepEqual(tally.read, { 'event_msg/token_count': 1, 'response_item/message': 1, session_meta: 1 });
-  assert.deepEqual(tally.known_unused, { 'response_item/reasoning': 1 });
+  assert.deepEqual(tally.read, {
+    'event_msg/token_count': 1,
+    'event_msg/agent_reasoning': 1,
+    'response_item/message': 1,
+    'response_item/reasoning': 1,
+    session_meta: 1,
+  });
+  assert.deepEqual(tally.known_unused, { 'event_msg/task_started': 1 });
   assert.deepEqual(tally.unknown, { 'event_msg/agent_reasoning_v2': 1 });
 });
 
