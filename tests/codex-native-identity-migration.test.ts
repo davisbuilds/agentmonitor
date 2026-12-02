@@ -737,6 +737,54 @@ test('replacement rollout with distinct physical filename UUID resolves from ses
   );
 });
 
+test('syncing a shorter legacy sibling after a richer rollout sharing a native UUID preserves the richer transcript', () => {
+  clearAllTables();
+  const sharedUuid = '019c0000-0000-7000-8000-000000000751';
+  const legacyDir = path.join(tempDir, 'codex-legacy-siblings', 'sessions');
+  fs.mkdirSync(legacyDir, { recursive: true });
+  const richerFile = path.join(legacyDir, `rollout-2026-03-08T10-00-00-${sharedUuid}.jsonl`);
+  const shorterFile = path.join(legacyDir, `rollout-2026-03-08T09-00-00-${sharedUuid}_019c0000-0000-7000-8000-000000000752.jsonl`);
+  fs.writeFileSync(richerFile, [
+    JSON.stringify({
+      timestamp: '2026-03-08T10:00:00Z',
+      type: 'session_meta',
+      payload: { id: sharedUuid, cwd: '/work/example', originator: 'codex_cli_rs', timestamp: '2026-03-08T10:00:00Z' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-08T10:00:05Z',
+      type: 'response_item',
+      payload: { role: 'user', content: [{ type: 'input_text', text: 'first prompt' }] },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-08T10:00:10Z',
+      type: 'response_item',
+      payload: { role: 'assistant', content: [{ type: 'output_text', text: 'detailed assistant response that makes this sibling clearly richer' }] },
+    }),
+  ].join('\n') + '\n');
+  fs.writeFileSync(shorterFile, [
+    JSON.stringify({
+      timestamp: '2026-03-08T09:00:00Z',
+      type: 'session_meta',
+      payload: { id: sharedUuid, cwd: '/work/example', originator: 'codex_cli_rs', timestamp: '2026-03-08T09:00:00Z' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-08T09:00:05Z',
+      type: 'response_item',
+      payload: { role: 'user', content: [{ type: 'input_text', text: 'short' }] },
+    }),
+  ].join('\n') + '\n');
+
+  const first = syncCodexSessionFileDetailed(db, richerFile);
+  assert.equal(first.result, 'parsed');
+  assert.equal(first.session_id, sharedUuid);
+  assert.equal(db.prepare('SELECT message_count FROM browsing_sessions WHERE id = ?').pluck().get(sharedUuid), 2);
+
+  const second = syncCodexSessionFileDetailed(db, shorterFile);
+  assert.equal(second.result, 'skipped');
+  assert.equal(db.prepare('SELECT message_count FROM browsing_sessions WHERE id = ?').pluck().get(sharedUuid), 2);
+  assert.equal(db.prepare('SELECT file_path FROM browsing_sessions WHERE id = ?').pluck().get(sharedUuid), richerFile);
+});
+
 test('initSchema writes a validated pre-v33 rollback backup before migrating an existing store with Codex rows', () => {
   const upgradeDir = fs.mkdtempSync(path.join(tempDir, 'v33-backup-'));
   const upgradeDbPath = path.join(upgradeDir, 'store.db');

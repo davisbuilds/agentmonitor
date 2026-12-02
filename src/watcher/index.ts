@@ -564,7 +564,7 @@ export function syncCodexSessionFileDetailed(
     const appendFrom = read.checkpoint?.messageCount;
     const parsed = chunk.parsed;
 
-    const siblings = history ? members.filter(member => member.filePath !== filePath) : [];
+    const siblings = members.filter(member => member.filePath !== filePath);
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
       const cleared = db.transaction(() => {
