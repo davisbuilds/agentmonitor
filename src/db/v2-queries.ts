@@ -2721,11 +2721,11 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     ...[...sessionById.entries()].filter(([, session]) => session.agent === 'codex').map(([id]) => id),
   ])];
   const codexKeysWithEvents = new Set<string>();
-  const seenCodexCallIds = new Set<string>();
+  const seenCodexOutcomeKeys = new Set<string>();
   for (let i = 0; i < codexEventKeys.length; i += 500) {
     const chunk = codexEventKeys.slice(i, i + 500);
     const eventRows = db.prepare(`
-      SELECT session_id, status, json_extract(metadata, '$.call_id') AS call_id
+      SELECT id, event_id, session_id, status, json_extract(metadata, '$.call_id') AS call_id
       FROM events
       WHERE session_id IN (${chunk.map(() => '?').join(', ')})
         AND agent_type = 'codex'
@@ -2734,17 +2734,29 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
         AND status IN ('success', 'error')
         AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
       ORDER BY id
-    `).all(...chunk) as Array<{ session_id: string; status: string; call_id: string | null }>;
+    `).all(...chunk) as Array<{
+      id: number;
+      event_id: string | null;
+      session_id: string;
+      status: string;
+      call_id: string | null;
+    }>;
     for (const row of eventRows) {
       const session = sessionByKey.get(`codex:${row.session_id.toLowerCase()}`) ?? sessionById.get(row.session_id);
       if (!session || session.agent !== 'codex') continue;
       const key = session.session_key.toLowerCase();
       codexKeysWithEvents.add(key);
       if (typeof row.call_id === 'string' && row.call_id.length > 0) {
-        const dedupKey = `${key}\u0000${row.call_id}`;
-        if (seenCodexCallIds.has(dedupKey)) continue;
-        seenCodexCallIds.add(dedupKey);
+        const callKey = `${key}\u0000call:${row.call_id}`;
+        if (seenCodexOutcomeKeys.has(callKey)) continue;
+        seenCodexOutcomeKeys.add(callKey);
+        seenCodexOutcomeKeys.add(`${key}\u0000src:${row.call_id}`);
+        seenCodexOutcomeKeys.add(`${key}\u0000src:${row.call_id}:result`);
       }
+      if (typeof row.event_id === 'string' && row.event_id.length > 0) {
+        seenCodexOutcomeKeys.add(`${key}\u0000src:${row.event_id}`);
+      }
+      seenCodexOutcomeKeys.add(`${key}\u0000src:codex-event:${row.id}`);
       const tally = byAgent.get('codex') ?? { results: 0, errors: 0 };
       tally.results += 1;
       if (row.status === 'error') tally.errors += 1;
@@ -2752,12 +2764,19 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     }
   }
 
-  const ids = [...sessionById.entries()]
-    .filter(([, session]) => !(session.agent === 'codex' && codexKeysWithEvents.has(session.session_key.toLowerCase())))
-    .map(([id]) => id);
+  const aggregatedIds: string[] = [];
+  const codexFallbackIds: string[] = [];
+  for (const [id, session] of sessionById.entries()) {
+    if (session.agent === 'codex' && codexKeysWithEvents.has(session.session_key.toLowerCase())) {
+      codexFallbackIds.push(id);
+    } else {
+      aggregatedIds.push(id);
+    }
+  }
+
   const outcomes: Array<{ session_id: string; results: number; errors: number }> = [];
-  for (let i = 0; i < ids.length; i += 500) {
-    const chunk = ids.slice(i, i + 500);
+  for (let i = 0; i < aggregatedIds.length; i += 500) {
+    const chunk = aggregatedIds.slice(i, i + 500);
     outcomes.push(...db.prepare(`
       SELECT session_id, COUNT(*) AS results, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors
       FROM session_items
@@ -2773,6 +2792,46 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     tally.results += row.results;
     tally.errors += row.errors;
     byAgent.set(session.agent, tally);
+  }
+
+  for (let i = 0; i < codexFallbackIds.length; i += 500) {
+    const chunk = codexFallbackIds.slice(i, i + 500);
+    const itemRows = db.prepare(`
+      SELECT session_id, source_item_id, status, json_extract(payload_json, '$.call_id') AS call_id
+      FROM session_items
+      WHERE session_id IN (${chunk.map(() => '?').join(', ')}) AND kind = 'tool_result' AND status IN ('success', 'error')
+      ORDER BY id
+    `).all(...chunk) as Array<{
+      session_id: string;
+      source_item_id: string | null;
+      status: string;
+      call_id: string | null;
+    }>;
+    for (const row of itemRows) {
+      const session = sessionById.get(row.session_id);
+      if (!session) continue;
+      const key = session.session_key.toLowerCase();
+      const sourceId = typeof row.source_item_id === 'string' && row.source_item_id.length > 0
+        ? row.source_item_id
+        : null;
+      const explicitCallId = typeof row.call_id === 'string' && row.call_id.length > 0
+        ? row.call_id
+        : sourceId?.endsWith(':result')
+          ? sourceId.slice(0, -':result'.length)
+          : sourceId;
+      if (sourceId && seenCodexOutcomeKeys.has(`${key}\u0000src:${sourceId}`)) continue;
+      if (explicitCallId && seenCodexOutcomeKeys.has(`${key}\u0000call:${explicitCallId}`)) continue;
+      if (sourceId) seenCodexOutcomeKeys.add(`${key}\u0000src:${sourceId}`);
+      if (explicitCallId) {
+        seenCodexOutcomeKeys.add(`${key}\u0000call:${explicitCallId}`);
+        seenCodexOutcomeKeys.add(`${key}\u0000src:${explicitCallId}`);
+        seenCodexOutcomeKeys.add(`${key}\u0000src:${explicitCallId}:result`);
+      }
+      const tally = byAgent.get('codex') ?? { results: 0, errors: 0 };
+      tally.results += 1;
+      if (row.status === 'error') tally.errors += 1;
+      byAgent.set('codex', tally);
+    }
   }
   return byAgent;
 }

@@ -269,3 +269,39 @@ test('gitToolCalls extracts only result output from Codex OTEL events and ignore
   const sessionGit = queries.getSessionGitActivity(rollout);
   assert.deepEqual(sessionGit.pull_requests.map(pr => pr.number), [99]);
 });
+
+test('toolOutcomesByAgent deduplicates Codex outcomes per call so transcript-only errors survive alongside OTEL events', () => {
+  const uuid = '019a0000-0000-7000-8000-000000000601';
+  const rollout = `rollout-2026-07-10T10-00-00-${uuid}`;
+  insertSession.run(rollout, 'codex-jsonl', 'epsilon', null, 'Mixed OTEL and transcript error', at(10, 10), at(10, 10, 10));
+
+  insertOtelEvent.run(
+    'ev-mixed-1',
+    uuid,
+    'success',
+    at(10, 10, 1),
+    JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'call_otel_ok', success: true }),
+  );
+  insertItem.run(
+    rollout,
+    0,
+    'call_otel_ok:result',
+    'tool_result',
+    'success',
+    JSON.stringify({ call_id: 'call_otel_ok', output: 'ok' }),
+    at(10, 10, 1),
+  );
+  insertItem.run(
+    rollout,
+    1,
+    'call_transcript_err',
+    'tool_result',
+    'error',
+    JSON.stringify({ content: 'ENOENT: missing SKILL.md', is_error: true }),
+    at(10, 10, 2),
+  );
+
+  const codex = queries.getAnalyticsHeadlines({ date_from: '2026-07-10', date_to: '2026-07-10', agent: 'codex' })
+    .tool_errors.find(entry => entry.agent === 'codex');
+  assert.deepEqual(codex, { agent: 'codex', results: 2, errors: 1, rate: 0.5, prior_rate: null });
+});
