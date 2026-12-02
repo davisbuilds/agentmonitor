@@ -187,3 +187,49 @@ export async function createValidatedDatabaseBackup(options: DatabaseBackupOptio
     fs.rmSync(tempDirectory, { recursive: true, force: true });
   }
 }
+
+export function createValidatedDatabaseBackupSync(
+  sourceDb: Database.Database,
+  options: { output: string; replace: boolean },
+): DatabaseBackupResult {
+  const source = resolveSource(sourceDb.name);
+  const output = resolveOutput(source, options.output);
+  const replaced = inspectExistingOutput(output, options.replace);
+  assertNoSidecars(output);
+
+  const tempDirectory = fs.mkdtempSync(path.join(path.dirname(output), `.${path.basename(output)}.backup-`));
+  fs.chmodSync(tempDirectory, 0o700);
+  const tempOutput = path.join(tempDirectory, path.basename(output));
+
+  try {
+    sourceDb.prepare('VACUUM INTO ?').run(tempOutput);
+    fs.chmodSync(tempOutput, 0o600);
+    const validation = validateClosedBackup(tempOutput);
+    assertNoSidecars(tempOutput);
+    const backupConn = new Database(tempOutput, { readonly: true, fileMustExist: true });
+    let totalPages: number;
+    try {
+      totalPages = Number(backupConn.pragma('page_count', { simple: true }));
+    } finally {
+      backupConn.close();
+    }
+    if (options.replace) {
+      fs.renameSync(tempOutput, output);
+    } else {
+      fs.linkSync(tempOutput, output);
+      fs.unlinkSync(tempOutput);
+    }
+    fs.chmodSync(output, 0o600);
+
+    return {
+      status: 'ok',
+      output,
+      bytes: fs.statSync(output).size,
+      total_pages: totalPages,
+      ...validation,
+      replaced,
+    };
+  } finally {
+    fs.rmSync(tempDirectory, { recursive: true, force: true });
+  }
+}

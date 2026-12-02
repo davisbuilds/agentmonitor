@@ -215,7 +215,8 @@ test('an eligible rollout keeps its browser, transcript, search and usage eviden
       file_path: 'test.ts', lines_added: 2, lines_removed: 1 }), end);
   maintainSessionTraceSummary(native, db);
   const before = {
-    browser: listBrowsingSessions(), items: getSessionItems(rollout), messages: getSessionMessages(rollout),
+    rolloutRow: listBrowsingSessions().data.find(row => row.id === rollout),
+    items: getSessionItems(rollout), messages: getSessionMessages(rollout),
     search: searchMessages({ q: 'archivalquokka' }), usage: getUsageSummary(), nativeTrace: nativeUsageSummary(native),
     transcript: getMonitorSessionTranscript(native),
   };
@@ -228,7 +229,8 @@ test('an eligible rollout keeps its browser, transcript, search and usage eviden
   assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(native), undefined);
   assert.deepEqual(getSessionItems(native).data, []);
   assert.deepEqual({
-    browser: listBrowsingSessions(), items: getSessionItems(rollout), messages: getSessionMessages(rollout),
+    rolloutRow: listBrowsingSessions().data.find(row => row.id === rollout),
+    items: getSessionItems(rollout), messages: getSessionMessages(rollout),
     search: searchMessages({ q: 'archivalquokka' }), usage: getUsageSummary(), nativeTrace: nativeUsageSummary(native),
     transcript: getMonitorSessionTranscript(native),
   }, before);

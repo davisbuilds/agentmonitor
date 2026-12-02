@@ -1,4 +1,5 @@
 import type { Database } from 'better-sqlite3';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { getDb } from './connection.js';
 import { pendingCostEventsTable } from './pending-cost-index.js';
 import { decodeSearchCursor } from './search-cursor.js';
@@ -199,32 +200,19 @@ export interface SessionTitleFields {
   first_message: string | null;
 }
 
-/**
- * The title fields of the browser session behind each id. Usage and trace rows
- * key a Codex session by its native UUID, while its browsable transcript is
- * stored under the rollout file name; both name the same session.
- */
 export function lookupSessionTitles(ids: readonly string[]): Map<string, SessionTitleFields> {
   const titles = new Map<string, SessionTitleFields>();
   if (ids.length === 0) return titles;
-  const keys = [...new Set(ids.map(id => id.toLowerCase()))];
+  const unique = [...new Set(ids)];
   const rows = getDb().prepare(`
-    SELECT id, agent, integration_mode, title, first_message, ${browserSessionKey('b')} AS session_key
-    FROM browsing_sessions b
-    WHERE b.id IN (${ids.map(() => '?').join(', ')})
-      OR (b.agent = 'codex' AND ${browserSessionKey('b')} IN (${keys.map(() => '?').join(', ')}))
-    ORDER BY CASE WHEN b.integration_mode = 'codex-jsonl' THEN 0 ELSE 1 END, b.id
-  `).all(...ids, ...keys) as Array<{
-    id: string; agent: string; title: string | null; first_message: string | null; session_key: string;
+    SELECT id, title, first_message
+    FROM browsing_sessions
+    WHERE id IN (${unique.map(() => '?').join(', ')})
+  `).all(...unique) as Array<{
+    id: string; title: string | null; first_message: string | null;
   }>;
-  for (const id of ids) {
-    const key = id.toLowerCase();
-    const matches = rows.filter(row => row.id === id || (row.agent === 'codex' && row.session_key === key));
-    if (matches.length === 0) continue;
-    titles.set(id, {
-      title: matches.find(row => row.title)?.title ?? null,
-      first_message: matches.find(row => row.first_message)?.first_message ?? null,
-    });
+  for (const row of rows) {
+    titles.set(row.id, { title: row.title, first_message: row.first_message });
   }
   return titles;
 }
@@ -259,25 +247,6 @@ function decodeTimeCursor(cursor: string | undefined): TimeCursor | null {
   return { sort_at: cursor, id: '\uffff' };
 }
 
-// WHY: The watcher and OTEL/import use different IDs for the same Codex session; deduplicate reads
-// without deleting either record.
-const codexUuidGlob = [8, 4, 4, 4, 12]
-  .map(length => '[0-9a-fA-F]'.repeat(length)).join('-');
-const codexRolloutTimestampGlob = 'dddd-dd-ddTdd-dd-dd'.replaceAll('d', '[0-9]');
-const codexRolloutGlob = `rollout-${codexRolloutTimestampGlob}-${codexUuidGlob}`;
-const sessionListCte = `WITH ranked_sessions AS (
-  SELECT *, ROW_NUMBER() OVER (
-    PARTITION BY agent, CASE
-      WHEN agent = 'codex' AND integration_mode = 'codex-jsonl'
-        AND id GLOB '${codexRolloutGlob}' THEN 'codex:' || lower(substr(id, -36))
-      WHEN agent = 'codex' AND integration_mode IN ('codex-import', 'codex-otel', 'codex-summary')
-        AND id GLOB '${codexUuidGlob}' THEN 'codex:' || lower(id)
-      ELSE 'row:' || id END
-    ORDER BY CASE WHEN integration_mode = 'codex-jsonl' THEN 0 ELSE 1 END,
-      message_count DESC, id ASC
-  ) AS identity_rank FROM browsing_sessions
-), listed_sessions AS (SELECT * FROM ranked_sessions WHERE identity_rank = 1)`;
-
 /**
  * A session someone started: not a subagent its parent delegated to, nor a
  * Codex app job. Analytics counts these as sessions; the others' messages and
@@ -290,106 +259,28 @@ function isStartedSession(relationshipType: string | null): boolean {
   return relationshipType !== 'subagent' && relationshipType !== 'internal';
 }
 
-/** The session a browser row stands for, by the same aliases sessionListCte collapses. */
-function browserSessionKey(alias: string): string {
-  return `CASE
-    WHEN ${alias}.agent = 'codex' AND ${alias}.integration_mode = 'codex-jsonl'
-      AND ${alias}.id GLOB '${codexRolloutGlob}' THEN lower(substr(${alias}.id, -36))
-    WHEN ${alias}.agent = 'codex' AND ${alias}.integration_mode IN ('codex-import', 'codex-otel', 'codex-summary')
-      AND ${alias}.id GLOB '${codexUuidGlob}' THEN lower(${alias}.id)
-    ELSE ${alias}.id END`;
-}
-
-/**
- * One trace summary per session, ranked as `sessionListCte` ranks browser rows.
- * A summary is event-backed when its session has events and projects the
- * transcript only when it has none. The watcher keys a Codex session by its
- * rollout basename (one summary per rollout file, transcript, no usage) and
- * import/OTEL by its native UUID (events, usage and cost), so one session can
- * hold several summaries. The UUID one wins, as every Claude session's summary
- * is event-backed; otherwise the rollout with the most observations. Every row
- * stays stored; `summary_rank > 1` names the ones a reader leaves out.
- */
-export const traceSummaryRankCte = `WITH ranked_summaries AS (
-  SELECT *, CASE
-      WHEN agent_type = 'codex' AND session_id GLOB '${codexRolloutGlob}' THEN lower(substr(session_id, -36))
-      WHEN agent_type = 'codex' AND session_id GLOB '${codexUuidGlob}' THEN lower(session_id)
-      ELSE session_id END AS summary_key
-  FROM session_trace_summary
-), ranked_summary_rows AS (
-  SELECT *, ROW_NUMBER() OVER (
-    PARTITION BY agent_type, summary_key
-    ORDER BY CASE WHEN agent_type = 'codex' AND session_id GLOB '${codexRolloutGlob}' THEN 1 ELSE 0 END,
-      observation_count DESC, session_id ASC
-  ) AS summary_rank FROM ranked_summaries
-), listed_summaries AS (SELECT * FROM ranked_summary_rows WHERE summary_rank = 1)`;
-
-const CODEX_ROLLOUT_ID = /^(?:rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-
-/**
- * The keys a read scoped to one session matches against `summary_key`: a Codex
- * rollout or native UUID names the lowercase UUID, which keys every summary of
- * that session.
- */
-export function codexSessionAliases(sessionId: string): string[] {
-  const uuid = CODEX_ROLLOUT_ID.exec(sessionId)?.[1];
-  return uuid ? [...new Set([sessionId, uuid, uuid.toLowerCase()])] : [sessionId];
-}
-
-/** The session a row names as its parent: Codex records the parent's native UUID. */
-function parentSessionKey(alias: string): string {
-  return `CASE WHEN ${alias}.agent = 'codex' THEN lower(${alias}.parent_session_id)
-    ELSE ${alias}.parent_session_id END`;
-}
-
-const browsableSessionsCte = (filterWhere: string): string => `${sessionListCte},
-filtered_sessions AS (
-  SELECT * FROM listed_sessions ${filterWhere}
+const browsableSessionsCte = (filterWhere: string): string => `WITH filtered_sessions AS (
+  SELECT * FROM browsing_sessions ${filterWhere}
 ),
 visible_keys AS (
-  SELECT DISTINCT f.agent, ${browserSessionKey('f')} AS session_key FROM filtered_sessions f
+  SELECT DISTINCT f.agent, f.id AS session_key FROM filtered_sessions f
   WHERE COALESCE(f.relationship_type, '') != 'internal'
 ),
 child_counts AS (
-  SELECT c.agent, ${parentSessionKey('c')} AS parent_key, COUNT(*) AS child_count
-  FROM listed_sessions c
+  SELECT c.agent, c.parent_session_id AS parent_key, COUNT(*) AS child_count
+  FROM browsing_sessions c
   WHERE c.parent_session_id IS NOT NULL AND COALESCE(c.relationship_type, '') != 'internal'
-  GROUP BY c.agent, parent_key
+  GROUP BY c.agent, c.parent_session_id
 ),
 browsable_sessions AS (
   SELECT s.*, COALESCE(cc.child_count, 0) AS child_count
   FROM filtered_sessions s
-  LEFT JOIN child_counts cc ON cc.agent = s.agent AND cc.parent_key = ${browserSessionKey('s')}
+  LEFT JOIN child_counts cc ON cc.agent = s.agent AND cc.parent_key = s.id
   WHERE COALESCE(s.relationship_type, '') != 'internal'
     AND NOT (s.parent_session_id IS NOT NULL AND EXISTS (
-      SELECT 1 FROM visible_keys k WHERE k.agent = s.agent AND k.session_key = ${parentSessionKey('s')}
+      SELECT 1 FROM visible_keys k WHERE k.agent = s.agent AND k.session_key = s.parent_session_id
     ))
 )`;
-
-// WHY: An arbitrary producer mode cannot establish that a browser projection belongs to a native
-// Codex session.
-function observedBrowserIdentity(): string {
-  return `CASE
-    WHEN agent = 'codex' AND integration_mode = 'codex-jsonl'
-      AND id GLOB '${codexRolloutGlob}' THEN lower(substr(id, -36))
-    WHEN agent = 'codex' AND integration_mode IN ('codex-import', 'codex-otel', 'codex-summary')
-      AND id GLOB '${codexUuidGlob}' THEN lower(id)
-    WHEN agent = 'codex' THEN 'projection:' || id
-    ELSE id END`;
-}
-
-/**
- * The session an event row stands for. Events carry no integration mode, so a
- * Codex event names its session by the exact rollout or UUID grammar alone: an
- * older import keyed some events by the rollout basename, and they belong to
- * the same native session as the browser rows `observedBrowserIdentity` maps.
- */
-function observedEventIdentity(): string {
-  return `CASE
-    WHEN agent_type = 'codex' AND session_id GLOB '${codexRolloutGlob}' THEN lower(substr(session_id, -36))
-    WHEN agent_type = 'codex' AND session_id GLOB '${codexUuidGlob}' THEN lower(session_id)
-    ELSE session_id END`;
-}
 
 const activityClass = `CASE WHEN b.relationship_type = 'subagent' THEN 'delegated'
   WHEN b.relationship_type = 'internal' THEN 'internal'
@@ -401,20 +292,19 @@ const activityClass = `CASE WHEN b.relationship_type = 'subagent' THEN 'delegate
     AND b.parent_session_id IS NULL AND b.has_user_evidence THEN 'conversation'
   ELSE 'unclassified' END`;
 
-const observedSessionsCte = `${sessionListCte},
-  browser AS (
-    SELECT *, ${observedBrowserIdentity()} AS session_id,
+const observedSessionsCte = `WITH browser AS (
+    SELECT *, id AS session_id,
       ${observedInstant('started_at')} AS instant
-    FROM listed_sessions
+    FROM browsing_sessions
   ), event_evidence AS (
     SELECT CASE WHEN agent_type = 'claude_code' THEN 'claude' ELSE agent_type END AS agent,
-      ${observedEventIdentity()} AS session_id,
+      session_id,
       MIN(CASE WHEN client_timestamp IS NULL
         THEN strftime('%Y-%m-%dT%H:%M:%fZ', created_at)
         ELSE ${observedInstant('client_timestamp')} END) AS instant,
       MAX(CASE WHEN ${usageMetricPresenceCondition('events')} THEN 1 ELSE 0 END) AS has_usage
     FROM events WHERE ${excludeBenchmarkUsageCondition('events')}
-    GROUP BY agent, 2
+    GROUP BY agent, session_id
   ), identities AS (
     SELECT agent, session_id FROM browser UNION SELECT agent, session_id FROM event_evidence
   ), observed AS MATERIALIZED (
@@ -499,21 +389,19 @@ export function getDailyConversationActivity(since: string, until: string) {
   const through = localDayEndExclusive(until);
   const eventEvidence = `SELECT
     CASE WHEN agent_type = 'claude_code' THEN 'claude' ELSE agent_type END,
-    ${observedEventIdentity()},
+    session_id,
     ${activityEventInstant('events')}
     FROM events INDEXED BY idx_events_daily_activity WHERE ${excludeBenchmarkUsageCondition('events')}
       AND (event_type IN ('user_prompt', 'tool_use') OR ${usageMetricPresenceCondition('events')})`;
-  const query = `${sessionListCte}, all_browser AS (
-    SELECT *, ${observedBrowserIdentity()} AS session_id,
-      ${observedInstant('started_at')} AS instant FROM ranked_sessions
-  ), browser AS MATERIALIZED (
-    SELECT a.*, EXISTS (SELECT 1 FROM all_browser sibling JOIN messages m ON m.session_id=sibling.id
-      WHERE sibling.agent=a.agent AND sibling.session_id=a.session_id AND m.role='user') AS has_user_evidence
-    FROM all_browser a WHERE identity_rank = 1
+  const query = `WITH browser AS MATERIALIZED (
+    SELECT b.*, b.id AS session_id,
+      ${observedInstant('b.started_at')} AS instant,
+      EXISTS (SELECT 1 FROM messages m WHERE m.session_id = b.id AND m.role = 'user') AS has_user_evidence
+    FROM browsing_sessions b
   ), evidence AS (
     SELECT b.agent, b.session_id, ${observedInstant('m.timestamp')} AS instant
       FROM messages m INDEXED BY idx_messages_daily_activity
-      JOIN all_browser b ON m.session_id = b.id
+      JOIN browser b ON m.session_id = b.id
       WHERE m.role IN ('user', 'assistant', 'tool')
         AND (${observedInstant('m.timestamp')} IS NULL
           OR (${observedInstant('m.timestamp')} >= ? AND ${observedInstant('m.timestamp')} < ?))
@@ -617,27 +505,14 @@ export function listBrowsingSessions(params: SessionsListParams = {}): SessionsR
 }
 
 function lookupSessionTraceCoverage(id: string): BrowsingSessionRow['trace_coverage'] {
-  const db = getDb();
-  const keys = codexSessionAliases(id);
-  const placeholders = keys.map(() => '?').join(', ');
-  const rows = db.prepare(`
-    SELECT session_id, agent_type, observation_count, coverage_json
+  const row = getDb().prepare(`
+    SELECT coverage_json
     FROM session_trace_summary
-    WHERE session_id IN (${placeholders})
-  `).all(...keys) as Array<{
-    session_id: string;
-    agent_type: string | null;
-    observation_count: number;
-    coverage_json: string;
-  }>;
-  if (rows.length === 0) return null;
-  const preferred = rows.sort((a, b) => {
-    const aRollout = a.agent_type === 'codex' && a.session_id.startsWith('rollout-') ? 1 : 0;
-    const bRollout = b.agent_type === 'codex' && b.session_id.startsWith('rollout-') ? 1 : 0;
-    return aRollout - bRollout || b.observation_count - a.observation_count || a.session_id.localeCompare(b.session_id);
-  })[0]!;
+    WHERE session_id = ?
+  `).get(id) as { coverage_json: string } | undefined;
+  if (!row) return null;
   try {
-    const parsed = JSON.parse(preferred.coverage_json) as unknown;
+    const parsed = JSON.parse(row.coverage_json) as unknown;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? parsed as NonNullable<BrowsingSessionRow['trace_coverage']>
       : null;
@@ -656,23 +531,40 @@ export function getBrowsingSession(id: string): BrowsingSessionRow | undefined {
   };
 }
 
-/** A monitor UUID and its browsable rollout alias address the same native transcript. */
+export function resolveRetiredSessionAlias(db: Database, id: string): string | null {
+  const hasTable = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_session_aliases'",
+  ).get() !== undefined;
+  if (!hasTable) return null;
+  const row = db.prepare(
+    'SELECT canonical_session_id FROM retired_session_aliases WHERE legacy_session_id = ?',
+  ).get(id) as { canonical_session_id: string } | undefined;
+  return row?.canonical_session_id ?? null;
+}
+
 export function getToolTimingSession(id: string): { session_id: string; agent: string; file_path: string | null } | undefined {
   const db = getDb();
-  const nativeId = codexSessionAliases(id).at(-1)!;
-  // WHY: A replacement rollout can store both native and physical UUIDs in its basename.
-  const timingKey = `CASE WHEN b.agent = 'codex' AND b.integration_mode = 'codex-jsonl'
-    AND b.id GLOB '${codexRolloutGlob}_${codexUuidGlob}' THEN lower(substr(b.id, -73, 36))
-    ELSE ${browserSessionKey('b')} END`;
-  const row = db.prepare(`
-    SELECT ${timingKey} AS session_id, agent, file_path FROM browsing_sessions b
-    WHERE b.id = ? OR (b.agent = 'codex' AND ${timingKey} = ?)
-    ORDER BY (b.file_path IS NOT NULL) DESC, (b.id = ?) DESC, b.id LIMIT 1
-  `).get(id, nativeId, id) as { session_id: string; agent: string; file_path: string | null } | undefined;
+  const retired = resolveRetiredSessionAlias(db, id);
+  const normalized = normalizeCodexSessionId(id);
+  const candidates = [...new Set([retired, normalized !== id ? normalized : null].filter((v): v is string => v !== null && v !== id))];
+  const selectBrowser = db.prepare(`
+    SELECT id AS session_id, agent, file_path
+    FROM browsing_sessions
+    WHERE id = ?
+    LIMIT 1
+  `);
+  let row = selectBrowser.get(id) as { session_id: string; agent: string; file_path: string | null } | undefined;
+  for (const candidate of candidates) {
+    if (row) break;
+    row = selectBrowser.get(candidate) as { session_id: string; agent: string; file_path: string | null } | undefined;
+  }
   if (row) return row;
-  const live = db.prepare(`SELECT id, agent_type FROM sessions WHERE id = ? OR (agent_type = 'codex' AND id = ?)
-    ORDER BY (id = ?) DESC LIMIT 1`)
-    .get(id, nativeId, id) as { id: string; agent_type: string } | undefined;
+  const selectLive = db.prepare('SELECT id, agent_type FROM sessions WHERE id = ? LIMIT 1');
+  let live = selectLive.get(id) as { id: string; agent_type: string } | undefined;
+  for (const candidate of candidates) {
+    if (live) break;
+    live = selectLive.get(candidate) as { id: string; agent_type: string } | undefined;
+  }
   return live && { session_id: live.id, agent: browserAgentName(live.agent_type), file_path: null };
 }
 
@@ -702,15 +594,14 @@ export function listObservedExecutions(params: { limit?: number; offset?: number
 
 export function getSessionChildren(parentId: string): BrowsingSessionRow[] {
   const db = getDb();
-  const parent = db.prepare(`SELECT agent, ${browserSessionKey('b')} AS session_key FROM browsing_sessions b WHERE b.id = ?`)
-    .get(parentId) as { agent: string; session_key: string } | undefined;
+  const parent = db.prepare('SELECT agent FROM browsing_sessions WHERE id = ?')
+    .get(parentId) as { agent: string } | undefined;
   if (!parent) return [];
   return (db.prepare(`
-    ${sessionListCte}
-    SELECT * FROM listed_sessions c
-    WHERE c.parent_session_id IS NOT NULL AND c.agent = ? AND ${parentSessionKey('c')} = ?
-    ORDER BY c.started_at, c.id
-  `).all(parent.agent, parent.session_key) as BrowsingSessionDbRow[]).map(mapBrowsingSessionRow);
+    SELECT * FROM browsing_sessions
+    WHERE parent_session_id = ? AND agent = ?
+    ORDER BY started_at, id
+  `).all(parentId, parent.agent) as BrowsingSessionDbRow[]).map(mapBrowsingSessionRow);
 }
 
 interface LiveSessionsResult {
@@ -1412,7 +1303,7 @@ export function getAnalyticsCoverage(
   const toolAnalyticsExpr = analyticsCapabilityExpr('tool_analytics');
   const liveItemsExpr = analyticsCapabilityExpr('live_items');
 
-  const row = db.prepare(`${sessionListCte}
+  const row = db.prepare(`
     SELECT
       COUNT(*) as matching_sessions,
       COALESCE(SUM(CASE WHEN ${includedCondition} THEN 1 ELSE 0 END), 0) as included_sessions,
@@ -1435,7 +1326,7 @@ export function getAnalyticsCoverage(
       COALESCE(SUM(CASE WHEN ${liveItemsExpr} = 'summary' THEN 1 ELSE 0 END), 0) as live_items_summary,
       COALESCE(SUM(CASE WHEN ${liveItemsExpr} = 'none' THEN 1 ELSE 0 END), 0) as live_items_none,
       COALESCE(SUM(CASE WHEN ${liveItemsExpr} = 'unknown' THEN 1 ELSE 0 END), 0) as live_items_unknown
-    FROM listed_sessions
+    FROM browsing_sessions
     ${filter.where}
   `).get(...filter.values) as Record<string, number>;
 
@@ -1484,19 +1375,18 @@ export function getAnalyticsCoverage(
   };
 }
 
-// WHY: Analytics and the session list must count recognized aliases as the same session.
 export function getAnalyticsSummary(params: AnalyticsParams = {}): AnalyticsSummary {
   const db = getDb();
   const filter = buildAnalyticsFilterState(params);
 
-  const row = db.prepare(`${sessionListCte}
+  const row = db.prepare(`
     SELECT
       COALESCE(${startedSessionCount}, 0) as total_sessions,
       COALESCE(SUM(message_count), 0) as total_messages,
       COALESCE(SUM(user_message_count), 0) as total_user_messages,
       MIN(started_at) as earliest,
       MAX(started_at) as latest
-    FROM listed_sessions
+    FROM browsing_sessions
     ${filter.where}
   `).get(...filter.values) as {
     total_sessions: number;
@@ -1532,9 +1422,9 @@ export function getAnalyticsActivity(params: AnalyticsParams = {}): ActivityData
   const db = getDb();
   const filter = buildAnalyticsFilterState(params);
 
-  const rows = db.prepare(`${sessionListCte}
+  const rows = db.prepare(`
     SELECT started_at, message_count, user_message_count, relationship_type
-    FROM listed_sessions
+    FROM browsing_sessions
     ${filter.where}
   `).all(...filter.values) as Array<{
     started_at: string | null; message_count: number; user_message_count: number; relationship_type: string | null;
@@ -1587,13 +1477,13 @@ export function getAnalyticsProjects(params: AnalyticsParams = {}): ProjectBreak
   const filter = buildAnalyticsFilterState(params);
   const where = ['project IS NOT NULL', ...filter.conditions].join(' AND ');
 
-  return db.prepare(`${sessionListCte}
+  return db.prepare(`
     SELECT
       project,
       COALESCE(${startedSessionCount}, 0) as session_count,
       COALESCE(SUM(message_count), 0) as message_count,
       COALESCE(SUM(user_message_count), 0) as user_message_count
-    FROM listed_sessions
+    FROM browsing_sessions
     WHERE ${where}
     GROUP BY project
     ORDER BY message_count DESC, session_count DESC, project ASC
@@ -2487,16 +2377,15 @@ export function getAnalyticsHourOfWeek(params: AnalyticsParams = {}): HourOfWeek
         WHERE COALESCE(json_extract(block.value, '$.type'), '') != 'tool_result'
       )
   `).all(...windowValues) as Array<{ session_id: string; slot: string }>;
-  // WHY: Joining listed_sessions into this query prevents the index range scan.
-  const inScope = new Set((db.prepare(`${sessionListCte}
-    SELECT id FROM listed_sessions ${scope.where}
+  const inScope = new Set((db.prepare(`
+    SELECT id FROM browsing_sessions ${scope.where}
   `).all(...scope.values) as Array<{ id: string }>).map(row => row.id));
   // WHY: Summary-only sessions have no timestamped messages from which to derive their active hour.
-  const untimed = db.prepare(`${sessionListCte}
+  const untimed = db.prepare(`
     SELECT id, started_at, message_count, user_message_count
-    FROM listed_sessions
+    FROM browsing_sessions
     ${filter.where}${filter.where ? ' AND' : ' WHERE'} NOT EXISTS (
-      SELECT 1 FROM messages m WHERE m.session_id = listed_sessions.id AND ${instant} IS NOT NULL
+      SELECT 1 FROM messages m WHERE m.session_id = browsing_sessions.id AND ${instant} IS NOT NULL
     )
   `).all(...filter.values) as Array<{ id: string; started_at: string | null; message_count: number; user_message_count: number }>;
 
@@ -2551,7 +2440,7 @@ export function getAnalyticsTopSessions(params: AnalyticsParams = {}): TopSessio
   const filter = buildAnalyticsFilterState(params, 'bs');
   const limit = Math.min(Math.max(params.limit ?? 10, 1), 50);
 
-  return db.prepare(`${sessionListCte}
+  return db.prepare(`
     SELECT
       bs.id,
       bs.project,
@@ -2564,7 +2453,7 @@ export function getAnalyticsTopSessions(params: AnalyticsParams = {}): TopSessio
       bs.user_message_count,
       COALESCE(tc.tool_call_count, 0) as tool_call_count,
       bs.fidelity
-    FROM listed_sessions bs
+    FROM browsing_sessions bs
     LEFT JOIN (
       SELECT session_id, COUNT(*) as tool_call_count
       FROM tool_calls
@@ -2652,26 +2541,18 @@ export function getAnalyticsHeadlines(params: AnalyticsParams = {}): AnalyticsHe
   };
 }
 
-/**
- * The session id behind every row with a transcript, lowercased, as usage
- * events key it. A transcript is stored message history, by the rule behind
- * `transcript_available`: a telemetry-only Codex session has a summary row
- * but none. A set of ids, so a session stored under its rollout and its UUID
- * is one entry; it counts nothing, which is why it may read the rows directly.
- */
 function transcriptSessionKeys(): Set<string> {
   return new Set((getDb().prepare(`
-    SELECT ${browserSessionKey('b')} AS session_key FROM browsing_sessions b
+    SELECT b.id FROM browsing_sessions b
     WHERE ${analyticsCapabilityExpr('history', 'b')} != 'none'
       AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = b.id)
-  `).all() as Array<{ session_key: string }>).map(row => row.session_key.toLowerCase()));
+  `).all() as Array<{ id: string }>).map(row => row.id.toLowerCase()));
 }
 
-/** Per start day: every listed session row, and the ones that are delegated work. */
 function sessionDelegationByDay(params: AnalyticsParams): Map<string, { rows: number; delegated: number }> {
   const filter = buildAnalyticsFilterState(params);
-  const rows = getDb().prepare(`${sessionListCte}
-    SELECT started_at, relationship_type FROM listed_sessions ${filter.where}
+  const rows = getDb().prepare(`
+    SELECT started_at, relationship_type FROM browsing_sessions ${filter.where}
   `).all(...filter.values) as Array<{ started_at: string | null; relationship_type: string | null }>;
   const byDay = new Map<string, { rows: number; delegated: number }>();
   for (const row of rows) {
@@ -2694,36 +2575,21 @@ function outcomeRate(tally: ToolOutcomeTally): number | null {
   return tally.results > 0 ? roundRate(tally.errors / tally.results) : null;
 }
 
-/**
- * Tool outcomes per agent, by session start. Claude records them in the
- * transcript (is_error); Codex in its OTEL tool results, which land on the
- * session's UUID row rather than the rollout row the session list shows, so
- * every row of a listed session contributes. A rollout's 'completed' records
- * no outcome and counts neither way.
- */
 function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTally> {
   const db = getDb();
   const filter = buildAnalyticsFilterState(params);
-  const listed = db.prepare(`${sessionListCte}
-    SELECT agent, ${browserSessionKey('listed_sessions')} AS session_key FROM listed_sessions ${filter.where}
-  `).all(...filter.values) as Array<{ agent: string; session_key: string }>;
-  const sessionByKey = new Map(listed.map(row => [`${row.agent}:${row.session_key.toLowerCase()}`, row]));
-  const sessionById = new Map<string, (typeof listed)[number]>();
-  for (const row of db.prepare(`SELECT id, agent, ${browserSessionKey('b')} AS session_key FROM browsing_sessions b`)
-    .all() as Array<{ id: string; agent: string; session_key: string }>) {
-    const session = sessionByKey.get(`${row.agent}:${row.session_key.toLowerCase()}`);
-    if (session) sessionById.set(row.id, session);
-  }
+  const listed = db.prepare(`
+    SELECT id, agent FROM browsing_sessions ${filter.where}
+  `).all(...filter.values) as Array<{ id: string; agent: string }>;
+  const sessionById = new Map(listed.map(row => [row.id, row]));
 
   const byAgent = new Map<string, ToolOutcomeTally>();
-  const codexEventKeys = [...new Set([
-    ...listed.filter(row => row.agent === 'codex').map(row => row.session_key),
-    ...[...sessionById.entries()].filter(([, session]) => session.agent === 'codex').map(([id]) => id),
-  ])];
-  const codexKeysWithEvents = new Set<string>();
+  const codexIds = listed.filter(row => row.agent === 'codex').map(row => row.id);
+  const codexIdsWithEvents = new Set<string>();
   const seenCodexOutcomeKeys = new Set<string>();
-  for (let i = 0; i < codexEventKeys.length; i += 500) {
-    const chunk = codexEventKeys.slice(i, i + 500);
+  for (let i = 0; i < codexIds.length; i += 500) {
+    const chunk = codexIds.slice(i, i + 500);
+    // WHY: +event_type and ORDER BY +id keep SQLite on idx_events_session_reconcile instead of scanning idx_events_event_type.
     const eventRows = db.prepare(`
       SELECT id, event_id, session_id, status, json_extract(metadata, '$.call_id') AS call_id
       FROM events
@@ -2742,10 +2608,10 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
       call_id: string | null;
     }>;
     for (const row of eventRows) {
-      const session = sessionByKey.get(`codex:${row.session_id.toLowerCase()}`) ?? sessionById.get(row.session_id);
+      const session = sessionById.get(row.session_id);
       if (!session || session.agent !== 'codex') continue;
-      const key = session.session_key.toLowerCase();
-      codexKeysWithEvents.add(key);
+      const key = session.id;
+      codexIdsWithEvents.add(key);
       if (typeof row.call_id === 'string' && row.call_id.length > 0) {
         const callKey = `${key}\u0000call:${row.call_id}`;
         if (seenCodexOutcomeKeys.has(callKey)) continue;
@@ -2767,7 +2633,7 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
   const aggregatedIds: string[] = [];
   const codexFallbackIds: string[] = [];
   for (const [id, session] of sessionById.entries()) {
-    if (session.agent === 'codex' && codexKeysWithEvents.has(session.session_key.toLowerCase())) {
+    if (session.agent === 'codex' && codexIdsWithEvents.has(id)) {
       codexFallbackIds.push(id);
     } else {
       aggregatedIds.push(id);
@@ -2810,7 +2676,7 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     for (const row of itemRows) {
       const session = sessionById.get(row.session_id);
       if (!session) continue;
-      const key = session.session_key.toLowerCase();
+      const key = session.id;
       const sourceId = typeof row.source_item_id === 'string' && row.source_item_id.length > 0
         ? row.source_item_id
         : null;
@@ -2859,7 +2725,7 @@ function activeMinutesByDay(params: AnalyticsParams): Map<string, number> {
     values.push(dateParamUpperExclusive(params.date_to));
   }
   const scope = buildAnalyticsFilterState({ project: params.project, agent: params.agent });
-  const inScope = new Set((db.prepare(`${sessionListCte} SELECT id FROM listed_sessions ${scope.where}`)
+  const inScope = new Set((db.prepare(`SELECT id FROM browsing_sessions ${scope.where}`)
     .all(...scope.values) as Array<{ id: string }>).map(row => row.id));
   const rows = db.prepare(`
     SELECT m.session_id, ${instant} AS instant
@@ -2908,8 +2774,8 @@ export function getAnalyticsDelegation(params: AnalyticsParams = {}): AnalyticsD
     return day;
   };
 
-  const sessions = db.prepare(`${sessionListCte}
-    SELECT started_at, message_count, relationship_type FROM listed_sessions ${filter.where}
+  const sessions = db.prepare(`
+    SELECT started_at, message_count, relationship_type FROM browsing_sessions ${filter.where}
   `).all(...filter.values) as Array<{ started_at: string | null; message_count: number; relationship_type: string | null }>;
   for (const row of sessions) {
     const date = row.started_at ? localDayOf(row.started_at) : null;
@@ -2920,11 +2786,11 @@ export function getAnalyticsDelegation(params: AnalyticsParams = {}): AnalyticsD
     day.messages[kind] += row.message_count ?? 0;
   }
 
-  const delegated = new Map((db.prepare(`${sessionListCte}
-    SELECT ${browserSessionKey('listed_sessions')} AS session_key, relationship_type FROM listed_sessions
+  const delegated = new Map((db.prepare(`
+    SELECT id, relationship_type FROM browsing_sessions
     WHERE relationship_type IN ('subagent', 'internal')
-  `).all() as Array<{ session_key: string; relationship_type: string }>)
-    .map(row => [row.session_key.toLowerCase(), delegationKind(row.relationship_type)]));
+  `).all() as Array<{ id: string; relationship_type: string }>)
+    .map(row => [row.id.toLowerCase(), delegationKind(row.relationship_type)]));
   const usageDay = (timestamp: string) => dayOf(localDayOf(timestamp) ?? timestamp.slice(0, 10));
   for (const row of getUsageRows(params)) {
     if (!row.timestamp) continue;
@@ -2977,16 +2843,15 @@ function claudeSubagentUsageRows(params: AnalyticsParams): UsageRow[] {
 export function getAnalyticsFriction(params: AnalyticsParams = {}): AnalyticsFriction {
   const filter = buildAnalyticsFilterState(params);
   const where = [startedSessionCondition, ...filter.conditions].join(' AND ');
-  const sessions = getDb().prepare(`${sessionListCte}
-    SELECT id, title, substr(first_message, 1, 500) AS first_message, project, agent, started_at,
-      ${browserSessionKey('listed_sessions')} AS session_key
-    FROM listed_sessions WHERE ${where}
-  `).all(...filter.values) as Array<Omit<FrictionSession, 'signals'> & { session_key: string }>;
-  const signals = frictionSignals(sessions);
+  const sessions = getDb().prepare(`
+    SELECT id, title, substr(first_message, 1, 500) AS first_message, project, agent, started_at
+    FROM browsing_sessions WHERE ${where}
+  `).all(...filter.values) as Array<Omit<FrictionSession, 'signals'>>;
+  const signals = frictionSignals(sessions.map(row => row.id));
 
   const met: FrictionSession[] = [];
   const bySignal = { failure_streak: 0, interruptions: 0 };
-  for (const { session_key: _key, ...row } of sessions) {
+  for (const row of sessions) {
     const found = signals.get(row.id);
     if (!found) continue;
     met.push({ ...row, signals: found });
@@ -3036,14 +2901,13 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
   }>;
   const result = db.prepare(`
     SELECT status, payload_json FROM session_items
-    WHERE kind = 'tool_result' AND source_item_id IN (?, ?) AND session_id IN (?, ?)
+    WHERE kind = 'tool_result' AND source_item_id IN (?, ?) AND session_id = ?
     ORDER BY ordinal DESC, id DESC
     LIMIT 1
   `);
-  // WHY: Unary + disables idx_events_event_type / idx_events_agent_event_covering scans so SQLite seeks idx_events_session_reconcile.
-  const codexSessionEventResults = db.prepare(`
-    SELECT id, status, metadata, json_extract(metadata, '$.call_id') AS call_id
-    FROM events
+  // WHY: +event_type and ORDER BY +id keep SQLite on idx_events_session_reconcile instead of scanning idx_events_event_type.
+  const codexEventResultsForSession = db.prepare(`
+    SELECT status, metadata, json_extract(metadata, '$.call_id') AS call_id FROM events
     WHERE session_id = ?
       AND agent_type = 'codex'
       AND source = 'otel'
@@ -3051,33 +2915,24 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
     ORDER BY +id DESC
   `);
-  const codexEventResultsBySession = new Map<string, Map<string, { id: number; status: string | null; metadata: string }>>();
-  const codexEventResultOf = (
-    sessionId: string,
-    uuidRow: string,
-    toolUseId: string,
-  ): { status: string | null; metadata: string } | undefined => {
-    const keys = uuidRow === sessionId ? [sessionId] : [sessionId, uuidRow];
-    let best: { id: number; status: string | null; metadata: string } | undefined;
-    for (const key of keys) {
-      let byCallId = codexEventResultsBySession.get(key);
-      if (!byCallId) {
-        byCallId = new Map();
-        for (const row of codexSessionEventResults.all(key) as Array<{
-          id: number; status: string | null; metadata: string | null; call_id: string | null;
-        }>) {
-          if (typeof row.call_id === 'string' && row.call_id.length > 0 && !byCallId.has(row.call_id)) {
-            byCallId.set(row.call_id, { id: row.id, status: row.status, metadata: row.metadata ?? '' });
-          }
+  const codexEventResultsBySession = new Map<string, Map<string, { status: string | null; metadata: string }>>();
+  const codexEventResultOf = (sessionId: string, toolUseId: string): { status: string | null; metadata: string } | undefined => {
+    let byCall = codexEventResultsBySession.get(sessionId);
+    if (!byCall) {
+      byCall = new Map();
+      const eventRows = codexEventResultsForSession.all(sessionId) as Array<{
+        status: string | null;
+        metadata: string | null;
+        call_id: string | null;
+      }>;
+      for (const eventRow of eventRows) {
+        if (typeof eventRow.call_id === 'string' && eventRow.call_id.length > 0 && !byCall.has(eventRow.call_id)) {
+          byCall.set(eventRow.call_id, { status: eventRow.status, metadata: eventRow.metadata ?? '' });
         }
-        codexEventResultsBySession.set(key, byCallId);
       }
-      const hit = byCallId.get(toolUseId);
-      if (hit && (!best || hit.id > best.id)) {
-        best = hit;
-      }
+      codexEventResultsBySession.set(sessionId, byCall);
     }
-    return best ? { status: best.status, metadata: best.metadata } : undefined;
+    return byCall.get(toolUseId);
   };
   const hasPayloadText = (payload: string): boolean => {
     try {
@@ -3105,10 +2960,9 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
   };
   const resultInfoOf = (sessionId: string, toolUseId: string | null, agent?: string): { status: string | null; payload: string } | null => {
     if (!toolUseId) return null;
-    const uuidRow = sessionId.startsWith('rollout-') ? sessionId.slice(-36).toLowerCase() : sessionId;
-    const row = result.get(toolUseId, `${toolUseId}:result`, sessionId, uuidRow) as { status: string | null; payload_json: string } | undefined;
+    const row = result.get(toolUseId, `${toolUseId}:result`, sessionId) as { status: string | null; payload_json: string } | undefined;
     if (agent === 'codex') {
-      const eventRow = codexEventResultOf(sessionId, uuidRow, toolUseId);
+      const eventRow = codexEventResultOf(sessionId, toolUseId);
       const eventPayload = eventRow?.metadata ? extractCodexEventResultPayload(eventRow.metadata) : '';
       if (row) {
         const payload = !hasPayloadText(row.payload_json) && eventPayload ? eventPayload : row.payload_json;
@@ -3489,7 +3343,7 @@ const MINUTE_MS = 60_000;
  */
 function outcomeSessions(): { keyOf: Map<string, string>; rootOf: (key: string) => string | null; observable: (root: string) => boolean } {
   const rows = getDb().prepare(`
-    SELECT b.id, lower(${browserSessionKey('b')}) AS session_key, b.parent_session_id,
+    SELECT b.id, lower(b.id) AS session_key, b.parent_session_id,
       EXISTS (SELECT 1 FROM tool_calls t WHERE t.session_id = b.id) AS tools
     FROM browsing_sessions b
   `).all() as Array<{ id: string; session_key: string; parent_session_id: string | null; tools: number }>;
@@ -3840,11 +3694,10 @@ const MODEL_ADOPTION_DAYS = 3;
 /** The model Claude Code records on notices it writes itself, such as errors and rate limits. */
 const CLAUDE_SYNTHETIC_MODEL = '<synthetic>';
 
-/** One session's friction signals, for its viewer. */
 export function getSessionFriction(sessionId: string): FrictionSignal[] {
-  const row = getDb().prepare(`SELECT id, ${browserSessionKey('b')} AS session_key FROM browsing_sessions b WHERE b.id = ?`)
-    .get(sessionId) as { id: string; session_key: string } | undefined;
-  return row ? frictionSignals([row]).get(row.id) ?? [] : [];
+  const row = getDb().prepare('SELECT id FROM browsing_sessions WHERE id = ?')
+    .get(sessionId) as { id: string } | undefined;
+  return row ? frictionSignals([row.id]).get(row.id) ?? [] : [];
 }
 
 /** Tool calls failing this many times in a row is a signal: the agent was stuck, however long the session. */
@@ -3852,26 +3705,12 @@ const FRICTION_FAILURE_STREAK = 3;
 const FRICTION_RECENT_SESSIONS = 5;
 const MESSAGE_TURN_PATTERN = /^(?:claude|codex|antigravity)-message:(\d+)$/;
 
-/**
- * Friction signals per session, keyed by the row id given. Both are independent
- * of how long a session ran: a count of edits or failures grows with depth, so
- * neither is used.
- * - A failure streak: tool calls that failed in a row, in the order their
- *   outcomes arrived, over every row of the session, since Codex records
- *   outcomes on its UUID row (by call id) while the list shows the rollout. A
- *   rollout's own 'completed' records no outcome and is skipped.
- * - Interruptions: user turns that stopped the agent (Claude's marker).
- * Reads browser rows directly: it looks sessions up by id and counts none.
- */
-function frictionSignals(targets: Array<{ id: string; session_key: string }>): Map<string, FrictionSignal[]> {
+function frictionSignals(targetIds: string[]): Map<string, FrictionSignal[]> {
   const db = getDb();
   const result = new Map<string, FrictionSignal[]>();
   const CHUNK = 400;
-  for (let start = 0; start < targets.length; start += CHUNK) {
-    const chunk = targets.slice(start, start + CHUNK);
-    const ids = chunk.map(target => target.id);
-    const byKey = new Map(chunk.map(target => [target.session_key.toLowerCase(), target.id]));
-    const rowIds = [...new Set([...ids, ...byKey.keys()])];
+  for (let start = 0; start < targetIds.length; start += CHUNK) {
+    const ids = targetIds.slice(start, start + CHUNK);
     const marks = (values: unknown[]) => values.map(() => '?').join(', ');
 
     const callOrdinal = new Map((db.prepare(`
@@ -3885,19 +3724,20 @@ function frictionSignals(targets: Array<{ id: string; session_key: string }>): M
       run: number; runStart: number | null; runAt: string | null; best: number; bestStart: number | null; bestAt: string | null;
     }>();
     const idSet = new Set(ids);
+    // WHY: +event_type keeps SQLite on idx_events_session_reconcile instead of scanning idx_events_event_type.
     const eventOutcomes = db.prepare(`
       SELECT id, session_id, status, event_id,
         json_extract(metadata, '$.call_id') AS call_id,
         COALESCE(client_timestamp, CASE WHEN created_at GLOB '????-??-?? ??:??:??' THEN replace(created_at, ' ', 'T') || 'Z' ELSE created_at END) AS created_at
       FROM events
-      WHERE session_id IN (${marks(rowIds)})
+      WHERE session_id IN (${marks(ids)})
         AND agent_type = 'codex'
         AND source = 'otel'
         AND +event_type = 'tool_use'
         AND status IN ('success', 'error')
         AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-      ORDER BY COALESCE(client_timestamp, created_at, ''), id
-    `).all(...rowIds) as Array<{
+      ORDER BY COALESCE(client_timestamp, created_at, ''), +id
+    `).all(...ids) as Array<{
       id: number; session_id: string; status: string; event_id: string | null; call_id: string | null; created_at: string | null;
     }>;
     const seenEventCallIds = new Map<string, Set<string>>();
@@ -3906,8 +3746,8 @@ function frictionSignals(targets: Array<{ id: string; session_key: string }>): M
       id: string; status: string; callId: string | null; created_at: string | null; source_turn_id: string | null; order: number;
     }> = [];
     for (const row of eventOutcomes) {
-      const targetId = byKey.get(row.session_id.toLowerCase()) ?? (idSet.has(row.session_id) ? row.session_id : undefined);
-      if (!targetId) continue;
+      if (!idSet.has(row.session_id)) continue;
+      const targetId = row.session_id;
       let calls = seenEventCallIds.get(targetId);
       if (!calls) {
         calls = new Set<string>();
@@ -3940,17 +3780,16 @@ function frictionSignals(targets: Array<{ id: string; session_key: string }>): M
     }
 
     const itemOutcomes = db.prepare(`
-      SELECT i.id, b.agent, ${browserSessionKey('b')} AS session_key, i.status, i.source_item_id, i.created_at, t.source_turn_id
+      SELECT i.id, b.agent, i.session_id, i.status, i.source_item_id, i.created_at, t.source_turn_id
       FROM session_items i JOIN browsing_sessions b ON b.id = i.session_id
       LEFT JOIN session_turns t ON t.id = i.turn_id
-      WHERE i.session_id IN (${marks(rowIds)}) AND i.kind = 'tool_result' AND i.status IN ('success', 'error')
+      WHERE i.session_id IN (${marks(ids)}) AND i.kind = 'tool_result' AND i.status IN ('success', 'error')
       ORDER BY COALESCE(i.created_at, ''), i.id
-    `).all(...rowIds) as Array<{
-      id: number; agent: string; session_key: string; status: string; source_item_id: string | null; created_at: string | null; source_turn_id: string | null;
+    `).all(...ids) as Array<{
+      id: number; agent: string; session_id: string; status: string; source_item_id: string | null; created_at: string | null; source_turn_id: string | null;
     }>;
     for (const row of itemOutcomes) {
-      const targetId = byKey.get(row.session_key.toLowerCase());
-      if (!targetId) continue;
+      const targetId = row.session_id;
       const callId = row.source_item_id?.replace(/:result$/, '') ?? null;
       if (row.agent === 'codex' && seenEventKeys.has(targetId)) {
         const keys = seenEventKeys.get(targetId)!;
@@ -4013,10 +3852,10 @@ export function getAnalyticsSessionDepth(params: AnalyticsParams = {}): Analytic
   const db = getDb();
   const filter = buildAnalyticsFilterState(params);
   const where = [...filter.conditions, startedSessionCondition].join(' AND ');
-  const sessions = db.prepare(`${sessionListCte}
+  const sessions = db.prepare(`
     SELECT id, agent, project, started_at, message_count, COALESCE(title, substr(first_message, 1, 120)) AS title,
       COALESCE(json_extract(skill_context_capabilities_json, '$.compactionVisibility.observable'), 0) = 1 AS observable
-    FROM listed_sessions WHERE ${where}
+    FROM browsing_sessions WHERE ${where}
   `).all(...filter.values) as Array<{
     id: string; agent: string; project: string | null; started_at: string | null;
     message_count: number | null; title: string | null; observable: number;
@@ -4077,7 +3916,7 @@ export function getAnalyticsVelocity(params: AnalyticsParams = {}): VelocityMetr
   const db = getDb();
   const filter = buildAnalyticsFilterState(params);
 
-  const row = db.prepare(`${sessionListCte}
+  const row = db.prepare(`
     SELECT
       COALESCE(${startedSessionCount}, 0) as total_sessions,
       COUNT(*) as matched_rows,
@@ -4085,7 +3924,7 @@ export function getAnalyticsVelocity(params: AnalyticsParams = {}): VelocityMetr
       COALESCE(SUM(user_message_count), 0) as total_user_messages,
       MIN(started_at) as earliest,
       MAX(started_at) as latest
-    FROM listed_sessions
+    FROM browsing_sessions
     ${filter.where}
   `).get(...filter.values) as {
     total_sessions: number;
@@ -4096,7 +3935,7 @@ export function getAnalyticsVelocity(params: AnalyticsParams = {}): VelocityMetr
     latest: string | null;
   };
   const activeDays = new Set(
-    (db.prepare(`${sessionListCte} SELECT started_at FROM listed_sessions ${filter.where}`).all(...filter.values) as Array<{ started_at: string | null }>)
+    (db.prepare(`SELECT started_at FROM browsing_sessions ${filter.where}`).all(...filter.values) as Array<{ started_at: string | null }>)
       .map(session => (session.started_at ? localDayOf(session.started_at) : null))
       .filter((day): day is string => day !== null),
   ).size;
@@ -4130,7 +3969,7 @@ export function getAnalyticsAgents(params: AnalyticsParams = {}): AgentCompariso
   const filter = buildAnalyticsFilterState(params);
   const fidelityExpr = analyticsFidelityExpr();
 
-  return db.prepare(`${sessionListCte}
+  return db.prepare(`
     SELECT
       agent,
       COALESCE(${startedSessionCount}, 0) as session_count,
@@ -4142,7 +3981,7 @@ export function getAnalyticsAgents(params: AnalyticsParams = {}): AgentCompariso
       COALESCE(SUM(CASE WHEN ${toolAnalyticsCapableCondition()} AND ${startedSessionCondition} THEN 1 ELSE 0 END), 0) as tool_analytics_capable_sessions,
       MIN(started_at) as first_started_at,
       MAX(started_at) as last_started_at
-    FROM listed_sessions
+    FROM browsing_sessions
     ${filter.where}
     GROUP BY agent
     ORDER BY message_count DESC, session_count DESC, agent ASC

@@ -1,7 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { AnalyticsParams, SkillConsultationAnalytics, SkillConsultationClass, SkillConsultationClassCounts, SkillConsultationRow } from '../api/v2/types.js';
 import { resolveVersionAt, type CatalogSnapshot } from './catalog.js';
-import { extractCanonicalCodexSessionId } from './invocation-detection.js';
 import { selectSkillInvocationOccurrences, type SkillInvocationOccurrence } from './invocation-ledger.js';
 import { dateParamLowerBound, dateParamUpperExclusive } from '../util/local-day.js';
 import { effectiveLiveStatusSql } from '../live/live-status.js';
@@ -85,7 +84,7 @@ function classifyOccurrences(
   const consultations = new Map<string, number[]>();
   const consultationIds = new Set<number>();
   for (const observation of observations) {
-    const sessionId = extractCanonicalCodexSessionId(observation.session_id);
+    const sessionId = observation.session_id;
     if (observation.kind === 'compaction') {
       const values = compactions.get(sessionId) ?? [];
       values.push(observation.ordinal);
@@ -343,10 +342,8 @@ export function getSkillConsultationAnalytics(
   ]));
   const observations = selectObservations(db, evidenceSessionIds);
   const classes = classifyOccurrences(occurrences, observations);
-  const sessionsByCanonicalId = new Map(
-    sessions.map(session => [extractCanonicalCodexSessionId(session.id), session]),
-  );
   const sessionsById = new Map(sessions.map(session => [session.id, session]));
+  const sessionsByCanonicalId = sessionsById;
   const sessionsByHarness = new Map<string, SessionRow[]>();
   for (const session of sessions) {
     const list = sessionsByHarness.get(session.agent) ?? [];
@@ -429,9 +426,8 @@ export function getSkillConsultationAnalytics(
   const presentationRows = selectPresentationRows(db, evidenceSessionIds);
   const presented = new Map<string, Set<string>>();
   for (const row of presentationRows) {
-    const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
     const set = presented.get(row.skill_name) ?? new Set<string>();
-    set.add(canonicalSessionId);
+    set.add(row.session_id);
     presented.set(row.skill_name, set);
     const session = sessionsById.get(row.session_id);
     if (session) aggregateFor(session.agent, row.skill_name);
@@ -451,7 +447,7 @@ export function getSkillConsultationAnalytics(
     const eligibleIds = new Set(
       (sessionsByHarness.get(aggregate.row.harness) ?? [])
         .filter(session => capabilitiesById.get(session.id)?.observable)
-        .map(session => extractCanonicalCodexSessionId(session.id)),
+        .map(session => session.id),
     );
     const presentedIds = [...(presented.get(aggregate.row.name) ?? [])]
       .filter(sessionId => eligibleIds.has(sessionId));

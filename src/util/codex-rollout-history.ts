@@ -137,7 +137,16 @@ export async function createCodexRolloutInventoryAsync(filePaths: readonly strin
 /** Select the active browser history among known physical members of a native thread. */
 export function currentCodexRollout(entry: CodexRolloutEntry, inventory: CodexRolloutInventory): CodexRolloutEntry {
   const siblings = inventory.bySessionId.get(entry.sessionId) ?? [entry];
-  if (!siblings.some(candidate => candidate.historyBase || ['paginated', 'full'].includes(String(candidate.meta['history_mode'])))) return entry;
+  if (siblings.length <= 1) return entry;
+  if (!siblings.some(candidate => candidate.historyBase || ['paginated', 'full'].includes(String(candidate.meta['history_mode'])))) {
+    return [...siblings].sort((a, b) =>
+      (b.size - a.size)
+      || (b.mtimeMs - a.mtimeMs)
+      || ((a.rolloutId.includes('_') ? 1 : 0) - (b.rolloutId.includes('_') ? 1 : 0))
+      || a.rolloutId.localeCompare(b.rolloutId)
+      || a.filePath.localeCompare(b.filePath),
+    )[0];
+  }
   const ancestors = new Set(siblings.flatMap(candidate => candidate.historyBase ? [candidate.historyBase.thread_id] : []));
   const leaves = siblings.filter(candidate => !ancestors.has(candidate.rolloutId));
   if (!leaves.length) throw invalid('no active leaf');

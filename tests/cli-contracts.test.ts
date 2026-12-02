@@ -1035,22 +1035,22 @@ test('warehouse publish dry-run reports planned rows without a warehouse DSN', a
   assert.equal(parsed.statements.some(statement => statement.startsWith('DELETE')), false, 'nothing superseded, nothing retracted');
 });
 
-test('warehouse publish dry-run plans retracting a Codex rollout alias its UUID summary supersedes', async () => {
+test('warehouse publish dry-run plans retracting a legacy Codex rollout alias its UUID summary supersedes', async () => {
   const { maintainSessionTraceSummary } = await import('../src/trace-quality/summary.js');
   maintainSessionTraceSummary('contract-session', getDb());
 
   const uuid = '019c26b7-327b-75f3-b000-0000000000aa';
   const insert = getDb().prepare(`INSERT INTO session_trace_summary
     (session_id, trace_id, agent_type, started_at, observation_count, projection_version)
-    VALUES (?, ?, 'codex', '2026-03-01T10:00:00Z', ?, 'test')`);
-  insert.run(`rollout-2026-03-01T10-00-00-${uuid}`, 'sts:alias-rollout', 40);
-  insert.run(uuid, 'sts:alias-uuid', 12);
+    VALUES (?, ?, 'codex', ?, ?, 'test')`);
+  insert.run(`rollout-2026-03-01T10-00-00-${uuid}`, 'sts:alias-rollout', '2026-02-01T10:00:00Z', 40);
+  insert.run(uuid, 'sts:alias-uuid', '2026-03-01T10:00:00Z', 12);
 
-  const result = await runCli(['warehouse', 'publish', '--dry-run', '--json']);
+  const result = await runCli(['warehouse', 'publish', '--date-from', '2026-03-01', '--dry-run', '--json']);
 
   assert.equal(result.exitCode, 0, result.stderr);
   const parsed = JSON.parse(result.stdout) as { rows_planned: number; rows_retracted: number; statements: string[] };
-  assert.equal(parsed.rows_planned, 2, 'the fixture session and the UUID summary');
+  assert.equal(parsed.rows_planned, 2, 'the fixture session and the UUID summary in the publish window');
   assert.equal(parsed.rows_retracted, 1);
   assert.ok(parsed.statements.some(statement => statement.startsWith('DELETE FROM agentmonitor.runs')));
 

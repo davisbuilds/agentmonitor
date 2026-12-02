@@ -1,5 +1,5 @@
 import { getDb } from '../db/connection.js';
-import { traceSummaryRankCte } from '../db/v2-queries.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 
 export interface WarehouseSessionTraceSummaryRow {
   session_id: string;
@@ -73,7 +73,7 @@ export function listWarehouseSessionTraceSummaries(
     params.date_to,
   );
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  return db.prepare(`${traceSummaryRankCte}
+  return db.prepare(`
     SELECT
       session_id,
       trace_id,
@@ -95,28 +95,50 @@ export function listWarehouseSessionTraceSummaries(
       quality_grade,
       projection_version,
       updated_at
-    FROM listed_summaries
+    FROM session_trace_summary
     ${where}
     ORDER BY datetime(COALESCE(started_at, updated_at)) ASC, session_id ASC
   `).all(...values) as WarehouseSessionTraceSummaryRow[];
 }
 
-/**
- * Session ids whose summary a published one supersedes (traceSummaryRankCte),
- * across all history rather than a publish window: a Codex rollout alias
- * published before the warehouse collapsed aliases is still in the warehouse,
- * and publishing its replacement retracts it. An alias whose replacement this
- * publish leaves out (by date window or minimum batch) stays until one includes it.
- */
 export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly string[], db = getDb()): string[] {
-  const published = new Set(publishedSessionIds);
-  const rows = db.prepare(`${traceSummaryRankCte}
-    SELECT superseded.session_id, listed.session_id AS superseded_by
-    FROM ranked_summary_rows superseded
-    JOIN listed_summaries listed
-      ON listed.agent_type IS superseded.agent_type AND listed.summary_key = superseded.summary_key
-    WHERE superseded.summary_rank > 1
-    ORDER BY superseded.session_id
-  `).all() as Array<{ session_id: string; superseded_by: string }>;
-  return rows.filter(row => published.has(row.superseded_by)).map(row => row.session_id);
+  if (publishedSessionIds.length === 0) return [];
+  const publishedExact = new Set(publishedSessionIds);
+  const publishedLower = new Set(publishedSessionIds.map(id => id.toLowerCase()));
+  const superseded = new Set<string>();
+
+  const hasRetiredAliases = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_session_aliases'",
+  ).get() !== undefined;
+  if (hasRetiredAliases) {
+    const canonicalIds = [...publishedLower];
+    for (let i = 0; i < canonicalIds.length; i += 500) {
+      const chunk = canonicalIds.slice(i, i + 500);
+      const rows = db.prepare(`
+        SELECT legacy_session_id
+        FROM retired_session_aliases
+        WHERE canonical_session_id IN (${chunk.map(() => '?').join(', ')})
+      `).all(...chunk) as Array<{ legacy_session_id: string }>;
+      for (const row of rows) {
+        if (!publishedExact.has(row.legacy_session_id)) {
+          superseded.add(row.legacy_session_id);
+        }
+      }
+    }
+  }
+
+  const rows = db.prepare(`
+    SELECT session_id
+    FROM session_trace_summary
+    WHERE agent_type = 'codex' AND (session_id LIKE 'rollout-%' OR session_id != lower(session_id))
+    ORDER BY session_id
+  `).all() as Array<{ session_id: string }>;
+  for (const row of rows) {
+    const target = normalizeCodexSessionId(row.session_id);
+    if (target !== row.session_id && publishedLower.has(target) && !publishedExact.has(row.session_id)) {
+      superseded.add(row.session_id);
+    }
+  }
+
+  return [...superseded].sort();
 }

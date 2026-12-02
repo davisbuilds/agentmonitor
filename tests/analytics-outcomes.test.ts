@@ -70,17 +70,15 @@ spend('c4', 'claude_code', 'alpha', 1, at(13, 23, 50));
 commits('c4', alpha, 'aaaa000005', at(14, 0, 10), 'chore: next day', 'direct');
 
 const codexId = '01990000-0000-7000-8000-00000000c0de';
-const rollout = `rollout-2026-05-12T10-00-00-${codexId}`;
 const childId = '01990000-0000-7000-8000-0000000c41d0';
-session.run(rollout, 'codex', 'codex-jsonl', alpha, at(12, 10), at(12, 12), null, null);
-session.run(codexId, 'codex', 'codex-import', alpha, at(12, 10), at(12, 12), null, null);
-session.run(childId, 'codex', 'codex-import', alpha, at(12, 10, 30), at(12, 11, 30), rollout, 'subagent');
+session.run(codexId, 'codex', 'codex-jsonl', alpha, at(12, 10), at(12, 12), null, null);
+session.run(childId, 'codex', 'codex-import', alpha, at(12, 10, 30), at(12, 11, 30), codexId, 'subagent');
 spend(childId, 'codex', 'alpha', 3, at(12, 11));
 spend(codexId, 'codex', 'alpha', 1, at(12, 11, 5));
 {
   const when = at(12, 11, 10);
-  const messageId = Number(message.run(rollout, ordinal++, when).lastInsertRowid);
-  call.run(messageId, rollout, 'exec_command', 'call_commit', JSON.stringify({ cmd: 'git commit -F msg.txt' }));
+  const messageId = Number(message.run(codexId, ordinal++, when).lastInsertRowid);
+  call.run(messageId, codexId, 'exec_command', 'call_commit', JSON.stringify({ cmd: 'git commit -F msg.txt' }));
   result.run(codexId, 'call_commit:result', JSON.stringify({ output: '[feat/three cccc000003] feat: three' }));
   const made = at(12, 11, 10, 20);
   commitRow.run(alpha, 'cccc0000030000', made, made, 'feat: three', 'merged');
@@ -183,17 +181,16 @@ test('the agent and project filters narrow spend and pull requests together', ()
   assert.equal(betaOnly.merged_prs.prs, 1);
 });
 
-test("a Codex subagent naming its parent by native id reaches the parent's milestones, though only the rollout row is stored", () => {
+test("a Codex subagent naming its parent by native id reaches the parent's milestones", () => {
   const parentId = '01990000-0000-7000-8000-00000000d00d';
-  const parentRollout = `rollout-2026-05-20T10-00-00-${parentId}`;
   const child = '01990000-0000-7000-8000-0000000d00c1';
-  session.run(parentRollout, 'codex', 'codex-jsonl', alpha, at(20, 10), at(20, 12), null, null);
+  session.run(parentId, 'codex', 'codex-jsonl', alpha, at(20, 10), at(20, 12), null, null);
   session.run(child, 'codex', 'codex-import', alpha, at(20, 10, 30), at(20, 11, 30), parentId, 'subagent');
   spend(child, 'codex', 'alpha', 3, at(20, 11));
   const when = at(20, 11, 10);
-  const messageId = Number(message.run(parentRollout, ordinal++, when).lastInsertRowid);
-  call.run(messageId, parentRollout, 'exec_command', 'call_d00d', JSON.stringify({ cmd: 'git commit -F msg.txt' }));
-  result.run(parentRollout, 'call_d00d:result', JSON.stringify({ output: '[main dddd000001] chore: by the parent' }));
+  const messageId = Number(message.run(parentId, ordinal++, when).lastInsertRowid);
+  call.run(messageId, parentId, 'exec_command', 'call_d00d', JSON.stringify({ cmd: 'git commit -F msg.txt' }));
+  result.run(parentId, 'call_d00d:result', JSON.stringify({ output: '[main dddd000001] chore: by the parent' }));
   commitRow.run(alpha, 'dddd0000010000', at(20, 11, 10, 20), at(20, 11, 10, 20), 'chore: by the parent', 'direct');
 
   const outcomes = queries.getAnalyticsOutcomes({ date_from: '2026-05-20', date_to: '2026-05-20' });

@@ -9,6 +9,7 @@ process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
 process.env.AGENTMONITOR_TIMEZONE = 'UTC';
 
 const { initSchema } = await import('../src/db/schema.js');
+const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
 const queries = await import('../src/db/v2-queries.js');
 const { getSessionTraceDetail, listSessionTraces } = await import('../src/trace-quality/on-demand.js');
@@ -41,6 +42,7 @@ before(() => {
   insert.run(CHILD_UUID, 'codex', 'Telemetry prompt', null, at(7), 0, PARENT_UUID, 'subagent', 'codex-otel');
   insert.run('codex-job', 'codex', 'Generate a concise, single-line task title', null, at(8), 2, null, 'internal', 'codex-otel');
   insert.run('codex-job-child', 'codex', 'Helper of a job', null, at(9), 2, 'codex-job', 'subagent', 'codex-otel');
+  migrateCodexRolloutIdentity(getDb());
 });
 
 after(() => {
@@ -56,7 +58,7 @@ describe('session lists nest subagents and hide internal jobs', () => {
       'c-parent': 2,
       'agent-orphan': 0,
       'c-plain': 0,
-      [PARENT_ROLLOUT]: 1,
+      [PARENT_UUID]: 1,
       'codex-job-child': 0,
     }, 'a subagent nests under a listed parent; one without stays listed');
     assert.equal(result.total, 5);
@@ -72,22 +74,21 @@ describe('session lists nest subagents and hide internal jobs', () => {
     assert.equal(largeOnly.total, 1);
   });
 
-  test('children are found under either id a Codex parent is stored with', () => {
+  test('children are found under the migrated Codex parent native UUID', () => {
     assert.deepEqual(queries.getSessionChildren('c-parent').map(row => row.id), ['agent-c1', 'agent-c2']);
-    assert.deepEqual(queries.getSessionChildren(PARENT_ROLLOUT).map(row => row.id), [CHILD_ROLLOUT]);
-    assert.deepEqual(queries.getSessionChildren(PARENT_UUID).map(row => row.id), [CHILD_ROLLOUT]);
+    assert.deepEqual(queries.getSessionChildren(PARENT_UUID).map(row => row.id), [CHILD_UUID]);
     assert.deepEqual(queries.getSessionChildren('c-plain'), []);
     assert.deepEqual(queries.getSessionChildren('no-such-session'), []);
   });
 });
 
 describe('title lookups by event session id', () => {
-  test('a Codex UUID resolves to its rollout transcript', () => {
-    const titles = queries.lookupSessionTitles(['c-parent', PARENT_UUID, CHILD_UUID.toUpperCase(), 'unknown']);
+  test('a Codex native UUID resolves its merged title and first message', () => {
+    const titles = queries.lookupSessionTitles(['c-parent', PARENT_UUID, CHILD_UUID, 'unknown']);
     assert.deepEqual(titles.get('c-parent'), { title: 'Parser audit', first_message: 'Audit the parser' });
     assert.deepEqual(titles.get(PARENT_UUID), { title: null, first_message: 'Review the PR' });
-    assert.deepEqual(titles.get(CHILD_UUID.toUpperCase()), { title: 'emil pstack', first_message: 'Telemetry prompt' },
-      'each field comes from whichever stored form has it');
+    assert.deepEqual(titles.get(CHILD_UUID), { title: 'emil pstack', first_message: 'Telemetry prompt' },
+      'each field survived migration from whichever stored form had it');
     assert.equal(titles.has('unknown'), false);
     assert.equal(queries.lookupSessionTitles([]).size, 0);
   });

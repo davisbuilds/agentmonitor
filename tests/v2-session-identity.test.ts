@@ -25,6 +25,7 @@ before(async () => {
   const dbModule = await import('../src/db/connection.js');
   closeDb = dbModule.closeDb;
   const { initSchema } = await import('../src/db/schema.js');
+  const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
   const { createApp } = await import('../src/app.js');
   initSchema();
   const db = dbModule.getDb();
@@ -38,10 +39,10 @@ before(async () => {
   insert.run(solo, 'codex', 'codex-otel', 'solo-project', '2026-03-01T09:00:00Z', 3, null);
   insert.run(`other-${uuid}`, 'claude', 'claude-jsonl', 'controls', '2026-03-01T09:00:00Z', 2, null);
   insert.run(`custom-${uuid}`, 'codex', 'codex-jsonl', 'controls', '2026-03-01T09:00:00Z', 2, null);
-  insert.run(`rollout-2026-03-01T09-00-00-${solo}`, 'codex', 'future-mode', 'controls', '2026-03-01T09:00:00Z', 2, null);
   const invalid = 'zzzzzzzz-2222-4333-8444-555555555555';
   insert.run(invalid, 'codex', 'codex-import', 'controls', '2026-03-01T09:00:00Z', 2, null);
   insert.run(`rollout-2026-03-01T09-00-00-${invalid}`, 'codex', 'codex-jsonl', 'controls', '2026-03-01T09:00:00Z', 2, null);
+  migrateCodexRolloutIdentity(db);
   server = createApp().listen(0, '127.0.0.1');
   await once(server, 'listening');
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -62,17 +63,17 @@ async function list(query = ''): Promise<{ data: BrowsingSessionRow[]; total: nu
   return response.json();
 }
 
-test('session list prefers the richest transcript once per known Codex identity, preserving controls', async () => {
+test('session list shows one native UUID per migrated Codex session, preserving controls', async () => {
   const result = await list();
-  assert.equal(result.total, 7);
-  assert.equal(result.data.length, 7);
-  assert.ok(result.data.some(row => row.id === rollout));
+  assert.equal(result.total, 6);
+  assert.equal(result.data.length, 6);
+  assert.ok(result.data.some(row => row.id === uuid && row.integration_mode === 'codex-jsonl' && row.message_count === 20));
   assert.ok(result.data.some(row => row.id === solo), 'summary-only conversations remain visible');
-  assert.ok(!result.data.some(row => row.id === uuid || row.id === secondRollout));
-  assert.equal((await list('?project=controls')).total, 5);
+  assert.ok(!result.data.some(row => row.id === rollout || row.id === secondRollout));
+  assert.equal((await list('?project=controls')).total, 4);
 });
 
-test('identity selection precedes dates, projects, message filters and cursor pagination', async () => {
+test('migration merges before dates, projects, message filters and cursor pagination', async () => {
   assert.equal((await list('?date_from=2026-03-03')).total, 0, 'later summary must not reappear');
   assert.equal((await list('?project=summary-project')).total, 0);
   assert.equal((await list('?min_messages=100')).total, 0);
@@ -80,49 +81,39 @@ test('identity selection precedes dates, projects, message filters and cursor pa
   let cursor: string | undefined;
   do {
     const result = await list(`?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
-    assert.equal(result.total, 7);
+    assert.equal(result.total, 6);
     ids.push(...result.data.map(row => row.id));
     cursor = result.cursor;
-    assert.ok(ids.length <= 7, 'pagination must terminate without duplicates');
+    assert.ok(ids.length <= 6, 'pagination must terminate without duplicates');
   } while (cursor);
-  assert.equal(ids.length, 7);
-  assert.equal(new Set(ids).size, 7);
+  assert.equal(ids.length, 6);
+  assert.equal(new Set(ids).size, 6);
 });
 
-test('original projection detail URLs remain accessible without changing stored history', async () => {
+test('legacy rollout detail URLs resolve transparently to the migrated native UUID', async () => {
   for (const id of [uuid, rollout, secondRollout]) {
     const response = await fetch(`${baseUrl}/api/v2/sessions/${id}`);
     assert.equal(response.status, 200);
+    const body = await response.json() as { id: string };
+    assert.equal(body.id, uuid);
   }
   const { getDb } = await import('../src/db/connection.js');
-  assert.deepEqual(getDb().prepare('SELECT COUNT(*) AS count FROM browsing_sessions').get(), { count: 9 });
+  assert.deepEqual(getDb().prepare('SELECT COUNT(*) AS count FROM browsing_sessions').get(), { count: 6 });
 });
 
-test('OTEL aliases reconcile just like import aliases, without treating unknown modes as proof', async () => {
+test('rollout-shaped IDs with nonnumeric timestamps remain distinct after migration', async () => {
   const { getDb } = await import('../src/db/connection.js');
-  const update = getDb().prepare('UPDATE browsing_sessions SET integration_mode = ? WHERE id = ?');
-  try {
-    update.run('codex-otel', uuid);
-    assert.equal((await list()).total, 7);
-    update.run('future-mode', uuid);
-    assert.equal((await list()).total, 8);
-    assert.ok((await list()).data.some(row => row.id === uuid));
-  } finally {
-    update.run('codex-import', uuid);
-  }
-});
-
-test('rollout-shaped IDs with nonnumeric timestamps remain distinct', async () => {
-  const { getDb } = await import('../src/db/connection.js');
+  const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
   const db = getDb();
   const malformed = `rollout-abcd-ef-ghTij-kl-mn-${uuid}`;
   try {
     db.prepare(`INSERT INTO browsing_sessions (id, agent, integration_mode, started_at)
       VALUES (?, 'codex', 'codex-jsonl', '2026-03-01T09:00:00Z')`).run(malformed);
+    migrateCodexRolloutIdentity(db);
     const result = await list();
-    assert.equal(result.total, 8);
+    assert.equal(result.total, 7);
     assert.ok(result.data.some(row => row.id === malformed));
-    assert.ok(result.data.some(row => row.id === rollout));
+    assert.ok(result.data.some(row => row.id === uuid));
   } finally {
     db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(malformed);
   }

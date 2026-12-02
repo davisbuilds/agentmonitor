@@ -59,9 +59,8 @@ before(() => {
     .run(CODEX_ID, 'codex', 'app-task');
   const browser = db.prepare('INSERT INTO browsing_sessions (id, agent, project) VALUES (?, ?, ?)');
   browser.run(CLAUDE_ID, 'claude', 'user-Dev');
-  browser.run(ROLLOUT, 'codex', 'app-task');
   browser.run(CODEX_ID, 'codex', 'app-task');
-  for (const id of [CLAUDE_ID, ROLLOUT, CODEX_ID]) maintainSessionTraceSummary(id);
+  for (const id of [CLAUDE_ID, CODEX_ID]) maintainSessionTraceSummary(id);
 });
 
 after(() => {
@@ -76,19 +75,19 @@ test('a preview reports the renames and writes nothing', () => {
   const report = repairProjectNames(getDb(), { claudeDir, codexDir, apply: false });
   assert.equal(report.apply, false);
   assert.equal(report.transcripts_scanned, 2);
-  assert.deepEqual(report.rows, { events: 3, sessions: 2, browsing_sessions: 3 });
+  assert.deepEqual(report.rows, { events: 3, sessions: 2, browsing_sessions: 2 });
   assert.deepEqual(projects('events'), ['app-task', 'app-task', 'notes', 'app-task', null, 'app-task']);
-  assert.deepEqual(projects('browsing_sessions'), ['user-Dev', 'app-task', 'app-task']);
+  assert.deepEqual(projects('browsing_sessions'), ['user-Dev', 'app-task']);
 });
 
 test('applying renames every table to the canonical project, once', () => {
   const report = repairProjectNames(getDb(), { claudeDir, codexDir, apply: true });
   assert.equal(report.sessions_changed, 2);
-  assert.deepEqual(report.rows, { events: 3, sessions: 2, browsing_sessions: 3 });
+  assert.deepEqual(report.rows, { events: 3, sessions: 2, browsing_sessions: 2 });
   assert.deepEqual(projects('events'), ['app', 'app', 'notes', 'app', null, 'app-task']);
   assert.deepEqual(projects('sessions'), ['app', 'app']);
-  assert.deepEqual(projects('browsing_sessions'), ['app', 'app', 'app']);
-  assert.deepEqual(projects('session_trace_summary', `session_id IN ('${CLAUDE_ID}', '${ROLLOUT}', '${CODEX_ID}')`), ['app', 'app', 'app']);
+  assert.deepEqual(projects('browsing_sessions'), ['app', 'app']);
+  assert.deepEqual(projects('session_trace_summary', `session_id IN ('${CLAUDE_ID}', '${CODEX_ID}')`), ['app', 'app']);
   assert.ok(report.renames.some(rename => rename.from === 'user-Dev' && rename.to === 'app'));
 
   const again = repairProjectNames(getDb(), { claudeDir, codexDir, apply: true });

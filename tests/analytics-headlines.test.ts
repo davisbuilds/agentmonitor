@@ -21,14 +21,12 @@ const db = getDb();
 assert.equal(db.name, process.env.AGENTMONITOR_DB_PATH);
 
 const codexId = '01990000-0000-7000-8000-000000000001';
-const rolloutId = `rollout-2026-03-04T09-00-00-${codexId}`;
 const session = db.prepare(`INSERT INTO browsing_sessions
   (id, agent, integration_mode, project, started_at, message_count, user_message_count, parent_session_id, relationship_type)
   VALUES (?, ?, ?, 'demo', ?, ?, ?, ?, ?)`);
 session.run('a', 'claude', 'claude-jsonl', '2026-03-02T10:00:00Z', 3, 2, null, null);
 session.run('a-sub', 'claude', 'claude-jsonl', '2026-03-02T10:05:00Z', 2, 1, 'a', 'subagent');
-session.run(rolloutId, 'codex', 'codex-jsonl', '2026-03-04T09:00:00Z', 2, 1, null, null);
-session.run(codexId, 'codex', 'codex-otel', '2026-03-04T09:00:00Z', 0, 1, null, null);
+session.run(codexId, 'codex', 'codex-jsonl', '2026-03-04T09:00:00Z', 2, 1, null, null);
 session.run('p', 'claude', 'claude-jsonl', '2026-02-28T10:00:00Z', 2, 3, null, null);
 
 const message = db.prepare(`INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES (?, ?, 'assistant', '[]', ?)`);
@@ -36,7 +34,7 @@ const messages: Array<[string, string[]]> = [
   // WHY: A child running inside the parent’s interval does not add wall time.
   ['a', ['2026-03-02T10:00:00Z', '2026-03-02T10:10:00Z', '2026-03-02T10:40:00Z']],
   ['a-sub', ['2026-03-02T10:05:00Z', '2026-03-02T10:06:00Z']],
-  [rolloutId, ['2026-03-04T09:00:00Z', '2026-03-04T09:20:00Z']],
+  [codexId, ['2026-03-04T09:00:00Z', '2026-03-04T09:20:00Z']],
   ['p', ['2026-02-28T10:00:00Z', '2026-02-28T10:12:00Z']],
 ];
 for (const [id, times] of messages) times.forEach((time, ordinal) => message.run(id, ordinal, time));
@@ -44,7 +42,7 @@ for (const [id, times] of messages) times.forEach((time, ordinal) => message.run
 const item = db.prepare(`INSERT INTO session_items (session_id, kind, status) VALUES (?, 'tool_result', ?)`);
 for (const status of ['success', 'success', 'success', 'error']) item.run('a', status);
 for (const status of ['success', 'error']) item.run(codexId, status);
-item.run(rolloutId, 'completed');
+item.run(codexId, 'completed');
 for (const status of ['success', 'error']) item.run('p', status);
 
 const usage = db.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, tokens_in, cost_usd, client_timestamp, source)

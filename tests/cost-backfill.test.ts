@@ -70,7 +70,7 @@ describe('cache-inclusive input backfill migration', () => {
   test('version guard makes it run exactly once', () => {
     const db = getDb();
     const before = getRow('openai-old');
-    assert.equal(db.pragma('user_version', { simple: true }), 32);
+    assert.equal(db.pragma('user_version', { simple: true }), 33);
 
     runDataMigrations(db);
 

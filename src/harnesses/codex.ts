@@ -33,6 +33,7 @@ import {
   type CodexRolloutInventory,
 } from '../util/codex-rollout-history.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, transcriptBaseName } from '../util/transcript-file.js';
+import { extractCanonicalCodexSessionId } from '../util/codex-session-id.js';
 import {
   discoverCodexSessionFiles,
   syncAllCodexFiles,
@@ -350,7 +351,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
   },
 
   sessionIdFromFilePath(filePath: string): string {
-    return transcriptBaseName(filePath);
+    return extractCanonicalCodexSessionId(transcriptBaseName(filePath));
   },
 
   onEventIngested(db: Database.Database, row: EventRow): void {

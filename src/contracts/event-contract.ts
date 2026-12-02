@@ -1,4 +1,5 @@
 import type { CostSource } from '../pricing/cost-provenance.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { classifyProjectPath } from '../util/project-path.js';
 
 const EVENT_TYPES = [
@@ -266,7 +267,7 @@ export function normalizeIngestEvent(input: unknown): NormalizeEventResult {
     ok: true,
     event: {
       event_id: eventId,
-      session_id: sessionId,
+      session_id: agentType === 'codex' ? normalizeCodexSessionId(sessionId) : sessionId,
       agent_type: agentType,
       event_type: eventType,
       tool_name: toolName,

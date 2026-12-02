@@ -21,6 +21,7 @@ import { hashAntigravityConversation, readAntigravityConversationSnapshot } from
 import { getImportState, hasImportParserUpgrade } from '../import/shared.js';
 import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
+import { extractCanonicalCodexSessionId, isCodexUuid } from '../util/codex-session-id.js';
 import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
 import { setSessionMode, type EventRow } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
@@ -531,8 +532,10 @@ export function syncCodexSessionFileDetailed(
     const history = paginated ? resolveCodexRolloutHistory(filePath, { inventory }) : undefined;
     const currentStamp = readFileStamp(filePath);
     stamp = currentStamp;
-    const original = active && inventory.byRolloutId.get(active.sessionId)?.find(candidate => candidate.sessionId === active.sessionId);
-    const sessionId = transcriptBaseName(history ? original?.filePath ?? history.segments.find(segment => segment.sessionId === history.sessionId)?.filePath ?? filePath : filePath);
+    const rawSessionId = active?.sessionId ?? history?.sessionId;
+    const sessionId = rawSessionId
+      ? (isCodexUuid(rawSessionId) ? rawSessionId.toLowerCase() : rawSessionId)
+      : extractCanonicalCodexSessionId(transcriptBaseName(filePath));
     existing = getWatchedFileState(db, filePath);
     const storedCapabilities = existing?.status === 'parsed' ? db.prepare(`
       SELECT skill_context_capabilities_json FROM browsing_sessions WHERE id = ?
@@ -561,7 +564,7 @@ export function syncCodexSessionFileDetailed(
     const appendFrom = read.checkpoint?.messageCount;
     const parsed = chunk.parsed;
 
-    const siblings = history ? members.filter(member => member.filePath !== filePath) : [];
+    const siblings = members.filter(member => member.filePath !== filePath);
     if (parsed.metadata.message_count === 0) {
       checkpoints.delete(filePath);
       const cleared = db.transaction(() => {
@@ -580,6 +583,23 @@ export function syncCodexSessionFileDetailed(
     }
 
     const live = db.transaction(() => {
+      const staleRows = db.prepare(`
+        SELECT id FROM browsing_sessions
+        WHERE agent = 'codex' AND file_path = ? AND id != ?
+      `).all(filePath, sessionId) as Array<{ id: string }>;
+      for (const stale of staleRows) {
+        db.prepare('UPDATE OR IGNORE pinned_messages SET session_id = ? WHERE session_id = ?').run(sessionId, stale.id);
+        db.prepare('DELETE FROM pinned_messages WHERE session_id = ?').run(stale.id);
+        db.prepare('UPDATE OR IGNORE session_expected_skill_realizations SET session_id = ? WHERE session_id = ?')
+          .run(sessionId, stale.id);
+        db.prepare('DELETE FROM session_expected_skill_realizations WHERE session_id = ?').run(stale.id);
+        db.prepare('UPDATE browsing_sessions SET parent_session_id = ? WHERE parent_session_id = ?').run(sessionId, stale.id);
+        db.prepare('UPDATE tool_calls SET subagent_session_id = ? WHERE subagent_session_id = ?').run(sessionId, stale.id);
+        db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?').run(stale.id);
+        db.prepare('INSERT OR IGNORE INTO retired_session_aliases (legacy_session_id, canonical_session_id) VALUES (?, ?)')
+          .run(stale.id, sessionId);
+        clearWatchedSessionProjection(db, stale.id);
+      }
       const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, {
         appendFrom,
         forceResetLive: versionMismatch,
@@ -588,10 +608,8 @@ export function syncCodexSessionFileDetailed(
         keptMessages: messagesKept,
         forceResetLive: versionMismatch,
       });
-      // WHY: Monitor uses native session UUIDs while the watcher indexes physical filenames.
       if (parsed.metadata.mode) {
-        const uuid = sessionId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-        setSessionMode(uuid?.[1] ?? sessionId, parsed.metadata.mode, db);
+        setSessionMode(sessionId, parsed.metadata.mode, db);
       }
       upsertWatchedFile(db, filePath, fileHash, currentStamp, 'parsed', expectedParserVersion);
       for (const sibling of siblings) {

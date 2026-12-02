@@ -32,8 +32,8 @@ session.run('c1-agent', 'claude', 'claude-jsonl', '2026-03-02T10:05:00Z', 4, 'c1
 usage.run('c1', 'claude_code', 'claude-opus-5-5', 1, '2026-03-02T10:01:00Z', 'import', '{}');
 usage.run('c1', 'claude_code', 'claude-opus-5-5', 0.25, '2026-03-02T10:06:00Z', 'import', '{"agent_id":"a1","agent_transcript":"agent-a1"}');
 
-session.run(`rollout-2026-03-03T09-00-00-${uuid(1)}`, 'codex', 'codex-jsonl', '2026-03-03T09:00:00Z', 20, null, null);
-session.run(`rollout-2026-03-03T09-10-00-${uuid(2)}`, 'codex', 'codex-jsonl', '2026-03-03T09:10:00Z', 6, uuid(1), 'subagent');
+session.run(uuid(1), 'codex', 'codex-jsonl', '2026-03-03T09:00:00Z', 20, null, null);
+session.run(uuid(2), 'codex', 'codex-jsonl', '2026-03-03T09:10:00Z', 6, uuid(1), 'subagent');
 session.run(uuid(3), 'codex', 'codex-otel', '2026-03-03T11:00:00Z', 0, null, 'internal');
 usage.run(uuid(1), 'codex', 'gpt-6-astra', 2, '2026-03-03T09:01:00Z', 'otel', '{}');
 usage.run(uuid(2), 'codex', 'gpt-6-astra', 0.5, '2026-03-03T09:11:00Z', 'otel', '{}');

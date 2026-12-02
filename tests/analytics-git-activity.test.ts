@@ -37,7 +37,7 @@ const result = db.prepare("INSERT INTO session_items (session_id, ordinal, sourc
 function runs(sessionId: string, when: string, command: string, callId: string, output?: { row: string; id: string }) {
   const messageId = Number(message.run(sessionId, ordinal++, when).lastInsertRowid);
   call.run(messageId, sessionId, 'Bash', callId, JSON.stringify({ command }));
-  if (output) result.run(output.row, output.id, JSON.stringify({ content: command.startsWith('gh pr create') ? output.row === sessionId ? prUrl(7) : prUrl(8) : '[main bbb2222] fix: two' }));
+  if (output) result.run(output.row, output.id, JSON.stringify({ content: command.startsWith('gh pr create') ? callId === 'call_pr8' ? prUrl(8) : prUrl(7) : '[main bbb2222] fix: two' }));
 }
 const prUrl = (n: number) => `https://github.com/owner/alpha/pull/${n}`;
 
@@ -48,11 +48,10 @@ runs('c1', at(10, 5), 'gh pr create --fill', 'toolu_pr7', { row: 'c1', id: 'tool
 addCommit('eee5555eeee', at(20), 'Merge pull request #7 from owner/feat-one', [], 1);
 
 const uuid = '01990000-0000-7000-8000-000000000001';
-const rollout = `rollout-2026-03-02T11-00-00-${uuid}`;
-session.run(rollout, 'codex', 'codex-jsonl', root, 'Ship two', at(11), at(11, 30));
-runs(rollout, at(11), 'git commit -F msg.txt', 'call_commit', { row: uuid, id: 'call_commit:result' });
+session.run(uuid, 'codex', 'codex-jsonl', root, 'Ship two', at(11), at(11, 30));
+runs(uuid, at(11), 'git commit -F msg.txt', 'call_commit', { row: uuid, id: 'call_commit:result' });
 addCommit('bbb2222bbbb', at(11, 0, 10), 'fix: two', [], 0, 'agent@example.com');
-runs(rollout, at(11, 5), 'gh pr create --fill', 'call_pr8', { row: uuid, id: 'call_pr8:result' });
+runs(uuid, at(11, 5), 'gh pr create --fill', 'call_pr8', { row: uuid, id: 'call_pr8:result' });
 
 session.run('c2', 'claude', 'claude-jsonl', root, null, at(11, 50), at(12, 30));
 addCommit('ccc3333cccc', at(12), 'chore: three', ['Claude Opus 5.5 <noreply@anthropic.com>'], 0, 'upstream@example.com');
@@ -72,7 +71,7 @@ test('commits count for an agent only on proof, the rest as outside, and coverag
   ]);
   assert.deepEqual(activity.projects, [{ project: 'alpha', commits: 4, by_agent: { claude: 1, codex: 1 }, outside: 2 }]);
   assert.deepEqual(activity.pull_requests.map(pr => [pr.number, pr.merged, pr.session_id, pr.agent]), [
-    [8, false, rollout, 'codex'],
+    [8, false, uuid, 'codex'],
     [7, true, 'c1', 'claude'],
   ]);
 });
@@ -107,11 +106,10 @@ test('a session shows the commits it proved and the pull requests it opened', ()
 test('a pull request whose URL arrived in a later poll of the running process counts for its session', () => {
   const day = (hour: number, minute = 0) => new Date(Date.UTC(2026, 2, 3, hour, minute)).toISOString();
   const id = '01990000-0000-7000-8000-000000000002';
-  const polled = `rollout-2026-03-03T09-00-00-${id}`;
-  session.run(polled, 'codex', 'codex-jsonl', root, 'Open a PR', day(9), day(10));
+  session.run(id, 'codex', 'codex-jsonl', root, 'Open a PR', day(9), day(10));
   const toolCall = (when: string, toolName: string, input: string, callId: string, output: string) => {
-    const messageId = Number(message.run(polled, ordinal++, when).lastInsertRowid);
-    call.run(messageId, polled, toolName, callId, input);
+    const messageId = Number(message.run(id, ordinal++, when).lastInsertRowid);
+    call.run(messageId, id, toolName, callId, input);
     result.run(id, `${callId}:result`, JSON.stringify({ output }));
   };
   toolCall(day(9, 10), 'exec_command', JSON.stringify({ cmd: 'gh pr create --fill' }), 'call_open',
@@ -119,13 +117,13 @@ test('a pull request whose URL arrived in a later poll of the running process co
   toolCall(day(9, 11), 'write_stdin', JSON.stringify({ session_id: 5151, chars: '' }), 'call_other', prUrl(3));
   toolCall(day(9, 12), 'write_stdin', JSON.stringify({ session_id: 4242, chars: '' }), 'call_poll', `Output:\n${prUrl(9)}\n`);
 
-  assert.deepEqual(queries.getSessionGitActivity(polled).pull_requests.map(pr => pr.number), [9]);
+  assert.deepEqual(queries.getSessionGitActivity(id).pull_requests.map(pr => pr.number), [9]);
   const activity = queries.getAnalyticsGitActivity({ date_from: '2026-03-03', date_to: '2026-03-03' });
   assert.deepEqual(activity.agents.map(row => [row.agent, row.prs_opened]), [['codex', 1]]);
 });
 
 test('GitHub\'s word marks a pull request merged that local git never saw merge', () => {
-  assert.equal(queries.getSessionGitActivity(rollout).pull_requests[0].merged, false);
+  assert.equal(queries.getSessionGitActivity(uuid).pull_requests[0].merged, false);
   const cache = db.prepare("INSERT INTO github_pull_requests (repo, number, state, merged_at, checked_at) VALUES ('owner/alpha', ?, ?, ?, ?)");
   cache.run(8, 'MERGED', at(21), at(22));
   cache.run(7, 'OPEN', null, at(9));
@@ -165,18 +163,17 @@ test('GitHub\'s answer about a pull request opened after the call is about anoth
 test('a pull request opened from a yielded cell, with the repository flag, counts once its wait returns the URL', () => {
   const day = (hour: number, minute = 0) => new Date(Date.UTC(2026, 2, 7, hour, minute)).toISOString();
   const id = '01990000-0000-7000-8000-000000000003';
-  const cell = `rollout-2026-03-07T09-00-00-${id}`;
-  session.run(cell, 'codex', 'codex-jsonl', root, 'Open from a cell', day(9), day(10));
+  session.run(id, 'codex', 'codex-jsonl', root, 'Open from a cell', day(9), day(10));
   const toolCall = (when: string, toolName: string, input: string, callId: string, output: string) => {
-    const messageId = Number(message.run(cell, ordinal++, when).lastInsertRowid);
-    call.run(messageId, cell, toolName, callId, input);
+    const messageId = Number(message.run(id, ordinal++, when).lastInsertRowid);
+    call.run(messageId, id, toolName, callId, input);
     result.run(id, `${callId}:result`, JSON.stringify({ output }));
   };
   toolCall(day(9, 10), 'exec', JSON.stringify('text(await tools.exec_command({cmd:"gh -R owner/alpha pr create --fill"}))'), 'call_cell',
     'Script running with cell ID 67\nWall time 10.0 seconds\nOutput:\n');
   toolCall(day(9, 11), 'wait', JSON.stringify({ cell_id: '68', yield_time_ms: 1000 }), 'call_wait_other', prUrl(4));
   toolCall(day(9, 12), 'wait', JSON.stringify({ cell_id: '67', yield_time_ms: 1000 }), 'call_wait', `Script completed\nOutput:\n${prUrl(13)}\n`);
-  assert.deepEqual(queries.getSessionGitActivity(cell).pull_requests.map(pr => pr.number), [13]);
+  assert.deepEqual(queries.getSessionGitActivity(id).pull_requests.map(pr => pr.number), [13]);
 });
 
 test('an amend counts for the session that made it, though the author date predates the session', () => {
@@ -201,17 +198,16 @@ test('an amend counts for the session that made it, though the author date preda
 test('a process a cell\'s wait names is followed in turn, to the poll that prints the URL', () => {
   const day = (hour: number, minute = 0) => new Date(Date.UTC(2026, 2, 10, hour, minute)).toISOString();
   const id = '01990000-0000-7000-8000-000000000004';
-  const chained = `rollout-2026-03-10T09-00-00-${id}`;
-  session.run(chained, 'codex', 'codex-jsonl', root, 'Chained continuation', day(9), day(10));
+  session.run(id, 'codex', 'codex-jsonl', root, 'Chained continuation', day(9), day(10));
   const toolCall = (when: string, toolName: string, input: string, callId: string, output: string) => {
-    const messageId = Number(message.run(chained, ordinal++, when).lastInsertRowid);
-    call.run(messageId, chained, toolName, callId, input);
+    const messageId = Number(message.run(id, ordinal++, when).lastInsertRowid);
+    call.run(messageId, id, toolName, callId, input);
     result.run(id, `${callId}:result`, JSON.stringify({ output }));
   };
   toolCall(day(9, 10), 'exec', JSON.stringify('text(await tools.exec_command({cmd:"gh pr create --fill"}))'), 'call_chain', 'Script running with cell ID 5\nOutput:\n');
   toolCall(day(9, 11), 'wait', JSON.stringify({ cell_id: '5' }), 'call_chain_wait', 'Script completed\nOutput:\n{"chunk_id":"aa","session_id":4343,"output":""}');
   toolCall(day(9, 12), 'write_stdin', JSON.stringify({ session_id: 4343, chars: '' }), 'call_chain_poll', `Output:\n${prUrl(14)}\n`);
-  assert.deepEqual(queries.getSessionGitActivity(chained).pull_requests.map(pr => pr.number), [14]);
+  assert.deepEqual(queries.getSessionGitActivity(id).pull_requests.map(pr => pr.number), [14]);
 });
 
 test('a pull request a GitHub tool created counts by the URL it returned, not links in its body', () => {

@@ -49,7 +49,7 @@ test('v30 upgrade atomically repairs events, retains usage, and replaces Tier 1 
 
   db.exec('DROP TRIGGER fail_repair');
   initSchema();
-  assert.equal(db.pragma('user_version', { simple: true }), 32);
+  assert.equal(db.pragma('user_version', { simple: true }), 33);
   assert.deepEqual(db.prepare('SELECT metadata, tokens_in, cost_usd FROM events').get(), {
     metadata: '"legacy text"', tokens_in: 42, cost_usd: 0.5,
   });
@@ -76,7 +76,7 @@ test('pre-rebuild event rows with NULL truncation flags survive the migration', 
     PRAGMA user_version = 30;
   `);
   initSchema();
-  assert.equal(db.pragma('user_version', { simple: true }), 32);
+  assert.equal(db.pragma('user_version', { simple: true }), 33);
   assert.deepEqual(db.prepare('SELECT payload_truncated, metadata, tokens_in FROM events').get(), {
     payload_truncated: 0, metadata: '"legacy text"', tokens_in: 42,
   });
@@ -93,7 +93,7 @@ test('very old databases normalize malformed metadata before earlier repairs rea
   `);
   initSchema();
   assert.equal(db.prepare('SELECT metadata FROM events').pluck().get(), '"legacy text"');
-  assert.equal(db.pragma('user_version', { simple: true }), 32);
+  assert.equal(db.pragma('user_version', { simple: true }), 33);
 });
 
 test('the current schema takes the fast path even while a second handle owns the write slot', () => {

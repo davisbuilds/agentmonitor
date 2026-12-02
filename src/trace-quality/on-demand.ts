@@ -11,7 +11,8 @@
  * the frontend contract are all unchanged.
  */
 import { getDb } from '../db/connection.js';
-import { codexSessionAliases, lookupSessionTitles, traceSummaryRankCte, type SessionTitleFields } from '../db/v2-queries.js';
+import { lookupSessionTitles, resolveRetiredSessionAlias, type SessionTitleFields } from '../db/v2-queries.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { untitledSessionName } from '../parser/session-title.js';
 import type {
   TraceQualityObservation,
@@ -99,9 +100,16 @@ function buildSummaryWhere(params: TraceQualityTraceListParams): { where: string
   const clauses: string[] = ["session_id NOT IN (SELECT session_id FROM events WHERE source = 'benchmark')"];
   const values: unknown[] = [];
   if (params.session_id) {
-    const keys = codexSessionAliases(params.session_id);
-    clauses.push(`summary_key IN (${keys.map(() => '?').join(', ')})`);
-    values.push(...keys);
+    const retired = resolveRetiredSessionAlias(getDb(), params.session_id);
+    const canonicalId = normalizeCodexSessionId(params.session_id);
+    const candidates = [...new Set([params.session_id, retired, canonicalId].filter((v): v is string => v !== null))];
+    if (candidates.length > 1) {
+      clauses.push(`session_id IN (${candidates.map(() => '?').join(', ')})`);
+      values.push(...candidates);
+    } else {
+      clauses.push('session_id = ?');
+      values.push(params.session_id);
+    }
   }
   if (params.project) {
     clauses.push('project = ?');
@@ -236,10 +244,10 @@ export function listSessionTraces(params: TraceQualityTraceListParams = {}): {
   const offset = normalizedOffset(params.offset);
   const { where, values } = buildSummaryWhere(params);
 
-  const total = (db.prepare(`${traceSummaryRankCte} SELECT COUNT(*) AS c FROM listed_summaries ${where}`)
+  const total = (db.prepare(`SELECT COUNT(*) AS c FROM session_trace_summary ${where}`)
     .get(...values) as { c: number }).c;
-  const rows = db.prepare(`${traceSummaryRankCte}
-    SELECT * FROM listed_summaries
+  const rows = db.prepare(`
+    SELECT * FROM session_trace_summary
     ${where}
     ORDER BY datetime(COALESCE(started_at, updated_at)) DESC, session_id DESC
     LIMIT ? OFFSET ?
@@ -247,9 +255,9 @@ export function listSessionTraces(params: TraceQualityTraceListParams = {}): {
 
   const titles = lookupSessionTitles(rows.map(row => row.session_id));
 
-  const coverageRows = db.prepare(`${traceSummaryRankCte}
+  const coverageRows = db.prepare(`
     SELECT observation_count, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, started_at, coverage_json
-    FROM listed_summaries ${where}
+    FROM session_trace_summary ${where}
   `).all(...values) as CoverageRow[];
 
   return {

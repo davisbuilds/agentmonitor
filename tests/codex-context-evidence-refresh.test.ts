@@ -41,8 +41,8 @@ function fixture(compressed = false) {
   const codexHome = path.join(scratch, uuid);
   const sessionsDir = path.join(codexHome, 'sessions');
   fs.mkdirSync(sessionsDir, { recursive: true });
-  const sessionId = `rollout-2026-11-27T00-00-00-${uuid}`;
-  const filePath = path.join(sessionsDir, sessionId + (compressed ? '.jsonl.zst' : '.jsonl'));
+  const sessionId = uuid;
+  const filePath = path.join(sessionsDir, `rollout-2026-11-27T00-00-00-${uuid}` + (compressed ? '.jsonl.zst' : '.jsonl'));
   const body = JSON.stringify({
     type: 'session_meta',
     timestamp: '2026-11-27T00:00:00Z',
@@ -159,5 +159,5 @@ test('paginated replay keeps historical catalog time without borrowing the repla
   assert.deepEqual(db.prepare(`
     SELECT observed_at, json_extract(metadata_json, '$.runtime.harnessVersion') AS build
     FROM session_context_observations WHERE session_id = ? AND kind = 'catalog_presentation'
-  `).all(originalIdForBrowser), [{ observed_at: firstTime, build: null }]);
+  `).all(originalId), [{ observed_at: firstTime, build: null }]);
 });

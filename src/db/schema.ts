@@ -1,6 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
+import { createValidatedDatabaseBackupSync } from './backup.js';
 import { forgetPendingCostIndex } from './pending-cost-index.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
@@ -11,6 +13,10 @@ import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
+import {
+  hasCodexIdentityRowsToMigrate,
+  migrateCodexRolloutIdentity,
+} from './migrations/codex-native-identity.js';
 import {
   TRACE_QUALITY_EXPORT_PROVIDERS,
   TRACE_QUALITY_EXPORT_STATUSES,
@@ -997,9 +1003,36 @@ function initSchemaLocked(db: Database): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_scs_name ON skill_catalog_snapshots(name);
+
+    CREATE TABLE IF NOT EXISTS retired_session_aliases (
+      legacy_session_id TEXT PRIMARY KEY,
+      canonical_session_id TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_retired_session_aliases_canonical
+      ON retired_session_aliases(canonical_session_id);
   `);
 
   runDataMigrations(db);
+}
+
+function ensurePreV33RollbackBackup(db: Database): void {
+  const current = Number(db.pragma('user_version', { simple: true })) || 0;
+  if (current >= 33) return;
+  if (!db.name || db.name === ':memory:') return;
+  if (!hasCodexIdentityRowsToMigrate(db)) return;
+
+  const resolvedDbPath = fs.realpathSync(db.name);
+  const backupDir = path.join(path.dirname(resolvedDbPath), 'backups');
+  if (!fs.existsSync(backupDir)) {
+    fs.mkdirSync(backupDir, { mode: 0o700 });
+  }
+  const backupPath = path.join(backupDir, 'rollback.db');
+  const backup = createValidatedDatabaseBackupSync(db, { output: backupPath, replace: true });
+  console.error(
+    `[migration] created validated pre-v33 rollback backup at ${backup.output} (${backup.bytes} bytes); `
+    + 'remove it after verifying service health and migrated data',
+  );
 }
 
 /**
@@ -1013,6 +1046,8 @@ export function initSchema(db = getDb()): void {
   // WHY: SQLite requires foreign_keys to change outside a transaction; recheck the table once the
   // write lock is held.
   ensureTraceQualityExportStateFkFree(db);
+  // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before v33 mutates rows.
+  ensurePreV33RollbackBackup(db);
   db.transaction(() => {
     if (!hasCurrentSchema(db)) initSchemaLocked(db);
   }).immediate();
@@ -1094,7 +1129,7 @@ function messageSearchIsCurrent(stored: (name: string) => string | undefined): b
     && MESSAGE_SEARCH_TRIGGERS.every(name => stored(name) !== undefined);
 }
 
-const DATA_SCHEMA_VERSION = 32;
+const DATA_SCHEMA_VERSION = 33;
 const REQUIRED_SCHEMA_TABLES = [
   'execution_receipts', 'agents', 'sessions', 'events', 'import_state',
   'provider_quotas', 'provider_quota_samples', 'git_repos', 'git_commits',
@@ -1103,11 +1138,12 @@ const REQUIRED_SCHEMA_TABLES = [
   'pinned_messages', 'insights', 'tool_calls', 'session_context_observations',
   'session_catalog_observation_entries', 'skill_expected_realizations', 'session_expected_skill_realizations',
   'session_turns', 'session_items', 'trace_quality_export_state', 'session_trace_summary',
-  'watched_files', 'skill_catalog_snapshots',
+  'watched_files', 'skill_catalog_snapshots', 'retired_session_aliases',
 ];
 const REQUIRED_SCHEMA_NAMES = sqlStringList([
   ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,
   'messages_search', 'messages_fts', 'idx_bs_file_path', 'idx_events_cost_pending',
+  'idx_retired_session_aliases_canonical',
 ]);
 
 function hasCurrentSchema(db: Database): boolean {
@@ -1129,6 +1165,7 @@ function hasCurrentSchema(db: Database): boolean {
     && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
+    && hasIndex('idx_retired_session_aliases_canonical', 'retired_session_aliases')
     && !hasLegacyExportForeignKeys(stored('trace_quality_export_state'));
 }
 
@@ -1204,6 +1241,17 @@ export function runDataMigrations(db: Database): void {
         DROP INDEX IF EXISTS idx_events_created_at;
         DROP INDEX IF EXISTS idx_events_session_cost;
       `);
+    }
+    if (current < 33) {
+      const stats = migrateCodexRolloutIdentity(db);
+      const touched = stats.rolloutsMergedIntoTwin + stats.rolloutsRenamed + stats.duplicateRolloutsRemoved
+        + stats.eventsDeleted + stats.eventsRekeyed + stats.sessionsDeleted + stats.sessionsRekeyed;
+      if (touched > 0) {
+        console.error(
+          `[migration] codex native identity: merged=${stats.rolloutsMergedIntoTwin}, renamed=${stats.rolloutsRenamed}, `
+          + `deduped=${stats.duplicateRolloutsRemoved}, events_deleted=${stats.eventsDeleted}, events_rekeyed=${stats.eventsRekeyed}`,
+        );
+      }
     }
     db.pragma(`user_version = ${DATA_SCHEMA_VERSION}`);
   });

@@ -4,22 +4,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// WHY: One Codex session can have rollout and native aliases. Direct reads from the browsing
-// projection count both.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const source = fs.readFileSync(path.join(ROOT, 'src/db/v2-queries.ts'), 'utf8');
 
-function analyticsFunctions(): Array<{ name: string; body: string }> {
-  const starts = [...source.matchAll(/^export function (getAnalytics\w+)\(/gm)];
-  return starts.map(match => {
-    const end = source.slice(match.index + 1).search(/^(export )?function /m);
-    return { name: match[1], body: source.slice(match.index, end < 0 ? undefined : match.index + 1 + end) };
-  });
-}
-
-test('no Analytics read counts browsing_sessions directly', () => {
-  const functions = analyticsFunctions();
-  assert.ok(functions.length >= 8, `found ${functions.length} Analytics reads; the detector lost them`);
-  const raw = functions.filter(fn => /\bFROM\s+browsing_sessions\b/.test(fn.body)).map(fn => fn.name);
-  assert.deepEqual(raw, [], 'read listed_sessions (with sessionListCte) instead');
+test('Codex read-time SQL alias CTEs stay retired in v2-queries', () => {
+  for (const retired of ['sessionListCte', 'browserSessionKey', 'traceSummaryRankCte', 'codexSessionAliases']) {
+    assert.ok(!source.includes(retired), `${retired} should stay retired now that Codex writes native UUIDs`);
+  }
 });

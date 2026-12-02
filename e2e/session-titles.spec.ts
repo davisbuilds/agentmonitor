@@ -13,8 +13,7 @@ let closeDb: typeof import('../src/db/connection.js').closeDb;
 /* eslint-enable @typescript-eslint/consistent-type-imports */
 
 const PARENT_UUID = '01a135ab-28ea-70f2-a603-35d75f361637';
-const PARENT_ROLLOUT = `rollout-2026-10-01T10-00-00-${PARENT_UUID}`;
-const CHILD_ROLLOUT = 'rollout-2026-10-01T10-05-00-01a13839-347a-79a2-b7b0-2359f2547f8a';
+const CHILD_UUID = '01a13839-347a-79a2-b7b0-2359f2547f8a';
 
 test.beforeAll(async () => {
   const builtIndex = path.join(process.cwd(), 'frontend', 'dist', 'index.html');
@@ -42,9 +41,9 @@ test.beforeAll(async () => {
     '2026-10-01T10:02:00.000Z', 'claude-parent', 'subagent', 'claude-jsonl', full);
   insert.run('agent-hunt-2', 'claude', 'You are hunter two', 'hunt the importer',
     '2026-10-01T10:03:00.000Z', 'claude-parent', 'subagent', 'claude-jsonl', full);
-  insert.run(PARENT_ROLLOUT, 'codex', 'Review the open pull request', null,
+  insert.run(PARENT_UUID, 'codex', 'Review the open pull request', null,
     '2026-10-01T10:04:00.000Z', null, 'conversation', 'codex-jsonl', full);
-  insert.run(CHILD_ROLLOUT, 'codex', null, 'emil pstack',
+  insert.run(CHILD_UUID, 'codex', null, 'emil pstack',
     '2026-10-01T10:05:00.000Z', PARENT_UUID, 'subagent', 'codex-jsonl', full);
   insert.run('01a1360c-6cbf-7512-85ab-356409e02847', 'codex', null, null,
     '2026-10-01T10:07:00.000Z', null, null, 'codex-otel',

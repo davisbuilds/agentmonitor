@@ -4,7 +4,6 @@ import { config } from '../config.js';
 import {
   ANTIGRAVITY_SKILL_TOOL_NAMES,
   extractAntigravitySkillNamesFromToolCall,
-  extractCanonicalCodexSessionId,
   extractCodexCommandFromInputJson,
   extractCodexSkillReads,
   extractExplicitSkillName,
@@ -155,7 +154,7 @@ function enrichWithOrderedObservations(
   const currentBySession = new Map<string, boolean>();
   const unverifiedSessions = new Set<string>();
   for (const row of rows) {
-    const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
+    const canonicalSessionId = row.session_id;
     if (row.agent === 'codex') {
       const current = currentBySession.get(row.session_id)
         ?? hasCurrentCodexContextEvidence(row.skill_context_capabilities_json);
@@ -499,7 +498,7 @@ export function selectSkillInvocationOccurrences(
       if (!row.timestamp || !isDateWithinRange(localDayOf(row.timestamp) ?? row.timestamp.slice(0, 10), params)) continue;
       const command = extractCodexCommandFromInputJson(row.input_json);
       if (!command) continue;
-      const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
+      const canonicalSessionId = row.session_id;
       if (row.tool_use_id) {
         const start = parseStoredTimestamp(row.timestamp)?.getTime();
         if (start !== undefined) nativeStarts.set([canonicalSessionId, row.tool_use_id].join('\0'), start);
@@ -541,7 +540,7 @@ export function selectSkillInvocationOccurrences(
       } catch {
         continue;
       }
-      const canonicalSessionId = extractCanonicalCodexSessionId(row.session_id);
+      const canonicalSessionId = row.session_id;
       const toolUseId = typeof metadata.call_id === 'string' ? metadata.call_id : null;
       const failed = codexOtelSkillReadFailed(metadata);
       const completedAtMs = metadata.otel_event_name === 'codex.tool_result' && row.client_timestamp

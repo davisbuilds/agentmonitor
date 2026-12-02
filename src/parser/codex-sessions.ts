@@ -14,6 +14,7 @@ import {
 } from '../skills/invocation-detection.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { isFailedCodexToolResult } from '../util/codex-tool-result.js';
+import { isCodexUuid } from '../util/codex-session-id.js';
 
 interface CodexTokenUsage {
   input_tokens?: number;
@@ -234,7 +235,9 @@ export function parseCodexSessionChunk(
       const parent = spawn?.['parent_thread_id'] ?? line.payload['parent_thread_id'];
       if (spawn || line.payload['thread_source'] === 'subagent') {
         relationshipType = 'subagent';
-        parentSessionId = typeof parent === 'string' && parent ? parent : null;
+        parentSessionId = typeof parent === 'string' && parent
+          ? (isCodexUuid(parent) ? parent.toLowerCase() : parent)
+          : null;
         title = codexSubagentTitle(spawn?.['agent_path']);
       } else if (typeof subagent === 'string'
         && ['compact', 'memory_consolidation', 'memory_extraction'].includes(subagent)) {

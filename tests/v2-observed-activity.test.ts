@@ -21,6 +21,7 @@ before(async () => {
   const connection = await import('../src/db/connection.js');
   closeDb = connection.closeDb;
   const { initSchema } = await import('../src/db/schema.js');
+  const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
   const { createApp } = await import('../src/app.js');
   initSchema();
   const db = connection.getDb();
@@ -33,6 +34,7 @@ before(async () => {
   browser.run(rollout, 'codex', 'codex-jsonl', '2026-03-01T09:00:00Z');
   browser.run(uuid, 'codex', 'codex-otel', '2026-03-04T09:00:00Z');
   browser.run('naive', 'antigravity', 'antigravity-sqlite', '2026-03-01T09:00:00');
+  migrateCodexRolloutIdentity(db);
   db.prepare("INSERT INTO messages (session_id, ordinal, role, content) VALUES ('transcript', 0, 'user', 'PRIVATE CONTENT')").run();
   const event = db.prepare(`INSERT INTO events
     (session_id, agent_type, event_type, source, tokens_in, client_timestamp, created_at)
@@ -77,22 +79,21 @@ test('activity joins telemetry and browser evidence without requiring transcript
   assert.ok(!JSON.stringify(result).includes('/private'));
 });
 
-test('unknown Codex modes and malformed aliases are not merged with native evidence', async () => {
+test('malformed rollout IDs stay distinct from native evidence after migration', async () => {
   const { getDb } = await import('../src/db/connection.js');
+  const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
   const db = getDb();
   const malformed = `rollout-abcd-ef-ghTij-kl-mn-${uuid}`;
   try {
     db.prepare("INSERT INTO browsing_sessions (id, agent, integration_mode, started_at) VALUES (?, 'codex', 'codex-jsonl', '2026-03-01T09:00:00Z')").run(malformed);
+    migrateCodexRolloutIdentity(db);
     assert.equal((await list('?agent=codex')).total, 2);
-    db.prepare("UPDATE browsing_sessions SET integration_mode = 'future-mode' WHERE id = ?").run(uuid);
-    assert.equal((await list('?agent=codex')).total, 3);
   } finally {
     db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(malformed);
-    db.prepare("UPDATE browsing_sessions SET integration_mode = 'codex-otel' WHERE id = ?").run(uuid);
   }
 });
 
-test('known aliases reconcile before date filtering and preserve projected date', async () => {
+test('migrated Codex identity joins browser and telemetry evidence before date filtering', async () => {
   const result = await list('?agent=codex');
   assert.equal(result.total, 1);
   assert.equal(result.data[0].session_id, uuid);
@@ -102,8 +103,9 @@ test('known aliases reconcile before date filtering and preserve projected date'
   assert.equal((await list('?agent=codex&date_from=2026-03-04')).total, 0);
 });
 
-test('Codex events stored under a rollout basename join that session, not a second identity', async () => {
+test('legacy Codex rollout events migrate onto the native UUID while malformed rollout events stay distinct', async () => {
   const { getDb } = await import('../src/db/connection.js');
+  const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
   const db = getDb();
   const malformed = `rollout-abcd-ef-ghTij-kl-mn-${uuid}`;
   const insert = db.prepare(`INSERT INTO events (session_id, agent_type, event_type, source, tokens_in, client_timestamp)
@@ -111,22 +113,22 @@ test('Codex events stored under a rollout basename join that session, not a seco
   try {
     insert.run(rollout);
     insert.run(`rollout-2026-03-01T09-00-00-${uuid.toUpperCase()}`);
-    const result = await list('?agent=codex');
-    assert.deepEqual(result.data.map((row: { session_id: string }) => row.session_id), [uuid]);
-    assert.equal(result.data[0].has_browser_history, true);
     insert.run(malformed);
-    assert.equal((await list('?agent=codex')).total, 2, 'a malformed rollout id stays its own identity');
+    migrateCodexRolloutIdentity(db);
+    const result = await list('?agent=codex');
+    assert.equal(result.total, 2, 'valid rollouts merged into uuid while malformed rollout stayed distinct');
+    assert.ok(result.data.some((row: { session_id: string; has_browser_history: boolean }) => row.session_id === uuid && row.has_browser_history));
+    assert.ok(result.data.some((row: { session_id: string }) => row.session_id === malformed));
   } finally {
-    db.prepare("DELETE FROM events WHERE agent_type = 'codex' AND session_id LIKE 'rollout-%'").run();
+    db.prepare("DELETE FROM events WHERE agent_type = 'codex' AND (session_id LIKE 'rollout-%' OR client_timestamp = '2026-03-05T09:00:00Z')").run();
   }
 });
 
-test('ingested Codex API and hook summaries share native identity, including later JSONL history', async () => {
+test('ingested Codex API and hook summaries share native identity with transcript updates on the same UUID', async () => {
   const { getDb } = await import('../src/db/connection.js');
   const { insertEvent } = await import('../src/db/queries.js');
   const db = getDb();
   const native = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-  const history = `rollout-2026-03-01T09-00-00-${native}`;
   for (const source of ['api', 'hook', undefined] as const) {
     try {
       insertEvent({ session_id: native, agent_type: 'codex', event_type: 'api_request',
@@ -139,13 +141,13 @@ test('ingested Codex API and hook summaries share native identity, including lat
       assert.equal(row.has_events, true);
       assert.equal(row.has_browser_history, true);
       assert.equal(row.has_usage, true);
-      db.prepare("INSERT INTO browsing_sessions (id, agent, integration_mode, started_at) VALUES (?, 'codex', 'codex-jsonl', '2026-03-01T09:00:00Z')").run(history);
+      db.prepare("UPDATE browsing_sessions SET integration_mode = 'codex-jsonl', started_at = '2026-03-01T09:00:00Z' WHERE id = ?").run(native);
       const withHistory = await list('?agent=codex');
-      assert.equal(withHistory.total, 2, 'later transcript must not duplicate the generated summary');
+      assert.equal(withHistory.total, 2, 'upgrading the native row must not duplicate the session');
       assert.equal(withHistory.data.find((item: { session_id: string }) => item.session_id === native).started_at, '2026-03-01T09:00:00.000Z');
     } finally {
       db.prepare('DELETE FROM events WHERE session_id = ?').run(native);
-      db.prepare('DELETE FROM browsing_sessions WHERE id IN (?, ?)').run(native, history);
+      db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(native);
     }
   }
 });

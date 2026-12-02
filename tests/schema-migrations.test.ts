@@ -84,7 +84,7 @@ test('initSchema upgrades legacy event and provider quota tables in place', () =
     assert.ok(eventColumns.has(column), `missing migrated events.${column}`);
   }
 
-  assert.equal(db.pragma('user_version', { simple: true }), 32);
+  assert.equal(db.pragma('user_version', { simple: true }), 33);
 
   const importStateColumns = new Set(
     (db.prepare('PRAGMA table_info(import_state)').all() as Array<{ name: string }>).map(col => col.name),

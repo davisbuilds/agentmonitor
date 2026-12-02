@@ -8,6 +8,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-analytics-co
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'test.db');
 const { getDb, closeDb } = await import('../src/db/connection.js');
 const { initSchema } = await import('../src/db/schema.js');
+const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
 const queries = await import('../src/db/v2-queries.js');
 const { listWarehouseSessionTraceSummaries, listWarehouseSupersededSessionIds } = await import('../src/warehouse/source.js');
 
@@ -37,11 +38,12 @@ const message = db.prepare(`INSERT INTO messages (session_id, ordinal, role, con
 const tool = db.prepare(`INSERT INTO tool_calls (message_id, session_id, tool_name, category) VALUES (?, ?, 'Bash', 'Execute')`);
 tool.run(message, rollout);
 tool.run(message, rollout);
+migrateCodexRolloutIdentity(db);
 
 test('Analytics counts a Codex session stored under its rollout and its UUID once, from its transcript row', () => {
   const summary = queries.getAnalyticsSummary();
   assert.equal(summary.total_sessions, 3);
-  assert.equal(summary.total_messages, 28, 'the rollout row (20) + the solo session (3) + Claude (5)');
+  assert.equal(summary.total_messages, 28, 'the migrated transcript row (20) + the solo session (3) + Claude (5)');
   assert.equal(summary.total_user_messages, 7);
   assert.equal(summary.coverage.matching_sessions, 3);
 
@@ -64,24 +66,23 @@ test('Analytics counts a Codex session stored under its rollout and its UUID onc
   assert.equal(cells.reduce((sum, cell) => sum + cell.message_count, 0), 28);
 
   const top = queries.getAnalyticsTopSessions({ limit: 10 });
-  assert.deepEqual(top.map(row => row.id), [rollout, 'claude-1', solo]);
+  assert.deepEqual(top.map(row => row.id), [uuid, 'claude-1', solo]);
   assert.equal(top[0].tool_call_count, 2);
 });
 
-test('the warehouse export publishes a Codex session once, as its event-backed summary', () => {
+test('the warehouse export publishes a Codex session once, and retracts legacy rollout aliases when present', () => {
   const summary = db.prepare(`INSERT INTO session_trace_summary
     (session_id, trace_id, agent_type, started_at, observation_count, cost_usd, projection_version)
     VALUES (?, ?, 'codex', '2026-03-04T10:00:00Z', ?, ?, 'test')`);
   summary.run(rollout, 'sts:rollout', 40, 0);
+  summary.run(uuid.toUpperCase(), 'sts:upper', 20, 0.2);
   summary.run(uuid, 'sts:uuid', 12, 0.5);
   summary.run(solo, 'sts:solo', 3, 0.1);
-  const resumed = '019c26b7-327b-75f3-b000-00000000000c';
-  summary.run(`rollout-2026-03-05T09-00-00-${resumed}`, 'sts:resumed-1', 12, 0);
-  summary.run(`rollout-2026-03-06T09-00-00-${resumed}`, 'sts:resumed-2', 30, 0);
-  assert.deepEqual(listWarehouseSessionTraceSummaries().map(row => row.session_id).sort(),
-    [uuid, solo, `rollout-2026-03-06T09-00-00-${resumed}`].sort());
-  const published = listWarehouseSessionTraceSummaries().map(row => row.session_id);
-  assert.deepEqual(listWarehouseSupersededSessionIds(published), [rollout, `rollout-2026-03-05T09-00-00-${resumed}`].sort());
-  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [rollout]);
+  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [uuid.toUpperCase(), rollout].sort());
   assert.deepEqual(listWarehouseSupersededSessionIds([]), []);
+  migrateCodexRolloutIdentity(db);
+  assert.deepEqual(listWarehouseSessionTraceSummaries().map(row => row.session_id).sort(),
+    [uuid, solo].sort());
+  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [uuid.toUpperCase(), rollout].sort());
+  assert.deepEqual(listWarehouseSupersededSessionIds([solo]), []);
 });

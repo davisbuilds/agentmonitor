@@ -120,42 +120,6 @@ so later readers know what still needs checking.
   nested transcripts over duplicate audit records. Do not claim full desktop
   coverage from local coding samples alone.
 
-### Consistent session identity and parent/child coverage across read surfaces
-
-- **What**: Sessions lists and child lookups reconcile known Codex rollout/UUID
-  aliases, and Claude subagents link to the parent session their transcript
-  records (2026-10-13). Quality, Analytics and the warehouse export count a
-  Codex session once (2026-10-16). Search and projection storage still have
-  distinct identity semantics, and only the Sessions list hides internal jobs
-  (Codex compaction, memory and app background threads). Consumers that stored
-  earlier reads keep their duplicates: a downstream store of the session list
-  from before 2026-10-13 can hold a Codex session under both ids.
-- **Why or evidence**: the Codex watcher keys a session by its rollout basename,
-  whereas the summary adapter uses event session IDs, so a Codex session can hold
-  a trace summary under each. On 2026-10-13 every Codex session in a 15-row
-  Quality sample was listed twice, once per id, now under the same title. Event
-  history can outlive the source transcripts and browser projections; forcing a
-  file resync cannot recover absent files. See `tests/v2-session-identity.test.ts`
-  and `tests/session-title-queries.test.ts` for the bounded list guarantees, not
-  a claim that all read surfaces are reconciled.
-- **Write-side root (2026-10-26)**: in a 30-day sample, every rollout-backed
-  Codex session also held a native-UUID browser row. The alias CTEs in
-  `src/db/v2-queries.ts` exist because the watcher names rollout rows by file
-  basename. Keying those rows by `session_meta.id` when writing would retire
-  most of them, but it is an identity migration of stored rows, links and
-  summaries in its own right.
-- **Continuation writes (2026-11-11)**: paginated and reverted Codex files now
-  resolve the selected leaf's bounded history and write the browser projection
-  under the original root rollout identity. Synthetic import and watcher
-  regressions validate stable root writes, complete-history recovery and retained
-  billed costs for discarded requests. Preexisting continuation aliases remain
-  stored; this change does not migrate their pins, links, messages or summaries.
-- **Next**: define persisted provider-native identity plus child-agent identity
-  and coverage provenance; migrate existing aliases only with an explicit mapping
-  that preserves links and pins.
-  Expose usage-only versus browsable coverage explicitly without fabricating
-  transcripts, and audit each aggregate before calling its count conversations.
-
 ### Converge v1 (`events`/`sessions`) and v2 (`browsing_sessions`/`session_items`) live projections
 
 - **What**: Eliminate the dual-store projection split where each harness
@@ -163,9 +127,8 @@ so later readers know what still needs checking.
   and `watched_files` -> `browsing_sessions`/`session_items`), a third
   reconciliation layer (`session_trace_summary`), and separate UI readers
   (Monitor Active Agents on v1 versus Live on v2).
-- **Why or evidence**: observed during the 2026-11-27 Antigravity parity work
-  (complementing "Consistent session identity and parent/child coverage across
-  read surfaces" above). Maintaining parallel write paths per provider creates
+- **Why or evidence**: observed during the 2026-11-27 Antigravity parity work.
+  Maintaining parallel write paths per provider creates
   cross-store drift, forces metadata-preservation guards to prevent one
   pipeline from clobbering fields owned by the other, and multiplies the work
   required to add or update any harness.

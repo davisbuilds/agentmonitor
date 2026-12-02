@@ -150,7 +150,7 @@ before(async () => {
   );
 
   const codexUuid = '019d1234-1234-7234-8234-123456789abc';
-  const codexSessionId = `rollout-2026-07-10T12-00-00-${codexUuid}`;
+  const codexSessionId = codexUuid;
   const runtimeCatalog = `<skills_instructions>
 ## Skills
 ### Available skills

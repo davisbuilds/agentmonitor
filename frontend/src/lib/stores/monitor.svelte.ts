@@ -122,9 +122,6 @@ let occupancyBySession = $state<Record<string, SessionOccupancy>>({});
 export function getSessionOccupancy(id: string): SessionOccupancy | null {
   return occupancyBySession[id] ?? null;
 }
-// WHY: Alias Codex occupancy by rollout and embedded UUID because browsing and Monitor use different
-// IDs for the same session.
-const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 export async function refreshOccupancy(): Promise<void> {
   try {
     // WHY: Request the endpoint ceiling so a short default page cannot omit occupancy for a displayed
@@ -133,10 +130,7 @@ export async function refreshOccupancy(): Promise<void> {
     const next: Record<string, SessionOccupancy> = {};
     for (const s of res.data) {
       if (s.context_pct == null) continue;
-      const occ: SessionOccupancy = { used: s.context_used_tokens, window: s.context_window_tokens, pct: s.context_pct };
-      next[s.id] = occ;
-      const uuid = s.id.match(UUID_RE);
-      if (uuid) next[uuid[0]] = occ;
+      next[s.id] = { used: s.context_used_tokens, window: s.context_window_tokens, pct: s.context_pct };
     }
     occupancyBySession = next;
   } catch (err) {

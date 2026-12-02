@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { NormalizedIngestEvent, EventType } from '../contracts/event-contract.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { sliceWithoutSplittingSurrogates } from '../util/text.js';
 import { parsePatchMeta, slimCodexToolResultMetadata } from './tool-result-metadata.js';
 
@@ -550,7 +551,7 @@ function parseLogRecord(
 
   const agentType = resolveServiceName(resourceAttrs);
 
-  const sessionId =
+  const rawSessionId =
     getAttr(logRecord.attributes, 'gen_ai.session.id')
     ?? getAttr(logRecord.attributes, 'conversation.id')
     ?? getAttr(logRecord.attributes, 'session.id')
@@ -559,7 +560,8 @@ function parseLogRecord(
     ?? getAttr(resourceAttrs, 'conversation.id')
     ?? (bodyJson?.session_id as string | undefined);
 
-  if (!sessionId) return null;
+  if (!rawSessionId) return null;
+  const sessionId = agentType === 'codex' ? normalizeCodexSessionId(rawSessionId) : rawSessionId;
 
   const resolvedEventName = eventName ?? getAttr(logRecord.attributes, 'name');
   const eventType = resolveEventType(logRecord, agentType, resolvedEventName, bodyJson);
@@ -1099,7 +1101,8 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
         const isUsage = TOKEN_METRICS.has(metricName) || COST_METRICS.has(metricName);
 
         for (const dp of dataPoints) {
-          const sessionId = getAttr(dp.attributes, 'session.id') ?? resourceSessionId;
+          const rawSessionId = getAttr(dp.attributes, 'session.id') ?? resourceSessionId;
+          const sessionId = agentType === 'codex' ? normalizeCodexSessionId(rawSessionId) : rawSessionId;
           const rawValue = getDataPointValue(dp);
           const pointKey = () => hasNanos(dp.timeUnixNano)
             ? retryKey('metric', { resource: resourceAttrs ?? [], scope: sm.scope ?? {}, metric: metricName, point: dp })
