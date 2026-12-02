@@ -207,6 +207,8 @@ export async function syncPullRequestStates(
   return report;
 }
 
+const KEEPS_FINAL = "excluded.state IS NULL AND github_pull_requests.state IN ('MERGED', 'CLOSED')";
+
 /**
  * Store one answer: its state, and its size, author and commits when it
  * carried them. GitHub's commit list replaces any found from a local merge.
@@ -219,7 +221,10 @@ function recorder(db: Database): (key: PullRequestKey, answer: PullRequestState 
       additions, deletions, changed_files, commit_count, author_is_bot, details_at)
     VALUES (@repo, @number, @state, @merged_at, @created_at, @now, @additions, @deletions, @changed_files, @commit_count, @author_is_bot, @details_at)
     ON CONFLICT(repo, number) DO UPDATE SET
-      state = excluded.state, merged_at = excluded.merged_at, created_at = excluded.created_at, checked_at = excluded.checked_at,
+      state = CASE WHEN ${KEEPS_FINAL} THEN github_pull_requests.state ELSE excluded.state END,
+      merged_at = CASE WHEN ${KEEPS_FINAL} THEN github_pull_requests.merged_at ELSE excluded.merged_at END,
+      created_at = CASE WHEN ${KEEPS_FINAL} THEN github_pull_requests.created_at ELSE excluded.created_at END,
+      checked_at = excluded.checked_at,
       additions = COALESCE(excluded.additions, github_pull_requests.additions),
       deletions = COALESCE(excluded.deletions, github_pull_requests.deletions),
       changed_files = COALESCE(excluded.changed_files, github_pull_requests.changed_files),
