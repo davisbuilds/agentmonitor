@@ -305,3 +305,63 @@ test('toolOutcomesByAgent deduplicates Codex outcomes per call so transcript-onl
     .tool_errors.find(entry => entry.agent === 'codex');
   assert.deepEqual(codex, { agent: 'codex', results: 2, errors: 1, rate: 0.5, prior_rate: null });
 });
+
+test('Codex OTEL tool-outcome queries seek idx_events_session_reconcile after ANALYZE', () => {
+  const db = getDb();
+  for (let i = 0; i < 40; i += 1) {
+    insertOtelEvent.run(
+      `ev-plan-noise-${i}`,
+      `019a0000-0000-7000-8000-00000000${String(700 + i).padStart(4, '0')}`,
+      'success',
+      at(11, 10, i % 50),
+      JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: `call-noise-${i}`, success: true }),
+    );
+  }
+  db.exec('ANALYZE');
+
+  const explain = (sql: string, params: unknown[]) =>
+    (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>)
+      .map(row => row.detail)
+      .join('\n');
+
+  const outcomesPlan = explain(
+    `SELECT id, event_id, session_id, status, json_extract(metadata, '$.call_id') AS call_id
+     FROM events
+     WHERE session_id IN (?, ?, ?)
+       AND agent_type = 'codex'
+       AND source = 'otel'
+       AND +event_type = 'tool_use'
+       AND status IN ('success', 'error')
+       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
+     ORDER BY +id`,
+    ['s1', 's2', 's3'],
+  );
+  const gitPlan = explain(
+    `SELECT id, status, metadata, json_extract(metadata, '$.call_id') AS call_id
+     FROM events
+     WHERE session_id = ?
+       AND agent_type = 'codex'
+       AND source = 'otel'
+       AND +event_type = 'tool_use'
+       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
+     ORDER BY +id DESC`,
+    ['s1'],
+  );
+  const frictionPlan = explain(
+    `SELECT id, session_id, status, event_id
+     FROM events
+     WHERE session_id IN (?, ?, ?)
+       AND agent_type = 'codex'
+       AND source = 'otel'
+       AND +event_type = 'tool_use'
+       AND status IN ('success', 'error')
+       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
+     ORDER BY COALESCE(client_timestamp, created_at, ''), id`,
+    ['s1', 's2', 's3'],
+  );
+
+  for (const [label, plan] of [['toolOutcomesByAgent', outcomesPlan], ['gitToolCalls', gitPlan], ['frictionSignals', frictionPlan]]) {
+    assert.match(plan, /idx_events_session_reconcile/, `${label} must seek idx_events_session_reconcile:\n${plan}`);
+    assert.doesNotMatch(plan, /idx_events_event_type|idx_events_agent_event_covering/, `${label} must not scan global event-type index:\n${plan}`);
+  }
+});

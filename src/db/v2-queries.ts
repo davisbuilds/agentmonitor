@@ -2730,10 +2730,10 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
       WHERE session_id IN (${chunk.map(() => '?').join(', ')})
         AND agent_type = 'codex'
         AND source = 'otel'
-        AND event_type = 'tool_use'
+        AND +event_type = 'tool_use'
         AND status IN ('success', 'error')
         AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-      ORDER BY id
+      ORDER BY +id
     `).all(...chunk) as Array<{
       id: number;
       event_id: string | null;
@@ -3040,17 +3040,45 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
     ORDER BY ordinal DESC, id DESC
     LIMIT 1
   `);
-  const codexEventResult = db.prepare(`
-    SELECT status, metadata FROM events
-    WHERE session_id IN (?, ?)
+  // WHY: Unary + disables idx_events_event_type / idx_events_agent_event_covering scans so SQLite seeks idx_events_session_reconcile.
+  const codexSessionEventResults = db.prepare(`
+    SELECT id, status, metadata, json_extract(metadata, '$.call_id') AS call_id
+    FROM events
+    WHERE session_id = ?
       AND agent_type = 'codex'
       AND source = 'otel'
-      AND event_type = 'tool_use'
+      AND +event_type = 'tool_use'
       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-      AND json_extract(metadata, '$.call_id') = ?
-    ORDER BY id DESC
-    LIMIT 1
+    ORDER BY +id DESC
   `);
+  const codexEventResultsBySession = new Map<string, Map<string, { id: number; status: string | null; metadata: string }>>();
+  const codexEventResultOf = (
+    sessionId: string,
+    uuidRow: string,
+    toolUseId: string,
+  ): { status: string | null; metadata: string } | undefined => {
+    const keys = uuidRow === sessionId ? [sessionId] : [sessionId, uuidRow];
+    let best: { id: number; status: string | null; metadata: string } | undefined;
+    for (const key of keys) {
+      let byCallId = codexEventResultsBySession.get(key);
+      if (!byCallId) {
+        byCallId = new Map();
+        for (const row of codexSessionEventResults.all(key) as Array<{
+          id: number; status: string | null; metadata: string | null; call_id: string | null;
+        }>) {
+          if (typeof row.call_id === 'string' && row.call_id.length > 0 && !byCallId.has(row.call_id)) {
+            byCallId.set(row.call_id, { id: row.id, status: row.status, metadata: row.metadata ?? '' });
+          }
+        }
+        codexEventResultsBySession.set(key, byCallId);
+      }
+      const hit = byCallId.get(toolUseId);
+      if (hit && (!best || hit.id > best.id)) {
+        best = hit;
+      }
+    }
+    return best ? { status: best.status, metadata: best.metadata } : undefined;
+  };
   const hasPayloadText = (payload: string): boolean => {
     try {
       const parsed = JSON.parse(payload) as { content?: unknown; output?: unknown };
@@ -3080,7 +3108,7 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
     const uuidRow = sessionId.startsWith('rollout-') ? sessionId.slice(-36).toLowerCase() : sessionId;
     const row = result.get(toolUseId, `${toolUseId}:result`, sessionId, uuidRow) as { status: string | null; payload_json: string } | undefined;
     if (agent === 'codex') {
-      const eventRow = codexEventResult.get(sessionId, uuidRow, toolUseId) as { status: string | null; metadata: string } | undefined;
+      const eventRow = codexEventResultOf(sessionId, uuidRow, toolUseId);
       const eventPayload = eventRow?.metadata ? extractCodexEventResultPayload(eventRow.metadata) : '';
       if (row) {
         const payload = !hasPayloadText(row.payload_json) && eventPayload ? eventPayload : row.payload_json;
@@ -3865,7 +3893,7 @@ function frictionSignals(targets: Array<{ id: string; session_key: string }>): M
       WHERE session_id IN (${marks(rowIds)})
         AND agent_type = 'codex'
         AND source = 'otel'
-        AND event_type = 'tool_use'
+        AND +event_type = 'tool_use'
         AND status IN ('success', 'error')
         AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
       ORDER BY COALESCE(client_timestamp, created_at, ''), id
