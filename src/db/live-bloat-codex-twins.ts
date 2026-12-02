@@ -4,8 +4,8 @@ import type { BrowsingSessionDbRow } from '../api/v2/types.js';
 import { buildCodexSummaryLiveItem } from '../live/codex-adapter.js';
 import { inferProjectionCapabilities } from '../live/projector.js';
 import { parseStoredTimestamp } from '../util/local-day.js';
+import { extractCodexRolloutUuid, isCodexUuid } from '../util/codex-session-id.js';
 import type { EventRow } from './queries.js';
-import { codexSessionAliases } from './v2-queries.js';
 
 type BrowserRow = BrowsingSessionDbRow & {
   cwd: string | null;
@@ -37,10 +37,9 @@ export interface CodexTwinExclusions {
 }
 
 function nativeIdentity(id: string): string | undefined {
-  // WHY: Use the same accepted aliases as the browser instead of guessing from filename suffixes.
-  const native = codexSessionAliases(id).at(-1);
-  if (!native || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(native)) return undefined;
-  return native.toLowerCase();
+  const rolloutUuid = extractCodexRolloutUuid(id);
+  if (rolloutUuid) return rolloutUuid;
+  return isCodexUuid(id) ? id.toLowerCase() : undefined;
 }
 
 function instant(timestamp: string | null): number | undefined {

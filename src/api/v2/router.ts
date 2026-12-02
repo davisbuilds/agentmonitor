@@ -83,6 +83,7 @@ import {
 } from '../../skills/expected-realizations.js';
 import { getSessionSkillContext } from '../../skills/session-skill-context.js';
 import { getLiveSettingsResponse } from '../../live/responses.js';
+import { extractCodexRolloutUuid } from '../../util/codex-session-id.js';
 
 export const v2Router = Router();
 v2Router.use('/live/stream', liveStreamRouter);
@@ -127,6 +128,23 @@ function safeString(value: string | string[] | undefined): string | undefined {
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function resolveSessionIdParam(
+  id: string,
+  table: 'browsing_sessions' | 'sessions' | 'events' = 'browsing_sessions',
+): string {
+  if (!id.startsWith('rollout-')) return id;
+  const canonical = extractCodexRolloutUuid(id);
+  if (!canonical) return id;
+  const db = getDb();
+  const sql = table === 'browsing_sessions'
+    ? 'SELECT 1 FROM browsing_sessions WHERE id = ? LIMIT 1'
+    : table === 'sessions'
+      ? 'SELECT 1 FROM sessions WHERE id = ? LIMIT 1'
+      : 'SELECT 1 FROM events WHERE session_id = ? LIMIT 1';
+  if (db.prepare(sql).get(id)) return id;
+  return db.prepare(sql).get(canonical) ? canonical : id;
 }
 
 function expectedRealizationInvalidStatus(
@@ -273,7 +291,7 @@ v2Router.get('/metrics', (req: Request, res: Response) => {
 
 v2Router.get('/sessions/:id', (req: Request, res: Response) => {
   try {
-    const session = getBrowsingSession(req.params['id'] as string);
+    const session = getBrowsingSession(resolveSessionIdParam(req.params['id'] as string));
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
       return;
@@ -287,7 +305,7 @@ v2Router.get('/sessions/:id', (req: Request, res: Response) => {
 
 v2Router.get('/sessions/:id/skill-context', (req: Request, res: Response) => {
   try {
-    const context = getSessionSkillContext(getDb(), req.params['id'] as string);
+    const context = getSessionSkillContext(getDb(), resolveSessionIdParam(req.params['id'] as string));
     if (!context) {
       res.status(404).json({
         error: 'Session not found',
@@ -317,7 +335,7 @@ v2Router.put(
       }
       const result = associateExpectedRealization(
         getDb(),
-        req.params['id'] as string,
+        resolveSessionIdParam(req.params['id'] as string),
         req.body['realizationId'],
       );
       if (result.ok) {
@@ -385,7 +403,7 @@ v2Router.put(
 
 v2Router.get('/sessions/:id/messages', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getBrowsingSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -407,7 +425,7 @@ v2Router.get('/sessions/:id/messages', (req: Request, res: Response) => {
 
 v2Router.get('/sessions/:id/activity', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getBrowsingSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -422,7 +440,7 @@ v2Router.get('/sessions/:id/activity', (req: Request, res: Response) => {
 
 v2Router.get('/sessions/:id/friction', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getBrowsingSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -437,7 +455,7 @@ v2Router.get('/sessions/:id/friction', (req: Request, res: Response) => {
 
 v2Router.get('/sessions/:id/git', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getBrowsingSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -452,7 +470,7 @@ v2Router.get('/sessions/:id/git', (req: Request, res: Response) => {
 
 v2Router.get('/sessions/:id/pins', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getBrowsingSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -467,7 +485,7 @@ v2Router.get('/sessions/:id/pins', (req: Request, res: Response) => {
 
 v2Router.post('/sessions/:id/messages/:messageId/pin', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getBrowsingSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -494,7 +512,7 @@ v2Router.post('/sessions/:id/messages/:messageId/pin', (req: Request, res: Respo
 
 v2Router.delete('/sessions/:id/messages/:messageId/pin', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getBrowsingSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -521,7 +539,7 @@ v2Router.delete('/sessions/:id/messages/:messageId/pin', (req: Request, res: Res
 
 v2Router.get('/sessions/:id/children', (req: Request, res: Response) => {
   try {
-    const children = getSessionChildren(req.params['id'] as string);
+    const children = getSessionChildren(resolveSessionIdParam(req.params['id'] as string));
     res.json({ data: children });
   } catch (err) {
     console.error('[v2/sessions/:id/children] Error:', err);
@@ -568,7 +586,7 @@ v2Router.get('/live/sessions', (req: Request, res: Response) => {
 
 v2Router.get('/live/sessions/:id', (req: Request, res: Response) => {
   try {
-    const session = getLiveSession(req.params['id'] as string);
+    const session = getLiveSession(resolveSessionIdParam(req.params['id'] as string));
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
       return;
@@ -582,7 +600,7 @@ v2Router.get('/live/sessions/:id', (req: Request, res: Response) => {
 
 v2Router.get('/live/sessions/:id/turns', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getLiveSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -597,7 +615,7 @@ v2Router.get('/live/sessions/:id/turns', (req: Request, res: Response) => {
 
 v2Router.get('/live/sessions/:id/items', (req: Request, res: Response) => {
   try {
-    const sessionId = req.params['id'] as string;
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
     const session = getLiveSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Session not found' });
@@ -809,7 +827,7 @@ v2Router.get('/monitor/filter-options', (_req: Request, res: Response) => {
 
 v2Router.get('/monitor/sessions/:id/transcript', (req: Request, res: Response) => {
   try {
-    const transcript = getMonitorSessionTranscript(req.params['id'] as string);
+    const transcript = getMonitorSessionTranscript(resolveSessionIdParam(req.params['id'] as string, 'events'));
     if (!transcript) {
       res.status(404).json({ error: 'No transcript data for this session' });
       return;
@@ -824,7 +842,7 @@ v2Router.get('/monitor/sessions/:id/transcript', (req: Request, res: Response) =
 v2Router.get('/monitor/sessions/:id', (req: Request, res: Response) => {
   try {
     const eventLimit = safeInt((req.query.event_limit ?? req.query.limit) as string) ?? 10;
-    const result = getMonitorSessionWithEvents(req.params['id'] as string, eventLimit);
+    const result = getMonitorSessionWithEvents(resolveSessionIdParam(req.params['id'] as string, 'sessions'), eventLimit);
     if (!result.session) {
       res.status(404).json({ error: 'Session not found' });
       return;

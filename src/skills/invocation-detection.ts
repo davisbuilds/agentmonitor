@@ -157,11 +157,6 @@ function extractSkillNameFromPath(
   return skillName;
 }
 
-export function extractCanonicalCodexSessionId(sessionId: string): string {
-  const match = sessionId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-  return match?.[1] ?? sessionId;
-}
-
 export function extractExplicitSkillName(inputJson: string | null): string | undefined {
   const record = asRecord(parseJson(inputJson));
   const skill = record?.['skill'];
