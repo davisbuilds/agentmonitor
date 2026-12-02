@@ -212,3 +212,60 @@ test('deriveSessionTraceSummary upgrades codex-jsonl tool_outcome_coverage from 
 
   assert.equal(deriveSessionTraceSummary(rolloutOnly, db).coverage.tool_outcome_coverage, 'unrecorded');
 });
+
+test('gitToolCalls extracts only result output from Codex OTEL events and ignores PR URLs in tool arguments', () => {
+  const repoRoot = path.join(tempDir, 'repo-pr-args');
+  db.prepare("INSERT INTO git_repos (root, last_scanned_at, github_repo) VALUES (?, ?, 'owner/gamma')").run(repoRoot, at(6, 23));
+
+  const uuid = '019a0000-0000-7000-8000-000000000501';
+  const rollout = `rollout-2026-07-06T10-00-00-${uuid}`;
+  insertSession.run(rollout, 'codex-jsonl', 'gamma', repoRoot, 'PR body references old PR', at(6, 10), at(6, 10, 30));
+
+  const m0 = Number(insertMessage.run(rollout, 0, at(6, 10, 1)).lastInsertRowid);
+  insertToolCall.run(
+    m0,
+    rollout,
+    'exec_command',
+    'call_pr_with_ref',
+    JSON.stringify({ cmd: 'gh pr create --body "Follow-up to https://github.com/owner/gamma/pull/10"' }),
+  );
+  insertOtelEvent.run(
+    'ev-pr-with-ref',
+    uuid,
+    'success',
+    at(6, 10, 1, 2),
+    JSON.stringify({
+      otel_event_name: 'codex.tool_result',
+      call_id: 'call_pr_with_ref',
+      arguments: JSON.stringify({ cmd: 'gh pr create --body "Follow-up to https://github.com/owner/gamma/pull/10"' }),
+      output: 'https://github.com/owner/gamma/pull/99\n',
+      success: true,
+    }),
+  );
+
+  const m1 = Number(insertMessage.run(rollout, 1, at(6, 10, 2)).lastInsertRowid);
+  insertToolCall.run(
+    m1,
+    rollout,
+    'exec_command',
+    'call_pr_empty_output',
+    JSON.stringify({ cmd: 'gh pr create --body "Refs https://github.com/owner/gamma/pull/11"' }),
+  );
+  insertItem.run(rollout, 1, 'call_pr_empty_output', 'tool_result', 'completed', JSON.stringify({ content: '', outcome: 'unrecorded' }), at(6, 10, 2, 2));
+  insertOtelEvent.run(
+    'ev-pr-empty-output',
+    uuid,
+    'success',
+    at(6, 10, 2, 2),
+    JSON.stringify({
+      otel_event_name: 'codex.tool_result',
+      call_id: 'call_pr_empty_output',
+      arguments: JSON.stringify({ cmd: 'gh pr create --body "Refs https://github.com/owner/gamma/pull/11"' }),
+      output: '',
+      success: true,
+    }),
+  );
+
+  const sessionGit = queries.getSessionGitActivity(rollout);
+  assert.deepEqual(sessionGit.pull_requests.map(pr => pr.number), [99]);
+});

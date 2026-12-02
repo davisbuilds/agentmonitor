@@ -3001,18 +3001,34 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
       return payload.trim().length > 0;
     }
   };
+  const extractCodexEventResultPayload = (metadataJson: string): string => {
+    try {
+      const parsed = JSON.parse(metadataJson) as { output?: unknown; content_preview?: unknown; content?: unknown };
+      const text = typeof parsed.output === 'string'
+        ? parsed.output
+        : typeof parsed.content_preview === 'string'
+          ? parsed.content_preview
+          : typeof parsed.content === 'string'
+            ? parsed.content
+            : '';
+      return text.length > 0 ? JSON.stringify({ output: text }) : '';
+    } catch {
+      return '';
+    }
+  };
   const resultInfoOf = (sessionId: string, toolUseId: string | null, agent?: string): { status: string | null; payload: string } | null => {
     if (!toolUseId) return null;
     const uuidRow = sessionId.startsWith('rollout-') ? sessionId.slice(-36).toLowerCase() : sessionId;
     const row = result.get(toolUseId, `${toolUseId}:result`, sessionId, uuidRow) as { status: string | null; payload_json: string } | undefined;
     if (agent === 'codex') {
       const eventRow = codexEventResult.get(sessionId, uuidRow, toolUseId) as { status: string | null; metadata: string } | undefined;
+      const eventPayload = eventRow?.metadata ? extractCodexEventResultPayload(eventRow.metadata) : '';
       if (row) {
-        const payload = !hasPayloadText(row.payload_json) && eventRow?.metadata ? eventRow.metadata : row.payload_json;
+        const payload = !hasPayloadText(row.payload_json) && eventPayload ? eventPayload : row.payload_json;
         const status = row.status === 'completed' && eventRow?.status ? eventRow.status : row.status;
         return { status, payload };
       }
-      return eventRow ? { status: eventRow.status, payload: eventRow.metadata } : null;
+      return eventRow ? { status: eventRow.status, payload: eventPayload } : null;
     }
     return row ? { status: row.status, payload: row.payload_json } : null;
   };
