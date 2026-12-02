@@ -747,6 +747,14 @@ export function syncAntigravitySessionFileDetailed(
       let mode = 'antigravity-sqlite';
       let nextFidelity: ProjectionFidelity = 'summary';
       if (rawParsed.messages.length > 0) {
+        if (rawParsed.metadata.context_window_reported == null) {
+          const existingWindow = db.prepare(
+            'SELECT context_window_tokens FROM browsing_sessions WHERE id = ?',
+          ).get(sessionId) as { context_window_tokens: number | null } | undefined;
+          if (existingWindow?.context_window_tokens != null && existingWindow.context_window_tokens > 0) {
+            rawParsed.metadata.context_window_reported = existingWindow.context_window_tokens;
+          }
+        }
         const { messagesKept } = insertParsedSession(db, rawParsed, filePath, currentStamp.size, fileHash, {
           forceResetLive: watchedVersionMismatch,
         });

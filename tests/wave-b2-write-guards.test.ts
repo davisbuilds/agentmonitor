@@ -13,7 +13,7 @@ process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'test.db');
 const { getDb, closeDb } = await import('../src/db/connection.js');
 const { initSchema } = await import('../src/db/schema.js');
 const { syncCodexLiveSession, syncCodexSummaryLiveEvent } = await import('../src/live/codex-adapter.js');
-const { recountProjectedSummaryMessages, restoreProjectedSessionBounds } = await import('../src/live/projector.js');
+const { recountProjectedSummaryMessages, restoreProjectedSessionBounds, upsertAntigravityStatuslineContext } = await import('../src/live/projector.js');
 const { insertParsedSession } = await import('../src/parser/claude-code.js');
 const { reconcileCodexImport } = await import('../src/import/codex-reconcile.js');
 const { syncAntigravitySessionFileDetailed, syncSessionFileDetailed } = await import('../src/watcher/index.js');
@@ -398,4 +398,57 @@ test('Claude and Antigravity watcher syncs roll back atomically if watched_files
   } finally {
     db.exec('DROP TRIGGER IF EXISTS fail_parsed_watched_files;');
   }
+});
+
+test('Antigravity SQLite sync preserves a non-default statusline context window when gen_metadata reports usage', () => {
+  const agrDir = path.join(tempDir, 'agr-window', 'conversations');
+  fs.mkdirSync(agrDir, { recursive: true });
+  const agrId = 'agr-window-200k';
+  const agrFile = path.join(agrDir, `${agrId}.db`);
+
+  const varint = (n: number): number[] => {
+    const out: number[] = [];
+    let v = n;
+    do {
+      let b = v & 0x7f;
+      v = Math.floor(v / 128);
+      if (v > 0) b |= 0x80;
+      out.push(b);
+    } while (v > 0);
+    return out;
+  };
+  const vField = (f: number, n: number) => [...varint((f << 3) | 0), ...varint(n)];
+  const lField = (f: number, bytes: number[]) => [...varint((f << 3) | 2), ...varint(bytes.length), ...bytes];
+  const sField = (f: number, s: string) => lField(f, [...Buffer.from(s, 'utf8')]);
+
+  const agrDb = new Database(agrFile);
+  agrDb.exec('CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+  agrDb.exec('CREATE TABLE gen_metadata(idx INTEGER, data BLOB);');
+  agrDb.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (0, 14, 3, ?, ?)')
+    .run(Buffer.from([0x08, 0x0e, 0x20, 0x03, 0x2a, 0x02, 0x08, 0x01, 0x9a, 0x01, 0x02, 0x08, 0x01]), Buffer.from([0x0a, 0x06, 0x08, 0x80, 0xb0, 0xd8, 0xd1, 0x06]));
+  const usageBytes = [...vField(1, 1531), ...vField(2, 50_000), ...vField(3, 1_000)];
+  const gmBytes = [...sField(19, 'gemini-4-neon'), ...lField(4, usageBytes)];
+  agrDb.prepare('INSERT INTO gen_metadata(idx, data) VALUES (0, ?)').run(Buffer.from(lField(1, gmBytes)));
+  agrDb.close();
+
+  upsertAntigravityStatuslineContext(db, {
+    sessionId: agrId,
+    project: 'custom-window-proj',
+    firstMessage: 'Custom window',
+    title: 'Custom window',
+    usedTokens: 50_000,
+    windowTokens: 200_000,
+    observedAt: '2026-11-26T10:00:00.000Z',
+  });
+
+  const outcome = syncAntigravitySessionFileDetailed(db, agrFile);
+  assert.equal(outcome.result, 'parsed');
+
+  const row = db.prepare(`
+    SELECT context_used_tokens, context_window_tokens
+    FROM browsing_sessions
+    WHERE id = ?
+  `).get(agrId) as { context_used_tokens: number; context_window_tokens: number };
+  assert.equal(row.context_used_tokens, 50_000);
+  assert.equal(row.context_window_tokens, 200_000);
 });
