@@ -550,8 +550,10 @@ test('uppercase native Codex UUIDs normalize across migration, ingestion boundar
 
   db.prepare(`
     INSERT INTO sessions (id, agent_id, agent_type, status, started_at, ended_at, last_event_at)
-    VALUES (?, 'codex', 'codex', 'ended', '2026-03-05T09:58:00Z', '2026-03-05T10:20:00Z', '2026-03-05T10:20:00Z')
-  `).run(upperUuid);
+    VALUES
+      (?, 'codex', 'codex', 'ended', '2026-03-05T09:58:00Z', '2026-03-05T10:10:00Z', '2026-03-05T10:10:00Z'),
+      (?, 'codex', 'codex', 'active', '2026-03-05T10:00:00Z', NULL, '2026-03-05T10:25:00Z')
+  `).run(lowerUuid, upperUuid);
 
   db.prepare(`
     INSERT INTO session_trace_summary (session_id, trace_id, agent_type, observation_count, cost_usd, projection_version)
@@ -575,7 +577,16 @@ test('uppercase native Codex UUIDs normalize across migration, ingestion boundar
     [lowerUuid],
   );
   assert.equal(db.prepare("SELECT id FROM events WHERE event_id = 'ev-upper-legacy-zero'").get(), undefined);
-  assert.deepEqual(db.prepare('SELECT id FROM sessions').pluck().all(), [lowerUuid]);
+  assert.deepEqual(
+    db.prepare('SELECT id, status, started_at, ended_at, last_event_at FROM sessions').all(),
+    [{
+      id: lowerUuid,
+      status: 'active',
+      started_at: '2026-03-05T09:58:00Z',
+      ended_at: null,
+      last_event_at: '2026-03-05T10:25:00Z',
+    }],
+  );
 
   const upperRes = await fetch(`${baseUrl}/api/v2/sessions/${upperUuid}`);
   assert.equal(upperRes.status, 200);

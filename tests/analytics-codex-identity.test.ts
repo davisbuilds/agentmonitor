@@ -75,13 +75,14 @@ test('the warehouse export publishes a Codex session once, and retracts legacy r
     (session_id, trace_id, agent_type, started_at, observation_count, cost_usd, projection_version)
     VALUES (?, ?, 'codex', '2026-03-04T10:00:00Z', ?, ?, 'test')`);
   summary.run(rollout, 'sts:rollout', 40, 0);
+  summary.run(uuid.toUpperCase(), 'sts:upper', 20, 0.2);
   summary.run(uuid, 'sts:uuid', 12, 0.5);
   summary.run(solo, 'sts:solo', 3, 0.1);
-  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [rollout]);
+  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [uuid.toUpperCase(), rollout].sort());
   assert.deepEqual(listWarehouseSupersededSessionIds([]), []);
   migrateCodexRolloutIdentity(db);
   assert.deepEqual(listWarehouseSessionTraceSummaries().map(row => row.session_id).sort(),
     [uuid, solo].sort());
-  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [rollout]);
+  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [uuid.toUpperCase(), rollout].sort());
   assert.deepEqual(listWarehouseSupersededSessionIds([solo]), []);
 });

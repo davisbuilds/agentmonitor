@@ -1,5 +1,5 @@
 import { getDb } from '../db/connection.js';
-import { extractCodexRolloutUuid } from '../util/codex-session-id.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 
 export interface WarehouseSessionTraceSummaryRow {
   session_id: string;
@@ -103,14 +103,15 @@ export function listWarehouseSessionTraceSummaries(
 
 export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly string[], db = getDb()): string[] {
   if (publishedSessionIds.length === 0) return [];
-  const published = new Set(publishedSessionIds.map(id => id.toLowerCase()));
+  const publishedExact = new Set(publishedSessionIds);
+  const publishedLower = new Set(publishedSessionIds.map(id => id.toLowerCase()));
   const superseded = new Set<string>();
 
   const hasRetiredAliases = db.prepare(
     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_session_aliases'",
   ).get() !== undefined;
   if (hasRetiredAliases) {
-    const canonicalIds = [...published];
+    const canonicalIds = [...publishedLower];
     for (let i = 0; i < canonicalIds.length; i += 500) {
       const chunk = canonicalIds.slice(i, i + 500);
       const rows = db.prepare(`
@@ -119,7 +120,7 @@ export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly 
         WHERE canonical_session_id IN (${chunk.map(() => '?').join(', ')})
       `).all(...chunk) as Array<{ legacy_session_id: string }>;
       for (const row of rows) {
-        if (!published.has(row.legacy_session_id.toLowerCase())) {
+        if (!publishedExact.has(row.legacy_session_id)) {
           superseded.add(row.legacy_session_id);
         }
       }
@@ -129,12 +130,12 @@ export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly 
   const rows = db.prepare(`
     SELECT session_id
     FROM session_trace_summary
-    WHERE agent_type = 'codex' AND session_id LIKE 'rollout-%'
+    WHERE agent_type = 'codex' AND (session_id LIKE 'rollout-%' OR session_id != lower(session_id))
     ORDER BY session_id
   `).all() as Array<{ session_id: string }>;
   for (const row of rows) {
-    const target = extractCodexRolloutUuid(row.session_id);
-    if (target !== null && published.has(target) && !published.has(row.session_id.toLowerCase())) {
+    const target = normalizeCodexSessionId(row.session_id);
+    if (target !== row.session_id && publishedLower.has(target) && !publishedExact.has(row.session_id)) {
       superseded.add(row.session_id);
     }
   }

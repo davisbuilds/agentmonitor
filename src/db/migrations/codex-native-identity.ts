@@ -731,7 +731,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       `).all() as RolloutSessionRow[];
       const getSession = db.prepare('SELECT id, status, started_at, ended_at, last_event_at FROM sessions WHERE id = ?');
       const updateMergedSession = db.prepare(`
-        UPDATE sessions SET started_at = ?, last_event_at = ?, ended_at = ? WHERE id = ?
+        UPDATE sessions SET status = ?, started_at = ?, last_event_at = ?, ended_at = ? WHERE id = ?
       `);
       const deleteSession = db.prepare('DELETE FROM sessions WHERE id = ?');
       const rekeySession = db.prepare('UPDATE sessions SET id = ? WHERE id = ?');
@@ -743,10 +743,15 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
         if (existing) {
           const startedAt = earliestTimestamp(existing.started_at, row.started_at);
           const lastEventAt = latestTimestamp(existing.last_event_at, row.last_event_at);
-          const endedAt = existing.ended_at === null && existing.status !== 'ended'
-            ? null
-            : latestTimestamp(existing.ended_at, row.ended_at);
-          updateMergedSession.run(startedAt, lastEventAt, endedAt, targetUuid);
+          const existingLatest = existing.last_event_at ?? existing.ended_at ?? existing.started_at;
+          const rowLatest = row.last_event_at ?? row.ended_at ?? row.started_at;
+          const cmp = compareTimestamp(rowLatest, existingLatest);
+          const rowIsFresher = cmp > 0 || (cmp === 0 && row.status !== 'ended' && existing.status === 'ended');
+          const status = rowIsFresher ? row.status : existing.status;
+          const endedAt = status === 'ended'
+            ? latestTimestamp(existing.ended_at, row.ended_at)
+            : null;
+          updateMergedSession.run(status, startedAt, lastEventAt, endedAt, targetUuid);
           deleteSession.run(row.id);
           stats.sessionsDeleted += 1;
         } else {
