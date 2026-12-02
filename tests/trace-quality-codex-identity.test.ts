@@ -52,17 +52,19 @@ migrateCodexRolloutIdentity(db);
 test('migrated Codex summaries list once under native UUID while preserving non-Codex rows', () => {
   const result = listSessionTraces({ limit: 50 });
   const ids = result.data.map(trace => trace.session_id).sort();
-  assert.deepEqual(ids, [uuid, claudeRolloutShaped, claudeUuid, claudeBesideCodex, mixedUuid, foreignUuid].sort());
-  assert.equal(result.total, 6);
-  assert.equal(result.coverage.matching_traces, 6);
+  assert.deepEqual(ids, [uuid, loneUuid, claudeRolloutShaped, claudeUuid, claudeBesideCodex, mixedUuid, foreignUuid, resumedUuid].sort());
+  assert.equal(result.total, 8);
+  assert.equal(result.coverage.matching_traces, 8);
   const codex = result.data.find(trace => trace.session_id === uuid);
   assert.equal(codex?.aggregate.total_cost_usd, 0.89, 'the listed summary carries the event-backed cost');
+  const resumed = result.data.find(trace => trace.session_id === resumedUuid);
+  assert.equal(resumed?.aggregate.observation_count, 30, 'resumed rollout summaries keep the richest retained summary');
 });
 
 test('the agent filter and its count agree with the list', () => {
   const result = listSessionTraces({ agent: 'codex', limit: 50 });
-  assert.deepEqual(result.data.map(trace => trace.session_id).sort(), [uuid, mixedUuid].sort());
-  assert.equal(result.total, 2);
+  assert.deepEqual(result.data.map(trace => trace.session_id).sort(), [uuid, loneUuid, mixedUuid, resumedUuid].sort());
+  assert.equal(result.total, 4);
 });
 
 test('scoping to a session by its rollout id finds the migrated native UUID summary', () => {
