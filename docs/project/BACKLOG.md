@@ -697,13 +697,6 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
   `tests/runtime-ownership.test.ts` to race contenders against a pre-seeded
   stale lock.
 
-#### A merged pull request can be recorded as nonexistent (hypothesis)
-- **What**: `src/git/github.ts` re-queries a `MERGED` row whose `details_at`
-  is null. A `null` answer (repo transferred, access lost) upserts
-  `state = NULL`, undoing a final state that outcome attribution reads.
-- **Next**: keep `MERGED`/`CLOSED` when a later lookup finds nothing, with a
-  test beside the partial-to-full case in `tests/github-pull-requests.test.ts`.
-
 #### Live item and turn statuses mix vocabularies
 - **What**: `session_items.status` and `session_turns.status` hold event
   statuses, `completed`, raw vendor statuses and event types
