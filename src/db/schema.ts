@@ -11,6 +11,7 @@ import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
+import { migrateCodexRolloutIdentity } from './migrations/codex-native-identity.js';
 import {
   TRACE_QUALITY_EXPORT_PROVIDERS,
   TRACE_QUALITY_EXPORT_STATUSES,
@@ -1094,7 +1095,7 @@ function messageSearchIsCurrent(stored: (name: string) => string | undefined): b
     && MESSAGE_SEARCH_TRIGGERS.every(name => stored(name) !== undefined);
 }
 
-const DATA_SCHEMA_VERSION = 32;
+const DATA_SCHEMA_VERSION = 33;
 const REQUIRED_SCHEMA_TABLES = [
   'execution_receipts', 'agents', 'sessions', 'events', 'import_state',
   'provider_quotas', 'provider_quota_samples', 'git_repos', 'git_commits',
@@ -1204,6 +1205,17 @@ export function runDataMigrations(db: Database): void {
         DROP INDEX IF EXISTS idx_events_created_at;
         DROP INDEX IF EXISTS idx_events_session_cost;
       `);
+    }
+    if (current < 33) {
+      const stats = migrateCodexRolloutIdentity(db);
+      const touched = stats.rolloutsMergedIntoTwin + stats.rolloutsRenamed + stats.duplicateRolloutsRemoved
+        + stats.eventsDeleted + stats.eventsRekeyed + stats.sessionsDeleted + stats.sessionsRekeyed;
+      if (touched > 0) {
+        console.error(
+          `[migration] codex native identity: merged=${stats.rolloutsMergedIntoTwin}, renamed=${stats.rolloutsRenamed}, `
+          + `deduped=${stats.duplicateRolloutsRemoved}, events_deleted=${stats.eventsDeleted}, events_rekeyed=${stats.eventsRekeyed}`,
+        );
+      }
     }
     db.pragma(`user_version = ${DATA_SCHEMA_VERSION}`);
   });
