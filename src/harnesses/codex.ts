@@ -354,7 +354,17 @@ export const codexHarnessAdapter: HarnessAdapter = {
     return extractCanonicalCodexSessionId(transcriptBaseName(filePath));
   },
 
-  onEventIngested(db: Database.Database, row: EventRow): void {
-    syncCodexSummaryLiveEvent(db, row);
+  onEventIngested(db: Database.Database, row: EventRow) {
+    const result = syncCodexSummaryLiveEvent(db, row);
+    return {
+      session_id: row.session_id,
+      integration_mode: result.integration_mode,
+      fidelity: result.fidelity,
+      live_status: result.live_status,
+      last_item_at: result.last_item_at,
+      inserted_turns: result.inserted_turns,
+      inserted_items: result.inserted_items,
+      reset: false,
+    };
   },
 };

@@ -58,6 +58,17 @@ export interface HarnessWatcherHandle {
   close(): Promise<void>;
 }
 
+export interface LiveProjectionUpdate {
+  session_id: string;
+  integration_mode: string;
+  fidelity: ProjectionFidelity;
+  live_status: string;
+  last_item_at: string | null;
+  inserted_turns: number;
+  inserted_items: number;
+  reset: boolean;
+}
+
 export interface HarnessAdapter {
   readonly id: HarnessId;
   readonly eventAgentType: string;
@@ -82,5 +93,5 @@ export interface HarnessAdapter {
   createWatchers(ctx: HarnessWatchContext): HarnessWatcherHandle;
   isSweepBusy?(): boolean;
   sessionIdFromFilePath(filePath: string): string;
-  onEventIngested?(db: Database.Database, row: EventRow): void;
+  onEventIngested?(db: Database.Database, row: EventRow): LiveProjectionUpdate | null | void;
 }

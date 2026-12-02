@@ -15,6 +15,7 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { normalizeIngestEvent } from '../contracts/event-contract.js';
 import { insertEvent } from '../db/queries.js';
+import { broadcastLiveProjection } from '../api/v2/live-stream.js';
 import { broadcaster } from '../sse/emitter.js';
 import { safelyMaintainTraceSummaryForEvent } from '../trace-quality/service.js';
 
@@ -108,7 +109,7 @@ export function drainHookSpool(directory: string): HookSpoolDrain {
         drain.rejected += 1;
         continue;
       }
-      const stored = insertEvent(parsed.event, { replayed: true });
+      const stored = insertEvent(parsed.event, { replayed: true, onLiveProjection: broadcastLiveProjection });
       if (stored) {
         drain.ingested += 1;
         safelyMaintainTraceSummaryForEvent(stored.id, 'hook spool drain');

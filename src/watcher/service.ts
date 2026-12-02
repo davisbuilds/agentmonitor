@@ -1,7 +1,7 @@
 import { getDb } from '../db/connection.js';
 import { findMissingSessionProjections, type SyncStats } from './index.js';
 import { broadcaster } from '../sse/emitter.js';
-import { liveBroadcaster } from '../api/v2/live-stream.js';
+import { broadcastLiveProjection } from '../api/v2/live-stream.js';
 import { config } from '../config.js';
 import { syncExecutionReceipts } from '../import/executions.js';
 import { getHarnessAdapter, HARNESS_ADAPTERS } from '../harnesses/registry.js';
@@ -50,22 +50,15 @@ function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
       const fidelity = outcome.fidelity ?? adapter.defaultFidelity;
       console.log(`[watcher] Parsed ${adapter.id} session: ${sessionId}`);
       if (outcome.live) {
-        liveBroadcaster.broadcast('session_presence', {
+        broadcastLiveProjection({
           session_id: sessionId,
           live_status: outcome.live.live_status,
           integration_mode: integrationMode,
           fidelity,
           last_item_at: outcome.live.last_item_at,
-        });
-        liveBroadcaster.broadcast('turn_update', {
-          session_id: sessionId,
           inserted_turns: outcome.live.inserted_turns,
-          reset: outcome.live.reset,
-        });
-        liveBroadcaster.broadcast('item_delta', {
-          session_id: sessionId,
           inserted_items: outcome.live.inserted_items,
-          last_item_at: outcome.live.last_item_at,
+          reset: outcome.live.reset,
         });
       }
 
