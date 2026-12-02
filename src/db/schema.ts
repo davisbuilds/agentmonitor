@@ -998,6 +998,14 @@ function initSchemaLocked(db: Database): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_scs_name ON skill_catalog_snapshots(name);
+
+    CREATE TABLE IF NOT EXISTS retired_session_aliases (
+      legacy_session_id TEXT PRIMARY KEY,
+      canonical_session_id TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_retired_session_aliases_canonical
+      ON retired_session_aliases(canonical_session_id);
   `);
 
   runDataMigrations(db);
@@ -1104,11 +1112,12 @@ const REQUIRED_SCHEMA_TABLES = [
   'pinned_messages', 'insights', 'tool_calls', 'session_context_observations',
   'session_catalog_observation_entries', 'skill_expected_realizations', 'session_expected_skill_realizations',
   'session_turns', 'session_items', 'trace_quality_export_state', 'session_trace_summary',
-  'watched_files', 'skill_catalog_snapshots',
+  'watched_files', 'skill_catalog_snapshots', 'retired_session_aliases',
 ];
 const REQUIRED_SCHEMA_NAMES = sqlStringList([
   ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,
   'messages_search', 'messages_fts', 'idx_bs_file_path', 'idx_events_cost_pending',
+  'idx_retired_session_aliases_canonical',
 ]);
 
 function hasCurrentSchema(db: Database): boolean {
@@ -1130,6 +1139,7 @@ function hasCurrentSchema(db: Database): boolean {
     && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
+    && hasIndex('idx_retired_session_aliases_canonical', 'retired_session_aliases')
     && !hasLegacyExportForeignKeys(stored('trace_quality_export_state'));
 }
 

@@ -133,8 +133,9 @@ async function runDojoRuntimeSmoke(baseUrl) {
 
 function codexEvidenceFixture(codexHome, id) {
   const directory = path.join(codexHome, 'sessions', '2026', '11', '27');
-  const sessionId = `rollout-2026-11-27T11-00-00-${id}`;
-  const filePath = path.join(directory, `${sessionId}.jsonl`);
+  const rolloutName = `rollout-2026-11-27T11-00-00-${id}`;
+  const sessionId = id.toLowerCase();
+  const filePath = path.join(directory, `${rolloutName}.jsonl`);
   const cwd = '/work/context-oracle';
   const hostPath = '/host/skills/shared/SKILL.md';
   const secondHostPath = '/work/skills/shared/SKILL.md';

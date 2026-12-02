@@ -82,4 +82,6 @@ test('the warehouse export publishes a Codex session once, and retracts legacy r
   migrateCodexRolloutIdentity(db);
   assert.deepEqual(listWarehouseSessionTraceSummaries().map(row => row.session_id).sort(),
     [uuid, solo].sort());
+  assert.deepEqual(listWarehouseSupersededSessionIds([uuid, solo]), [rollout]);
+  assert.deepEqual(listWarehouseSupersededSessionIds([solo]), []);
 });

@@ -104,16 +104,40 @@ export function listWarehouseSessionTraceSummaries(
 export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly string[], db = getDb()): string[] {
   if (publishedSessionIds.length === 0) return [];
   const published = new Set(publishedSessionIds.map(id => id.toLowerCase()));
+  const superseded = new Set<string>();
+
+  const hasRetiredAliases = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_session_aliases'",
+  ).get() !== undefined;
+  if (hasRetiredAliases) {
+    const canonicalIds = [...published];
+    for (let i = 0; i < canonicalIds.length; i += 500) {
+      const chunk = canonicalIds.slice(i, i + 500);
+      const rows = db.prepare(`
+        SELECT legacy_session_id
+        FROM retired_session_aliases
+        WHERE canonical_session_id IN (${chunk.map(() => '?').join(', ')})
+      `).all(...chunk) as Array<{ legacy_session_id: string }>;
+      for (const row of rows) {
+        if (!published.has(row.legacy_session_id.toLowerCase())) {
+          superseded.add(row.legacy_session_id);
+        }
+      }
+    }
+  }
+
   const rows = db.prepare(`
     SELECT session_id
     FROM session_trace_summary
     WHERE agent_type = 'codex' AND session_id LIKE 'rollout-%'
     ORDER BY session_id
   `).all() as Array<{ session_id: string }>;
-  return rows
-    .filter(row => {
-      const target = extractCodexRolloutUuid(row.session_id);
-      return target !== null && published.has(target) && !published.has(row.session_id.toLowerCase());
-    })
-    .map(row => row.session_id);
+  for (const row of rows) {
+    const target = extractCodexRolloutUuid(row.session_id);
+    if (target !== null && published.has(target) && !published.has(row.session_id.toLowerCase())) {
+      superseded.add(row.session_id);
+    }
+  }
+
+  return [...superseded].sort();
 }

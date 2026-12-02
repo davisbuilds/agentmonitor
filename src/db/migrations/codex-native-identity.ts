@@ -146,9 +146,17 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
     events: hasTable(db, 'events'),
     sessions: hasTable(db, 'sessions'),
     watchedFiles: hasTable(db, 'watched_files'),
+    retiredAliases: hasTable(db, 'retired_session_aliases'),
   };
 
   const run = db.transaction(() => {
+    const insertRetiredAlias = tables.retiredAliases
+      ? db.prepare('INSERT OR IGNORE INTO retired_session_aliases (legacy_session_id, canonical_session_id) VALUES (?, ?)')
+      : null;
+    const recordRetiredAlias = (legacySessionId: string, canonicalSessionId: string): void => {
+      if (!insertRetiredAlias || legacySessionId === canonicalSessionId) return;
+      insertRetiredAlias.run(legacySessionId, canonicalSessionId);
+    };
     const invalidatedSummaries = new Set<string>();
     const markSummaryStale = (sessionId: string): void => {
       if (!tables.summaries || invalidatedSummaries.has(sessionId)) return;
@@ -265,6 +273,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
               .run(loser.file_path);
           }
           db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(loser.id);
+          recordRetiredAlias(loser.id, targetUuid);
           stats.duplicateRolloutsRemoved += 1;
         }
 
@@ -391,6 +400,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
           db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?').run(winner.id);
           markSummaryStale(targetUuid);
         }
+        recordRetiredAlias(winner.id, targetUuid);
       }
 
       const codexParents = db.prepare(`
@@ -492,6 +502,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
         const targetUuid = extractCodexRolloutUuid(row.session_id);
         if (!targetUuid) continue;
         deleteSummary.run(row.session_id);
+        recordRetiredAlias(row.session_id, targetUuid);
         markSummaryStale(targetUuid);
       }
     }
