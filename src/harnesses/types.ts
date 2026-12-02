@@ -31,6 +31,7 @@ export interface HarnessImportOptions extends HarnessDiscoveryOptions {
 
 export interface HarnessAsyncImportOptions extends HarnessImportOptions {
   signal?: AbortSignal;
+  coordinateWithWatcher?: boolean;
 }
 
 export interface HarnessSyncOptions extends HarnessDiscoveryOptions {

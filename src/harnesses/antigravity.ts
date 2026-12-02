@@ -24,6 +24,7 @@ import {
   syncAllAntigravitySessions,
   syncAntigravitySessionFileDetailed,
 } from '../watcher/index.js';
+import { syncCoordinator } from '../watcher/sync-coordinator.js';
 import type {
   HarnessAdapter,
   HarnessAsyncImportOptions,
@@ -318,6 +319,11 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   async importAllAsync(db: Database.Database, options: HarnessAsyncImportOptions = {}): Promise<ImportFileResult[]> {
     const signal = options.signal;
     if (signal?.aborted) return [];
+    // WHY: Antigravity's live watcher already reads each snapshot once and ingests both events and
+    // browsing state, so auto-import skips it while watched to avoid duplicate SQLite reads.
+    if (options.coordinateWithWatcher && syncCoordinator.isHarnessWatched(this.id)) {
+      return [];
+    }
     const files = this.discoverImportFiles(options);
     const parserVersion = options.parserVersion ?? this.importParserVersion;
     const results: ImportFileResult[] = [];
@@ -330,7 +336,14 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
         }
       }
       if (signal?.aborted) break;
-      results.push(processAntigravityFile(filePath, options, db, parserVersion));
+      if (options.coordinateWithWatcher && syncCoordinator.isFileBusyForImport(this.id, filePath)) {
+        results.push(unchangedResult(filePath, 'antigravity'));
+        continue;
+      }
+      const next = options.coordinateWithWatcher
+        ? syncCoordinator.withFileSync(this.id, filePath, () => processAntigravityFile(filePath, options, db, parserVersion))
+        : processAntigravityFile(filePath, options, db, parserVersion);
+      results.push(next);
     }
     return results;
   },

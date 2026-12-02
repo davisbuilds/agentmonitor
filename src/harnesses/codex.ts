@@ -40,6 +40,7 @@ import {
   syncAllCodexFilesAsync,
   syncCodexSessionFileDetailed,
 } from '../watcher/index.js';
+import { syncCoordinator } from '../watcher/sync-coordinator.js';
 import type {
   HarnessAdapter,
   HarnessAsyncImportOptions,
@@ -296,8 +297,20 @@ export const codexHarnessAdapter: HarnessAdapter = {
         continue;
       }
       if (entry) handled.add(entry.sessionId);
+      if (options.coordinateWithWatcher) {
+        const family = entry ? inventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
+        const busy = syncCoordinator.isFileBusyForImport(this.id, filePath)
+          || family.some(member => syncCoordinator.isFileActive(member.filePath));
+        if (busy) {
+          results.push(unchangedResult(filePath, 'codex'));
+          continue;
+        }
+      }
       try {
-        results.push(processCodexFile(filePath, options, db, parserVersion, inventory));
+        const next = options.coordinateWithWatcher
+          ? syncCoordinator.withFileSync(this.id, filePath, () => processCodexFile(filePath, options, db, parserVersion, inventory))
+          : processCodexFile(filePath, options, db, parserVersion, inventory);
+        results.push(next);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (!detail.startsWith('Invalid Codex rollout history:')) throw error;

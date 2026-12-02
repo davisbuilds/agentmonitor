@@ -79,7 +79,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     if (closing || activeAutoImport) return;
     const controller = new AbortController();
     autoImportController = controller;
-    activeAutoImport = runImportAsync({ source: 'all', signal: controller.signal })
+    activeAutoImport = runImportAsync({ source: 'all', signal: controller.signal, coordinateWithWatcher: true })
       .then(result => {
         if (closing || controller.signal.aborted) return;
         if (result.totalEventsImported > 0 || result.totalEventsRefreshed > 0 || result.totalEventsRemoved > 0) {

@@ -56,6 +56,7 @@ export async function runImportAsync(options: AsyncImportOptions, db = getDb()):
       runtimeConfig,
       parserVersion: options.parserVersion,
       signal: options.signal,
+      coordinateWithWatcher: options.coordinateWithWatcher,
     }));
   }
 

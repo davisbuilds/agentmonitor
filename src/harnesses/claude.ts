@@ -27,6 +27,7 @@ import {
   syncAllFilesAsync,
   syncSessionFileDetailed,
 } from '../watcher/index.js';
+import { syncCoordinator } from '../watcher/sync-coordinator.js';
 import type {
   HarnessAdapter,
   HarnessAsyncImportOptions,
@@ -220,7 +221,14 @@ export const claudeHarnessAdapter: HarnessAdapter = {
         }
       }
       if (signal?.aborted) break;
-      results.push(processClaudeFile(filePath, options, db, parserVersion));
+      if (options.coordinateWithWatcher && syncCoordinator.isFileBusyForImport(this.id, filePath)) {
+        results.push(unchangedResult(filePath, 'claude-code'));
+        continue;
+      }
+      const next = options.coordinateWithWatcher
+        ? syncCoordinator.withFileSync(this.id, filePath, () => processClaudeFile(filePath, options, db, parserVersion))
+        : processClaudeFile(filePath, options, db, parserVersion);
+      results.push(next);
     }
     return results;
   },
