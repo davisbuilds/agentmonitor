@@ -496,14 +496,30 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       const remainingSummaries = db.prepare(`
         SELECT session_id FROM session_trace_summary
         WHERE agent_type = 'codex' AND session_id LIKE 'rollout-%'
+        ORDER BY observation_count DESC, updated_at DESC, session_id ASC
       `).all() as Array<{ session_id: string }>;
+      const hasSummary = db.prepare('SELECT 1 FROM session_trace_summary WHERE session_id = ? LIMIT 1');
+      const hasBrowsing = tables.browsing
+        ? db.prepare('SELECT 1 FROM browsing_sessions WHERE id = ? LIMIT 1')
+        : null;
+      const hasEvents = tables.events
+        ? db.prepare('SELECT 1 FROM events WHERE session_id = ? LIMIT 1')
+        : null;
       const deleteSummary = db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?');
+      const rekeySummary = db.prepare('UPDATE session_trace_summary SET session_id = ?, trace_id = ? WHERE session_id = ?');
       for (const row of remainingSummaries) {
         const targetUuid = extractCodexRolloutUuid(row.session_id);
         if (!targetUuid) continue;
-        deleteSummary.run(row.session_id);
         recordRetiredAlias(row.session_id, targetUuid);
-        markSummaryStale(targetUuid);
+        const rebuildable = Boolean(hasBrowsing?.get(targetUuid) || hasEvents?.get(targetUuid));
+        if (hasSummary.get(targetUuid)) {
+          deleteSummary.run(row.session_id);
+          if (rebuildable) markSummaryStale(targetUuid);
+        } else if (rebuildable) {
+          deleteSummary.run(row.session_id);
+        } else {
+          rekeySummary.run(targetUuid, sessionTraceId(targetUuid), row.session_id);
+        }
       }
     }
   });

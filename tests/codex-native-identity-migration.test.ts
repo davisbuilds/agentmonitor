@@ -89,6 +89,7 @@ function clearAllTables(): void {
     'events',
     'sessions',
     'watched_files',
+    'retired_session_aliases',
   ]) {
     db.prepare(`DELETE FROM ${table}`).run();
   }
@@ -402,6 +403,37 @@ test('step 3 cleans up legacy zero-usage rollout events and duplicate sessions w
   assert.ok(db.prepare('SELECT id FROM sessions WHERE id = ?').get(uuidUsageOnly));
   assert.equal(db.prepare('SELECT id FROM sessions WHERE id = ?').get(rolloutWithImport), undefined);
   assert.equal(db.prepare('SELECT id FROM sessions WHERE id = ?').get(rolloutUsageOnly), undefined);
+});
+
+test('step 3 rekeys orphaned rollout summaries with no remaining source rows and records retired aliases', () => {
+  clearAllTables();
+  const orphanUuid = '019c0000-0000-7000-8000-000000000351';
+  const orphanRollout = `rollout-2026-03-03T12-00-00-${orphanUuid}`;
+  const orphanOlderRollout = `rollout-2026-03-03T11-00-00-${orphanUuid}`;
+
+  db.prepare(`
+    INSERT INTO session_trace_summary (session_id, trace_id, agent_type, observation_count, cost_usd, projection_version)
+    VALUES
+      (?, ?, 'codex', 12, 0.42, 'sts:v6'),
+      (?, ?, 'codex', 3, 0.1, 'sts:v6')
+  `).run(orphanRollout, sessionTraceId(orphanRollout), orphanOlderRollout, sessionTraceId(orphanOlderRollout));
+
+  migrateCodexRolloutIdentity(db);
+
+  const kept = db.prepare('SELECT session_id, trace_id, observation_count, cost_usd, projection_version FROM session_trace_summary WHERE session_id = ?')
+    .get(orphanUuid) as { session_id: string; trace_id: string; observation_count: number; cost_usd: number; projection_version: string } | undefined;
+  assert.deepEqual(kept, {
+    session_id: orphanUuid,
+    trace_id: sessionTraceId(orphanUuid),
+    observation_count: 12,
+    cost_usd: 0.42,
+    projection_version: 'sts:v6',
+  });
+  assert.equal(db.prepare("SELECT COUNT(*) FROM session_trace_summary WHERE session_id LIKE 'rollout-%'").pluck().get(), 0);
+  const aliases = db.prepare('SELECT legacy_session_id FROM retired_session_aliases WHERE canonical_session_id = ? ORDER BY legacy_session_id')
+    .pluck()
+    .all(orphanUuid);
+  assert.deepEqual(aliases, [orphanOlderRollout, orphanRollout]);
 });
 
 test('watcher writes new Codex rollouts directly under native UUID, links subagents directly, and route fallback resolves old rollout URLs', async () => {
