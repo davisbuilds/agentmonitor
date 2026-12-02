@@ -699,6 +699,14 @@ test('replacement rollout with distinct physical filename UUID resolves from ses
       id, agent, integration_mode, fidelity, file_path, message_count, user_message_count, first_message
     ) VALUES (?, 'codex', 'codex-jsonl', 'full', ?, 1, 1, 'replacement thread prompt')
   `).run(replacementId, replacementFile);
+  db.prepare(`
+    INSERT INTO events (event_id, session_id, agent_type, event_type, tokens_in, cost_usd, source)
+    VALUES ('ev-replacement-1', ?, 'codex', 'llm_response', 150, 0.04, 'import')
+  `).run(replacementId);
+  db.prepare(`
+    INSERT INTO sessions (id, agent_id, agent_type, status, started_at, ended_at, last_event_at)
+    VALUES (?, 'codex', 'codex', 'ended', '2026-03-07T10:00:00Z', '2026-03-07T10:05:00Z', '2026-03-07T10:05:00Z')
+  `).run(replacementId);
 
   migrateCodexRolloutIdentity(db);
 
@@ -707,6 +715,8 @@ test('replacement rollout with distinct physical filename UUID resolves from ses
     [nativeUuid],
   );
   assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(physicalUuid), undefined);
+  assert.equal(db.prepare("SELECT session_id FROM events WHERE event_id = 'ev-replacement-1'").pluck().get(), nativeUuid);
+  assert.deepEqual(db.prepare('SELECT id FROM sessions').pluck().all(), [nativeUuid]);
 
   db.prepare(`
     INSERT INTO browsing_sessions (

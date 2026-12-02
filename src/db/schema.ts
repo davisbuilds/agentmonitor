@@ -1029,7 +1029,7 @@ function ensurePreV33RollbackBackup(db: Database): void {
   }
   const backupPath = path.join(backupDir, 'rollback.db');
   const backup = createValidatedDatabaseBackupSync(db, { output: backupPath, replace: true });
-  console.log(
+  console.error(
     `[migration] created validated pre-v33 rollback backup at ${backup.output} (${backup.bytes} bytes); `
     + 'remove it after verifying service health and migrated data',
   );

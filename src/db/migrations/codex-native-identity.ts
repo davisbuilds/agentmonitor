@@ -232,9 +232,11 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
     const insertRetiredAlias = tables.retiredAliases
       ? db.prepare('INSERT OR IGNORE INTO retired_session_aliases (legacy_session_id, canonical_session_id) VALUES (?, ?)')
       : null;
+    const resolvedAliases = new Map<string, string>();
     const recordRetiredAlias = (legacySessionId: string, canonicalSessionId: string): void => {
-      if (!insertRetiredAlias || legacySessionId === canonicalSessionId) return;
-      insertRetiredAlias.run(legacySessionId, canonicalSessionId);
+      if (legacySessionId === canonicalSessionId) return;
+      resolvedAliases.set(legacySessionId, canonicalSessionId);
+      insertRetiredAlias?.run(legacySessionId, canonicalSessionId);
     };
     const invalidatedSummaries = new Set<string>();
     const markSummaryStale = (sessionId: string): void => {
@@ -716,7 +718,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       `);
 
       for (const row of rolloutEvents) {
-        const targetUuid = extractCodexRolloutUuid(row.session_id);
+        const targetUuid = resolvedAliases.get(row.session_id) ?? extractCodexRolloutUuid(row.session_id);
         if (!targetUuid) continue;
         let hasImport = hasImportByTarget.get(targetUuid);
         if (hasImport === undefined) {
@@ -754,7 +756,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       const rekeySession = db.prepare('UPDATE sessions SET id = ? WHERE id = ?');
 
       for (const row of nonCanonicalSessions) {
-        const targetUuid = normalizeCodexSessionId(row.id);
+        const targetUuid = resolvedAliases.get(row.id) ?? normalizeCodexSessionId(row.id);
         if (targetUuid === row.id) continue;
         const existing = getSession.get(targetUuid) as RolloutSessionRow | undefined;
         if (existing) {
@@ -794,7 +796,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       const deleteSummary = db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?');
       const rekeySummary = db.prepare('UPDATE session_trace_summary SET session_id = ?, trace_id = ? WHERE session_id = ?');
       for (const row of remainingSummaries) {
-        const targetUuid = normalizeCodexSessionId(row.session_id);
+        const targetUuid = resolvedAliases.get(row.session_id) ?? normalizeCodexSessionId(row.session_id);
         if (targetUuid === row.session_id) continue;
         recordRetiredAlias(row.session_id, targetUuid);
         const rebuildable = Boolean(hasBrowsing?.get(targetUuid) || hasEvents?.get(targetUuid));
