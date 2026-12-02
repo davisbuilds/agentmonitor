@@ -53,9 +53,8 @@ const at = (day: number, hour: number, minute = 0, second = 0) =>
 
 test('toolOutcomesByAgent reads Codex OTEL tool outcomes from events without OTEL session_items and never double-counts when both exist', () => {
   const uuid = '019a0000-0000-7000-8000-000000000101';
-  const rollout = `rollout-2026-07-02T10-00-00-${uuid}`;
-  insertSession.run(rollout, 'codex-jsonl', 'alpha', null, 'Events only', at(2, 10), at(2, 10, 30));
-  insertItem.run(rollout, 0, 'call_e1', 'tool_result', 'completed', JSON.stringify({ content: 'ok', outcome: 'unrecorded' }), at(2, 10, 1));
+  insertSession.run(uuid, 'codex-jsonl', 'alpha', null, 'Events only', at(2, 10), at(2, 10, 30));
+  insertItem.run(uuid, 0, 'call_e1', 'tool_result', 'completed', JSON.stringify({ content: 'ok', outcome: 'unrecorded' }), at(2, 10, 1));
 
   insertOtelEvent.run('ev-1', uuid, 'success', at(2, 10, 1), JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'call_e1', success: true }));
   insertOtelEvent.run('ev-1-dup', uuid, 'success', at(2, 10, 1, 1), JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'call_e1', success: true }));
@@ -66,10 +65,9 @@ test('toolOutcomesByAgent reads Codex OTEL tool outcomes from events without OTE
   const eventsOnly = queries.getAnalyticsHeadlines(range).tool_errors.find(row => row.agent === 'codex');
   assert.deepEqual(eventsOnly, { agent: 'codex', results: 3, errors: 1, rate: 0.333333, prior_rate: null });
 
-  insertSession.run(uuid, 'codex-otel', 'alpha', null, null, at(2, 10), at(2, 10, 30));
-  insertItem.run(uuid, 0, 'call_e1:result', 'tool_result', 'success', '{}', at(2, 10, 1));
-  insertItem.run(uuid, 1, 'call_e2:result', 'tool_result', 'success', '{}', at(2, 10, 2));
-  insertItem.run(uuid, 2, 'call_e3:result', 'tool_result', 'error', '{}', at(2, 10, 3));
+  insertItem.run(uuid, 1, 'call_e1:result', 'tool_result', 'success', '{}', at(2, 10, 1));
+  insertItem.run(uuid, 2, 'call_e2:result', 'tool_result', 'success', '{}', at(2, 10, 2));
+  insertItem.run(uuid, 3, 'call_e3:result', 'tool_result', 'error', '{}', at(2, 10, 3));
 
   const dualPopulated = queries.getAnalyticsHeadlines(range).tool_errors.find(row => row.agent === 'codex');
   assert.deepEqual(dualPopulated, { agent: 'codex', results: 3, errors: 1, rate: 0.333333, prior_rate: null });
@@ -84,12 +82,11 @@ test('toolOutcomesByAgent reads Codex OTEL tool outcomes from events without OTE
 
 test('frictionSignals reads Codex OTEL failure streaks from events and avoids double-counting legacy OTEL session_items', () => {
   const streakUuid = '019a0000-0000-7000-8000-000000000201';
-  const streakRollout = `rollout-2026-07-03T10-00-00-${streakUuid}`;
-  insertSession.run(streakRollout, 'codex-jsonl', 'beta', null, 'Events streak', at(3, 10), at(3, 10, 30));
+  insertSession.run(streakUuid, 'codex-jsonl', 'beta', null, 'Events streak', at(3, 10), at(3, 10, 30));
   for (let ordinal = 0; ordinal < 6; ordinal += 1) {
-    const messageId = Number(insertMessage.run(streakRollout, ordinal, at(3, 10, 0, ordinal * 10)).lastInsertRowid);
+    const messageId = Number(insertMessage.run(streakUuid, ordinal, at(3, 10, 0, ordinal * 10)).lastInsertRowid);
     if (ordinal >= 1 && ordinal <= 5) {
-      insertToolCall.run(messageId, streakRollout, 'exec_command', `f_call_${ordinal}`, '{}');
+      insertToolCall.run(messageId, streakUuid, 'exec_command', `f_call_${ordinal}`, '{}');
     }
   }
   const statuses: Array<'success' | 'error'> = ['success', 'error', 'error', 'error', 'success'];
@@ -104,18 +101,15 @@ test('frictionSignals reads Codex OTEL failure streaks from events and avoids do
     );
   });
 
-  assert.deepEqual(queries.getSessionFriction(streakRollout), [{ kind: 'failure_streak', count: 3, ordinal: 2 }]);
+  assert.deepEqual(queries.getSessionFriction(streakUuid), [{ kind: 'failure_streak', count: 3, ordinal: 2 }]);
 
-  insertSession.run(streakUuid, 'codex-otel', 'beta', null, null, at(3, 10), at(3, 10, 30));
   statuses.forEach((status, index) => {
     insertItem.run(streakUuid, index, `f_call_${index + 1}:result`, 'tool_result', status, '{}', at(3, 10, 0, index + 1));
   });
-  assert.deepEqual(queries.getSessionFriction(streakRollout), [{ kind: 'failure_streak', count: 3, ordinal: 2 }]);
+  assert.deepEqual(queries.getSessionFriction(streakUuid), [{ kind: 'failure_streak', count: 3, ordinal: 2 }]);
 
   const twoErrUuid = '019a0000-0000-7000-8000-000000000202';
-  const twoErrRollout = `rollout-2026-07-03T11-00-00-${twoErrUuid}`;
-  insertSession.run(twoErrRollout, 'codex-jsonl', 'beta', null, 'Two errors only', at(3, 11), at(3, 11, 30));
-  insertSession.run(twoErrUuid, 'codex-otel', 'beta', null, null, at(3, 11), at(3, 11, 30));
+  insertSession.run(twoErrUuid, 'codex-jsonl', 'beta', null, 'Two errors only', at(3, 11), at(3, 11, 30));
   for (let i = 1; i <= 2; i += 1) {
     insertOtelEvent.run(
       `ev-two-${i}`,
@@ -126,12 +120,12 @@ test('frictionSignals reads Codex OTEL failure streaks from events and avoids do
     );
     insertItem.run(twoErrUuid, i, `two_call_${i}:result`, 'tool_result', 'error', '{}', at(3, 11, 0, i));
   }
-  assert.deepEqual(queries.getSessionFriction(twoErrRollout), []);
+  assert.deepEqual(queries.getSessionFriction(twoErrUuid), []);
 
   const friction = queries.getAnalyticsFriction({ date_from: '2026-07-03', date_to: '2026-07-03', agent: 'codex' });
   assert.equal(friction.with_friction, 1);
   assert.equal(friction.failure_streaks, 1);
-  assert.equal(friction.recent[0]?.id, streakRollout);
+  assert.equal(friction.recent[0]?.id, streakUuid);
 });
 
 test('gitToolCalls proves Codex commits and polled PRs from events when OTEL session_items are absent', () => {
@@ -143,12 +137,11 @@ test('gitToolCalls proves Codex commits and polled PRs from events when OTEL ses
   `).run(repoRoot, at(4, 10, 0, 20), at(4, 10, 0, 20));
 
   const uuid = '019a0000-0000-7000-8000-000000000301';
-  const rollout = `rollout-2026-07-04T10-00-00-${uuid}`;
-  insertSession.run(rollout, 'codex-jsonl', 'gamma', repoRoot, 'Git from events', at(4, 10), at(4, 10, 30));
+  insertSession.run(uuid, 'codex-jsonl', 'gamma', repoRoot, 'Git from events', at(4, 10), at(4, 10, 30));
 
-  const m0 = Number(insertMessage.run(rollout, 0, at(4, 10, 0, 5)).lastInsertRowid);
-  insertToolCall.run(m0, rollout, 'exec_command', 'call_git_commit', JSON.stringify({ cmd: 'git commit -F msg.txt' }));
-  insertItem.run(rollout, 0, 'call_git_commit', 'tool_result', 'completed', JSON.stringify({ content: '', outcome: 'unrecorded' }), at(4, 10, 0, 6));
+  const m0 = Number(insertMessage.run(uuid, 0, at(4, 10, 0, 5)).lastInsertRowid);
+  insertToolCall.run(m0, uuid, 'exec_command', 'call_git_commit', JSON.stringify({ cmd: 'git commit -F msg.txt' }));
+  insertItem.run(uuid, 0, 'call_git_commit', 'tool_result', 'completed', JSON.stringify({ content: '', outcome: 'unrecorded' }), at(4, 10, 0, 6));
   insertOtelEvent.run(
     'ev-git-commit',
     uuid,
@@ -157,8 +150,8 @@ test('gitToolCalls proves Codex commits and polled PRs from events when OTEL ses
     JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'call_git_commit', output: '[main 1122334] feat: from events', success: true }),
   );
 
-  const m1 = Number(insertMessage.run(rollout, 1, at(4, 10, 5)).lastInsertRowid);
-  insertToolCall.run(m1, rollout, 'exec_command', 'call_pr_start', JSON.stringify({ cmd: 'gh pr create --fill' }));
+  const m1 = Number(insertMessage.run(uuid, 1, at(4, 10, 5)).lastInsertRowid);
+  insertToolCall.run(m1, uuid, 'exec_command', 'call_pr_start', JSON.stringify({ cmd: 'gh pr create --fill' }));
   insertOtelEvent.run(
     'ev-pr-start',
     uuid,
@@ -167,8 +160,8 @@ test('gitToolCalls proves Codex commits and polled PRs from events when OTEL ses
     JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'call_pr_start', output: 'Process running with session ID 7777\n', success: true }),
   );
 
-  const m2 = Number(insertMessage.run(rollout, 2, at(4, 10, 6)).lastInsertRowid);
-  insertToolCall.run(m2, rollout, 'write_stdin', 'call_pr_poll', JSON.stringify({ session_id: 7777, chars: '' }));
+  const m2 = Number(insertMessage.run(uuid, 2, at(4, 10, 6)).lastInsertRowid);
+  insertToolCall.run(m2, uuid, 'write_stdin', 'call_pr_poll', JSON.stringify({ session_id: 7777, chars: '' }));
   insertOtelEvent.run(
     'ev-pr-poll',
     uuid,
@@ -177,7 +170,7 @@ test('gitToolCalls proves Codex commits and polled PRs from events when OTEL ses
     JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'call_pr_poll', output: 'https://github.com/owner/gamma/pull/42\n', success: true }),
   );
 
-  const sessionGit = queries.getSessionGitActivity(rollout);
+  const sessionGit = queries.getSessionGitActivity(uuid);
   assert.deepEqual(sessionGit.commits.map(c => c.sha), ['112233445566']);
   assert.deepEqual(sessionGit.pull_requests.map(pr => pr.number), [42]);
 
@@ -205,12 +198,11 @@ test('deriveSessionTraceSummary upgrades codex-jsonl tool_outcome_coverage from 
   assert.equal(deriveSessionTraceSummary(partialId, db).coverage.tool_outcome_coverage, 'partial');
 
   const rolloutOnlyUuid = '019a0000-0000-7000-8000-000000000403';
-  const rolloutOnly = `rollout-2026-07-05T12-00-00-${rolloutOnlyUuid}`;
-  insertSession.run(rolloutOnly, 'codex-jsonl', 'delta', null, 'Rollout only', at(5, 12), at(5, 12, 5));
-  insertItem.run(rolloutOnly, 0, 'cx_r1', 'tool_call', 'success', JSON.stringify({ tool_name: 'exec_command' }), at(5, 12, 1));
-  insertItem.run(rolloutOnly, 1, 'cx_r1', 'tool_result', 'completed', JSON.stringify({ content: 'ok', outcome: 'unrecorded' }), at(5, 12, 2));
+  insertSession.run(rolloutOnlyUuid, 'codex-jsonl', 'delta', null, 'Rollout only', at(5, 12), at(5, 12, 5));
+  insertItem.run(rolloutOnlyUuid, 0, 'cx_r1', 'tool_call', 'success', JSON.stringify({ tool_name: 'exec_command' }), at(5, 12, 1));
+  insertItem.run(rolloutOnlyUuid, 1, 'cx_r1', 'tool_result', 'completed', JSON.stringify({ content: 'ok', outcome: 'unrecorded' }), at(5, 12, 2));
 
-  assert.equal(deriveSessionTraceSummary(rolloutOnly, db).coverage.tool_outcome_coverage, 'unrecorded');
+  assert.equal(deriveSessionTraceSummary(rolloutOnlyUuid, db).coverage.tool_outcome_coverage, 'unrecorded');
 });
 
 test('gitToolCalls extracts only result output from Codex OTEL events and ignores PR URLs in tool arguments', () => {
@@ -218,13 +210,12 @@ test('gitToolCalls extracts only result output from Codex OTEL events and ignore
   db.prepare("INSERT INTO git_repos (root, last_scanned_at, github_repo) VALUES (?, ?, 'owner/gamma')").run(repoRoot, at(6, 23));
 
   const uuid = '019a0000-0000-7000-8000-000000000501';
-  const rollout = `rollout-2026-07-06T10-00-00-${uuid}`;
-  insertSession.run(rollout, 'codex-jsonl', 'gamma', repoRoot, 'PR body references old PR', at(6, 10), at(6, 10, 30));
+  insertSession.run(uuid, 'codex-jsonl', 'gamma', repoRoot, 'PR body references old PR', at(6, 10), at(6, 10, 30));
 
-  const m0 = Number(insertMessage.run(rollout, 0, at(6, 10, 1)).lastInsertRowid);
+  const m0 = Number(insertMessage.run(uuid, 0, at(6, 10, 1)).lastInsertRowid);
   insertToolCall.run(
     m0,
-    rollout,
+    uuid,
     'exec_command',
     'call_pr_with_ref',
     JSON.stringify({ cmd: 'gh pr create --body "Follow-up to https://github.com/owner/gamma/pull/10"' }),
@@ -243,15 +234,15 @@ test('gitToolCalls extracts only result output from Codex OTEL events and ignore
     }),
   );
 
-  const m1 = Number(insertMessage.run(rollout, 1, at(6, 10, 2)).lastInsertRowid);
+  const m1 = Number(insertMessage.run(uuid, 1, at(6, 10, 2)).lastInsertRowid);
   insertToolCall.run(
     m1,
-    rollout,
+    uuid,
     'exec_command',
     'call_pr_empty_output',
     JSON.stringify({ cmd: 'gh pr create --body "Refs https://github.com/owner/gamma/pull/11"' }),
   );
-  insertItem.run(rollout, 1, 'call_pr_empty_output', 'tool_result', 'completed', JSON.stringify({ content: '', outcome: 'unrecorded' }), at(6, 10, 2, 2));
+  insertItem.run(uuid, 1, 'call_pr_empty_output', 'tool_result', 'completed', JSON.stringify({ content: '', outcome: 'unrecorded' }), at(6, 10, 2, 2));
   insertOtelEvent.run(
     'ev-pr-empty-output',
     uuid,
@@ -266,14 +257,13 @@ test('gitToolCalls extracts only result output from Codex OTEL events and ignore
     }),
   );
 
-  const sessionGit = queries.getSessionGitActivity(rollout);
+  const sessionGit = queries.getSessionGitActivity(uuid);
   assert.deepEqual(sessionGit.pull_requests.map(pr => pr.number), [99]);
 });
 
 test('toolOutcomesByAgent deduplicates Codex outcomes per call so transcript-only errors survive alongside OTEL events', () => {
   const uuid = '019a0000-0000-7000-8000-000000000601';
-  const rollout = `rollout-2026-07-10T10-00-00-${uuid}`;
-  insertSession.run(rollout, 'codex-jsonl', 'epsilon', null, 'Mixed OTEL and transcript error', at(10, 10), at(10, 10, 10));
+  insertSession.run(uuid, 'codex-jsonl', 'epsilon', null, 'Mixed OTEL and transcript error', at(10, 10), at(10, 10, 10));
 
   insertOtelEvent.run(
     'ev-mixed-1',
@@ -283,7 +273,7 @@ test('toolOutcomesByAgent deduplicates Codex outcomes per call so transcript-onl
     JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: 'call_otel_ok', success: true }),
   );
   insertItem.run(
-    rollout,
+    uuid,
     0,
     'call_otel_ok:result',
     'tool_result',
@@ -292,7 +282,7 @@ test('toolOutcomesByAgent deduplicates Codex outcomes per call so transcript-onl
     at(10, 10, 1),
   );
   insertItem.run(
-    rollout,
+    uuid,
     1,
     'call_transcript_err',
     'tool_result',
@@ -306,8 +296,7 @@ test('toolOutcomesByAgent deduplicates Codex outcomes per call so transcript-onl
   assert.deepEqual(codex, { agent: 'codex', results: 2, errors: 1, rate: 0.5, prior_rate: null });
 });
 
-test('Codex OTEL tool-outcome queries seek idx_events_session_reconcile after ANALYZE', () => {
-  const db = getDb();
+test('Codex OTEL tool-result reads use idx_events_session_reconcile after ANALYZE', () => {
   for (let i = 0; i < 40; i += 1) {
     insertOtelEvent.run(
       `ev-plan-noise-${i}`,
@@ -319,49 +308,37 @@ test('Codex OTEL tool-outcome queries seek idx_events_session_reconcile after AN
   }
   db.exec('ANALYZE');
 
-  const explain = (sql: string, params: unknown[]) =>
-    (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>)
-      .map(row => row.detail)
-      .join('\n');
-
-  const outcomesPlan = explain(
-    `SELECT id, event_id, session_id, status, json_extract(metadata, '$.call_id') AS call_id
-     FROM events
-     WHERE session_id IN (?, ?, ?)
-       AND agent_type = 'codex'
-       AND source = 'otel'
-       AND +event_type = 'tool_use'
-       AND status IN ('success', 'error')
-       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-     ORDER BY +id`,
-    ['s1', 's2', 's3'],
-  );
-  const gitPlan = explain(
-    `SELECT id, status, metadata, json_extract(metadata, '$.call_id') AS call_id
-     FROM events
-     WHERE session_id = ?
-       AND agent_type = 'codex'
-       AND source = 'otel'
-       AND +event_type = 'tool_use'
-       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-     ORDER BY +id DESC`,
-    ['s1'],
-  );
-  const frictionPlan = explain(
-    `SELECT id, session_id, status, event_id
-     FROM events
-     WHERE session_id IN (?, ?, ?)
-       AND agent_type = 'codex'
-       AND source = 'otel'
-       AND +event_type = 'tool_use'
-       AND status IN ('success', 'error')
-       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-     ORDER BY COALESCE(client_timestamp, created_at, ''), id`,
-    ['s1', 's2', 's3'],
-  );
-
-  for (const [label, plan] of [['toolOutcomesByAgent', outcomesPlan], ['gitToolCalls', gitPlan], ['frictionSignals', frictionPlan]]) {
-    assert.match(plan, /idx_events_session_reconcile/, `${label} must seek idx_events_session_reconcile:\n${plan}`);
-    assert.doesNotMatch(plan, /idx_events_event_type|idx_events_agent_event_covering/, `${label} must not scan global event-type index:\n${plan}`);
+  const prepare = db.prepare;
+  const plans: string[] = [];
+  Object.defineProperty(db, 'prepare', {
+    configurable: true,
+    value: (sql: string) => {
+      const stmt = prepare.call(db, sql);
+      if (sql.includes('codex.tool_result')) {
+        const all = stmt.all.bind(stmt);
+        Object.defineProperty(stmt, 'all', {
+          value: (...args: unknown[]) => {
+            const detail = (prepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args) as Array<{ detail: string }>)
+              .map(row => row.detail)
+              .join(' | ');
+            plans.push(detail);
+            return all(...args);
+          },
+        });
+      }
+      return stmt;
+    },
+  });
+  try {
+    queries.getAnalyticsHeadlines({ date_from: '2026-07-02', date_to: '2026-07-02', agent: 'codex' });
+    queries.getSessionFriction('019a0000-0000-7000-8000-000000000201');
+    queries.getSessionGitActivity('019a0000-0000-7000-8000-000000000301');
+  } finally {
+    Object.defineProperty(db, 'prepare', { value: prepare, configurable: true });
+  }
+  assert.ok(plans.length >= 3, `expected at least 3 OTEL event queries, captured ${plans.length}`);
+  for (const plan of plans) {
+    assert.match(plan, /idx_events_session_reconcile/, plan);
+    assert.doesNotMatch(plan, /idx_events_event_type|idx_events_agent_event_covering/, plan);
   }
 });

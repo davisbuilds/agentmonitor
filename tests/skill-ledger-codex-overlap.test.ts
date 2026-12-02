@@ -14,7 +14,7 @@ const { selectSkillInvocationOccurrences } = await import('../src/skills/invocat
 // WHY: One command can be recorded as bare OTEL text and as a wrapped transcript tool call, so string
 // equality does not establish uniqueness.
 const SESSION = '019a0000-0000-7000-8000-000000000001';
-const JSONL_SESSION = `rollout-2026-07-01T09-00-00-${SESSION}`;
+const JSONL_SESSION = SESSION;
 const read = (skill: string) => `cat ~/.agents/skills/${skill}/SKILL.md`;
 const wrapped = (skill: string) => `const r = await tools.exec_command({cmd:"${read(skill)}"})`;
 

@@ -16,7 +16,6 @@ const { getUsageSummary, getMonitorSessionTranscript, getMonitorSessionWithEvent
 const { selectSkillInvocationOccurrences } = await import('../src/skills/invocation-ledger.js');
 
 const SESSION = '019a0000-0000-7000-8000-000000000003';
-const ROLLOUT = `rollout-2026-11-28T12-00-00-${SESSION}`;
 const AT = '2026-11-28T12:00:00Z';
 const eventMetadata = {
   otel_event_name: 'codex.tool_result',
@@ -58,13 +57,13 @@ function addRolloutRead(command: string): void {
   db.prepare(`
     INSERT INTO browsing_sessions (id, agent, project, started_at, integration_mode)
     VALUES (?, 'codex', 'fixture', ?, 'codex-jsonl')
-  `).run(ROLLOUT, AT);
+  `).run(SESSION, AT);
   const message = db.prepare(`
     INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES (?, 0, 'assistant', '[]', ?)
-  `).run(ROLLOUT, AT);
+  `).run(SESSION, AT);
   db.prepare(`
     INSERT INTO tool_calls (message_id, session_id, tool_name, input_json) VALUES (?, ?, 'exec', ?)
-  `).run(message.lastInsertRowid, ROLLOUT, JSON.stringify({ cmd: command }));
+  `).run(message.lastInsertRowid, SESSION, JSON.stringify({ cmd: command }));
 }
 
 const sha256 = (input: string): string => createHash('sha256').update(input).digest('hex');

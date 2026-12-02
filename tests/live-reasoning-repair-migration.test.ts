@@ -81,7 +81,7 @@ test('v18 restores live reasoning text from the transcript and removes empty rea
   const turns = db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ? ORDER BY source_turn_id')
     .pluck().all(SESSION);
   assert.deepEqual(turns, ['claude-message:0', 'claude-message:1', 'claude-message:3']);
-  assert.equal(db.pragma('user_version', { simple: true }), 32);
+  assert.equal(db.pragma('user_version', { simple: true }), 33);
 });
 
 test('the trace summary is re-derived without the removed reasoning', () => {

@@ -91,7 +91,9 @@ function sync(agent: Agent, file: string, options: { force?: boolean } = {}): Wa
 }
 
 function transcript(name: string, lines: string[]): string {
-  const file = path.join(transcripts, `${name}.jsonl`);
+  const dir = path.join(transcripts, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${name}.jsonl`);
   fs.writeFileSync(file, lines.map(line => line + '\n').join(''));
   return file;
 }
@@ -103,7 +105,8 @@ function append(file: string, lines: string[]): void {
 /** Everything a sync stores for a session, minus its id, path and row ids. */
 function snapshot(file: string): unknown {
   const db = getDb();
-  const sessionId = path.basename(file, '.jsonl');
+  const storedId = db.prepare('SELECT id FROM browsing_sessions WHERE file_path = ?').pluck().get(file) as string | undefined;
+  const sessionId = storedId ?? path.basename(file, '.jsonl');
   const all = (sql: string) => db.prepare(sql).all(sessionId);
   return {
     session: db.prepare(`
@@ -233,12 +236,14 @@ describe('watcher parse falls back to the whole file', () => {
   test('a late Codex failure removes a provisional consultation and the next append resumes', () => {
     const initial = CODEX_LINES.slice(0, 6);
     const file = transcript('codex-late-read-failure', initial);
+    const firstSync = sync('codex', file);
+    assert.equal(firstSync.parse, 'full');
+    const sessionId = firstSync.session_id!;
     const countConsultations = getDb().prepare(`
       SELECT COUNT(*) FROM session_context_observations
-      WHERE session_id = 'codex-late-read-failure' AND kind = 'consultation'
+      WHERE session_id = ? AND kind = 'consultation'
     `).pluck();
-    assert.equal(sync('codex', file).parse, 'full');
-    assert.equal(countConsultations.get(), 1);
+    assert.equal(countConsultations.get(sessionId), 1);
 
     const failure = JSON.stringify({
       type: 'response_item', timestamp: at(6),
@@ -246,7 +251,7 @@ describe('watcher parse falls back to the whole file', () => {
     });
     append(file, [failure]);
     assert.equal(sync('codex', file).parse, 'full');
-    assert.equal(countConsultations.get(), 0);
+    assert.equal(countConsultations.get(sessionId), 0);
 
     const later = CODEX_LINES[9];
     append(file, [later]);

@@ -55,33 +55,27 @@ messages('c2', 10);
 claudeResults('c2', [[1, 'error'], [2, 'error'], [3, 'success'], [4, 'error'], [5, 'error'], [6, 'success'], [7, 'error']]);
 
 const uuid = '01990000-0000-7000-8000-000000000001';
-const rollout = `rollout-2026-03-03T09-00-00-${uuid}`;
-session.run(rollout, 'codex', 'codex-jsonl', 'beta', 'Port the parser', '2026-03-03T09:00:00Z', null, null);
-session.run(uuid, 'codex', 'codex-otel', 'beta', null, '2026-03-03T09:00:00Z', null, null);
-const cx = messages(rollout, 8);
-['call_S', 'call_A', 'call_B', 'call_C', 'call_D'].forEach((call, index) => toolCall.run(cx[index + 2], rollout, 'exec', call));
+session.run(uuid, 'codex', 'codex-jsonl', 'beta', 'Port the parser', '2026-03-03T09:00:00Z', null, null);
+const cx = messages(uuid, 8);
+['call_S', 'call_A', 'call_B', 'call_C', 'call_D'].forEach((call, index) => toolCall.run(cx[index + 2], uuid, 'exec', call));
 (['success', 'error', 'error', 'error', 'success'] as const).forEach((status, index) =>
   item.run(uuid, null, `call_${'SABCD'[index]}:result`, status, at(index)));
-item.run(rollout, null, 'call_A:rollout', 'completed', at(1));
+item.run(uuid, null, 'call_A:rollout', 'completed', at(1));
 
 // WHY: Code-mode failures may lack a stored tool call, so the preceding message anchors the streak
 // without inventing a call.
 const uuid2 = '01990000-0000-7000-8000-000000000002';
-const rollout2 = `rollout-2026-03-04T09-00-00-${uuid2}`;
-session.run(rollout2, 'codex', 'codex-jsonl', 'beta', 'Nested calls', '2026-03-04T09:00:00Z', null, null);
-session.run(uuid2, 'codex', 'codex-otel', 'beta', null, '2026-03-04T09:00:00Z', null, null);
+session.run(uuid2, 'codex', 'codex-jsonl', 'beta', 'Nested calls', '2026-03-04T09:00:00Z', null, null);
 const timed = db.prepare('INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES (?, ?, ?, ?, ?)');
-for (const ordinal of [0, 1, 2, 3]) timed.run(rollout2, ordinal, 'assistant', text(`step ${ordinal}`), at(ordinal * 10));
+for (const ordinal of [0, 1, 2, 3]) timed.run(uuid2, ordinal, 'assistant', text(`step ${ordinal}`), at(ordinal * 10));
 ['inner_1', 'inner_2', 'inner_3'].forEach((call, index) => item.run(uuid2, null, `${call}:result`, 'error', at(15 + index)));
 
 // WHY: A fractional-second fallback prevents a message immediately after a failure from being ordered
 // before it.
 const uuid3 = '01990000-0000-7000-8000-000000000003';
-const rollout3 = `rollout-2026-03-05T09-00-00-${uuid3}`;
-session.run(rollout3, 'codex', 'codex-jsonl', 'beta', 'Fast calls', '2026-03-05T09:00:00Z', null, null);
-session.run(uuid3, 'codex', 'codex-otel', 'beta', null, '2026-03-05T09:00:00Z', null, null);
-timed.run(rollout3, 0, 'assistant', text('before'), '2026-03-05T09:00:15.100Z');
-timed.run(rollout3, 1, 'assistant', text('after'), '2026-03-05T09:00:15.900Z');
+session.run(uuid3, 'codex', 'codex-jsonl', 'beta', 'Fast calls', '2026-03-05T09:00:00Z', null, null);
+timed.run(uuid3, 0, 'assistant', text('before'), '2026-03-05T09:00:15.100Z');
+timed.run(uuid3, 1, 'assistant', text('after'), '2026-03-05T09:00:15.900Z');
 ['fast_1', 'fast_2', 'fast_3'].forEach((call, index) => item.run(uuid3, null, `${call}:result`, 'error', `2026-03-05T09:00:15.${200 + index * 100}Z`));
 
 session.run('c-sub', 'claude', 'claude-jsonl', 'alpha', null, '2026-03-02T10:30:00Z', 'c1', 'subagent');
@@ -96,19 +90,19 @@ const codexSignals = [{ kind: 'failure_streak', count: 3, ordinal: 3 }];
 
 test('each session shows its signals, each opening where it starts', () => {
   assert.deepEqual(queries.getSessionFriction('c1'), c1Signals);
-  assert.deepEqual(queries.getSessionFriction(rollout), codexSignals, 'the UUID row\'s outcomes reach the listed rollout');
+  assert.deepEqual(queries.getSessionFriction(uuid), codexSignals);
   assert.deepEqual(queries.getSessionFriction('c2'), [], 'scattered failures are not a streak');
-  assert.deepEqual(queries.getSessionFriction(rollout2), [{ kind: 'failure_streak', count: 3, ordinal: 1 }]);
-  assert.deepEqual(queries.getSessionFriction(rollout3), [{ kind: 'failure_streak', count: 3, ordinal: 0 }]);
+  assert.deepEqual(queries.getSessionFriction(uuid2), [{ kind: 'failure_streak', count: 3, ordinal: 1 }]);
+  assert.deepEqual(queries.getSessionFriction(uuid3), [{ kind: 'failure_streak', count: 3, ordinal: 0 }]);
 });
 
 test('the range counts sessions per signal and lists the latest that met friction', () => {
   const friction = queries.getAnalyticsFriction(range);
   assert.deepEqual([friction.sessions, friction.with_friction, friction.failure_streaks, friction.interruptions], [5, 4, 4, 1]);
   assert.deepEqual(friction.recent.map(row => [row.id, row.title, row.signals]), [
-    [rollout3, 'Fast calls', [{ kind: 'failure_streak', count: 3, ordinal: 0 }]],
-    [rollout2, 'Nested calls', [{ kind: 'failure_streak', count: 3, ordinal: 1 }]],
-    [rollout, 'Port the parser', codexSignals],
+    [uuid3, 'Fast calls', [{ kind: 'failure_streak', count: 3, ordinal: 0 }]],
+    [uuid2, 'Nested calls', [{ kind: 'failure_streak', count: 3, ordinal: 1 }]],
+    [uuid, 'Port the parser', codexSignals],
     ['c1', 'Refactor', c1Signals],
   ]);
 });

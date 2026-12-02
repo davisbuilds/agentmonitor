@@ -22,7 +22,7 @@ before(async () => {
   assert.equal(db.name, process.env.AGENTMONITOR_DB_PATH);
   db.exec('DROP INDEX idx_events_daily_activity; DROP INDEX idx_messages_daily_activity; PRAGMA user_version=8');
   (await import('../src/db/schema.js')).ensureSchemaForRead();
-  assert.equal(db.pragma('user_version', { simple: true }), 32);
+  assert.equal(db.pragma('user_version', { simple: true }), 33);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('idx_events_daily_activity','idx_messages_daily_activity')").get() as { n: number }).n, 2);
   const browser = db.prepare(`INSERT INTO browsing_sessions
     (id,agent,integration_mode,relationship_type,started_at)
@@ -51,11 +51,12 @@ before(async () => {
   const uuid = '11111111-2222-4333-8444-555555555555';
   browser.run(`rollout-2026-09-01T10-00-00-${uuid}`, 'conversation');
   message.run(`rollout-2026-09-01T10-00-00-${uuid}`, 0, '2026-09-13T12:00:00Z');
+  message.run(`rollout-2026-09-01T10-00-00-${uuid}`, 1, '2026-09-14T12:00:00Z');
   db.prepare(`INSERT INTO browsing_sessions(id,agent,integration_mode,started_at)
     VALUES (?,'codex','codex-import','2026-09-01T10:00:00Z')`).run(uuid);
-  message.run(uuid, 0, '2026-09-14T12:00:00Z');
   db.prepare(`INSERT INTO events(session_id,agent_type,event_type,source,client_timestamp)
     VALUES (?,'codex','user_prompt','import','2026-09-11T12:00:00Z')`).run(`rollout-2026-09-01T10-00-00-${uuid}`);
+  (await import('../src/db/migrations/codex-native-identity.js')).migrateCodexRolloutIdentity(db);
   db.prepare("UPDATE browsing_sessions SET started_at='2026-09-15T14:00:00Z' WHERE id='child-0'").run();
   message.run('child-0', 1, '2026-09-14T12:00:00Z');
   message.run('unknown', 1, '2026-09-13 12:00:00');
@@ -128,7 +129,7 @@ test('daily evidence uses timestamp index seeks rather than scanning historical 
   let plan: string[] = [];
   Object.defineProperty(db, 'prepare', { configurable: true, value: (sql: string) => {
     const statement = prepare.call(db, sql);
-    if (sql.includes('all_browser AS')) {
+    if (sql.includes('WITH browser AS MATERIALIZED')) {
       const iterate = statement.iterate.bind(statement);
       Object.defineProperty(statement, 'iterate', { value: (...args: unknown[]) => {
         plan = (prepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[]).map(r => r.detail);

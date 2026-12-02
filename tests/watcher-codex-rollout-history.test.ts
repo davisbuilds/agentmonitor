@@ -48,7 +48,7 @@ function fixture() {
     fs.writeFileSync(file, compressed ? zstdCompressSync(Buffer.from(content)) : content);
     return file;
   };
-  const browserId = path.basename(root, '.jsonl');
+  const browserId = rootId;
   const contents = () => connection.getDb().prepare('SELECT content FROM messages WHERE session_id = ? ORDER BY ordinal').all(browserId)
     .map(row => JSON.parse((row as { content: string }).content) as Array<{ text: string }>).flat().map(block => block.text);
   return { root, leaf, rootId, leafId, dir, writeLeaf, browserId, contents, message };

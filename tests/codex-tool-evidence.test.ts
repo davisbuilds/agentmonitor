@@ -215,7 +215,7 @@ describe('a receipt for a call stored by an earlier sync', () => {
     const outcome = watcher.syncCodexSessionFileDetailed(getDb(), file);
     assert.equal(outcome.parse, 'resumed', 'the output arrives in a continued parse');
 
-    const sessionId = path.basename(file, '.jsonl');
+    const sessionId = SESSION;
     const stored = getDb().prepare('SELECT ordinal, content FROM messages WHERE session_id = ? AND ordinal = 1').get(sessionId) as { ordinal: number; content: string };
     assert.deepEqual(blocks(stored.content)[1], { type: 'tool_result', tool_use_id: 'call-1', content: 'ok', timestamp: at(7), output_bytes: 2, outcome: 'unrecorded' });
     const items = getDb().prepare(`

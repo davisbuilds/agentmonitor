@@ -220,7 +220,7 @@ test('monitor tools keeps elapsed intervals, source timers and power coverage se
     JSON.stringify({ timestamp: `2026-06-15T12:00:${sec}.000Z`, type, payload })).join('\n') + '\n');
   const { getDb, closeDb } = await import('../src/db/connection.js');
   getDb().prepare(`INSERT INTO browsing_sessions (id, agent, project, integration_mode, file_path)
-    VALUES (?, 'codex', 'example', 'codex-jsonl', ?)`).run(basename, file);
+    VALUES (?, 'codex', 'example', 'codex-jsonl', ?)`).run(id, file);
   closeDb();
 
   const args = ['monitor', 'tools', '--session-id', id];
@@ -262,7 +262,7 @@ test('monitor tools keeps elapsed intervals, source timers and power coverage se
 
   fs.unlinkSync(path.join(codexHome, 'state_5.sqlite'));
   const replacementName = `rollout-2026-06-16T12-00-00-${id}_22222222-2222-4222-8222-222222222222`;
-  getDb().prepare('UPDATE browsing_sessions SET id = ?, file_path = ? WHERE id = ?').run(replacementName, replacement, basename);
+  getDb().prepare('UPDATE browsing_sessions SET file_path = ? WHERE id = ?').run(replacement, id);
   closeDb();
   for (const alias of [id, replacementName]) {
     const indexed = await runCli(['monitor', 'tools', '--session-id', alias, '--json']);
@@ -281,7 +281,7 @@ test('monitor tools keeps elapsed intervals, source timers and power coverage se
     [...args, '--power-host', 'other-host.invalid'], ['monitor', 'tools', '--offset', '1']]) {
     assert.equal((await runCli(invalid)).exitCode, 2);
   }
-  getDb().prepare('DELETE FROM browsing_sessions WHERE id = ?').run(replacementName);
+  getDb().prepare('DELETE FROM browsing_sessions WHERE id = ?').run(id);
   closeDb();
 });
 

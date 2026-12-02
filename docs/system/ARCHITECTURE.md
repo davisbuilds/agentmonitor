@@ -429,61 +429,52 @@ recorded a model or window that only a later line would give.
 
 For paginated Codex history, the watcher selects the newest unreferenced leaf by
 its creation timestamp, resolves its bounded ancestors, and writes the current
-conversation under the original root rollout's browser identity. Syncing an old
+conversation under the native thread UUID (`session_meta.payload.id`). Syncing an old
 physical file still selects that current leaf; it cannot restore a reverted
 conversation tail. Missing or invalid dependencies preserve the previous browser
 projection and report an error. This conversation projection intentionally differs
 from the usage ledger, which keeps the costs of discarded requests.
 
-Codex browser history uses JSONL rollout basenames and native UUIDs. OTEL and
-API or hook events can create native-UUID summary projections, and earlier
-versions also created them from imported events. New Codex imports retain
-events and usage under the native UUID and leave transcript projection to the
-watcher. Session-list reads reconcile recognized aliases
-without rewriting either projection, messages, pins, or detail links. The JSONL
-representative wins; multiple JSONL projections use message count then ID as the
-tie-breaker. Reconciliation precedes date/project/message filters and pagination,
-so a later summary observation cannot reintroduce a second session. Analytics
-counts from the same reconciled rows (`listed_sessions`), so its session and
-message totals count such a session once, and the warehouse export publishes
-one trace summary per session (the UUID one when both exist). Other reads
-retain their own projection/usage semantics; this is not a storage migration or
-a universal identity reconciliation across Live and Search. New continuation
-writes use the root browser identity, but preexisting continuation aliases remain
-stored: deleting or merging them requires a migration that preserves pins and
-detail links.
-The selected representative's fields and dates are the ones listed. Summary-only
-sessions stay listed unless a caller passes `exclude_empty=true`. Unknown ID formats
-and integrations are left as they are rather than guessed into an alias. List totals
-are not usage-session totals: usage counts distinct usage-bearing event session IDs
-in the event-time window, while browser history can include subagents and omit
-transcripts that were never projected.
-Trace-quality lists apply the same grammar to session summaries: a summary is
-event-backed when its session has events, so a Codex session holds a
-transcript-only summary under its rollout basename and an event-backed one
-under its UUID, and one per rollout file. Lists and the warehouse export keep
-one summary per session, the UUID one first, else the rollout with the most
-observations; all stay stored, and publishing a summary retracts the ids it
-supersedes that were published earlier.
+Codex browser history, event history, Live projections, Search, Analytics, and
+`session_trace_summary` all share the lowercased native thread UUID
+(`session_meta.payload.id`, falling back to the first UUID in the rollout
+basename, or the basename unchanged if none is present). OTEL and API or hook
+events write summary projections directly onto that native UUID; transcript
+sync upgrades the same row in place to `codex-jsonl`, and subsequent OTEL/import
+events avoid overwriting transcript-backed live turns or items. Schema `v33`
+(`src/db/migrations/codex-native-identity.ts`) runs an idempotent transactional
+migration that deduplicates multi-rollout groups (including double-UUID
+replacement basenames), merges legacy `rollout-*` rows into their native UUID
+twins across all child tables (messages, tool calls, turns, items, context
+observations, pins, expected skill realizations, export state, events, and
+Monitor sessions), and invalidates affected `session_trace_summary` rows for
+unified re-derivation. Read surfaces query `browsing_sessions` and
+`session_trace_summary` directly with no SQL alias CTEs; `/api/v2/sessions/:id*`,
+`/api/v2/live/sessions/:id*`, `/api/v2/monitor/sessions/:id*`, and
+`amon monitor tools` retain a lightweight route/parameter fallback so old
+`rollout-*` links resolve transparently to their native UUID.
+Summary-only sessions stay listed unless a caller passes `exclude_empty=true`.
+List totals are not usage-session totals: usage counts distinct usage-bearing
+event session IDs in the event-time window, while browser history can include
+subagents and omit transcripts that were never projected.
 
-The additive `/api/v2/activity/sessions` read reconciles ordinary event evidence
-with browser identities without requiring a transcript. It normalizes the known
-`claude_code` event / `claude` browser labels, reuses the conservative Codex alias
-grammar (for events, which carry no integration mode, the exact rollout or UUID
-grammar alone, as one expression shared with daily activity), and exposes usage, event, browser and readable-transcript evidence
-separately. No new persistent summary is created. It preserves projected browser
-starts where present; otherwise it uses first timed event evidence. Unknown
-timezone evidence remains unresolved. This observed inventory includes subagents
-and does not claim complete capture, execution counts, or billing completeness.
+The additive `/api/v2/activity/sessions` read joins ordinary event evidence with
+browser identities by native session ID without requiring a transcript. It
+normalizes the known `claude_code` event / `claude` browser labels and exposes
+usage, event, browser and readable-transcript evidence separately. No new
+persistent summary is created. It preserves projected browser starts where
+present; otherwise it uses first timed event evidence. Unknown timezone evidence
+remains unresolved. This observed inventory includes subagents and does not
+claim complete capture, execution counts, or billing completeness.
 
 Daily activity is a separate aggregate read, not another session inventory.
-It uses dated work on each local day, canonicalizes recognized aliases, and keeps
-native conversations, delegated agents, internal jobs and unclassified evidence
-distinct. Codex parsing retains native source/parent lineage and honors creation
-time despite inherited fork history. Positive user-message evidence is required
-for conversation classification; telemetry-only identities stay unclassified.
-Unknown timestamp counts and capture limitations travel with the response. The
-bounded daily read does not change billing, delete projections, or export content.
+It uses dated work on each local day and keeps native conversations, delegated
+agents, internal jobs and unclassified evidence distinct. Codex parsing retains
+native source/parent lineage and honors creation time despite inherited fork
+history. Positive user-message evidence is required for conversation
+classification; telemetry-only identities stay unclassified. Unknown timestamp
+counts and capture limitations travel with the response. The bounded daily read
+does not change billing, delete projections, or export content.
 
 Live adapters under `src/live/` normalize current sessions and declare fidelity:
 

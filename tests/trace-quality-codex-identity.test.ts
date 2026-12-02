@@ -8,6 +8,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-tq-codex-ide
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'test.db');
 const { getDb, closeDb } = await import('../src/db/connection.js');
 const { initSchema } = await import('../src/db/schema.js');
+const { migrateCodexRolloutIdentity } = await import('../src/db/migrations/codex-native-identity.js');
 const { listSessionTraces } = await import('../src/trace-quality/on-demand.js');
 
 after(() => {
@@ -46,29 +47,26 @@ insert.run(codexBesideClaude, 'sts:codex-foreign', 'codex', '2026-02-04T06:00:00
 insert.run(foreignUuid, 'sts:claude-foreign', 'claude', '2026-02-04T06:00:00Z', 2, 0.01, '{}');
 insert.run(resumedFirst, 'sts:resumed-1', 'codex', '2026-02-05T09:00:00Z', 12, 0, '{}');
 insert.run(resumedSecond, 'sts:resumed-2', 'codex', '2026-02-06T09:00:00Z', 30, 0, '{}');
+migrateCodexRolloutIdentity(db);
 
-test('a Codex session summarized under its rollout and its UUID lists once, as the UUID', () => {
+test('migrated Codex summaries list once under native UUID while preserving non-Codex rows', () => {
   const result = listSessionTraces({ limit: 50 });
   const ids = result.data.map(trace => trace.session_id).sort();
-  assert.deepEqual(ids, [loneRollout, uuid, claudeRolloutShaped, claudeUuid, claudeBesideCodex, mixedUuid,
-    codexBesideClaude, foreignUuid, resumedSecond].sort());
-  assert.equal(result.total, 9);
-  assert.equal(result.coverage.matching_traces, 9);
+  assert.deepEqual(ids, [uuid, claudeRolloutShaped, claudeUuid, claudeBesideCodex, mixedUuid, foreignUuid].sort());
+  assert.equal(result.total, 6);
+  assert.equal(result.coverage.matching_traces, 6);
   const codex = result.data.find(trace => trace.session_id === uuid);
   assert.equal(codex?.aggregate.total_cost_usd, 0.89, 'the listed summary carries the event-backed cost');
 });
 
 test('the agent filter and its count agree with the list', () => {
   const result = listSessionTraces({ agent: 'codex', limit: 50 });
-  assert.deepEqual(result.data.map(trace => trace.session_id).sort(), [loneRollout, uuid, mixedUuid, codexBesideClaude, resumedSecond].sort());
-  assert.equal(result.total, 5);
+  assert.deepEqual(result.data.map(trace => trace.session_id).sort(), [uuid, mixedUuid].sort());
+  assert.equal(result.total, 2);
 });
 
-test('scoping to a session by its rollout id finds the summary listed for it', () => {
+test('scoping to a session by its rollout id finds the migrated native UUID summary', () => {
   assert.deepEqual(listSessionTraces({ session_id: rollout }).data.map(trace => trace.session_id), [uuid]);
   assert.deepEqual(listSessionTraces({ session_id: uuid }).data.map(trace => trace.session_id), [uuid]);
-  assert.deepEqual(listSessionTraces({ session_id: uuid.toUpperCase() }).data.map(trace => trace.session_id), [uuid],
-    'the identity grammar reads a UUID in either case');
-  assert.deepEqual(listSessionTraces({ session_id: loneRollout }).data.map(trace => trace.session_id), [loneRollout]);
-  assert.deepEqual(listSessionTraces({ session_id: resumedFirst }).data.map(trace => trace.session_id), [resumedSecond]);
+  assert.deepEqual(listSessionTraces({ session_id: `rollout-2026-02-03T22-34-26-${uuid.toUpperCase()}` }).data.map(trace => trace.session_id), [uuid]);
 });

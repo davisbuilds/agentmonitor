@@ -184,7 +184,7 @@ test('v31 -> v32 migration is additive, adds zero indexes on events, passes fast
 
     initSchema(db);
 
-    assert.equal(db.pragma('user_version', { simple: true }), 32);
+    assert.equal(db.pragma('user_version', { simple: true }), 33);
     const indexesAfter = (db.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' ORDER BY name",
     ).pluck().all() as string[]);
@@ -945,9 +945,9 @@ test('watcher parser upgrade clears stale Claude and Codex projections when a re
   assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get('watch-empty-claude'), 1);
   assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get('watch-empty-claude'), 1);
   assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get('watch-empty-claude'), 1);
-  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get(codexSessionId), 1);
-  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(codexSessionId), 1);
-  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(codexSessionId), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get(codexId), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(codexId), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(codexId), 1);
 
   fs.writeFileSync(claudeFile, `${JSON.stringify({ type: 'progress', timestamp: '2026-11-24T10:05:00Z' })}\n`);
   fs.writeFileSync(codexFile, `${JSON.stringify({
@@ -968,9 +968,9 @@ test('watcher parser upgrade clears stale Claude and Codex projections when a re
   const codexUpgrade = syncCodexSessionFileDetailed(db, codexFile, { parserVersion: 2 });
   assert.equal(codexUpgrade.result, 'skipped');
   assert.equal(codexUpgrade.parserUpgrade, true);
-  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get(codexSessionId), 0);
-  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(codexSessionId), 0);
-  assert.equal(db.prepare('SELECT COUNT(*) FROM session_turns WHERE session_id = ?').pluck().get(codexSessionId), 0);
-  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(codexSessionId), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM browsing_sessions WHERE id = ?').pluck().get(codexId), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(codexId), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_turns WHERE session_id = ?').pluck().get(codexId), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(codexId), 0);
   assert.equal(db.prepare('SELECT parser_version FROM watched_files WHERE file_path = ?').pluck().get(path.resolve(codexFile)), 2);
 });

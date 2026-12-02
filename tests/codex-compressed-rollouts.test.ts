@@ -40,8 +40,8 @@ const lines = [
 
 const db = () => getDb();
 const session = () => db().prepare('SELECT COUNT(*) AS rows, MAX(message_count) AS messages, MAX(cwd) AS cwd FROM browsing_sessions WHERE id = ?')
-  .get(rolloutId) as { rows: number; messages: number | null; cwd: string | null };
-const storedMessages = () => (db().prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get(rolloutId) as { n: number }).n;
+  .get(SESSION) as { rows: number; messages: number | null; cwd: string | null };
+const storedMessages = () => (db().prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get(SESSION) as { n: number }).n;
 const usageRows = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE session_id = ? AND event_id LIKE 'import-cdx-%'").get(SESSION) as { n: number }).n;
 
 test('a rollout Codex compressed after amon read it stays one session, with nothing imported twice', () => {
@@ -74,7 +74,7 @@ test('a rollout amon first sees compressed is read whole', () => {
   const file = path.join(sessionsDir, `${otherId}.jsonl.zst`);
   fs.writeFileSync(file, zstdCompressSync(Buffer.from(lines.replaceAll(SESSION, id))));
   assert.equal(watcher.syncCodexSessionFileDetailed(db(), file).result, 'parsed');
-  assert.deepEqual(db().prepare('SELECT message_count, cwd FROM browsing_sessions WHERE id = ?').get(otherId), { message_count: 2, cwd: '/work/beta' });
+  assert.deepEqual(db().prepare('SELECT message_count, cwd FROM browsing_sessions WHERE id = ?').get(id), { message_count: 2, cwd: '/work/beta' });
   assert.equal(watcher.syncCodexSessionFileDetailed(db(), file).result, 'skipped', 'an unchanged compressed file is skipped like any other');
 
   // WHY: Compressed rollouts are immutable, so a resync should avoid reading or decompressing an
