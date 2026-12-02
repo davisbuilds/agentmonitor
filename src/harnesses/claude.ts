@@ -277,6 +277,7 @@ export const claudeHarnessAdapter: HarnessAdapter = {
   },
 
   onEventIngested(db: Database.Database, row: EventRow) {
+    if (row.source !== 'hook') return null;
     const result = syncClaudeHookLiveEvent(db, row);
     return {
       session_id: row.session_id,

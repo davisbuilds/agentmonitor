@@ -245,6 +245,22 @@ test('insertEvent dispatches onEventIngested through the harness registry while 
   );
 
   insertEvent({
+    event_id: 'reg-claude-api-1',
+    session_id: 'reg-claude-api',
+    agent_type: 'claude_code',
+    event_type: 'llm_response',
+    status: 'success',
+    tokens_in: 10,
+    tokens_out: 5,
+    source: 'api',
+    metadata: {},
+  });
+  assert.equal(
+    db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get('reg-claude-api'),
+    undefined,
+  );
+
+  insertEvent({
     event_id: 'reg-claude-import-1',
     session_id: 'reg-claude-import',
     agent_type: 'claude_code',
