@@ -219,6 +219,8 @@ type EventRollupSource = Pick<
   | 'duration_ms' | 'status' | 'model' | 'event_type' | 'tool_name' | 'client_timestamp' | 'created_at' | 'metadata'
 >;
 
+type EventSummarySource = EventRollupSource & Pick<EventProjectionSource, 'id' | 'event_id' | 'agent_type' | 'source'>;
+
 interface SessionMetadata {
   agentType: string | null;
   project: string | null;
@@ -335,6 +337,7 @@ function readEventSessionMetadata(db: Database, sessionId: string): SessionMetad
 function readSessionItemToolOutcomeCoverage(
   db: Database,
   sessionId: string,
+  events: readonly EventSummarySource[],
 ): TraceQualityToolOutcomeCoverage | null {
   const rows = db.prepare(`
     SELECT
@@ -352,15 +355,50 @@ function readSessionItemToolOutcomeCoverage(
       AND kind IN ('tool_call', 'command_execution', 'tool_result')
   `).all(sessionId) as SessionItemToolOutcomeInput[];
   if (rows.length === 0) return null;
-  return deriveSessionItemToolOutcomeCoverage(rows);
+
+  const existingSourceIds = new Set(
+    rows.map(row => row.source_item_id).filter((id): id is string => typeof id === 'string' && id.length > 0),
+  );
+  const codexEventInputs: SessionItemToolOutcomeInput[] = [];
+  for (const event of events) {
+    if (event.agent_type !== 'codex' || event.source !== 'otel' || event.event_type !== 'tool_use') continue;
+    if (!event.metadata) continue;
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const candidate = JSON.parse(event.metadata) as unknown;
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsed = candidate as Record<string, unknown>;
+      }
+    } catch {
+      continue;
+    }
+    if (!parsed) continue;
+    const otelEventName = typeof parsed.otel_event_name === 'string' ? parsed.otel_event_name : null;
+    if (otelEventName !== 'codex.tool_result' && otelEventName !== 'codex.tool_decision') continue;
+    const callId = typeof parsed.call_id === 'string' && parsed.call_id.length > 0 ? parsed.call_id : null;
+    if (!callId) {
+      const projectedSourceId = event.event_id ?? `codex-event:${event.id}`;
+      if (existingSourceIds.has(projectedSourceId)) continue;
+    }
+    codexEventInputs.push({
+      kind: otelEventName === 'codex.tool_result' ? 'tool_result' : 'tool_call',
+      status: event.status,
+      call_id: callId,
+      outcome: typeof parsed.outcome === 'string' ? parsed.outcome : null,
+      otel_event_name: otelEventName,
+      tool_name: event.tool_name,
+    });
+  }
+
+  return deriveSessionItemToolOutcomeCoverage(codexEventInputs.length > 0 ? [...rows, ...codexEventInputs] : rows);
 }
 
 export function deriveSessionTraceSummary(sessionId: string, db: Database = getDb()): SessionTraceSummary {
   const events = db.prepare(`
-    SELECT tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, cost_source, duration_ms,
+    SELECT id, event_id, agent_type, source, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, cost_source, duration_ms,
            status, model, event_type, tool_name, client_timestamp, created_at, metadata
     FROM events WHERE session_id = ?
-  `).all(sessionId) as EventRollupSource[];
+  `).all(sessionId) as EventSummarySource[];
   let rollup: MeasureRollup;
   let metadata: SessionMetadata;
   if (events.length > 0) {
@@ -378,7 +416,7 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
     metadata = { agentType: input.agentType ?? null, project: input.project ?? null, browsingSession: input.browsingSession ?? null };
   }
 
-  const itemToolOutcomeCoverage = readSessionItemToolOutcomeCoverage(db, sessionId);
+  const itemToolOutcomeCoverage = readSessionItemToolOutcomeCoverage(db, sessionId, events);
   if (itemToolOutcomeCoverage !== null) {
     rollup.coverage.has_tool_details = true;
     rollup.coverage.tool_outcome_coverage = itemToolOutcomeCoverage;

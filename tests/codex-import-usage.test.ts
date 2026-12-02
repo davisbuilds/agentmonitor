@@ -388,22 +388,33 @@ describe('Codex import reconciles a session to its rollout', () => {
     assert.equal(importRows().length, before);
   });
 
-  test('a session shown as a full transcript is not rewritten into a summary', () => {
+  test('a session owned by a foreign transcript mode is refused, while codex-jsonl reconciles events without touching browser rows', () => {
     writeRollout([meta(), turn(), counter(1, 1000, 0, 10), counter(2, 3000, 1000, 30), counter(3, 6000, 2000, 60)]);
     importCodex();
     getDb().prepare(`
-      INSERT INTO browsing_sessions (id, agent, integration_mode) VALUES (?, 'codex', 'codex-jsonl')
-      ON CONFLICT(id) DO UPDATE SET integration_mode = excluded.integration_mode
+      INSERT INTO browsing_sessions (id, agent, integration_mode, message_count, user_message_count)
+      VALUES (?, 'claude', 'claude-jsonl', 7, 3)
+      ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, integration_mode = excluded.integration_mode,
+        message_count = excluded.message_count, user_message_count = excluded.user_message_count
     `).run(SESSION);
     const before = importRows();
 
     writeRollout([meta(), turn(), counter(1, 1500, 500, 15)]);
-    const result = reconcileCodexImport(parseCodexFile(rollout, { codexDir }), { apply: true });
+    const refused = reconcileCodexImport(parseCodexFile(rollout, { codexDir }), { apply: true });
 
-    assert.equal(result.reconciled, false);
+    assert.equal(refused.reconciled, false);
     assert.deepEqual(importRows(), before);
-    const mode = getDb().prepare('SELECT integration_mode FROM browsing_sessions WHERE id = ?').get(SESSION) as { integration_mode: string };
-    assert.equal(mode.integration_mode, 'codex-jsonl');
+    const foreignMode = getDb().prepare('SELECT integration_mode FROM browsing_sessions WHERE id = ?').get(SESSION) as { integration_mode: string };
+    assert.equal(foreignMode.integration_mode, 'claude-jsonl');
+
+    getDb().prepare(`
+      UPDATE browsing_sessions SET agent = 'codex', integration_mode = 'codex-jsonl' WHERE id = ?
+    `).run(SESSION);
+    const reconciled = reconcileCodexImport(parseCodexFile(rollout, { codexDir }), { apply: true });
+    assert.equal(reconciled.reconciled, true);
+    assert.deepEqual(shape(importRows()), expectedRows());
+    const codexRow = getDb().prepare('SELECT integration_mode, message_count, user_message_count FROM browsing_sessions WHERE id = ?').get(SESSION);
+    assert.deepEqual(codexRow, { integration_mode: 'codex-jsonl', message_count: 7, user_message_count: 3 });
   });
 
   test('a rollout without session_meta cannot own a session, so nothing is deleted', () => {

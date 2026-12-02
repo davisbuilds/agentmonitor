@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { OPEN_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
+import { OPEN_LIVE_STATUSES, RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import type { CanonicalLiveItem } from './normalize.js';
@@ -192,7 +192,7 @@ export function recountProjectedSummaryMessages(db: Database.Database, sessionId
         user_message_count = (
           SELECT COUNT(*) FROM session_items WHERE session_id = @id AND kind = 'user_message'
         )
-    WHERE id = @id AND fidelity = 'summary'
+    WHERE id = @id AND integration_mode IN ('codex-import', 'codex-otel', 'codex-summary')
   `).run({ id: sessionId });
 }
 
@@ -208,7 +208,7 @@ export function restoreProjectedSessionBounds(db: Database.Database, sessionId: 
     FROM (
       SELECT MAX(COALESCE(ended_at, started_at)) AS at FROM session_turns WHERE session_id = @id
     ) AS latest
-    WHERE id = @id AND fidelity = 'summary'
+    WHERE id = @id AND integration_mode IN ('codex-import', 'codex-otel', 'codex-summary')
   `).run({ id: sessionId });
 }
 
@@ -227,7 +227,11 @@ export function upsertProjectedSessionSnapshot(
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(excluded.project, browsing_sessions.project),
       agent = COALESCE(excluded.agent, browsing_sessions.agent),
-      first_message = COALESCE(excluded.first_message, browsing_sessions.first_message),
+      first_message = CASE
+        WHEN excluded.agent = 'antigravity' AND excluded.title IS NULL AND browsing_sessions.title IS NOT NULL
+          THEN COALESCE(browsing_sessions.first_message, browsing_sessions.title)
+        ELSE COALESCE(excluded.first_message, browsing_sessions.first_message)
+      END,
       title = COALESCE(excluded.title, browsing_sessions.title),
       started_at = COALESCE(excluded.started_at, browsing_sessions.started_at),
       ended_at = COALESCE(excluded.ended_at, browsing_sessions.ended_at),
@@ -322,6 +326,7 @@ export function upsertProjectedSessionIncrement(
 ): void {
   const encoded = serializeContract(contract);
   const clearEndedAtOnActive = options.clearEndedAtOnActive === true;
+  const isTranscriptBacked = `(browsing_sessions.file_path IS NOT NULL OR browsing_sessions.integration_mode = 'codex-jsonl')`;
 
   db.prepare(`
     INSERT INTO browsing_sessions (
@@ -329,23 +334,66 @@ export function upsertProjectedSessionIncrement(
       live_status, last_item_at, integration_mode, fidelity, capabilities_json, relationship_type
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
-      project = COALESCE(excluded.project, browsing_sessions.project),
+      project = CASE
+        WHEN ${isTranscriptBacked} THEN browsing_sessions.project
+        ELSE COALESCE(excluded.project, browsing_sessions.project)
+      END,
       agent = COALESCE(excluded.agent, browsing_sessions.agent),
-      first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
+      first_message = CASE
+        WHEN ${isTranscriptBacked} THEN browsing_sessions.first_message
+        ELSE COALESCE(browsing_sessions.first_message, excluded.first_message)
+      END,
       relationship_type = COALESCE(browsing_sessions.relationship_type, excluded.relationship_type),
       started_at = COALESCE(browsing_sessions.started_at, excluded.started_at),
       ended_at = CASE
         WHEN excluded.ended_at IS NOT NULL THEN excluded.ended_at
+        WHEN ${isTranscriptBacked} THEN CASE
+          WHEN ${clearEndedAtOnActive ? `excluded.live_status IN (${sqlStringList(RECENT_LIVE_STATUSES)})` : '0'} THEN NULL
+          ELSE browsing_sessions.ended_at
+        END
         WHEN ${clearEndedAtOnActive ? `excluded.live_status IN (${sqlStringList(OPEN_LIVE_STATUSES)})` : '0'} THEN NULL
         ELSE browsing_sessions.ended_at
       END,
-      message_count = browsing_sessions.message_count + excluded.message_count,
-      user_message_count = browsing_sessions.user_message_count + excluded.user_message_count,
-      live_status = COALESCE(excluded.live_status, browsing_sessions.live_status),
-      last_item_at = COALESCE(excluded.last_item_at, browsing_sessions.last_item_at),
-      integration_mode = excluded.integration_mode,
-      fidelity = excluded.fidelity,
-      capabilities_json = excluded.capabilities_json
+      message_count = CASE
+        WHEN ${isTranscriptBacked} THEN browsing_sessions.message_count
+        ELSE browsing_sessions.message_count + excluded.message_count
+      END,
+      user_message_count = CASE
+        WHEN ${isTranscriptBacked} THEN browsing_sessions.user_message_count
+        ELSE browsing_sessions.user_message_count + excluded.user_message_count
+      END,
+      live_status = CASE
+        WHEN ${isTranscriptBacked} THEN CASE
+          WHEN excluded.ended_at IS NOT NULL
+            OR excluded.live_status IN (${sqlStringList(RECENT_LIVE_STATUSES)})
+            OR browsing_sessions.live_status IS NULL
+            OR browsing_sessions.last_item_at IS NULL
+            OR (excluded.last_item_at IS NOT NULL AND excluded.last_item_at >= browsing_sessions.last_item_at)
+            THEN COALESCE(excluded.live_status, browsing_sessions.live_status)
+          ELSE browsing_sessions.live_status
+        END
+        ELSE COALESCE(excluded.live_status, browsing_sessions.live_status)
+      END,
+      last_item_at = CASE
+        WHEN ${isTranscriptBacked} THEN CASE
+          WHEN browsing_sessions.last_item_at IS NULL THEN excluded.last_item_at
+          WHEN excluded.last_item_at IS NOT NULL AND excluded.last_item_at > browsing_sessions.last_item_at THEN excluded.last_item_at
+          ELSE browsing_sessions.last_item_at
+        END
+        ELSE COALESCE(excluded.last_item_at, browsing_sessions.last_item_at)
+      END,
+      integration_mode = CASE
+        WHEN ${isTranscriptBacked} THEN browsing_sessions.integration_mode
+        ELSE excluded.integration_mode
+      END,
+      fidelity = CASE
+        WHEN ${isTranscriptBacked} THEN browsing_sessions.fidelity
+        ELSE excluded.fidelity
+      END,
+      capabilities_json = CASE
+        WHEN ${isTranscriptBacked} THEN browsing_sessions.capabilities_json
+        ELSE excluded.capabilities_json
+      END
   `).run(
     session.id,
     session.project,

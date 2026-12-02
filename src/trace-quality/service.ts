@@ -7,6 +7,7 @@
  * (`src/trace-quality/on-demand.ts`) and is never stored. The old persisted
  * tables are dropped by `scripts/reclaim-trace-quality.ts`.
  */
+import type { Database } from 'better-sqlite3';
 import { bumpSessionTraceSummaryForEvent, maintainSessionTraceSummary } from './summary.js';
 
 /**
@@ -23,9 +24,9 @@ export function safelyMaintainTraceSummaryForEvent(eventId: number, context: str
 }
 
 /** Re-derive and persist the session summary after a session file sync. */
-export function safelyMaintainTraceSummaryForSession(sessionId: string, context: string): void {
+export function safelyMaintainTraceSummaryForSession(sessionId: string, context: string, db?: Database): void {
   try {
-    maintainSessionTraceSummary(sessionId);
+    maintainSessionTraceSummary(sessionId, db);
   } catch (err) {
     console.error(`[trace-quality] Failed to update summary for session ${sessionId} after ${context}:`, err);
   }
