@@ -2714,7 +2714,47 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     const session = sessionByKey.get(`${row.agent}:${row.session_key.toLowerCase()}`);
     if (session) sessionById.set(row.id, session);
   }
-  const ids = [...sessionById.keys()];
+
+  const byAgent = new Map<string, ToolOutcomeTally>();
+  const codexEventKeys = [...new Set([
+    ...listed.filter(row => row.agent === 'codex').map(row => row.session_key),
+    ...[...sessionById.entries()].filter(([, session]) => session.agent === 'codex').map(([id]) => id),
+  ])];
+  const codexKeysWithEvents = new Set<string>();
+  const seenCodexCallIds = new Set<string>();
+  for (let i = 0; i < codexEventKeys.length; i += 500) {
+    const chunk = codexEventKeys.slice(i, i + 500);
+    const eventRows = db.prepare(`
+      SELECT session_id, status, json_extract(metadata, '$.call_id') AS call_id
+      FROM events
+      WHERE session_id IN (${chunk.map(() => '?').join(', ')})
+        AND agent_type = 'codex'
+        AND source = 'otel'
+        AND event_type = 'tool_use'
+        AND status IN ('success', 'error')
+        AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
+      ORDER BY id
+    `).all(...chunk) as Array<{ session_id: string; status: string; call_id: string | null }>;
+    for (const row of eventRows) {
+      const session = sessionByKey.get(`codex:${row.session_id.toLowerCase()}`) ?? sessionById.get(row.session_id);
+      if (!session || session.agent !== 'codex') continue;
+      const key = session.session_key.toLowerCase();
+      codexKeysWithEvents.add(key);
+      if (typeof row.call_id === 'string' && row.call_id.length > 0) {
+        const dedupKey = `${key}\u0000${row.call_id}`;
+        if (seenCodexCallIds.has(dedupKey)) continue;
+        seenCodexCallIds.add(dedupKey);
+      }
+      const tally = byAgent.get('codex') ?? { results: 0, errors: 0 };
+      tally.results += 1;
+      if (row.status === 'error') tally.errors += 1;
+      byAgent.set('codex', tally);
+    }
+  }
+
+  const ids = [...sessionById.entries()]
+    .filter(([, session]) => !(session.agent === 'codex' && codexKeysWithEvents.has(session.session_key.toLowerCase())))
+    .map(([id]) => id);
   const outcomes: Array<{ session_id: string; results: number; errors: number }> = [];
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
@@ -2726,7 +2766,6 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     `).all(...chunk) as typeof outcomes);
   }
 
-  const byAgent = new Map<string, ToolOutcomeTally>();
   for (const row of outcomes) {
     const session = sessionById.get(row.session_id);
     if (!session) continue;
@@ -2942,14 +2981,43 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
     ORDER BY ordinal DESC, id DESC
     LIMIT 1
   `);
-  const resultInfoOf = (sessionId: string, toolUseId: string | null): { status: string | null; payload: string } | null => {
+  const codexEventResult = db.prepare(`
+    SELECT status, metadata FROM events
+    WHERE session_id IN (?, ?)
+      AND agent_type = 'codex'
+      AND source = 'otel'
+      AND event_type = 'tool_use'
+      AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
+      AND json_extract(metadata, '$.call_id') = ?
+    ORDER BY id DESC
+    LIMIT 1
+  `);
+  const hasPayloadText = (payload: string): boolean => {
+    try {
+      const parsed = JSON.parse(payload) as { content?: unknown; output?: unknown };
+      return (typeof parsed.content === 'string' && parsed.content.length > 0)
+        || (typeof parsed.output === 'string' && parsed.output.length > 0);
+    } catch {
+      return payload.trim().length > 0;
+    }
+  };
+  const resultInfoOf = (sessionId: string, toolUseId: string | null, agent?: string): { status: string | null; payload: string } | null => {
     if (!toolUseId) return null;
     const uuidRow = sessionId.startsWith('rollout-') ? sessionId.slice(-36).toLowerCase() : sessionId;
     const row = result.get(toolUseId, `${toolUseId}:result`, sessionId, uuidRow) as { status: string | null; payload_json: string } | undefined;
+    if (agent === 'codex') {
+      const eventRow = codexEventResult.get(sessionId, uuidRow, toolUseId) as { status: string | null; metadata: string } | undefined;
+      if (row) {
+        const payload = !hasPayloadText(row.payload_json) && eventRow?.metadata ? eventRow.metadata : row.payload_json;
+        const status = row.status === 'completed' && eventRow?.status ? eventRow.status : row.status;
+        return { status, payload };
+      }
+      return eventRow ? { status: eventRow.status, payload: eventRow.metadata } : null;
+    }
     return row ? { status: row.status, payload: row.payload_json } : null;
   };
-  const resultOf = (sessionId: string, toolUseId: string | null): string =>
-    resultInfoOf(sessionId, toolUseId)?.payload ?? '';
+  const resultOf = (sessionId: string, toolUseId: string | null, agent?: string): string =>
+    resultInfoOf(sessionId, toolUseId, agent)?.payload ?? '';
   const hasConfirmingAntigravityResult = (info: { status: string | null; payload: string } | null): boolean => {
     if (!info || info.status !== 'success') return false;
     let text: string;
@@ -2997,7 +3065,7 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
       const follows = [...processes].some(id => pollsProcess(poll.tool_name, poll.input, id))
         || [...cells].some(id => waitsOnCell(poll.tool_name, poll.input, id));
       if (!follows) continue;
-      const output = resultOf(sessionId, poll.tool_use_id);
+      const output = resultOf(sessionId, poll.tool_use_id, 'codex');
       outputs.push(output);
       for (const id of runningProcessIds(output)) processes.add(id);
       for (const id of yieldedCellIds(output)) cells.add(id);
@@ -3008,7 +3076,7 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
   const pullRequests: GitToolCall[] = [];
   for (const row of rows) {
     const at = Date.parse(row.timestamp);
-    const info = resultInfoOf(row.session_id, row.tool_use_id);
+    const info = resultInfoOf(row.session_id, row.tool_use_id, row.agent);
     if (row.agent === 'antigravity' && !hasConfirmingAntigravityResult(info)) continue;
     const own = info?.payload ?? '';
     const call: GitToolCall = {
@@ -3713,24 +3781,95 @@ function frictionSignals(targets: Array<{ id: string; session_key: string }>): M
     const streaks = new Map<string, {
       run: number; runStart: number | null; runAt: string | null; best: number; bestStart: number | null; bestAt: string | null;
     }>();
-    const outcomes = db.prepare(`
-      SELECT ${browserSessionKey('b')} AS session_key, i.status, i.source_item_id, i.created_at, t.source_turn_id
+    const idSet = new Set(ids);
+    const eventOutcomes = db.prepare(`
+      SELECT id, session_id, status, event_id,
+        json_extract(metadata, '$.call_id') AS call_id,
+        COALESCE(client_timestamp, CASE WHEN created_at GLOB '????-??-?? ??:??:??' THEN replace(created_at, ' ', 'T') || 'Z' ELSE created_at END) AS created_at
+      FROM events
+      WHERE session_id IN (${marks(rowIds)})
+        AND agent_type = 'codex'
+        AND source = 'otel'
+        AND event_type = 'tool_use'
+        AND status IN ('success', 'error')
+        AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
+      ORDER BY COALESCE(client_timestamp, created_at, ''), id
+    `).all(...rowIds) as Array<{
+      id: number; session_id: string; status: string; event_id: string | null; call_id: string | null; created_at: string | null;
+    }>;
+    const seenEventCallIds = new Map<string, Set<string>>();
+    const seenEventKeys = new Map<string, Set<string>>();
+    const mergedOutcomes: Array<{
+      id: string; status: string; callId: string | null; created_at: string | null; source_turn_id: string | null; order: number;
+    }> = [];
+    for (const row of eventOutcomes) {
+      const targetId = byKey.get(row.session_id.toLowerCase()) ?? (idSet.has(row.session_id) ? row.session_id : undefined);
+      if (!targetId) continue;
+      let calls = seenEventCallIds.get(targetId);
+      if (!calls) {
+        calls = new Set<string>();
+        seenEventCallIds.set(targetId, calls);
+      }
+      const callId = typeof row.call_id === 'string' && row.call_id.length > 0 ? row.call_id : null;
+      if (callId) {
+        if (calls.has(callId)) continue;
+        calls.add(callId);
+      }
+      let keys = seenEventKeys.get(targetId);
+      if (!keys) {
+        keys = new Set<string>();
+        seenEventKeys.set(targetId, keys);
+      }
+      if (callId) {
+        keys.add(callId);
+        keys.add(`${callId}:result`);
+      }
+      if (row.event_id) keys.add(row.event_id);
+      keys.add(`codex-event:${row.id}`);
+      mergedOutcomes.push({
+        id: targetId,
+        status: row.status,
+        callId,
+        created_at: row.created_at,
+        source_turn_id: null,
+        order: row.id,
+      });
+    }
+
+    const itemOutcomes = db.prepare(`
+      SELECT i.id, b.agent, ${browserSessionKey('b')} AS session_key, i.status, i.source_item_id, i.created_at, t.source_turn_id
       FROM session_items i JOIN browsing_sessions b ON b.id = i.session_id
       LEFT JOIN session_turns t ON t.id = i.turn_id
       WHERE i.session_id IN (${marks(rowIds)}) AND i.kind = 'tool_result' AND i.status IN ('success', 'error')
       ORDER BY COALESCE(i.created_at, ''), i.id
     `).all(...rowIds) as Array<{
-      session_key: string; status: string; source_item_id: string | null; created_at: string | null; source_turn_id: string | null;
+      id: number; agent: string; session_key: string; status: string; source_item_id: string | null; created_at: string | null; source_turn_id: string | null;
     }>;
-    for (const row of outcomes) {
-      const id = byKey.get(row.session_key.toLowerCase());
-      if (!id) continue;
-      const tally = streaks.get(id) ?? { run: 0, runStart: null, runAt: null, best: 0, bestStart: null, bestAt: null };
+    for (const row of itemOutcomes) {
+      const targetId = byKey.get(row.session_key.toLowerCase());
+      if (!targetId) continue;
+      const callId = row.source_item_id?.replace(/:result$/, '') ?? null;
+      if (row.agent === 'codex' && seenEventKeys.has(targetId)) {
+        const keys = seenEventKeys.get(targetId)!;
+        if (!row.source_item_id || keys.has(row.source_item_id) || (callId !== null && keys.has(callId))) continue;
+      }
+      mergedOutcomes.push({
+        id: targetId,
+        status: row.status,
+        callId,
+        created_at: row.created_at,
+        source_turn_id: row.source_turn_id,
+        order: row.id,
+      });
+    }
+    mergedOutcomes.sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.order - b.order);
+
+    for (const row of mergedOutcomes) {
+      const tally = streaks.get(row.id) ?? { run: 0, runStart: null, runAt: null, best: 0, bestStart: null, bestAt: null };
       if (row.status === 'error') {
         if (tally.run === 0) {
           const turnOrdinal = row.source_turn_id?.match(MESSAGE_TURN_PATTERN)?.[1];
-          const callId = row.source_item_id?.replace(/:result$/, '');
-          tally.runStart = turnOrdinal !== undefined ? Number(turnOrdinal) : callOrdinal.get(`${id}\u0000${callId}`) ?? null;
+          tally.runStart = turnOrdinal !== undefined ? Number(turnOrdinal) : callOrdinal.get(`${row.id}\u0000${row.callId}`) ?? null;
           tally.runAt = row.created_at;
         }
         tally.run += 1;
@@ -3742,7 +3881,7 @@ function frictionSignals(targets: Array<{ id: string; session_key: string }>): M
       } else {
         tally.run = 0;
       }
-      streaks.set(id, tally);
+      streaks.set(row.id, tally);
     }
 
     // WHY: Older rollouts and nested code-mode failures can lack a matching stored call.
