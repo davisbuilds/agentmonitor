@@ -1209,7 +1209,7 @@ function analyticsFidelityExpr(alias?: string): string {
   return `CASE
     WHEN ${fidelityColumn} = 'full' THEN 'full'
     WHEN ${fidelityColumn} = 'summary' THEN 'summary'
-    WHEN ${integrationModeColumn} = 'claude-jsonl' THEN 'full'
+    WHEN ${integrationModeColumn} IN ('claude-jsonl', 'codex-jsonl') THEN 'full'
     ELSE 'unknown'
   END`;
 }
@@ -1224,7 +1224,7 @@ function analyticsCapabilityExpr(
   return `COALESCE(
     json_extract(${capabilitiesColumn}, '$.${capability}'),
     CASE
-      WHEN ${integrationModeColumn} = 'claude-jsonl' OR ${fidelityColumn} = 'full' THEN 'full'
+      WHEN ${integrationModeColumn} IN ('claude-jsonl', 'codex-jsonl') OR ${fidelityColumn} = 'full' THEN 'full'
       WHEN ${fidelityColumn} = 'summary' THEN 'none'
       ELSE 'unknown'
     END

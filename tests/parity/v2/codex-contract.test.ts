@@ -38,7 +38,7 @@ test('codex session appears in v2 sessions with correct metadata', async () => {
   assert.equal(session.project, project);
   assert.equal(session.agent, 'codex');
   assert.equal(session.integration_mode, 'codex-jsonl');
-  assert.equal(session.fidelity, 'summary');
+  assert.equal(session.fidelity, 'full');
 
   const detailRes = await getJson(`/api/v2/sessions/${encodeURIComponent(sessionId)}`);
   assert.equal(detailRes.status, 200);
@@ -83,14 +83,14 @@ test('codex session is searchable and reflected in analytics', async () => {
   assert.ok(tools.data.some(tool => tool.tool_name === 'apply_patch' && tool.count >= 1));
 });
 
-test('codex session populates live endpoints with summary-fidelity items', async () => {
+test('codex session populates live endpoints with full-fidelity items', async () => {
   const sessionsRes = await getJson(`/api/v2/live/sessions?project=${encodeURIComponent(project)}&agent=codex`);
   assert.equal(sessionsRes.status, 200);
   const sessionsBody = await sessionsRes.json() as { data: SessionEnvelope[] };
   const session = sessionsBody.data.find(row => row.id === sessionId);
   assert.ok(session, `expected ${sessionId} in live session list`);
   assert.equal(session.integration_mode, 'codex-jsonl');
-  assert.equal(session.fidelity, 'summary');
+  assert.equal(session.fidelity, 'full');
 
   const turnsRes = await getJson(`/api/v2/live/sessions/${encodeURIComponent(sessionId)}/turns`);
   assert.equal(turnsRes.status, 200);

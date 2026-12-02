@@ -13,6 +13,7 @@ import {
   clearProjectedSessionStream,
   ensureProjectedItem,
   ensureProjectedTurn,
+  FULL_PROJECTION_CAPABILITIES,
   insertProjectedItem,
   insertProjectedTurn,
   nextMessageTurnOrdinal,
@@ -450,13 +451,6 @@ export function syncCodexSummaryLiveEvent(
 }
 
 
-const CODEX_JSONL_CAPABILITIES = Object.freeze({
-  history: 'summary' as const,
-  search: 'summary' as const,
-  tool_analytics: 'summary' as const,
-  live_items: 'summary' as const,
-});
-
 function parseMessageBlocks(message: ParsedMessage): ContentBlock[] {
   try {
     return JSON.parse(message.content) as ContentBlock[];
@@ -593,8 +587,8 @@ export function syncCodexLiveSession(
     context_window_tokens: contextWindow,
   }, {
     integration_mode: 'codex-jsonl',
-    fidelity: 'summary',
-    capabilities: CODEX_JSONL_CAPABILITIES,
+    fidelity: 'full',
+    capabilities: FULL_PROJECTION_CAPABILITIES,
   });
 
   return {

@@ -148,7 +148,11 @@ function projectionCapabilityFallback(input: {
   fidelity?: string | null;
   integration_mode?: string | null;
 }): ProjectionCapabilities {
-  if (input.integration_mode === 'claude-jsonl' || input.fidelity === 'full') {
+  if (
+    input.integration_mode === 'claude-jsonl'
+    || input.integration_mode === 'codex-jsonl'
+    || input.fidelity === 'full'
+  ) {
     return FULL_PROJECTION_CAPABILITIES;
   }
   return SUMMARY_LIVE_PROJECTION_CAPABILITIES;

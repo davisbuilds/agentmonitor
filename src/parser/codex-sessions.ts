@@ -86,6 +86,47 @@ function extractTextBlock(value: unknown): string | null {
     && typeof text === 'string' && text.trim() ? text : null;
 }
 
+function collectReasoningTexts(value: unknown, allowedTypes: ReadonlySet<string>, out: string[]): void {
+  if (typeof value === 'string') {
+    if (value.trim()) out.push(value);
+    return;
+  }
+  if (!Array.isArray(value)) return;
+  for (const part of value) {
+    if (typeof part === 'string') {
+      if (part.trim()) out.push(part);
+      continue;
+    }
+    const block = asRecord(part);
+    if (!block) continue;
+    const type = block['type'];
+    const text = block['text'];
+    if ((type === undefined || (typeof type === 'string' && allowedTypes.has(type)))
+      && typeof text === 'string' && text.trim()) {
+      out.push(text);
+    }
+  }
+}
+
+const REASONING_SUMMARY_TYPES = new Set(['summary_text', 'text']);
+const REASONING_CONTENT_TYPES = new Set(['reasoning_text', 'summary_text', 'text']);
+
+function extractReasoningText(payload: CodexPayload): string | null {
+  const parts: string[] = [];
+  collectReasoningTexts(payload['summary'], REASONING_SUMMARY_TYPES, parts);
+  collectReasoningTexts(payload['content'], REASONING_CONTENT_TYPES, parts);
+  if (parts.length === 0) return null;
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    const normalized = part.trim();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    deduped.push(part);
+  }
+  return deduped.length > 0 ? deduped.join('\n\n') : null;
+}
+
 /** Longest tool-output preview a receipt keeps, in characters. */
 const TOOL_OUTPUT_PREVIEW_CHARS = 2_000;
 /** Calls kept waiting for an output across continued parses; older ones are given up. */
@@ -135,6 +176,7 @@ export interface CodexParseState {
   contextEvidence: CodexContextParseState;
   /** Calls still waiting for their output, by call id, with their message ordinal. */
   openCalls?: Record<string, number>;
+  lastReasoningText?: string | null;
 }
 
 export interface CodexParseOptions {
@@ -187,8 +229,28 @@ export function parseCodexSessionChunk(
   let contextUsedTokens: number | undefined = state?.contextUsedTokens;
   let contextWindowReported: number | undefined = state?.contextWindowReported;
   let malformedRecords = state?.malformedRecords ?? 0;
+  let lastReasoningText: string | null = state?.lastReasoningText ?? null;
   let resumable = true;
   const contextEvidence = new CodexContextParser(state?.contextEvidence);
+
+  const emitReasoning = (text: string, timestamp: string | null): void => {
+    const normalized = text.trim();
+    if (!normalized) return;
+    if (lastReasoningText !== null && lastReasoningText === normalized) return;
+    lastReasoningText = normalized;
+    const blocks: ContentBlock[] = [{ type: 'thinking', text }];
+    const contentJson = JSON.stringify(blocks);
+    messages.push({
+      session_id: sessionId,
+      ordinal: ordinalBase + messages.length,
+      role: 'assistant',
+      content: contentJson,
+      timestamp,
+      has_thinking: 1,
+      has_tool_use: 0,
+      content_length: contentJson.length,
+    });
+  };
 
   const lines: Array<{ line: CodexLine; ordinal: number }> = [];
   let sourceOrdinal = state?.sourceOrdinal ?? 0;
@@ -286,12 +348,24 @@ export function parseCodexSessionChunk(
       continue;
     }
 
+    if (line.type === 'event_msg' && line.payload?.type === 'agent_reasoning') {
+      const text = line.payload['text'];
+      if (typeof text === 'string') emitReasoning(text, timestamp);
+      continue;
+    }
+
     if (line.type === 'turn_context' && typeof line.payload?.cwd === 'string') {
       latestCwd = line.payload.cwd;
     }
     if (line.type !== 'response_item' || !line.payload) continue;
     const payloadCwd = line.payload.cwd;
     if (typeof payloadCwd === 'string' && payloadCwd.trim()) latestCwd = payloadCwd;
+
+    if (line.payload.type === 'reasoning') {
+      const reasoningText = extractReasoningText(line.payload);
+      if (reasoningText) emitReasoning(reasoningText, timestamp);
+      continue;
+    }
 
     const role = line.payload.role;
     const contentBlocks = line.payload.content;
@@ -377,6 +451,7 @@ export function parseCodexSessionChunk(
       }
 
       const contentJson = JSON.stringify(blocks);
+      lastReasoningText = null;
       messages.push({
         session_id: sessionId,
         ordinal: ordinalBase + messages.length,
@@ -403,6 +478,7 @@ export function parseCodexSessionChunk(
     if (blocks.length === 0) continue;
 
     const contentJson = JSON.stringify(blocks);
+    lastReasoningText = null;
 
     if (role === 'user') {
       userMessageCount++;
@@ -490,6 +566,7 @@ export function parseCodexSessionChunk(
       malformedRecords,
       contextEvidence: evidence,
       openCalls: Object.fromEntries([...openCalls].slice(-OPEN_CALL_LIMIT)),
+      lastReasoningText,
     },
     resumable: resumable && contextEvidence.resumable,
   };

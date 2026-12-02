@@ -220,9 +220,9 @@ export const codexHarnessAdapter: HarnessAdapter = {
   eventAgentType: 'codex',
   importSource: 'codex',
   importParserVersion: 1,
-  watcherParserVersion: 1,
+  watcherParserVersion: 2,
   defaultIntegrationMode: 'codex-jsonl',
-  defaultFidelity: 'summary',
+  defaultFidelity: 'full',
 
   resolveRootDir(overrides?: HarnessRootOverrides): string {
     return resolveCodexRoot(overrides);

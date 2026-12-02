@@ -189,9 +189,14 @@ content, usage or error. The parser drops them on both transports,
 
 `insertEvent` writes the agent, session, and event in one transaction, so a
 failed insert never leaves a session with no event. Live post-ingest hooks
-(`HarnessAdapter.onEventIngested`, such as Codex summary projection) run after
-that commit via the harness registry; if one fails, the failure is logged and
-the stored event still stands.
+(`HarnessAdapter.onEventIngested`, covering Codex summary projection and Claude
+`claude-hook` projection) run after that commit via the harness registry; if one
+fails, the failure is logged and the stored event still stands. Live ingest
+boundaries (`POST /api/events`, `POST /api/events/batch`,
+`POST /api/otel/v1/logs`, `POST /api/otel/v1/metrics`, and hook-spool drain)
+broadcast any resulting live projection update over `liveBroadcaster`
+(`/api/v2/live/stream`) for newly stored events only (never on deduplicated
+events or offline imports).
 
 ### Harness Adapters (`src/harnesses/`)
 
@@ -236,9 +241,12 @@ size, nanosecond mtime, and `parser_version` match the recorded state is skipped
 without a read; a cleared hash or a `parser_version` mismatch forces a full
 re-parse (bypassing in-memory watcher checkpoints and forcing live
 `session_turns`/`session_items` rebuilds even when `messages.content` is
-unchanged). Scheduled runtime auto-import runs via `runImportAsync`, yielding
-between files with `setImmediate` and honoring `AbortSignal`, while
-`amon import --dry-run` and `amon sync sessions --dry-run` preview pending
+unchanged). Scheduled runtime auto-import runs via `runImportAsync({ coordinateWithWatcher: true })`,
+yielding between files with `setImmediate`, honoring `AbortSignal`, and
+coordinating through `src/watcher/sync-coordinator.ts` so active/pending watcher
+files and active harness sweeps are skipped and watched Antigravity snapshots
+are not double-read, while `amon import`, `amon import --dry-run`, and
+`amon sync sessions --dry-run` run uncoordinated and preview pending
 `parser_upgrades` on a read-only SQLite handle.
 
 Imported events carry compact, opaque `source_ref` provenance
@@ -478,10 +486,13 @@ does not change billing, delete projections, or export content.
 
 Live adapters under `src/live/` normalize current sessions and declare fidelity:
 
-- Claude JSONL provides transcript-capable live detail where the local file exposes
-  it.
-- Codex `otel-only` is summary-oriented. It must not be presented as transcript
-  parity with Claude.
+- Claude hooks project a `claude-hook` (`summary`-fidelity) live row before the
+  first JSONL flush and upgrade seamlessly in place when `claude-jsonl` (`full`
+  fidelity) arrives, protecting transcript rows from later hook regressions.
+- Codex rollouts (`codex-jsonl`, `watcherParserVersion: 2`) project at `full`
+  fidelity including non-empty reasoning summaries (`response_item` reasoning
+  and legacy `agent_reasoning`), while `codex-otel` and `codex-summary` remain
+  `summary`-oriented.
 - Antigravity's watcher sync uses the shared snapshot reader to project
   `antigravity-transcript` from
   `brain/<uuid>/.system_generated/logs/transcript_full.jsonl` (preferred, `full`

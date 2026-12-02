@@ -70,8 +70,9 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.ok(codex);
   assert.equal(codex.eventAgentType, 'codex');
   assert.equal(codex.importSource, 'codex');
+  assert.equal(codex.watcherParserVersion, 2);
   assert.equal(codex.defaultIntegrationMode, 'codex-jsonl');
-  assert.equal(codex.defaultFidelity, 'summary');
+  assert.equal(codex.defaultFidelity, 'full');
 
   const antigravity = getHarnessAdapter('antigravity');
   assert.ok(antigravity);
