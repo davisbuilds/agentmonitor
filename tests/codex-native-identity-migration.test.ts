@@ -6,8 +6,11 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import type { migrateCodexRolloutIdentity as migrateCodexRolloutIdentityFn } from '../src/db/migrations/codex-native-identity.js';
+import type { normalizeIngestEvent as normalizeIngestEventFn } from '../src/contracts/event-contract.js';
+import type { parseCodexFile as parseCodexFileFn } from '../src/import/codex.js';
+import type { parseOtelLogs as parseOtelLogsFn } from '../src/otel/parser.js';
 import type {
   extractCanonicalCodexSessionId as extractCanonicalCodexSessionIdFn,
   extractCodexRolloutUuid as extractCodexRolloutUuidFn,
@@ -39,6 +42,9 @@ let sessionTraceId: typeof sessionTraceIdFn;
 let ensureSessionTraceSummaryBackfill: typeof ensureSessionTraceSummaryBackfillFn;
 let getSessionChildren: typeof getSessionChildrenFn;
 let searchMessages: typeof searchMessagesFn;
+let normalizeIngestEvent: typeof normalizeIngestEventFn;
+let parseCodexFile: typeof parseCodexFileFn;
+let parseOtelLogs: typeof parseOtelLogsFn;
 let server: Server;
 let baseUrl: string;
 
@@ -53,6 +59,9 @@ before(async () => {
   ({ codexHarnessAdapter } = await import('../src/harnesses/codex.js'));
   ({ sessionTraceId, ensureSessionTraceSummaryBackfill } = await import('../src/trace-quality/summary.js'));
   ({ getSessionChildren, searchMessages } = await import('../src/db/v2-queries.js'));
+  ({ normalizeIngestEvent } = await import('../src/contracts/event-contract.js'));
+  ({ parseCodexFile } = await import('../src/import/codex.js'));
+  ({ parseOtelLogs } = await import('../src/otel/parser.js'));
   const { createApp } = await import('../src/app.js');
   initSchema();
   db = conn.getDb();
@@ -503,4 +512,178 @@ test('watcher writes new Codex rollouts directly under native UUID, links subage
   assert.equal(liveRes.status, 200);
   const liveBody = await liveRes.json() as { id: string };
   assert.equal(liveBody.id, parentUuid);
+});
+
+test('uppercase native Codex UUIDs normalize across migration, ingestion boundaries, and v2 route lookups', async () => {
+  clearAllTables();
+  const lowerUuid = '019c0000-0000-7000-8000-000000000501';
+  const upperUuid = lowerUuid.toUpperCase();
+  const rolloutId = `rollout-2026-03-05T10-00-00-${upperUuid}`;
+  const childLower = '019c0000-0000-7000-8000-000000000502';
+  const childUpper = childLower.toUpperCase();
+
+  db.prepare(`
+    INSERT INTO browsing_sessions (
+      id, agent, integration_mode, fidelity, file_path, message_count, user_message_count,
+      first_message, title, started_at, ended_at, last_item_at, live_status
+    ) VALUES
+      (?, 'codex', 'codex-jsonl', 'full', '/synthetic/upper-rollout.jsonl', 4, 2, 'upper prompt', NULL, '2026-03-05T10:00:00Z', '2026-03-05T10:15:00Z', '2026-03-05T10:15:00Z', 'ended'),
+      (?, 'codex', 'codex-otel', 'summary', NULL, 1, 0, NULL, 'Upper OTEL Title', '2026-03-05T09:58:00Z', '2026-03-05T10:20:00Z', '2026-03-05T10:20:00Z', 'ended')
+  `).run(rolloutId, upperUuid);
+
+  const msgId = Number(db.prepare(`
+    INSERT INTO messages (session_id, ordinal, role, content, timestamp)
+    VALUES (?, 0, 'user', 'upper case test', '2026-03-05T10:00:01Z')
+  `).run(rolloutId).lastInsertRowid);
+  db.prepare(`
+    INSERT INTO tool_calls (message_id, session_id, tool_name, subagent_session_id)
+    VALUES (?, ?, 'spawn_agent', ?)
+  `).run(msgId, rolloutId, childUpper);
+
+  db.prepare(`
+    INSERT INTO events (event_id, session_id, agent_type, event_type, tokens_in, cost_usd, source)
+    VALUES
+      ('ev-upper-import', ?, 'codex', 'llm_response', 300, 0.12, 'import'),
+      ('ev-upper-otel', ?, 'codex', 'tool_use', 0, 0, 'otel'),
+      ('ev-upper-legacy-zero', ?, 'codex', 'response', 0, 0, 'import')
+  `).run(upperUuid, upperUuid, rolloutId);
+
+  db.prepare(`
+    INSERT INTO sessions (id, agent_id, agent_type, status, started_at, ended_at, last_event_at)
+    VALUES (?, 'codex', 'codex', 'ended', '2026-03-05T09:58:00Z', '2026-03-05T10:20:00Z', '2026-03-05T10:20:00Z')
+  `).run(upperUuid);
+
+  db.prepare(`
+    INSERT INTO session_trace_summary (session_id, trace_id, agent_type, observation_count, cost_usd, projection_version)
+    VALUES (?, ?, 'codex', 5, 0.12, 'sts:v6')
+  `).run(upperUuid, sessionTraceId(upperUuid));
+
+  migrateCodexRolloutIdentity(db);
+
+  const browsing = db.prepare('SELECT id, title, integration_mode, started_at FROM browsing_sessions WHERE id = ?')
+    .get(lowerUuid) as { id: string; title: string | null; integration_mode: string; started_at: string } | undefined;
+  assert.deepEqual(browsing, {
+    id: lowerUuid,
+    title: 'Upper OTEL Title',
+    integration_mode: 'codex-jsonl',
+    started_at: '2026-03-05T09:58:00Z',
+  });
+  assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(upperUuid), undefined);
+  assert.equal(db.prepare('SELECT subagent_session_id FROM tool_calls WHERE message_id = ?').pluck().get(msgId), childLower);
+  assert.deepEqual(
+    db.prepare('SELECT DISTINCT session_id FROM events').pluck().all(),
+    [lowerUuid],
+  );
+  assert.equal(db.prepare("SELECT id FROM events WHERE event_id = 'ev-upper-legacy-zero'").get(), undefined);
+  assert.deepEqual(db.prepare('SELECT id FROM sessions').pluck().all(), [lowerUuid]);
+
+  const upperRes = await fetch(`${baseUrl}/api/v2/sessions/${upperUuid}`);
+  assert.equal(upperRes.status, 200);
+  const upperBody = await upperRes.json() as { id: string };
+  assert.equal(upperBody.id, lowerUuid);
+
+  const normalizedApi = normalizeIngestEvent({
+    session_id: upperUuid,
+    agent_type: 'codex',
+    event_type: 'tool_use',
+  });
+  assert.equal(normalizedApi.ok, true);
+  if (normalizedApi.ok) assert.equal(normalizedApi.event.session_id, lowerUuid);
+
+  const otelParsed = parseOtelLogs({
+    resourceLogs: [{
+      resource: { attributes: [{ key: 'service.name', value: { stringValue: 'codex_cli_rs' } }] },
+      scopeLogs: [{
+        logRecords: [{
+          timeUnixNano: '1772704800000000000',
+          attributes: [
+            { key: 'event.name', value: { stringValue: 'codex.user_prompt' } },
+            { key: 'conversation.id', value: { stringValue: upperUuid } },
+          ],
+        }],
+      }],
+    }],
+  });
+  assert.equal(otelParsed.length, 1);
+  assert.equal(otelParsed[0]?.session_id, lowerUuid);
+
+  const upperFile = path.join(tempDir, `rollout-2026-03-05T11-00-00-${upperUuid}.jsonl`);
+  fs.writeFileSync(upperFile, [
+    JSON.stringify({
+      timestamp: '2026-03-05T11:00:00Z',
+      type: 'session_meta',
+      payload: { id: upperUuid, cwd: '/work/example', originator: 'codex_cli_rs' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-05T11:00:05Z',
+      type: 'turn_context',
+      payload: { model: 'gpt-5.3-codex', cwd: '/work/example' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-05T11:00:10Z',
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, total_tokens: 120 } },
+      },
+    }),
+  ].join('\n') + '\n');
+  const imported = parseCodexFile(upperFile);
+  assert.ok(imported.length > 0);
+  assert.ok(imported.every(ev => ev.session_id === lowerUuid));
+});
+
+test('initSchema writes a validated pre-v33 rollback backup before migrating an existing store with Codex rows', () => {
+  const upgradeDir = fs.mkdtempSync(path.join(tempDir, 'v33-backup-'));
+  const upgradeDbPath = path.join(upgradeDir, 'store.db');
+  const upgradeDb = new Database(upgradeDbPath);
+  const emptyDir = fs.mkdtempSync(path.join(tempDir, 'v33-empty-'));
+  const emptyDbPath = path.join(emptyDir, 'empty.db');
+  const emptyDb = new Database(emptyDbPath);
+  try {
+    initSchema(upgradeDb);
+    const uuid = '019c0000-0000-7000-8000-000000000601';
+    const rollout = `rollout-2026-03-06T10-00-00-${uuid}`;
+    upgradeDb.prepare(`
+      INSERT INTO browsing_sessions (id, agent, integration_mode, fidelity, message_count, user_message_count)
+      VALUES (?, 'codex', 'codex-jsonl', 'full', 1, 1)
+    `).run(rollout);
+    upgradeDb.prepare(`
+      INSERT INTO messages (session_id, ordinal, role, content)
+      VALUES (?, 0, 'user', 'preserve before v33')
+    `).run(rollout);
+    upgradeDb.pragma('user_version = 32');
+
+    initSchema(upgradeDb);
+
+    assert.equal(upgradeDb.pragma('user_version', { simple: true }), 33);
+    assert.ok(upgradeDb.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(uuid));
+    assert.equal(upgradeDb.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(rollout), undefined);
+
+    const backupDir = path.join(upgradeDir, 'backups');
+    const backupPath = path.join(backupDir, 'rollback.db');
+    assert.equal(fs.existsSync(backupPath), true);
+    assert.equal(fs.statSync(backupDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(backupPath).mode & 0o777, 0o600);
+
+    const backupConn = new Database(backupPath, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(backupConn.pragma('user_version', { simple: true }), 32);
+      assert.equal(backupConn.pragma('integrity_check', { simple: true }), 'ok');
+      assert.deepEqual(backupConn.pragma('foreign_key_check'), []);
+      assert.ok(backupConn.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(rollout));
+      assert.equal(backupConn.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(rollout), 1);
+    } finally {
+      backupConn.close();
+    }
+
+    initSchema(emptyDb);
+    emptyDb.pragma('user_version = 32');
+    initSchema(emptyDb);
+    assert.equal(emptyDb.pragma('user_version', { simple: true }), 33);
+    assert.equal(fs.existsSync(path.join(emptyDir, 'backups', 'rollback.db')), false);
+  } finally {
+    upgradeDb.close();
+    emptyDb.close();
+  }
 });

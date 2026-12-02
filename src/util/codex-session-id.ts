@@ -17,3 +17,9 @@ export function extractCanonicalCodexSessionId(sessionId: string): string {
   const match = FIRST_UUID_RE.exec(sessionId);
   return match ? match[1].toLowerCase() : sessionId;
 }
+
+export function normalizeCodexSessionId(sessionId: string): string {
+  const rolloutUuid = extractCodexRolloutUuid(sessionId);
+  if (rolloutUuid) return rolloutUuid;
+  return isCodexUuid(sessionId) ? sessionId.toLowerCase() : sessionId;
+}

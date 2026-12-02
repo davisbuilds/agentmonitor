@@ -7,6 +7,7 @@ import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { parsePatchMeta } from '../otel/parser.js';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
+import { extractCanonicalCodexSessionId, normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
 import { codexInvocationMode } from '../util/invocation-mode.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
@@ -166,7 +167,7 @@ export function parseCodexFile(
     if (!line) continue;
 
     if (line.type === 'session_meta' && !sessionId) {
-      sessionId = line.payload.id;
+      sessionId = line.payload.id ? normalizeCodexSessionId(line.payload.id) : undefined;
       cwd = line.payload.cwd;
       sessionTimestamp = line.payload.timestamp ?? line.timestamp;
       originator = line.payload.originator;
@@ -186,7 +187,7 @@ export function parseCodexFile(
   for (const line of parsedLines) {
     if (!line || line.type !== 'token_usage_record') continue;
     const record = asUsageRecord(line);
-    if (record && record.thread_id === sessionId && !usageRecords.has(record.response_id)) {
+    if (record && normalizeCodexSessionId(record.thread_id) === sessionId && !usageRecords.has(record.response_id)) {
       usageRecords.set(record.response_id, record);
     }
   }
@@ -216,7 +217,7 @@ export function parseCodexFile(
     }
     if (lineIndex < ownFrom) {
       const record = line.type === 'token_usage_record' ? asUsageRecord(line) : null;
-      if (record && record.thread_id === sessionId) inheritedThread = record.thread;
+      if (record && normalizeCodexSessionId(record.thread_id) === sessionId) inheritedThread = record.thread;
       continue;
     }
     if (line.type === 'compacted' && typeof line.payload.compaction_response_id === 'string') {
@@ -224,7 +225,7 @@ export function parseCodexFile(
     }
     if (line.type !== 'token_usage_record') continue;
     const record = asUsageRecord(line);
-    if (!record || record.thread_id !== sessionId) continue;
+    if (!record || normalizeCodexSessionId(record.thread_id) !== sessionId) continue;
     if (!ownRecords.has(record.response_id)) ownRecords.set(record.response_id, record);
     lastRecord = record;
   }
@@ -237,9 +238,7 @@ export function parseCodexFile(
   }
 
   if (!sessionId) {
-    const basename = transcriptBaseName(filePath);
-    const uuidMatch = basename.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-    sessionId = uuidMatch?.[1] ?? basename;
+    sessionId = extractCanonicalCodexSessionId(transcriptBaseName(filePath));
   }
 
   const project = projectNameFromCwd(cwd) ?? undefined;

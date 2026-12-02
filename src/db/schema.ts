@@ -1,6 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
+import { createValidatedDatabaseBackupSync } from './backup.js';
 import { forgetPendingCostIndex } from './pending-cost-index.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
@@ -11,7 +13,10 @@ import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
-import { migrateCodexRolloutIdentity } from './migrations/codex-native-identity.js';
+import {
+  hasCodexIdentityRowsToMigrate,
+  migrateCodexRolloutIdentity,
+} from './migrations/codex-native-identity.js';
 import {
   TRACE_QUALITY_EXPORT_PROVIDERS,
   TRACE_QUALITY_EXPORT_STATUSES,
@@ -1011,6 +1016,25 @@ function initSchemaLocked(db: Database): void {
   runDataMigrations(db);
 }
 
+function ensurePreV33RollbackBackup(db: Database): void {
+  const current = Number(db.pragma('user_version', { simple: true })) || 0;
+  if (current >= 33) return;
+  if (!db.name || db.name === ':memory:') return;
+  if (!hasCodexIdentityRowsToMigrate(db)) return;
+
+  const resolvedDbPath = fs.realpathSync(db.name);
+  const backupDir = path.join(path.dirname(resolvedDbPath), 'backups');
+  if (!fs.existsSync(backupDir)) {
+    fs.mkdirSync(backupDir, { mode: 0o700 });
+  }
+  const backupPath = path.join(backupDir, 'rollback.db');
+  const backup = createValidatedDatabaseBackupSync(db, { output: backupPath, replace: true });
+  console.log(
+    `[migration] created validated pre-v33 rollback backup at ${backup.output} (${backup.bytes} bytes); `
+    + 'remove it after verifying service health and migrated data',
+  );
+}
+
 /**
  * Initialize or upgrade the schema while holding SQLite's write slot for the
  * full structural guard pass. This prevents concurrent processes from both
@@ -1022,6 +1046,8 @@ export function initSchema(db = getDb()): void {
   // WHY: SQLite requires foreign_keys to change outside a transaction; recheck the table once the
   // write lock is held.
   ensureTraceQualityExportStateFkFree(db);
+  // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before v33 mutates rows.
+  ensurePreV33RollbackBackup(db);
   db.transaction(() => {
     if (!hasCurrentSchema(db)) initSchemaLocked(db);
   }).immediate();

@@ -83,7 +83,7 @@ import {
 } from '../../skills/expected-realizations.js';
 import { getSessionSkillContext } from '../../skills/session-skill-context.js';
 import { getLiveSettingsResponse } from '../../live/responses.js';
-import { extractCodexRolloutUuid } from '../../util/codex-session-id.js';
+import { normalizeCodexSessionId } from '../../util/codex-session-id.js';
 
 export const v2Router = Router();
 v2Router.use('/live/stream', liveStreamRouter);
@@ -134,9 +134,8 @@ function resolveSessionIdParam(
   id: string,
   table: 'browsing_sessions' | 'sessions' | 'events' = 'browsing_sessions',
 ): string {
-  if (!id.startsWith('rollout-')) return id;
-  const canonical = extractCodexRolloutUuid(id);
-  if (!canonical) return id;
+  const canonical = normalizeCodexSessionId(id);
+  if (canonical === id) return id;
   const db = getDb();
   const sql = table === 'browsing_sessions'
     ? 'SELECT 1 FROM browsing_sessions WHERE id = ? LIMIT 1'

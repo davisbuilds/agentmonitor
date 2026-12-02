@@ -1,7 +1,11 @@
 import type { Database } from 'better-sqlite3';
 import { isOpenLiveStatus } from '../../contracts/session-lifecycle.js';
 import { sessionTraceId } from '../../trace-quality/summary.js';
-import { extractCodexRolloutUuid, isCodexUuid } from '../../util/codex-session-id.js';
+import {
+  extractCodexRolloutUuid,
+  isCodexUuid,
+  normalizeCodexSessionId,
+} from '../../util/codex-session-id.js';
 import { parseStoredTimestamp } from '../../util/local-day.js';
 
 export interface CodexIdentityMigrationStats {
@@ -114,9 +118,67 @@ function compareRolloutWinner(a: BrowsingSessionMigrationRow, b: BrowsingSession
 
 function normalizeParentId(parentId: string | null): string | null {
   if (parentId === null) return null;
-  const extracted = extractCodexRolloutUuid(parentId);
-  if (extracted) return extracted;
-  return isCodexUuid(parentId) ? parentId.toLowerCase() : parentId;
+  return normalizeCodexSessionId(parentId);
+}
+
+function isTranscriptBacked(row: BrowsingSessionMigrationRow): boolean {
+  return row.integration_mode === 'codex-jsonl' || row.file_path !== null;
+}
+
+function hasNonCanonicalId(rows: ReadonlyArray<{ id: string | null }>): boolean {
+  for (const row of rows) {
+    if (row.id && normalizeCodexSessionId(row.id) !== row.id) return true;
+  }
+  return false;
+}
+
+export function hasCodexIdentityRowsToMigrate(db: Database): boolean {
+  if (hasTable(db, 'browsing_sessions')) {
+    const browsingIds = db.prepare(`
+      SELECT id FROM browsing_sessions
+      WHERE agent = 'codex' AND (id LIKE 'rollout-%' OR id != lower(id))
+    `).all() as Array<{ id: string }>;
+    if (hasNonCanonicalId(browsingIds)) return true;
+
+    if (hasColumn(db, 'browsing_sessions', 'parent_session_id')) {
+      const parentIds = db.prepare(`
+        SELECT parent_session_id AS id FROM browsing_sessions
+        WHERE agent = 'codex' AND parent_session_id IS NOT NULL
+          AND (parent_session_id LIKE 'rollout-%' OR parent_session_id != lower(parent_session_id))
+      `).all() as Array<{ id: string | null }>;
+      if (hasNonCanonicalId(parentIds)) return true;
+    }
+  }
+  if (hasTable(db, 'tool_calls') && hasColumn(db, 'tool_calls', 'subagent_session_id')) {
+    const subagentIds = db.prepare(`
+      SELECT subagent_session_id AS id FROM tool_calls
+      WHERE subagent_session_id IS NOT NULL
+        AND (subagent_session_id LIKE 'rollout-%' OR subagent_session_id != lower(subagent_session_id))
+    `).all() as Array<{ id: string | null }>;
+    if (hasNonCanonicalId(subagentIds)) return true;
+  }
+  if (hasTable(db, 'events')) {
+    const eventIds = db.prepare(`
+      SELECT DISTINCT session_id AS id FROM events
+      WHERE agent_type = 'codex' AND (session_id LIKE 'rollout-%' OR session_id != lower(session_id))
+    `).all() as Array<{ id: string }>;
+    if (hasNonCanonicalId(eventIds)) return true;
+  }
+  if (hasTable(db, 'sessions')) {
+    const sessionIds = db.prepare(`
+      SELECT id FROM sessions
+      WHERE agent_type = 'codex' AND (id LIKE 'rollout-%' OR id != lower(id))
+    `).all() as Array<{ id: string }>;
+    if (hasNonCanonicalId(sessionIds)) return true;
+  }
+  if (hasTable(db, 'session_trace_summary')) {
+    const summaryIds = db.prepare(`
+      SELECT session_id AS id FROM session_trace_summary
+      WHERE agent_type = 'codex' AND (session_id LIKE 'rollout-%' OR session_id != lower(session_id))
+    `).all() as Array<{ id: string }>;
+    if (hasNonCanonicalId(summaryIds)) return true;
+  }
+  return false;
 }
 
 export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigrationStats {
@@ -172,24 +234,6 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
     };
 
     if (tables.browsing && hasColumn(db, 'browsing_sessions', 'parent_session_id')) {
-      const rolloutRows = db.prepare(`
-        SELECT * FROM browsing_sessions
-        WHERE agent = 'codex' AND id LIKE 'rollout-%'
-        ORDER BY id
-      `).all() as BrowsingSessionMigrationRow[];
-
-      const groups = new Map<string, BrowsingSessionMigrationRow[]>();
-      for (const row of rolloutRows) {
-        const targetUuid = extractCodexRolloutUuid(row.id);
-        if (!targetUuid) {
-          stats.rolloutsSkipped += 1;
-          continue;
-        }
-        const bucket = groups.get(targetUuid) ?? [];
-        bucket.push(row);
-        groups.set(targetUuid, bucket);
-      }
-
       const selectBrowserById = db.prepare('SELECT * FROM browsing_sessions WHERE id = ?');
       const selectWinnerMessageByOrdinal = tables.messages
         ? db.prepare('SELECT id FROM messages WHERE session_id = ? AND ordinal = ?')
@@ -209,6 +253,197 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       const hasRealization = tables.realizations
         ? db.prepare('SELECT 1 FROM session_expected_skill_realizations WHERE session_id = ? LIMIT 1')
         : null;
+
+      const rekeyChildTables = (fromId: string, toId: string): void => {
+        if (tables.messages) {
+          db.prepare('UPDATE messages SET session_id = ? WHERE session_id = ?').run(toId, fromId);
+        }
+        if (tables.toolCalls) {
+          db.prepare('UPDATE tool_calls SET session_id = ? WHERE session_id = ?').run(toId, fromId);
+          db.prepare('UPDATE tool_calls SET subagent_session_id = ? WHERE subagent_session_id = ?').run(toId, fromId);
+        }
+        db.prepare('UPDATE browsing_sessions SET parent_session_id = ? WHERE parent_session_id = ?')
+          .run(toId, fromId);
+        if (tables.turns) {
+          db.prepare('UPDATE session_turns SET session_id = ? WHERE session_id = ?').run(toId, fromId);
+        }
+        if (tables.items) {
+          db.prepare('UPDATE session_items SET session_id = ? WHERE session_id = ?').run(toId, fromId);
+        }
+        if (tables.observations) {
+          db.prepare('UPDATE session_context_observations SET session_id = ? WHERE session_id = ?').run(toId, fromId);
+        }
+        if (tables.pins) {
+          db.prepare('UPDATE OR IGNORE pinned_messages SET session_id = ? WHERE session_id = ?').run(toId, fromId);
+          db.prepare('DELETE FROM pinned_messages WHERE session_id = ?').run(fromId);
+        }
+        if (tables.realizations) {
+          db.prepare('UPDATE OR IGNORE session_expected_skill_realizations SET session_id = ? WHERE session_id = ?')
+            .run(toId, fromId);
+          db.prepare('DELETE FROM session_expected_skill_realizations WHERE session_id = ?').run(fromId);
+        }
+        if (tables.exportState) {
+          db.prepare('UPDATE trace_quality_export_state SET local_trace_id = ? WHERE local_trace_id = ?')
+            .run(sessionTraceId(toId), sessionTraceId(fromId));
+        }
+        if (tables.summaries) {
+          db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?').run(fromId);
+          markSummaryStale(toId);
+        }
+      };
+
+      const mergeSourceIntoTarget = (
+        source: BrowsingSessionMigrationRow,
+        target: BrowsingSessionMigrationRow,
+        earliestStart: string | null,
+      ): void => {
+        const sourceWins = isTranscriptBacked(source) && !isTranscriptBacked(target)
+          ? true
+          : !isTranscriptBacked(source) && isTranscriptBacked(target)
+            ? false
+            : compareRolloutWinner(source, target) < 0;
+        const primary = sourceWins ? source : target;
+        const secondary = sourceWins ? target : source;
+        const mergedStartedAt = earliestTimestamp(earliestStart, target.started_at);
+        const mergedLastItemAt = latestTimestamp(primary.last_item_at, secondary.last_item_at);
+        const keepSecondaryLive = secondary.live_status === 'live'
+          && secondary.last_item_at !== null
+          && isLaterTimestamp(secondary.last_item_at, primary.last_item_at);
+        const mergedLiveStatus = keepSecondaryLive ? 'live' : primary.live_status;
+        const mergedEndedAt = keepSecondaryLive
+          ? null
+          : (isOpenLiveStatus(primary.live_status) && primary.ended_at === null)
+            ? null
+            : latestTimestamp(primary.ended_at, secondary.ended_at);
+
+        db.prepare(`
+          UPDATE browsing_sessions SET
+            integration_mode = ?,
+            fidelity = ?,
+            capabilities_json = ?,
+            file_path = ?,
+            file_size = ?,
+            file_hash = ?,
+            message_count = ?,
+            user_message_count = ?,
+            first_message = ?,
+            title = ?,
+            cwd = ?,
+            project = ?,
+            project_identity = ?,
+            parent_session_id = ?,
+            relationship_type = ?,
+            context_used_tokens = ?,
+            context_window_tokens = ?,
+            skill_context_capabilities_json = ?,
+            started_at = ?,
+            last_item_at = ?,
+            live_status = ?,
+            ended_at = ?
+          WHERE id = ?
+        `).run(
+          primary.integration_mode,
+          primary.fidelity,
+          primary.capabilities_json,
+          primary.file_path,
+          primary.file_size,
+          primary.file_hash,
+          primary.message_count,
+          primary.user_message_count,
+          primary.first_message ?? secondary.first_message,
+          primary.title ?? secondary.title,
+          primary.cwd ?? secondary.cwd,
+          primary.project ?? secondary.project,
+          primary.project_identity ?? secondary.project_identity,
+          normalizeParentId(primary.parent_session_id ?? secondary.parent_session_id),
+          primary.relationship_type ?? secondary.relationship_type,
+          primary.context_used_tokens ?? secondary.context_used_tokens,
+          primary.context_window_tokens ?? secondary.context_window_tokens,
+          primary.skill_context_capabilities_json ?? secondary.skill_context_capabilities_json,
+          mergedStartedAt,
+          mergedLastItemAt,
+          mergedLiveStatus,
+          mergedEndedAt,
+          target.id,
+        );
+
+        if (sourceWins) {
+          if (tables.items) db.prepare('DELETE FROM session_items WHERE session_id = ?').run(target.id);
+          if (tables.turns) db.prepare('DELETE FROM session_turns WHERE session_id = ?').run(target.id);
+          if (tables.messages && db.prepare('SELECT 1 FROM messages WHERE session_id = ? LIMIT 1').get(source.id)) {
+            if (tables.toolCalls) db.prepare('DELETE FROM tool_calls WHERE session_id = ?').run(target.id);
+            db.prepare('DELETE FROM messages WHERE session_id = ?').run(target.id);
+          }
+          db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(source.id);
+          rekeyChildTables(source.id, target.id);
+        } else {
+          if (selectPinsBySession && hasPinAtOrdinal && insertPinOrIgnore && deletePinById) {
+            const sourcePins = selectPinsBySession.all(source.id) as Array<{
+              id: number;
+              message_ordinal: number;
+              created_at: string;
+            }>;
+            for (const pin of sourcePins) {
+              if (!hasPinAtOrdinal.get(target.id, pin.message_ordinal)) {
+                const targetMsg = selectWinnerMessageByOrdinal?.get(target.id, pin.message_ordinal) as { id: number } | undefined;
+                insertPinOrIgnore.run(target.id, targetMsg?.id ?? null, pin.message_ordinal, pin.created_at);
+              }
+              deletePinById.run(pin.id);
+            }
+          }
+          if (tables.items) db.prepare('DELETE FROM session_items WHERE session_id = ?').run(source.id);
+          if (tables.turns) db.prepare('DELETE FROM session_turns WHERE session_id = ?').run(source.id);
+          if (tables.messages) {
+            if (tables.toolCalls) db.prepare('DELETE FROM tool_calls WHERE session_id = ?').run(source.id);
+            db.prepare('DELETE FROM messages WHERE session_id = ?').run(source.id);
+          }
+          if (tables.observations) db.prepare('DELETE FROM session_context_observations WHERE session_id = ?').run(source.id);
+          db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(source.id);
+          rekeyChildTables(source.id, target.id);
+        }
+      };
+
+      const uppercaseNativeRows = db.prepare(`
+        SELECT * FROM browsing_sessions
+        WHERE agent = 'codex' AND id NOT LIKE 'rollout-%' AND id != lower(id)
+        ORDER BY id
+      `).all() as BrowsingSessionMigrationRow[];
+      for (const row of uppercaseNativeRows) {
+        if (!isCodexUuid(row.id)) continue;
+        const targetUuid = row.id.toLowerCase();
+        const existingLower = selectBrowserById.get(targetUuid) as BrowsingSessionMigrationRow | undefined;
+        if (existingLower) {
+          mergeSourceIntoTarget(row, existingLower, row.started_at);
+          stats.rolloutsMergedIntoTwin += 1;
+        } else {
+          db.prepare(`
+            UPDATE browsing_sessions
+            SET id = ?, parent_session_id = ?
+            WHERE id = ?
+          `).run(targetUuid, normalizeParentId(row.parent_session_id), row.id);
+          rekeyChildTables(row.id, targetUuid);
+          stats.rolloutsRenamed += 1;
+        }
+        recordRetiredAlias(row.id, targetUuid);
+      }
+
+      const rolloutRows = db.prepare(`
+        SELECT * FROM browsing_sessions
+        WHERE agent = 'codex' AND id LIKE 'rollout-%'
+        ORDER BY id
+      `).all() as BrowsingSessionMigrationRow[];
+
+      const groups = new Map<string, BrowsingSessionMigrationRow[]>();
+      for (const row of rolloutRows) {
+        const targetUuid = extractCodexRolloutUuid(row.id);
+        if (!targetUuid) {
+          stats.rolloutsSkipped += 1;
+          continue;
+        }
+        const bucket = groups.get(targetUuid) ?? [];
+        bucket.push(row);
+        groups.set(targetUuid, bucket);
+      }
 
       for (const [targetUuid, members] of groups) {
         members.sort(compareRolloutWinner);
@@ -415,9 +650,40 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
           updateParent.run(normalized, row.id);
         }
       }
+      if (tables.toolCalls && hasColumn(db, 'tool_calls', 'subagent_session_id')) {
+        const subagentRows = db.prepare(`
+          SELECT DISTINCT subagent_session_id FROM tool_calls
+          WHERE subagent_session_id IS NOT NULL
+            AND (subagent_session_id LIKE 'rollout-%' OR subagent_session_id != lower(subagent_session_id))
+        `).all() as Array<{ subagent_session_id: string }>;
+        const updateSubagent = db.prepare('UPDATE tool_calls SET subagent_session_id = ? WHERE subagent_session_id = ?');
+        for (const row of subagentRows) {
+          const normalized = normalizeCodexSessionId(row.subagent_session_id);
+          if (normalized !== row.subagent_session_id) {
+            updateSubagent.run(normalized, row.subagent_session_id);
+          }
+        }
+      }
     }
 
     if (tables.events) {
+      const deleteEvent = db.prepare('DELETE FROM events WHERE id = ?');
+      const rekeyEvent = db.prepare('UPDATE events SET session_id = ? WHERE id = ?');
+
+      const uppercaseEvents = db.prepare(`
+        SELECT id, session_id
+        FROM events
+        WHERE agent_type = 'codex' AND session_id NOT LIKE 'rollout-%' AND session_id != lower(session_id)
+        ORDER BY id
+      `).all() as Array<{ id: number; session_id: string }>;
+      for (const row of uppercaseEvents) {
+        if (!isCodexUuid(row.session_id)) continue;
+        const targetUuid = row.session_id.toLowerCase();
+        rekeyEvent.run(targetUuid, row.id);
+        stats.eventsRekeyed += 1;
+        markSummaryStale(targetUuid);
+      }
+
       const rolloutEvents = db.prepare(`
         SELECT id, session_id, event_type, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd
         FROM events
@@ -431,8 +697,6 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
         WHERE session_id = ? AND agent_type = 'codex' AND source = 'import'
         LIMIT 1
       `);
-      const deleteEvent = db.prepare('DELETE FROM events WHERE id = ?');
-      const rekeyEvent = db.prepare('UPDATE events SET session_id = ? WHERE id = ?');
 
       for (const row of rolloutEvents) {
         const targetUuid = extractCodexRolloutUuid(row.session_id);
@@ -459,10 +723,10 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
     }
 
     if (tables.sessions) {
-      const rolloutSessions = db.prepare(`
+      const nonCanonicalSessions = db.prepare(`
         SELECT id, status, started_at, ended_at, last_event_at
         FROM sessions
-        WHERE agent_type = 'codex' AND id LIKE 'rollout-%'
+        WHERE agent_type = 'codex' AND (id LIKE 'rollout-%' OR id != lower(id))
         ORDER BY id
       `).all() as RolloutSessionRow[];
       const getSession = db.prepare('SELECT id, status, started_at, ended_at, last_event_at FROM sessions WHERE id = ?');
@@ -472,9 +736,9 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       const deleteSession = db.prepare('DELETE FROM sessions WHERE id = ?');
       const rekeySession = db.prepare('UPDATE sessions SET id = ? WHERE id = ?');
 
-      for (const row of rolloutSessions) {
-        const targetUuid = extractCodexRolloutUuid(row.id);
-        if (!targetUuid) continue;
+      for (const row of nonCanonicalSessions) {
+        const targetUuid = normalizeCodexSessionId(row.id);
+        if (targetUuid === row.id) continue;
         const existing = getSession.get(targetUuid) as RolloutSessionRow | undefined;
         if (existing) {
           const startedAt = earliestTimestamp(existing.started_at, row.started_at);
@@ -495,7 +759,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
     if (tables.summaries) {
       const remainingSummaries = db.prepare(`
         SELECT session_id FROM session_trace_summary
-        WHERE agent_type = 'codex' AND session_id LIKE 'rollout-%'
+        WHERE agent_type = 'codex' AND (session_id LIKE 'rollout-%' OR session_id != lower(session_id))
         ORDER BY observation_count DESC, updated_at DESC, session_id ASC
       `).all() as Array<{ session_id: string }>;
       const hasSummary = db.prepare('SELECT 1 FROM session_trace_summary WHERE session_id = ? LIMIT 1');
@@ -508,8 +772,8 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
       const deleteSummary = db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?');
       const rekeySummary = db.prepare('UPDATE session_trace_summary SET session_id = ?, trace_id = ? WHERE session_id = ?');
       for (const row of remainingSummaries) {
-        const targetUuid = extractCodexRolloutUuid(row.session_id);
-        if (!targetUuid) continue;
+        const targetUuid = normalizeCodexSessionId(row.session_id);
+        if (targetUuid === row.session_id) continue;
         recordRetiredAlias(row.session_id, targetUuid);
         const rebuildable = Boolean(hasBrowsing?.get(targetUuid) || hasEvents?.get(targetUuid));
         if (hasSummary.get(targetUuid)) {

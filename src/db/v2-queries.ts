@@ -1,5 +1,5 @@
 import type { Database } from 'better-sqlite3';
-import { extractCodexRolloutUuid } from '../util/codex-session-id.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { getDb } from './connection.js';
 import { pendingCostEventsTable } from './pending-cost-index.js';
 import { decodeSearchCursor } from './search-cursor.js';
@@ -533,7 +533,8 @@ export function getBrowsingSession(id: string): BrowsingSessionRow | undefined {
 
 export function getToolTimingSession(id: string): { session_id: string; agent: string; file_path: string | null } | undefined {
   const db = getDb();
-  const canonical = id.startsWith('rollout-') ? extractCodexRolloutUuid(id) : null;
+  const normalized = normalizeCodexSessionId(id);
+  const canonical = normalized !== id ? normalized : null;
   const selectBrowser = db.prepare(`
     SELECT id AS session_id, agent, file_path
     FROM browsing_sessions

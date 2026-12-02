@@ -12,7 +12,7 @@
  */
 import { getDb } from '../db/connection.js';
 import { lookupSessionTitles, type SessionTitleFields } from '../db/v2-queries.js';
-import { extractCodexRolloutUuid } from '../util/codex-session-id.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { untitledSessionName } from '../parser/session-title.js';
 import type {
   TraceQualityObservation,
@@ -100,10 +100,10 @@ function buildSummaryWhere(params: TraceQualityTraceListParams): { where: string
   const clauses: string[] = ["session_id NOT IN (SELECT session_id FROM events WHERE source = 'benchmark')"];
   const values: unknown[] = [];
   if (params.session_id) {
-    const rolloutUuid = extractCodexRolloutUuid(params.session_id);
-    if (rolloutUuid && rolloutUuid !== params.session_id) {
+    const canonicalId = normalizeCodexSessionId(params.session_id);
+    if (canonicalId !== params.session_id) {
       clauses.push('session_id IN (?, ?)');
-      values.push(params.session_id, rolloutUuid);
+      values.push(params.session_id, canonicalId);
     } else {
       clauses.push('session_id = ?');
       values.push(params.session_id);
