@@ -65,8 +65,7 @@ function upsertSession(
 }
 
 // WHY: Invocation mode can arrive after the session's first event.
-export function setSessionMode(sessionId: string, mode: 'interactive' | 'headless'): void {
-  const db = getDb();
+export function setSessionMode(sessionId: string, mode: 'interactive' | 'headless', db: Database.Database = getDb()): void {
   db.prepare(`
     UPDATE sessions
     SET metadata = json_set(COALESCE(NULLIF(metadata, ''), '{}'), '$.mode', @mode)

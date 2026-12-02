@@ -19,6 +19,7 @@ import {
   SUMMARY_LIVE_PROJECTION_CAPABILITIES,
   upsertProjectedSessionIncrement,
   upsertProjectedSessionSnapshot,
+  type ProjectionFidelity,
 } from './projector.js';
 import type { ClaudeLiveSyncResult, LiveSyncOptions } from './claude-adapter.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
@@ -30,7 +31,7 @@ export interface CodexSummaryLiveSyncResult {
   inserted_items: number;
   live_status: string;
   last_item_at: string;
-  fidelity: 'summary';
+  fidelity: ProjectionFidelity;
   integration_mode: string;
 }
 
@@ -362,6 +363,18 @@ export function syncCodexSummaryLiveEvent(
   const firstMessage = prompt === null ? null : promptTitleFromTexts([prompt]);
   const messageCount = item && (item.kind === 'user_message' || item.kind === 'assistant_message') ? 1 : 0;
   const userMessageCount = item?.kind === 'user_message' ? 1 : 0;
+  const existing = db.prepare(`
+    SELECT integration_mode, fidelity, file_path
+    FROM browsing_sessions
+    WHERE id = ?
+  `).get(row.session_id) as {
+    integration_mode: string | null;
+    fidelity: ProjectionFidelity | null;
+    file_path: string | null;
+  } | undefined;
+  const isTranscriptBacked = existing !== undefined
+    && (existing.integration_mode === 'codex-jsonl' || existing.file_path !== null);
+
   upsertProjectedSessionIncrement(db, {
     id: row.session_id,
     agent: 'codex',
@@ -381,6 +394,27 @@ export function syncCodexSummaryLiveEvent(
   }, {
     clearEndedAtOnActive: true,
   });
+
+  if (isTranscriptBacked) {
+    const stored = db.prepare(`
+      SELECT live_status, last_item_at, fidelity, integration_mode
+      FROM browsing_sessions
+      WHERE id = ?
+    `).get(row.session_id) as {
+      live_status: string | null;
+      last_item_at: string | null;
+      fidelity: ProjectionFidelity | null;
+      integration_mode: string | null;
+    } | undefined;
+    return {
+      inserted_turns: 0,
+      inserted_items: 0,
+      live_status: stored?.live_status ?? liveStatus,
+      last_item_at: stored?.last_item_at ?? timestamp,
+      fidelity: stored?.fidelity ?? existing.fidelity ?? 'summary',
+      integration_mode: stored?.integration_mode ?? existing.integration_mode ?? integrationMode,
+    };
+  }
 
   let insertedTurns = 0;
   let insertedItems = 0;
@@ -440,8 +474,19 @@ export function syncCodexLiveSession(
   const sourceTurnPrefix = 'codex-message:';
   let startOrdinal = nextMessageTurnOrdinal(db, sessionId, sourceTurnPrefix);
   let reset = false;
+  const hasForeignProjectedStream = db.prepare(`
+    SELECT EXISTS (
+      SELECT 1 FROM session_turns
+      WHERE session_id = ?
+        AND (source_turn_id IS NULL OR source_turn_id NOT LIKE 'codex-message:%')
+    ) OR EXISTS (
+      SELECT 1 FROM session_items
+      WHERE session_id = ? AND turn_id IS NULL
+    )
+  `).pluck().get(sessionId, sessionId) === 1;
 
   if (options.forceResetLive
+    || hasForeignProjectedStream
     || parsed.metadata.message_count < startOrdinal
     || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     clearProjectedSessionStream(db, sessionId);

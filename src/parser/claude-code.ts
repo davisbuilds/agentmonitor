@@ -788,6 +788,10 @@ export function insertParsedSession(
         })
       : null;
 
+    const preserveExisting = `(browsing_sessions.file_path IS NULL OR browsing_sessions.file_path != excluded.file_path OR excluded.agent = 'antigravity')`;
+    const preserveOrReplace = (column: string) =>
+      `CASE WHEN ${preserveExisting} THEN COALESCE(excluded.${column}, browsing_sessions.${column}) ELSE excluded.${column} END`;
+
     db.prepare(`
       INSERT INTO browsing_sessions (
         id, project, agent, first_message, title, cwd, started_at, ended_at, message_count,
@@ -797,24 +801,29 @@ export function insertParsedSession(
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        project = excluded.project,
-        agent = excluded.agent,
-        first_message = excluded.first_message,
-        title = excluded.title,
-        cwd = excluded.cwd,
-        started_at = excluded.started_at,
-        ended_at = excluded.ended_at,
+        project = ${preserveOrReplace('project')},
+        agent = COALESCE(excluded.agent, browsing_sessions.agent),
+        first_message = CASE
+          WHEN excluded.agent = 'antigravity' AND excluded.title IS NULL AND browsing_sessions.title IS NOT NULL
+            THEN COALESCE(browsing_sessions.first_message, browsing_sessions.title)
+          WHEN ${preserveExisting} THEN COALESCE(excluded.first_message, browsing_sessions.first_message)
+          ELSE excluded.first_message
+        END,
+        title = ${preserveOrReplace('title')},
+        cwd = ${preserveOrReplace('cwd')},
+        started_at = ${preserveOrReplace('started_at')},
+        ended_at = ${preserveOrReplace('ended_at')},
         message_count = excluded.message_count,
         user_message_count = excluded.user_message_count,
-        parent_session_id = excluded.parent_session_id,
-        relationship_type = excluded.relationship_type,
+        parent_session_id = ${preserveOrReplace('parent_session_id')},
+        relationship_type = ${preserveOrReplace('relationship_type')},
         file_path = excluded.file_path,
         file_size = excluded.file_size,
         file_hash = excluded.file_hash,
-        context_used_tokens = excluded.context_used_tokens,
-        context_window_tokens = excluded.context_window_tokens,
-        project_identity = excluded.project_identity,
-        skill_context_capabilities_json = excluded.skill_context_capabilities_json
+        context_used_tokens = ${preserveOrReplace('context_used_tokens')},
+        context_window_tokens = ${preserveOrReplace('context_window_tokens')},
+        project_identity = ${preserveOrReplace('project_identity')},
+        skill_context_capabilities_json = ${preserveOrReplace('skill_context_capabilities_json')}
     `).run(
       metadata.session_id,
       metadata.project,

@@ -14,7 +14,7 @@ import { parseCodexSessionChunk, type CodexParseState } from '../parser/codex-se
 import { antigravitySnapshotToParsedSession } from '../parser/antigravity-sessions.js';
 import { syncClaudeLiveSession, type ClaudeLiveSyncResult } from '../live/claude-adapter.js';
 import { syncCodexLiveSession } from '../live/codex-adapter.js';
-import { preserveAntigravitySessionMetadata, syncAntigravityLiveSession } from '../live/antigravity-adapter.js';
+import { syncAntigravityLiveSession } from '../live/antigravity-adapter.js';
 import { clearProjectedSessionStream, type ProjectionFidelity } from '../live/projector.js';
 import { discoverAntigravityLogs, ingestAntigravitySnapshot } from '../import/antigravity.js';
 import { hashAntigravityConversation, readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
@@ -392,22 +392,25 @@ export function syncSessionFileDetailed(
         upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedParserVersion);
         return didClear;
       })();
-      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync');
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync', db);
       return { result: 'skipped', session_id: sessionId, parserUpgrade: versionMismatch };
     }
 
-    const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash, {
-      appendFrom,
-      forceResetLive: versionMismatch,
-    });
-    const live = syncClaudeLiveSession(db, parsed, {
-      keptMessages: messagesKept,
-      forceResetLive: versionMismatch,
-    });
-    if (parsed.metadata.mode) setSessionMode(parsed.metadata.session_id, parsed.metadata.mode);
-    safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync');
-
-    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed', expectedParserVersion);
+    const currentStamp = stamp;
+    const live = db.transaction(() => {
+      const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, {
+        appendFrom,
+        forceResetLive: versionMismatch,
+      });
+      const projection = syncClaudeLiveSession(db, parsed, {
+        keptMessages: messagesKept,
+        forceResetLive: versionMismatch,
+      });
+      if (parsed.metadata.mode) setSessionMode(parsed.metadata.session_id, parsed.metadata.mode, db);
+      upsertWatchedFile(db, filePath, fileHash, currentStamp, 'parsed', expectedParserVersion);
+      return projection;
+    })();
+    safelyMaintainTraceSummaryForSession(sessionId, 'claude session sync', db);
     settleCheckpoint(db, filePath, bytes, fileHash, chunk);
 
     return {
@@ -572,7 +575,7 @@ export function syncCodexSessionFileDetailed(
         return didClear;
       })();
       for (const sibling of siblings) checkpoints.delete(sibling.filePath);
-      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync');
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync', db);
       return { result: 'skipped', session_id: sessionId, parserUpgrade: versionMismatch };
     }
 
@@ -588,7 +591,7 @@ export function syncCodexSessionFileDetailed(
       // WHY: Monitor uses native session UUIDs while the watcher indexes physical filenames.
       if (parsed.metadata.mode) {
         const uuid = sessionId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-        setSessionMode(uuid?.[1] ?? sessionId, parsed.metadata.mode);
+        setSessionMode(uuid?.[1] ?? sessionId, parsed.metadata.mode, db);
       }
       upsertWatchedFile(db, filePath, fileHash, currentStamp, 'parsed', expectedParserVersion);
       for (const sibling of siblings) {
@@ -598,7 +601,7 @@ export function syncCodexSessionFileDetailed(
       return projection;
     })();
     for (const sibling of siblings) checkpoints.delete(sibling.filePath);
-    safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync');
+    safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync', db);
     settleCheckpoint(db, filePath, bytes, fileHash, chunk);
 
     return {
@@ -734,31 +737,33 @@ export function syncAntigravitySessionFileDetailed(
         upsertWatchedFile(db, filePath, fileHash, stamp, 'skipped', expectedWatcherVersion);
         return didClear;
       })();
-      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync');
+      if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync', db);
       return { result: 'skipped', session_id: sessionId, parserUpgrade: watchedVersionMismatch };
     }
 
-    let live: ClaudeLiveSyncResult | undefined;
-    let integration_mode = 'antigravity-sqlite';
-    let fidelity: ProjectionFidelity = 'summary';
-    if (rawParsed.messages.length > 0) {
-      const parsed = preserveAntigravitySessionMetadata(db, rawParsed);
-      const { messagesKept } = insertParsedSession(db, parsed, filePath, stamp.size, fileHash, {
-        forceResetLive: watchedVersionMismatch,
-      });
-      live = syncAntigravityLiveSession(db, parsed, {
-        keptMessages: messagesKept,
-        forceResetLive: watchedVersionMismatch,
-      });
-      fidelity = parsed.metadata.fidelity === 'full' ? 'full' : 'summary';
-      integration_mode = parsed.metadata.integration_mode
-        ?? (fidelity === 'full' ? 'antigravity-transcript' : 'antigravity-sqlite');
-    } else if (watchedVersionMismatch || existing?.status === 'parsed') {
-      clearWatchedSessionProjection(db, sessionId);
-    }
-    safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync');
-
-    upsertWatchedFile(db, filePath, fileHash, stamp, 'parsed', expectedWatcherVersion);
+    const currentStamp = stamp;
+    const { live, integration_mode, fidelity } = db.transaction(() => {
+      let projection: ClaudeLiveSyncResult | undefined;
+      let mode = 'antigravity-sqlite';
+      let nextFidelity: ProjectionFidelity = 'summary';
+      if (rawParsed.messages.length > 0) {
+        const { messagesKept } = insertParsedSession(db, rawParsed, filePath, currentStamp.size, fileHash, {
+          forceResetLive: watchedVersionMismatch,
+        });
+        projection = syncAntigravityLiveSession(db, rawParsed, {
+          keptMessages: messagesKept,
+          forceResetLive: watchedVersionMismatch,
+        });
+        nextFidelity = rawParsed.metadata.fidelity === 'full' ? 'full' : 'summary';
+        mode = rawParsed.metadata.integration_mode
+          ?? (nextFidelity === 'full' ? 'antigravity-transcript' : 'antigravity-sqlite');
+      } else if (watchedVersionMismatch || existing?.status === 'parsed') {
+        clearWatchedSessionProjection(db, sessionId);
+      }
+      upsertWatchedFile(db, filePath, fileHash, currentStamp, 'parsed', expectedWatcherVersion);
+      return { live: projection, integration_mode: mode, fidelity: nextFidelity };
+    })();
+    safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync', db);
 
     return {
       result: 'parsed',

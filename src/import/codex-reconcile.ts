@@ -68,6 +68,7 @@ export function isCounterUsageRow(row: Pick<ImportedCodexRow, 'event_type' | 'me
 const OWN_ID_PREFIX = 'import-cdx-';
 // WHY: Full transcript projections can share the summary ID and must survive a summary-only repair.
 const SUMMARY_MODES = new Set(['codex-import', 'codex-otel', 'codex-summary']);
+const RECONCILABLE_MODES = new Set([...SUMMARY_MODES, 'codex-jsonl']);
 
 /**
  * Costs are sums of floating-point products, so the same tokens priced by the
@@ -157,7 +158,7 @@ function previewCodexImport(
 ): CodexReconcileCounts {
   return db.transaction(() => {
     const browsingMode = getBrowsingIntegrationMode(db, sessionId);
-    if (browsingMode !== null && !SUMMARY_MODES.has(browsingMode)) return counts;
+    if (browsingMode !== null && !RECONCILABLE_MODES.has(browsingMode)) return counts;
     counts.reconciled = true;
 
     const storedRows = listImportedCodexRows(sessionId, db);
@@ -221,7 +222,8 @@ export function reconcileCodexImport(
 
   const db = getDb();
   const browsingMode = getBrowsingIntegrationMode(db, sessionId);
-  if (browsingMode !== null && !SUMMARY_MODES.has(browsingMode)) return counts;
+  if (browsingMode !== null && !RECONCILABLE_MODES.has(browsingMode)) return counts;
+  const canMutateSummaryProjection = browsingMode !== null && SUMMARY_MODES.has(browsingMode);
   counts.reconciled = true;
 
   const storedRows = listImportedCodexRows(sessionId, db);
@@ -236,8 +238,10 @@ export function reconcileCodexImport(
     deleteImportedCodexRows(stale.map(row => row.id));
     const touched = stale.map(row => row.event_id);
     let projectionChanged = false;
-    for (const eventId of touched) {
-      if (removeProjectedSourceEvent(db, sessionId, eventId)) projectionChanged = true;
+    if (canMutateSummaryProjection) {
+      for (const eventId of touched) {
+        if (removeProjectedSourceEvent(db, sessionId, eventId)) projectionChanged = true;
+      }
     }
     counts.deleted = stale.length;
     options.onAfterDelete?.();
@@ -262,15 +266,17 @@ export function reconcileCodexImport(
       counts.updated++;
       touched.push(existing.event_id);
       if (event.event_id && event.event_id !== existing.event_id) touched.push(event.event_id);
-      if (removeProjectedSourceEvent(db, sessionId, existing.event_id)) projectionChanged = true;
+      if (canMutateSummaryProjection && removeProjectedSourceEvent(db, sessionId, existing.event_id)) {
+        projectionChanged = true;
+      }
     }
 
-    if (projectionChanged) {
+    if (canMutateSummaryProjection && projectionChanged) {
       recountProjectedSummaryMessages(db, sessionId);
       if (browsingMode === 'codex-import') restoreProjectedSessionBounds(db, sessionId);
     }
     if (touched.length > 0) {
-      assertNoImportedProjection(db, sessionId, touched);
+      if (canMutateSummaryProjection) assertNoImportedProjection(db, sessionId, touched);
       maintainSessionTraceSummary(sessionId, db);
     }
     options.onCommit?.(counts);
