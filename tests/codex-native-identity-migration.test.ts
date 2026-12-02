@@ -642,6 +642,84 @@ test('uppercase native Codex UUIDs normalize across migration, ingestion boundar
   const imported = parseCodexFile(upperFile);
   assert.ok(imported.length > 0);
   assert.ok(imported.every(ev => ev.session_id === lowerUuid));
+
+  const requestUpperFile = path.join(tempDir, `rollout-2026-03-05T12-00-00-${upperUuid}.jsonl`);
+  fs.writeFileSync(requestUpperFile, [
+    JSON.stringify({
+      timestamp: '2026-03-05T12:00:00Z',
+      type: 'session_meta',
+      payload: { id: upperUuid, cwd: '/work/example', originator: 'codex_cli_rs' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-05T12:00:05Z',
+      type: 'turn_context',
+      payload: { model: 'gpt-5.3-codex', cwd: '/work/example' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-05T12:00:10Z',
+      type: 'token_usage_record',
+      payload: {
+        response_id: 'resp-upper-1',
+        thread_id: upperUuid,
+        usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, total_tokens: 120 },
+        thread_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, total_tokens: 120 },
+      },
+    }),
+  ].join('\n') + '\n');
+  const importedRequests = parseCodexFile(requestUpperFile);
+  const requestUsage = importedRequests.filter(ev => (ev.tokens_in ?? 0) > 0 || (ev.tokens_out ?? 0) > 0);
+  assert.equal(requestUsage.length, 1);
+  assert.equal(requestUsage[0]?.session_id, lowerUuid);
+  assert.equal((requestUsage[0]?.tokens_in ?? 0) + (requestUsage[0]?.tokens_out ?? 0), 120);
+});
+
+test('replacement rollout with distinct physical filename UUID resolves from session_meta and avoids duplicate rows on reparse', () => {
+  clearAllTables();
+  const nativeUuid = '019c0000-0000-7000-8000-000000000701';
+  const physicalUuid = '019c0000-0000-7000-8000-000000000702';
+  const replacementDir = path.join(tempDir, 'codex-replacement', 'sessions');
+  fs.mkdirSync(replacementDir, { recursive: true });
+  const replacementId = `rollout-2026-03-07T10-00-00-${physicalUuid}`;
+  const replacementFile = path.join(replacementDir, `${replacementId}.jsonl`);
+  fs.writeFileSync(replacementFile, [
+    JSON.stringify({
+      timestamp: '2026-03-07T10:00:00Z',
+      type: 'session_meta',
+      payload: { id: nativeUuid, cwd: '/work/example', originator: 'codex_cli_rs', timestamp: '2026-03-07T10:00:00Z' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-03-07T10:00:05Z',
+      type: 'response_item',
+      payload: { role: 'user', content: [{ type: 'input_text', text: 'replacement thread prompt' }] },
+    }),
+  ].join('\n') + '\n');
+
+  db.prepare(`
+    INSERT INTO browsing_sessions (
+      id, agent, integration_mode, fidelity, file_path, message_count, user_message_count, first_message
+    ) VALUES (?, 'codex', 'codex-jsonl', 'full', ?, 1, 1, 'replacement thread prompt')
+  `).run(replacementId, replacementFile);
+
+  migrateCodexRolloutIdentity(db);
+
+  assert.deepEqual(
+    db.prepare('SELECT id FROM browsing_sessions WHERE file_path = ?').pluck().all(replacementFile),
+    [nativeUuid],
+  );
+  assert.equal(db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(physicalUuid), undefined);
+
+  db.prepare(`
+    INSERT INTO browsing_sessions (
+      id, agent, integration_mode, fidelity, file_path, message_count, user_message_count
+    ) VALUES (?, 'codex', 'codex-jsonl', 'full', ?, 1, 1)
+  `).run(physicalUuid, replacementFile);
+  const resync = syncCodexSessionFileDetailed(db, replacementFile, { force: true });
+  assert.equal(resync.result, 'parsed');
+  assert.equal(resync.session_id, nativeUuid);
+  assert.deepEqual(
+    db.prepare('SELECT id FROM browsing_sessions WHERE file_path = ?').pluck().all(replacementFile),
+    [nativeUuid],
+  );
 });
 
 test('initSchema writes a validated pre-v33 rollback backup before migrating an existing store with Codex rows', () => {

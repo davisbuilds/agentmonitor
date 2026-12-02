@@ -583,6 +583,23 @@ export function syncCodexSessionFileDetailed(
     }
 
     const live = db.transaction(() => {
+      const staleRows = db.prepare(`
+        SELECT id FROM browsing_sessions
+        WHERE agent = 'codex' AND file_path = ? AND id != ?
+      `).all(filePath, sessionId) as Array<{ id: string }>;
+      for (const stale of staleRows) {
+        db.prepare('UPDATE OR IGNORE pinned_messages SET session_id = ? WHERE session_id = ?').run(sessionId, stale.id);
+        db.prepare('DELETE FROM pinned_messages WHERE session_id = ?').run(stale.id);
+        db.prepare('UPDATE OR IGNORE session_expected_skill_realizations SET session_id = ? WHERE session_id = ?')
+          .run(sessionId, stale.id);
+        db.prepare('DELETE FROM session_expected_skill_realizations WHERE session_id = ?').run(stale.id);
+        db.prepare('UPDATE browsing_sessions SET parent_session_id = ? WHERE parent_session_id = ?').run(sessionId, stale.id);
+        db.prepare('UPDATE tool_calls SET subagent_session_id = ? WHERE subagent_session_id = ?').run(sessionId, stale.id);
+        db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?').run(stale.id);
+        db.prepare('INSERT OR IGNORE INTO retired_session_aliases (legacy_session_id, canonical_session_id) VALUES (?, ?)')
+          .run(stale.id, sessionId);
+        clearWatchedSessionProjection(db, stale.id);
+      }
       const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, {
         appendFrom,
         forceResetLive: versionMismatch,

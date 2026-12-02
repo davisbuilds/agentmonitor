@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { isOpenLiveStatus } from '../../contracts/session-lifecycle.js';
 import { sessionTraceId } from '../../trace-quality/summary.js';
+import { createCodexRolloutInventory } from '../../util/codex-rollout-history.js';
 import {
   extractCodexRolloutUuid,
   isCodexUuid,
@@ -123,6 +126,20 @@ function normalizeParentId(parentId: string | null): string | null {
 
 function isTranscriptBacked(row: BrowsingSessionMigrationRow): boolean {
   return row.integration_mode === 'codex-jsonl' || row.file_path !== null;
+}
+
+function resolveRolloutNativeUuid(row: BrowsingSessionMigrationRow): string | null {
+  if (row.file_path && fs.existsSync(row.file_path)) {
+    try {
+      const entry = createCodexRolloutInventory([row.file_path]).byFilePath.get(path.resolve(row.file_path));
+      if (entry?.sessionId && isCodexUuid(entry.sessionId)) {
+        return entry.sessionId.toLowerCase();
+      }
+    } catch {
+      // WHY: Unreadable or malformed archived transcripts must still fall back to filename identity.
+    }
+  }
+  return extractCodexRolloutUuid(row.id);
 }
 
 function hasNonCanonicalId(rows: ReadonlyArray<{ id: string | null }>): boolean {
@@ -435,7 +452,7 @@ export function migrateCodexRolloutIdentity(db: Database): CodexIdentityMigratio
 
       const groups = new Map<string, BrowsingSessionMigrationRow[]>();
       for (const row of rolloutRows) {
-        const targetUuid = extractCodexRolloutUuid(row.id);
+        const targetUuid = resolveRolloutNativeUuid(row);
         if (!targetUuid) {
           stats.rolloutsSkipped += 1;
           continue;

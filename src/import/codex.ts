@@ -372,7 +372,7 @@ export function parseCodexFile(
 
     if (line.type === 'token_usage_record') {
       const record = asUsageRecord(line);
-      if (!record || record.thread_id !== sessionId) continue;
+      if (!record || normalizeCodexSessionId(record.thread_id) !== sessionId) continue;
       threadTotal = record.thread;
       if (!inherited && instrument === 'request' && !billedResponses.has(record.response_id)) {
         billedResponses.add(record.response_id);
