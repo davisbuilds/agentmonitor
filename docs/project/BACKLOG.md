@@ -132,9 +132,10 @@ so later readers know what still needs checking.
   Parallel write paths per provider create cross-store drift, force
   metadata-preservation guards so one pipeline does not clobber fields the other
   owns, and multiply the work of adding or updating a harness.
-- **Next**: enforce a single write path per provider snapshot that updates every
-  derived read surface atomically; overlaps the deferred `messages` versus
-  `session_items` payload deduplication.
+- **Next**: the `messages` versus `session_items` payload duplicate is specified
+  in the [Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md) (transcript items become reference rows). What
+  remains here is one parse per provider snapshot for both event import and
+  transcript sync.
 
 ### Tier 2 index consolidation
 
@@ -201,9 +202,9 @@ so later readers know what still needs checking.
   shows one.
 - **Why or evidence**: on 2026-10-30 a rollout with two aborted turns had no
   trace of them in the store.
-- **Next**: have the parser keep aborted turns (a `status_change` item needs no
-  schema change), read them in `frictionSignals`, and re-sync stored rollouts
-  with `amon sync sessions --source codex --force`.
+- **Next**: specified in the [Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md) (SC-09): keep aborted turns as
+  `status_change` items, count them in `frictionSignals`, and re-sync stored
+  rollouts with `amon sync sessions --source codex --force`.
 
 ### Mini and MacBook activity live in separate stores
 
@@ -253,6 +254,19 @@ so later readers know what still needs checking.
   receipt. Until then, a downstream reader that needs an outcome should read
   the preview, knowing it is absent when capture is off.
 
+#### `tool_calls` result columns are never written
+- **What**: `tool_calls.result_content` and `result_content_length` exist since
+  the Phase 1 session-browser schema but no parser writes them. Trace quality
+  still reads `result_content` for a tool call's output hash, output summary,
+  and `has_raw_output`, so those are always empty from tool calls.
+- **Why or evidence**: NULL in every row of one store's snapshot on 2026-12-03;
+  `git log -S result_content` shows no writer ever landed. Tool output is read
+  elsewhere: the skill invocation ledger takes it from the item payload, then
+  the message's `tool_result` block.
+- **Next**: decide whether trace quality should hash tool output from the
+  message `tool_result` block (a content-free summary change) or stop claiming
+  the field; then drop the two columns in a schema migration.
+
 #### Codex inter-agent messages are not projected
 - **What**: Codex rollouts record messages between agents as
   `response_item/agent_message`, each with an author and recipient, beside
@@ -261,9 +275,9 @@ so later readers know what still needs checking.
 - **Why or evidence**: 2026-10-26 inventory of local rollouts; the types are
   listed as known-unused in `src/parser/record-types.ts`, so the ingestion probe
   reports them under `known_unused`.
-- **Next**: decide whether these are transcript content (an author/recipient
-  message kind) or lineage metadata. Then project them like other messages, and
-  check how the subagent boundary treats them.
+- **Next**: decided as transcript content with author and recipient agent
+  paths; specified in the [Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md) (SC-10), including the subagent
+  boundary and exclusion from prompt counts and titles.
 
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
