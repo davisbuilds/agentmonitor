@@ -545,6 +545,6 @@ messages, tool calls, or inferred-skill history. Detailed procedures live in
 
 ## Compatibility Boundary
 
-V1 remains active for ingestion, provider quotas, shared SSE, and reads still used
-by parity/ingestion-readback tests. New product and CLI read work belongs on v2.
-Retiring the remaining v1 reads requires moving their test consumers first.
+V1 remains active for ingestion, provider quotas, health, and shared SSE. It serves
+no reads; product, CLI, and external read clients use `/api/v2/*` (the Monitor
+reads live under `/api/v2/monitor/*`).

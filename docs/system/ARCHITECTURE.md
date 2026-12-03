@@ -8,7 +8,7 @@ source.
 
 ```text
 Claude hooks ───────┐
-Codex OTLP ─────────┼─> ingest/normalization ─> SQLite ─> v1/v2 reads ─> Svelte /app/
+Codex OTLP ─────────┼─> ingest/normalization ─> SQLite ───> v2 reads ──> Svelte /app/
 session JSONL/DBs ──┘                         │                 └──────> amon CLI
                                               └─> SSE ─────────> Monitor + live stream
 ```
@@ -25,9 +25,8 @@ session JSONL/DBs ──┘                         │                 └─�
 
 - The Svelte SPA at `/app/` is the sole human-facing product surface. `/` redirects
   to it.
-- `/api/v2/*` is the canonical application read contract. V1 remains for event and
-  OTLP ingestion, provider quota bridges, shared SSE, and legacy reads still used by
-  parity and ingestion-readback tests.
+- `/api/v2/*` is the only read contract. V1 remains for event and OTLP ingestion,
+  provider quota bridges, health, and shared SSE; it serves no reads.
 - `amon` is the preferred local operator command; `agentmonitor` is an equivalent
   executable alias.
 - The TypeScript/Node runtime on `127.0.0.1:3141` is the single backend. The removed
@@ -56,7 +55,8 @@ releasing ownership.
 
 - V1 routes are composed in [`src/api/router.ts`](../../src/api/router.ts).
 - V2 routes are composed in [`src/api/v2/router.ts`](../../src/api/v2/router.ts).
-- V1 SQL stays in `src/db/queries.ts`; v2 reads and aggregates stay in
+- Ingestion, session lifecycle, provider quota, and SSE stats SQL stays in
+  `src/db/queries.ts`; v2 reads and aggregates stay in
   `src/db/v2-queries.ts`. Route handlers should coordinate these modules rather
   than embed query logic.
 - The external event-ingest contract is defined by

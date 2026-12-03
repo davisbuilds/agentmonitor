@@ -1,14 +1,15 @@
 # API Docs
 
-AgentMonitor exposes a v1 compatibility layer and a canonical v2 application
-contract. Exact routes are executable source facts; this page records ownership
+AgentMonitor exposes unversioned ingestion and stream routes and a canonical v2
+application contract. Exact routes are executable source facts; this page records ownership
 and directs readers to the relevant contract.
 
 ## v1 Compatibility Surface
 
-V1 owns event and OTLP ingestion, provider quota bridges, the shared SSE stream,
-and legacy reads retained by parity and ingestion-readback tests. The removed
-legacy dashboard has no v1 read consumer in the product.
+V1 owns event and OTLP ingestion, provider quota bridges, health, and the shared
+SSE stream. It serves no reads: the former `GET /api/events`, `/api/stats*`,
+`/api/sessions*`, and `/api/filter-options` routes answer 404; their v2
+equivalents live under `/api/v2/monitor/*`.
 
 - Ingest semantics: [event-contract.md](event-contract.md)
 - Route source: [../../src/api/router.ts](../../src/api/router.ts)
