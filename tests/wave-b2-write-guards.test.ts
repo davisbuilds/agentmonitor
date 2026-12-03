@@ -124,7 +124,7 @@ test('syncCodexSummaryLiveEvent preserves codex-jsonl browsing row and skips OTE
     FROM browsing_sessions WHERE id = ?
   `).get(sessionId) as Record<string, unknown>;
   assert.equal(afterLive.integration_mode, 'codex-jsonl');
-  assert.equal(afterLive.fidelity, 'summary');
+  assert.equal(afterLive.fidelity, 'full');
   assert.equal(afterLive.capabilities_json, beforeCaps);
   assert.equal(afterLive.message_count, 2);
   assert.equal(afterLive.user_message_count, 1);

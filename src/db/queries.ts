@@ -3,6 +3,7 @@ import { getDb } from './connection.js';
 import type { CostSource } from '../pricing/cost-provenance.js';
 import { config } from '../config.js';
 import { getHarnessAdapter } from '../harnesses/registry.js';
+import type { LiveProjectionUpdate } from '../harnesses/types.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { sanitizeProviderQuotaRawPayload } from '../provider-quotas/raw-payload.js';
 import { resolveGitBranch } from '../util/git-branch.js';
@@ -662,6 +663,7 @@ export function insertEvent(event: {
    * session that has worked since, nor an old tool call wake one that stopped.
    */
   replayed?: boolean;
+  onLiveProjection?: (projection: LiveProjectionUpdate) => void;
 } = {}): EventRow | null {
   const db = getDb();
   const isHistoricalImport = isHistoricalImportedEvent(event);
@@ -800,7 +802,8 @@ export function insertEvent(event: {
   if (harness?.onEventIngested) {
     // WHY: Returning a write error after commit would tell the caller to retry a row already stored.
     try {
-      harness.onEventIngested(db, row);
+      const projection = harness.onEventIngested(db, row);
+      if (projection) options.onLiveProjection?.(projection);
     } catch (err) {
       console.error(`[ingest] ${harness.id} live projection failed for event ${row.id}:`, err);
     }

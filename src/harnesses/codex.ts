@@ -40,6 +40,7 @@ import {
   syncAllCodexFilesAsync,
   syncCodexSessionFileDetailed,
 } from '../watcher/index.js';
+import { syncCoordinator } from '../watcher/sync-coordinator.js';
 import type {
   HarnessAdapter,
   HarnessAsyncImportOptions,
@@ -219,9 +220,9 @@ export const codexHarnessAdapter: HarnessAdapter = {
   eventAgentType: 'codex',
   importSource: 'codex',
   importParserVersion: 1,
-  watcherParserVersion: 1,
+  watcherParserVersion: 2,
   defaultIntegrationMode: 'codex-jsonl',
-  defaultFidelity: 'summary',
+  defaultFidelity: 'full',
 
   resolveRootDir(overrides?: HarnessRootOverrides): string {
     return resolveCodexRoot(overrides);
@@ -296,8 +297,20 @@ export const codexHarnessAdapter: HarnessAdapter = {
         continue;
       }
       if (entry) handled.add(entry.sessionId);
+      if (options.coordinateWithWatcher) {
+        const family = entry ? inventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
+        const busy = syncCoordinator.isFileBusyForImport(this.id, filePath)
+          || family.some(member => syncCoordinator.isFileActive(member.filePath));
+        if (busy) {
+          results.push(unchangedResult(filePath, 'codex'));
+          continue;
+        }
+      }
       try {
-        results.push(processCodexFile(filePath, options, db, parserVersion, inventory));
+        const next = options.coordinateWithWatcher
+          ? syncCoordinator.withFileSync(this.id, filePath, () => processCodexFile(filePath, options, db, parserVersion, inventory))
+          : processCodexFile(filePath, options, db, parserVersion, inventory);
+        results.push(next);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (!detail.startsWith('Invalid Codex rollout history:')) throw error;
@@ -354,7 +367,17 @@ export const codexHarnessAdapter: HarnessAdapter = {
     return extractCanonicalCodexSessionId(transcriptBaseName(filePath));
   },
 
-  onEventIngested(db: Database.Database, row: EventRow): void {
-    syncCodexSummaryLiveEvent(db, row);
+  onEventIngested(db: Database.Database, row: EventRow) {
+    const result = syncCodexSummaryLiveEvent(db, row);
+    return {
+      session_id: row.session_id,
+      integration_mode: result.integration_mode,
+      fidelity: result.fidelity,
+      live_status: result.live_status,
+      last_item_at: result.last_item_at,
+      inserted_turns: result.inserted_turns,
+      inserted_items: result.inserted_items,
+      reset: false,
+    };
   },
 };

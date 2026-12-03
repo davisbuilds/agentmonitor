@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { config } from '../../config.js';
+import type { LiveProjectionUpdate } from '../../harnesses/types.js';
 
 interface LiveSSEClient {
   res: Response;
@@ -177,6 +178,31 @@ export const liveBroadcaster = new LiveSSEBroadcaster({
   maxClients: config.maxSseClients,
   heartbeatMs: config.sseHeartbeatMs,
 });
+
+export function broadcastLiveProjection(update: LiveProjectionUpdate): void {
+  liveBroadcaster.broadcast('session_presence', {
+    session_id: update.session_id,
+    live_status: update.live_status,
+    integration_mode: update.integration_mode,
+    fidelity: update.fidelity,
+    last_item_at: update.last_item_at,
+  });
+  if (update.inserted_turns > 0 || update.reset) {
+    liveBroadcaster.broadcast('turn_update', {
+      session_id: update.session_id,
+      inserted_turns: update.inserted_turns,
+      reset: update.reset,
+    });
+  }
+  if (update.inserted_items > 0 || update.reset) {
+    liveBroadcaster.broadcast('item_delta', {
+      session_id: update.session_id,
+      inserted_items: update.inserted_items,
+      last_item_at: update.last_item_at,
+    });
+  }
+}
+
 export const liveStreamRouter = Router();
 
 liveStreamRouter.get('/', (req: Request, res: Response) => {

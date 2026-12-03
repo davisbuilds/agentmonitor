@@ -584,6 +584,19 @@ Follow-ups deferred from skill trigger health's first phase.
   SIGTERM (and what it is doing, e.g. `sample` on macOS), before raising the
   wait.
 
+#### Watcher live tests miss a chokidar event under load
+- **What**: `tests/watcher-service-live.test.ts` (`a file created after the
+  initial sweep begins is picked up live`, and once `a newly written headless
+  JSONL is parsed and its session marked`) sometimes waits out its poll with
+  no session row.
+- **Why or evidence**: on 2026-12-03, `main` failed 1 of 12 standalone runs. In
+  the failing run, logging in the watcher's change handler showed no change
+  event for the new file, so the sync path never ran. The PR #330 branch failed
+  3 of 10 runs while the host was busy, then 0 of 15. Whether fsevents drops
+  or delays the event is **hypothesis, unmeasured**.
+- **Next**: on the next failure, log chokidar's raw events and the time from
+  write to event before lengthening the poll.
+
 #### CLI repairs that read before they write can fail as locked beside the server
 - **What**: a deferred transaction that has read cannot wait for another
   writer: SQLite fails its first write as "database is locked" at once,

@@ -71,6 +71,21 @@ function truncateUtf8(value: string, maxBytes: number): string {
   return value.slice(0, end);
 }
 
+const TOOL_ARGUMENT_KEYS = [
+  'input', 'tool_input', 'arguments', 'command', 'cmd', 'patch',
+  'file_path', 'pattern', 'query', 'url',
+] as const;
+
+function withoutToolArguments(payload: Record<string, unknown>): Record<string, unknown> {
+  const stripped: Record<string, unknown> = { ...payload };
+  for (const key of TOOL_ARGUMENT_KEYS) delete stripped[key];
+  const nested = stripped.payload;
+  if (typeof nested === 'object' && nested !== null && !Array.isArray(nested)) {
+    stripped.payload = withoutToolArguments(nested as Record<string, unknown>);
+  }
+  return stripped;
+}
+
 export function applyLivePrivacyPolicy(
   item: CanonicalLiveItem,
   policy: LivePrivacyPolicy,
@@ -97,11 +112,11 @@ export function applyLivePrivacyPolicy(
     };
   }
 
-  if (item.kind === 'tool_call' && !policy.captureToolArguments) {
+  if ((item.kind === 'tool_call' || item.kind === 'command_execution') && !policy.captureToolArguments) {
     return {
       ...item,
       payload: {
-        ...item.payload,
+        ...withoutToolArguments(item.payload),
         input: { redacted: true },
         input_redacted: true,
       },

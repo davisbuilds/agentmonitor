@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { insertEvent, getEvents } from '../db/queries.js';
 import { broadcaster } from '../sse/emitter.js';
+import { broadcastLiveProjection } from './v2/live-stream.js';
 import { normalizeIngestEvent } from '../contracts/event-contract.js';
 import { coerceJsonLikeBody } from './json-body.js';
 import { safelyMaintainTraceSummaryForEvent } from '../trace-quality/service.js';
@@ -17,7 +18,7 @@ eventsRouter.post('/', (req: Request, res: Response) => {
     return;
   }
 
-  const event = insertEvent(parsed.event);
+  const event = insertEvent(parsed.event, { onLiveProjection: broadcastLiveProjection });
 
   if (!event) {
     res.status(200).json({ received: 0, ids: [], duplicates: 1 });
@@ -52,7 +53,7 @@ eventsRouter.post('/batch', (req: Request, res: Response) => {
       continue;
     }
 
-    const event = insertEvent(parsed.event);
+    const event = insertEvent(parsed.event, { onLiveProjection: broadcastLiveProjection });
     if (event) {
       ids.push(event.id);
       broadcaster.broadcast('event', event as unknown as Record<string, unknown>);

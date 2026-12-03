@@ -119,11 +119,14 @@ permissions, skills, memory) read as Instructions rather than as the assistant,
 and the prompt capture setting governs them as it does prompts. Its fidelity is
 explicit:
 
-- Claude session files can provide transcript-capable live detail. Reasoning
-  appears only where the transcript recorded its text; Claude Code often records
-  a thinking block with the text left out, and such a block projects no item.
-  The stream and the trace tree fold each tool result into its call's row and
-  state a status only when it is not a routine success.
+- Claude session files provide `full`-fidelity transcript-capable live detail.
+  Before the first JSONL flush (or for hook-only sessions), Claude Code hooks
+  project a `claude-hook` (`summary`-fidelity) live session that upgrades
+  cleanly in place once `claude-jsonl` arrives. Reasoning appears only where the
+  transcript recorded its text; Claude Code often records a thinking block with
+  the text left out, and such a block projects no item. The stream and the trace
+  tree fold each tool result into its call's row and state a status only when it
+  is not a routine success.
 - Codex OTEL provides summary-oriented live activity, including response-completion
   token and cost data. New OTEL tool results retain up to 512 characters of output.
   Stored shell commands are capped at 1,024 characters with room prioritized for
@@ -142,8 +145,11 @@ explicit:
 
   Codex records no exit code or success flag linked to the call, so receipts
   state neither: the result projects as `completed` with
-  `outcome: unrecorded`, never as a success. A Codex transcript stays `summary` fidelity: its reasoning is
-  encrypted.
+  `outcome: unrecorded`, never as a success. Codex rollouts (`codex-jsonl`)
+  project at `full` fidelity and parse non-empty reasoning summaries
+  (`response_item` reasoning and legacy `agent_reasoning`, skipping
+  encrypted-only records without text) into thinking blocks and live reasoning
+  items; `codex-otel` and `codex-summary` stay `summary` fidelity.
 - Antigravity conversation files feed an `antigravity-transcript` projection
   when `transcript_full.jsonl` (preferred) or the bounded `transcript.jsonl`
   mirror is present alongside the conversation database (exposing prompts,
@@ -504,7 +510,10 @@ enter activity or usage totals.
 
 - Live prompt, reasoning, and tool-argument capture can each be disabled.
 - Tool names and structural evidence can remain visible while sensitive arguments
-  are redacted.
+  are redacted. With tool-argument capture off, live tool calls and command
+  executions keep no copy of their arguments anywhere in the item, including the
+  flattened `command`/`file_path`/`pattern`/`query`/`url` fields the Claude hooks
+  send and nested OTEL payload arguments.
 - Instruction-load telemetry records file identity and provider metadata; the hook
   does not read or emit instruction contents.
 - Trace-quality list rows and aggregate warehouse exports are content-free.

@@ -70,8 +70,9 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.ok(codex);
   assert.equal(codex.eventAgentType, 'codex');
   assert.equal(codex.importSource, 'codex');
+  assert.equal(codex.watcherParserVersion, 2);
   assert.equal(codex.defaultIntegrationMode, 'codex-jsonl');
-  assert.equal(codex.defaultFidelity, 'summary');
+  assert.equal(codex.defaultFidelity, 'full');
 
   const antigravity = getHarnessAdapter('antigravity');
   assert.ok(antigravity);
@@ -238,8 +239,40 @@ test('insertEvent dispatches onEventIngested through the harness registry while 
     metadata: {},
   });
   assert.ok(liveClaude);
+  assert.deepEqual(
+    db.prepare('SELECT id, agent, integration_mode, fidelity FROM browsing_sessions WHERE id = ?').get('reg-claude-live'),
+    { id: 'reg-claude-live', agent: 'claude', integration_mode: 'claude-hook', fidelity: 'summary' },
+  );
+
+  insertEvent({
+    event_id: 'reg-claude-api-1',
+    session_id: 'reg-claude-api',
+    agent_type: 'claude_code',
+    event_type: 'llm_response',
+    status: 'success',
+    tokens_in: 10,
+    tokens_out: 5,
+    source: 'api',
+    metadata: {},
+  });
   assert.equal(
-    db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get('reg-claude-live'),
+    db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get('reg-claude-api'),
+    undefined,
+  );
+
+  insertEvent({
+    event_id: 'reg-claude-import-1',
+    session_id: 'reg-claude-import',
+    agent_type: 'claude_code',
+    event_type: 'user_prompt',
+    status: 'success',
+    tokens_in: 0,
+    tokens_out: 0,
+    source: 'import',
+    metadata: { message: 'imported claude prompt' },
+  });
+  assert.equal(
+    db.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get('reg-claude-import'),
     undefined,
   );
 });

@@ -2,6 +2,8 @@ import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
 import { config } from '../config.js';
+import type { EventRow } from '../db/queries.js';
+import { syncClaudeHookLiveEvent } from '../live/claude-adapter.js';
 import {
   discoverClaudeCodeLogs,
   hashFile as hashClaudeFile,
@@ -25,6 +27,7 @@ import {
   syncAllFilesAsync,
   syncSessionFileDetailed,
 } from '../watcher/index.js';
+import { syncCoordinator } from '../watcher/sync-coordinator.js';
 import type {
   HarnessAdapter,
   HarnessAsyncImportOptions,
@@ -218,7 +221,14 @@ export const claudeHarnessAdapter: HarnessAdapter = {
         }
       }
       if (signal?.aborted) break;
-      results.push(processClaudeFile(filePath, options, db, parserVersion));
+      if (options.coordinateWithWatcher && syncCoordinator.isFileBusyForImport(this.id, filePath)) {
+        results.push(unchangedResult(filePath, 'claude-code'));
+        continue;
+      }
+      const next = options.coordinateWithWatcher
+        ? syncCoordinator.withFileSync(this.id, filePath, () => processClaudeFile(filePath, options, db, parserVersion))
+        : processClaudeFile(filePath, options, db, parserVersion);
+      results.push(next);
     }
     return results;
   },
@@ -264,5 +274,20 @@ export const claudeHarnessAdapter: HarnessAdapter = {
 
   sessionIdFromFilePath(filePath: string): string {
     return transcriptBaseName(filePath);
+  },
+
+  onEventIngested(db: Database.Database, row: EventRow) {
+    if (row.source !== 'hook') return null;
+    const result = syncClaudeHookLiveEvent(db, row);
+    return {
+      session_id: row.session_id,
+      integration_mode: result.integration_mode,
+      fidelity: result.fidelity,
+      live_status: result.live_status,
+      last_item_at: result.last_item_at,
+      inserted_turns: result.inserted_turns,
+      inserted_items: result.inserted_items,
+      reset: false,
+    };
   },
 };

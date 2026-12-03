@@ -1,7 +1,8 @@
 import { getDb } from '../db/connection.js';
 import { findMissingSessionProjections, type SyncStats } from './index.js';
+import { syncCoordinator } from './sync-coordinator.js';
 import { broadcaster } from '../sse/emitter.js';
-import { liveBroadcaster } from '../api/v2/live-stream.js';
+import { broadcastLiveProjection } from '../api/v2/live-stream.js';
 import { config } from '../config.js';
 import { syncExecutionReceipts } from '../import/executions.js';
 import { getHarnessAdapter, HARNESS_ADAPTERS } from '../harnesses/registry.js';
@@ -30,19 +31,26 @@ function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
   const debounceKey = `${adapter.id}:${filePath}`;
   const existing = debounceMap.get(debounceKey);
   if (existing) clearTimeout(existing);
+  syncCoordinator.markFilePending(adapter.id, filePath);
 
   const sync = () => {
     debounceMap.delete(debounceKey);
+    syncCoordinator.clearFilePending(adapter.id, filePath);
     if (signal.aborted) return;
 
     // WHY: Live events for a harness with a fixed sweep inventory must wait until the sweep finishes.
-    if (adapter.isSweepBusy?.()) {
+    if (
+      adapter.isSweepBusy?.()
+      || syncCoordinator.isHarnessSweepActive(adapter.id)
+      || syncCoordinator.isFileSyncing(filePath)
+    ) {
+      syncCoordinator.markFilePending(adapter.id, filePath);
       debounceMap.set(debounceKey, setTimeout(sync, DEBOUNCE_MS));
       return;
     }
 
     const db = getDb();
-    const outcome = adapter.syncFile(db, filePath);
+    const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => adapter.syncFile(db, filePath));
 
     if (outcome.result === 'parsed') {
       const sessionId = outcome.session_id ?? adapter.sessionIdFromFilePath(filePath);
@@ -50,22 +58,15 @@ function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
       const fidelity = outcome.fidelity ?? adapter.defaultFidelity;
       console.log(`[watcher] Parsed ${adapter.id} session: ${sessionId}`);
       if (outcome.live) {
-        liveBroadcaster.broadcast('session_presence', {
+        broadcastLiveProjection({
           session_id: sessionId,
           live_status: outcome.live.live_status,
           integration_mode: integrationMode,
           fidelity,
           last_item_at: outcome.live.last_item_at,
-        });
-        liveBroadcaster.broadcast('turn_update', {
-          session_id: sessionId,
           inserted_turns: outcome.live.inserted_turns,
-          reset: outcome.live.reset,
-        });
-        liveBroadcaster.broadcast('item_delta', {
-          session_id: sessionId,
           inserted_items: outcome.live.inserted_items,
-          last_item_at: outcome.live.last_item_at,
+          reset: outcome.live.reset,
         });
       }
 
@@ -121,14 +122,19 @@ function trackSweep(sweep: Promise<void>): Promise<void> {
 }
 
 async function syncHarnessOnReady(adapter: HarnessAdapter, signal: AbortSignal): Promise<void> {
-  const synced = await adapter.syncAllAsync(getDb(), {
-    ...activeOverrides,
-    excludePatterns: config.sync.excludePatterns,
-    runtimeConfig: config,
-    signal,
-  });
-  if (!signal.aborted && synced.parsed > 0 && broadcaster.clientCount > 0) {
-    broadcaster.broadcast('session_update', { type: 'resync', parsed: synced.parsed });
+  const releaseSweep = syncCoordinator.beginHarnessSweep(adapter.id);
+  try {
+    const synced = await adapter.syncAllAsync(getDb(), {
+      ...activeOverrides,
+      excludePatterns: config.sync.excludePatterns,
+      runtimeConfig: config,
+      signal,
+    });
+    if (!signal.aborted && synced.parsed > 0 && broadcaster.clientCount > 0) {
+      broadcaster.broadcast('session_update', { type: 'resync', parsed: synced.parsed });
+    }
+  } finally {
+    releaseSweep();
   }
 }
 
@@ -152,6 +158,7 @@ export function notifyHarnessActivity(id: HarnessId): boolean {
   const attached = handle.ensureAttached({ syncExisting: true });
   if (attached) {
     const targets = handle.watchedTargets();
+    syncCoordinator.setHarnessWatched(id, targets.length > 0);
     if (targets.length > 0) {
       console.log(`[watcher] Watching ${targets.join(' and ')} for changes`);
     }
@@ -186,14 +193,17 @@ export async function startWatcher(
       isActive: () => Boolean(sweepController && !sweepController.signal.aborted),
     });
     watcherHandles.set(adapter.id, handle);
-    loggedTargets.push(...handle.watchedTargets());
+    const targets = handle.watchedTargets();
+    syncCoordinator.setHarnessWatched(adapter.id, targets.length > 0);
+    loggedTargets.push(...targets);
   }
   console.log(`[watcher] Watching ${loggedTargets.join(' and ')} for changes`);
 
   async function resync(initial: boolean): Promise<void> {
-    for (const handle of watcherHandles.values()) {
+    for (const [id, handle] of watcherHandles.entries()) {
       if (handle.ensureAttached?.({ syncExisting: false })) {
         const targets = handle.watchedTargets();
+        syncCoordinator.setHarnessWatched(id, targets.length > 0);
         if (targets.length > 0) {
           console.log(`[watcher] Watching ${targets.join(' and ')} for changes`);
         }
@@ -214,7 +224,13 @@ export async function startWatcher(
 
     const statsById = new Map<HarnessId, SyncStats>();
     for (const adapter of HARNESS_ADAPTERS) {
-      const stats = await adapter.syncAllAsync(db, syncOptions);
+      const releaseSweep = syncCoordinator.beginHarnessSweep(adapter.id);
+      let stats: SyncStats;
+      try {
+        stats = await adapter.syncAllAsync(db, syncOptions);
+      } finally {
+        releaseSweep();
+      }
       if (signal.aborted) return;
       statsById.set(adapter.id, stats);
       if (initial) {
@@ -295,6 +311,8 @@ export function stopWatcher(): Promise<void> {
     clearTimeout(timeout);
   }
   debounceMap.clear();
+  syncCoordinator.clearAllPending();
+  syncCoordinator.clearWatchedHarnesses();
   stopping = Promise.allSettled([
     drain,
     ...handles.map(handle => handle.close()),

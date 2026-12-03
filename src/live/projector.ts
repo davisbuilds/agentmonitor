@@ -148,7 +148,11 @@ function projectionCapabilityFallback(input: {
   fidelity?: string | null;
   integration_mode?: string | null;
 }): ProjectionCapabilities {
-  if (input.integration_mode === 'claude-jsonl' || input.fidelity === 'full') {
+  if (
+    input.integration_mode === 'claude-jsonl'
+    || input.integration_mode === 'codex-jsonl'
+    || input.fidelity === 'full'
+  ) {
     return FULL_PROJECTION_CAPABILITIES;
   }
   return SUMMARY_LIVE_PROJECTION_CAPABILITIES;
@@ -326,7 +330,8 @@ export function upsertProjectedSessionIncrement(
 ): void {
   const encoded = serializeContract(contract);
   const clearEndedAtOnActive = options.clearEndedAtOnActive === true;
-  const isTranscriptBacked = `(browsing_sessions.file_path IS NOT NULL OR browsing_sessions.integration_mode = 'codex-jsonl')`;
+  const isTranscriptBacked = `(browsing_sessions.file_path IS NOT NULL OR browsing_sessions.integration_mode IN ('codex-jsonl', 'claude-jsonl', 'antigravity-transcript'))`;
+  const isOlderThanStored = `(julianday(excluded.last_item_at) < julianday(browsing_sessions.last_item_at))`;
 
   db.prepare(`
     INSERT INTO browsing_sessions (
@@ -335,17 +340,15 @@ export function upsertProjectedSessionIncrement(
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = CASE
-        WHEN ${isTranscriptBacked} THEN browsing_sessions.project
+        WHEN ${isTranscriptBacked} THEN COALESCE(browsing_sessions.project, excluded.project)
         ELSE COALESCE(excluded.project, browsing_sessions.project)
       END,
       agent = COALESCE(excluded.agent, browsing_sessions.agent),
-      first_message = CASE
-        WHEN ${isTranscriptBacked} THEN browsing_sessions.first_message
-        ELSE COALESCE(browsing_sessions.first_message, excluded.first_message)
-      END,
+      first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
       relationship_type = COALESCE(browsing_sessions.relationship_type, excluded.relationship_type),
       started_at = COALESCE(browsing_sessions.started_at, excluded.started_at),
       ended_at = CASE
+        WHEN ${isOlderThanStored} THEN browsing_sessions.ended_at
         WHEN excluded.ended_at IS NOT NULL THEN excluded.ended_at
         WHEN ${isTranscriptBacked} THEN CASE
           WHEN ${clearEndedAtOnActive ? `excluded.live_status IN (${sqlStringList(RECENT_LIVE_STATUSES)})` : '0'} THEN NULL
@@ -363,6 +366,7 @@ export function upsertProjectedSessionIncrement(
         ELSE browsing_sessions.user_message_count + excluded.user_message_count
       END,
       live_status = CASE
+        WHEN ${isOlderThanStored} THEN COALESCE(browsing_sessions.live_status, excluded.live_status)
         WHEN ${isTranscriptBacked} THEN CASE
           WHEN excluded.ended_at IS NOT NULL
             OR excluded.live_status IN (${sqlStringList(RECENT_LIVE_STATUSES)})
@@ -380,6 +384,7 @@ export function upsertProjectedSessionIncrement(
           WHEN excluded.last_item_at IS NOT NULL AND excluded.last_item_at > browsing_sessions.last_item_at THEN excluded.last_item_at
           ELSE browsing_sessions.last_item_at
         END
+        WHEN ${isOlderThanStored} THEN browsing_sessions.last_item_at
         ELSE COALESCE(excluded.last_item_at, browsing_sessions.last_item_at)
       END,
       integration_mode = CASE

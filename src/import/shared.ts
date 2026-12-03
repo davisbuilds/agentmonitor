@@ -23,6 +23,7 @@ export interface ImportOptions {
 
 export interface AsyncImportOptions extends ImportOptions {
   signal?: AbortSignal;
+  coordinateWithWatcher?: boolean;
 }
 
 export interface ImportFileResult {

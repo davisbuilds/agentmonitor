@@ -279,7 +279,7 @@ describe('syncCodexSessionFile', () => {
     ).get(sessionId) as { integration_mode: string; fidelity: string } | undefined;
     assert.ok(snapshot, 'live snapshot should exist');
     assert.equal(snapshot?.integration_mode, 'codex-jsonl');
-    assert.equal(snapshot?.fidelity, 'summary');
+    assert.equal(snapshot?.fidelity, 'full');
   });
 
   test('detailed Codex sync populates live tables and returns delta counts', () => {

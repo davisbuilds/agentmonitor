@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { insertEvent } from '../db/queries.js';
 import { insertOperationalMetrics } from '../db/otel-metrics.js';
 import { broadcaster } from '../sse/emitter.js';
+import { broadcastLiveProjection } from './v2/live-stream.js';
 import { coerceJsonLikeBody } from './json-body.js';
 import {
   parseOtelLogs,
@@ -98,7 +99,7 @@ otelRouter.post('/v1/logs', (req: Request, res: Response) => {
   for (const parsed of events) {
     const event = admission.admit(parsed);
     if (!event) continue;
-    const row = insertEvent(event);
+    const row = insertEvent(event, { onLiveProjection: broadcastLiveProjection });
     if (row) {
       broadcaster.broadcast('event', row as unknown as Record<string, unknown>);
       safelyMaintainTraceSummaryForEvent(row.id, 'otel log ingest');
@@ -141,7 +142,7 @@ otelRouter.post('/v1/metrics', (req: Request, res: Response) => {
       source: 'otel',
     });
     if (!event) continue;
-    const row = insertEvent(event);
+    const row = insertEvent(event, { onLiveProjection: broadcastLiveProjection });
 
     if (row) {
       broadcaster.broadcast('event', row as unknown as Record<string, unknown>);

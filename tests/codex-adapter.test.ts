@@ -436,3 +436,64 @@ test("the Codex app's background-job threads are classified as internal", () => 
     .get('codex-app-job') as { relationship_type: string | null };
   assert.equal(row.relationship_type, 'internal');
 });
+
+test('Codex summary tool items keep no copy of their arguments when argument capture is off', () => {
+  const db = getDb();
+  const policy = {
+    capturePrompts: true,
+    captureReasoning: true,
+    captureToolArguments: false,
+    diffPayloadMaxBytes: 1024,
+  };
+  syncCodexSummaryLiveEvent(db, makeEventRow({
+    id: 9101,
+    session_id: 'codex-summary-args-off',
+    event_type: 'tool_use',
+    tool_name: 'exec_command',
+    metadata: JSON.stringify({
+      otel_event_name: 'codex.tool_decision',
+      call_id: 'call-args-off',
+      arguments: { cmd: 'secret-arguments-marker' },
+      payload: { arguments: 'secret-nested-marker', decision: 'approved' },
+    }),
+  }), { privacyPolicy: policy });
+  syncCodexSummaryLiveEvent(db, makeEventRow({
+    id: 9102,
+    session_id: 'codex-summary-args-off',
+    event_type: 'response',
+    metadata: JSON.stringify({
+      response_item_type: 'local_shell_call',
+      arguments: 'secret-shell-marker',
+    }),
+  }), { privacyPolicy: policy });
+
+  const rows = db.prepare('SELECT kind, payload_json FROM session_items WHERE session_id = ? ORDER BY id')
+    .all('codex-summary-args-off') as Array<{ kind: string; payload_json: string }>;
+  assert.deepEqual(rows.map(row => row.kind), ['tool_call', 'command_execution']);
+  for (const row of rows) {
+    assert.doesNotMatch(row.payload_json, /secret-/);
+    const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+    assert.equal(payload.input_redacted, true);
+  }
+  const decision = JSON.parse(rows[0]!.payload_json) as { payload?: { decision?: string } };
+  assert.equal(decision.payload?.decision, 'approved');
+});
+
+test('a late Codex session_end older than the newest activity keeps the session open', () => {
+  const db = getDb();
+  const sessionId = 'codex-summary-stale-end';
+  const newer = new Date().toISOString();
+  syncCodexSummaryLiveEvent(db, makeEventRow({
+    id: 9110, session_id: sessionId, event_type: 'user_prompt', client_timestamp: newer,
+    metadata: JSON.stringify({ message: 'Keep going' }),
+  }));
+  const result = syncCodexSummaryLiveEvent(db, makeEventRow({
+    id: 9111, session_id: sessionId, event_type: 'session_end',
+    client_timestamp: new Date(Date.now() - 60_000).toISOString(),
+  }));
+
+  const session = db.prepare('SELECT live_status, ended_at, last_item_at FROM browsing_sessions WHERE id = ?')
+    .get(sessionId) as { live_status: string; ended_at: string | null; last_item_at: string };
+  assert.deepEqual(session, { live_status: 'live', ended_at: null, last_item_at: newer });
+  assert.equal(result.live_status, 'live');
+});

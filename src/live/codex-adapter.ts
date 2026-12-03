@@ -13,6 +13,7 @@ import {
   clearProjectedSessionStream,
   ensureProjectedItem,
   ensureProjectedTurn,
+  FULL_PROJECTION_CAPABILITIES,
   insertProjectedItem,
   insertProjectedTurn,
   nextMessageTurnOrdinal,
@@ -395,17 +396,18 @@ export function syncCodexSummaryLiveEvent(
     clearEndedAtOnActive: true,
   });
 
+  const stored = db.prepare(`
+    SELECT live_status, last_item_at, fidelity, integration_mode
+    FROM browsing_sessions
+    WHERE id = ?
+  `).get(row.session_id) as {
+    live_status: string | null;
+    last_item_at: string | null;
+    fidelity: ProjectionFidelity | null;
+    integration_mode: string | null;
+  } | undefined;
+
   if (isTranscriptBacked) {
-    const stored = db.prepare(`
-      SELECT live_status, last_item_at, fidelity, integration_mode
-      FROM browsing_sessions
-      WHERE id = ?
-    `).get(row.session_id) as {
-      live_status: string | null;
-      last_item_at: string | null;
-      fidelity: ProjectionFidelity | null;
-      integration_mode: string | null;
-    } | undefined;
     return {
       inserted_turns: 0,
       inserted_items: 0,
@@ -442,20 +444,13 @@ export function syncCodexSummaryLiveEvent(
   return {
     inserted_turns: insertedTurns,
     inserted_items: insertedItems,
-    live_status: liveStatus,
-    last_item_at: timestamp,
+    live_status: stored?.live_status ?? liveStatus,
+    last_item_at: stored?.last_item_at ?? timestamp,
     fidelity: 'summary',
     integration_mode: integrationMode,
   };
 }
 
-
-const CODEX_JSONL_CAPABILITIES = Object.freeze({
-  history: 'summary' as const,
-  search: 'summary' as const,
-  tool_analytics: 'summary' as const,
-  live_items: 'summary' as const,
-});
 
 function parseMessageBlocks(message: ParsedMessage): ContentBlock[] {
   try {
@@ -593,8 +588,8 @@ export function syncCodexLiveSession(
     context_window_tokens: contextWindow,
   }, {
     integration_mode: 'codex-jsonl',
-    fidelity: 'summary',
-    capabilities: CODEX_JSONL_CAPABILITIES,
+    fidelity: 'full',
+    capabilities: FULL_PROJECTION_CAPABILITIES,
   });
 
   return {
