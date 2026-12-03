@@ -514,6 +514,15 @@ export interface MonitorSessionRow {
   files_edited: number;
   lines_added: number;
   lines_removed: number;
+  /** Projection fields from the session's `browsing_sessions` row; null when it has none. */
+  title: string | null;
+  first_message: string | null;
+  context_used_tokens: number | null;
+  context_window_tokens: number | null;
+  context_pct: number | null;
+  integration_mode: string | null;
+  fidelity: string | null;
+  parent_session_id: string | null;
 }
 
 export interface MonitorEventRow {

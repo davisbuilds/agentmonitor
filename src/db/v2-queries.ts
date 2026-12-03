@@ -1552,6 +1552,25 @@ export function getMonitorToolStats(params: UsageParams = {}): MonitorToolStat[]
 
 export const MONITOR_SESSIONS_MAX_LIMIT = 500;
 
+const MONITOR_BROWSING_COLUMNS = `
+      bs.title AS title,
+      bs.first_message AS first_message,
+      bs.context_used_tokens AS context_used_tokens,
+      bs.context_window_tokens AS context_window_tokens,
+      bs.integration_mode AS integration_mode,
+      bs.fidelity AS fidelity,
+      bs.parent_session_id AS parent_session_id`;
+
+function withMonitorOccupancy(row: Omit<MonitorSessionRow, 'context_pct'>): MonitorSessionRow {
+  return {
+    ...row,
+    context_pct: computeOccupancy({
+      usedTokens: row.context_used_tokens,
+      window: row.context_window_tokens,
+    })?.pct ?? null,
+  };
+}
+
 export function listMonitorSessions(params: MonitorSessionsParams = {}): { sessions: MonitorSessionRow[]; total: number } {
   const db = getDb();
   updateIdleSessions(config.sessionTimeoutMinutes);
@@ -1647,16 +1666,18 @@ export function listMonitorSessions(params: MonitorSessionsParams = {}): { sessi
       COALESCE(agg.total_cost_usd, 0) as total_cost_usd,
       COALESCE(agg.files_edited, 0) as files_edited,
       COALESCE(agg.lines_added, 0) as lines_added,
-      COALESCE(agg.lines_removed, 0) as lines_removed
+      COALESCE(agg.lines_removed, 0) as lines_removed,
+      ${MONITOR_BROWSING_COLUMNS}
     FROM page
     LEFT JOIN agg ON agg.session_id = page.id
+    LEFT JOIN browsing_sessions bs ON bs.id = page.id
     ORDER BY
       CASE page.status WHEN 'active' THEN 0 WHEN 'idle' THEN 1 ELSE 2 END,
       datetime(page.last_event_at) DESC,
       page.id DESC
-  `).all(...queryValues) as MonitorSessionRow[];
+  `).all(...queryValues) as Array<Omit<MonitorSessionRow, 'context_pct'>>;
 
-  return { sessions, total: sessions.length };
+  return { sessions: sessions.map(withMonitorOccupancy), total: sessions.length };
 }
 
 /**
@@ -1932,10 +1953,12 @@ export function getMonitorSessionWithEvents(sessionId: string, eventLimit = 10):
       COALESCE((SELECT SUM(e.cost_usd) FROM events e WHERE e.session_id = s.id AND ${countedUsage}), 0) as total_cost_usd,
       COALESCE((SELECT COUNT(DISTINCT json_extract(e.metadata, '$.file_path')) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND e.tool_name IN ('Edit', 'Write', 'MultiEdit', 'apply_patch', 'write_stdin') AND json_extract(e.metadata, '$.file_path') IS NOT NULL), 0) as files_edited,
       COALESCE((SELECT SUM(CAST(json_extract(e.metadata, '$.lines_added') AS INTEGER)) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND json_extract(e.metadata, '$.lines_added') IS NOT NULL), 0) as lines_added,
-      COALESCE((SELECT SUM(CAST(json_extract(e.metadata, '$.lines_removed') AS INTEGER)) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND json_extract(e.metadata, '$.lines_removed') IS NOT NULL), 0) as lines_removed
+      COALESCE((SELECT SUM(CAST(json_extract(e.metadata, '$.lines_removed') AS INTEGER)) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND json_extract(e.metadata, '$.lines_removed') IS NOT NULL), 0) as lines_removed,
+      ${MONITOR_BROWSING_COLUMNS}
     FROM sessions s
+    LEFT JOIN browsing_sessions bs ON bs.id = s.id
     WHERE s.id = ?
-  `).get(sessionId) as MonitorSessionRow | undefined;
+  `).get(sessionId) as Omit<MonitorSessionRow, 'context_pct'> | undefined;
 
   const events = db.prepare(`
     SELECT * FROM events
@@ -1944,7 +1967,7 @@ export function getMonitorSessionWithEvents(sessionId: string, eventLimit = 10):
     LIMIT ?
   `).all(sessionId, limit) as MonitorEventRow[];
 
-  return { session, events };
+  return { session: session ? withMonitorOccupancy(session) : undefined, events };
 }
 
 function monitorTranscriptDetail(event: MonitorTranscriptEvent): string | undefined {

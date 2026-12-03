@@ -6,6 +6,7 @@ import test, { after, before } from 'node:test';
 
 import type { closeDb as closeDbType, getDb as getDbType } from '../src/db/connection.js';
 import type {
+  getMonitorSessionWithEvents as getMonitorSessionWithEventsType,
   getMonitorStats as getMonitorStatsType,
   getMonitorToolStats as getMonitorToolStatsType,
   listMonitorEvents as listMonitorEventsType,
@@ -19,6 +20,7 @@ let getMonitorToolStats: typeof getMonitorToolStatsType;
 let listMonitorSessions: typeof listMonitorSessionsType;
 let listMonitorEvents: typeof listMonitorEventsType;
 let getMonitorStats: typeof getMonitorStatsType;
+let getMonitorSessionWithEvents: typeof getMonitorSessionWithEventsType;
 let monitorDate = '';
 let monitorSince = '';
 let monitorUntil = '';
@@ -41,6 +43,7 @@ before(async () => {
   listMonitorSessions = queries.listMonitorSessions;
   listMonitorEvents = queries.listMonitorEvents;
   getMonitorStats = queries.getMonitorStats;
+  getMonitorSessionWithEvents = queries.getMonitorSessionWithEvents;
   initSchema();
 
   const db = getDb();
@@ -143,4 +146,52 @@ test('monitor session and event queries apply filters, limits, and rollups', () 
   assert.equal(stats.total_events, 2);
   assert.equal(stats.tool_breakdown.apply_patch, 2);
   assert.equal(stats.total_cost_usd, 0.35);
+});
+
+test('monitor sessions carry the browsing session title, occupancy, and projection contract', () => {
+  const db = getDb();
+  assert.equal(fs.realpathSync(db.name), fs.realpathSync(path.join(tempDir, 'test.db')));
+  db.prepare(`
+    INSERT INTO browsing_sessions (
+      id, agent, project, first_message, title, parent_session_id, integration_mode, fidelity,
+      context_used_tokens, context_window_tokens
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('monitor-a', 'codex', 'alpha', 'Fix the parser', 'Parser repair', 'parent-a', 'codex-jsonl', 'full', 64_000, 256_000);
+
+  const enriched = {
+    title: 'Parser repair',
+    first_message: 'Fix the parser',
+    context_used_tokens: 64_000,
+    context_window_tokens: 256_000,
+    context_pct: 25,
+    integration_mode: 'codex-jsonl',
+    fidelity: 'full',
+    parent_session_id: 'parent-a',
+  };
+  const bare = {
+    title: null,
+    first_message: null,
+    context_used_tokens: null,
+    context_window_tokens: null,
+    context_pct: null,
+    integration_mode: null,
+    fidelity: null,
+    parent_session_id: null,
+  };
+  const pick = (row: Record<string, unknown> | undefined) => Object.fromEntries(
+    Object.keys(enriched).map(key => [key, row?.[key]]),
+  );
+
+  const { sessions } = listMonitorSessions({ limit: 0 });
+  assert.deepEqual(pick(sessions.find(s => s.id === 'monitor-a') as unknown as Record<string, unknown>), enriched);
+  assert.deepEqual(pick(sessions.find(s => s.id === 'monitor-b') as unknown as Record<string, unknown>), bare);
+
+  assert.deepEqual(pick(getMonitorSessionWithEvents('monitor-a', 0).session as unknown as Record<string, unknown>), enriched);
+  assert.deepEqual(pick(getMonitorSessionWithEvents('monitor-b', 0).session as unknown as Record<string, unknown>), bare);
+
+  db.prepare('UPDATE browsing_sessions SET context_window_tokens = NULL WHERE id = ?').run('monitor-a');
+  const unknownWindow = getMonitorSessionWithEvents('monitor-a', 0).session;
+  assert.equal(unknownWindow?.context_pct, null);
+  assert.equal(unknownWindow?.context_used_tokens, 64_000);
+  db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run('monitor-a');
 });
