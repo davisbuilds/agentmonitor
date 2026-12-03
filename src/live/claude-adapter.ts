@@ -121,6 +121,24 @@ function hookTitleFor(row: EventRow, metadata: Record<string, unknown>): string 
   return row.event_type.replace(/_/g, ' ');
 }
 
+const HOOK_FLATTENED_ARGUMENT_KEYS = ['command', 'file_path', 'pattern', 'query', 'url'] as const;
+
+function hookToolCallPayload(row: EventRow, metadata: Record<string, unknown>): Record<string, unknown> {
+  const { tool_input: toolInput, input, ...rest } = metadata;
+  const flattened: Record<string, unknown> = {};
+  for (const key of HOOK_FLATTENED_ARGUMENT_KEYS) {
+    if (key in rest) {
+      flattened[key] = rest[key];
+      delete rest[key];
+    }
+  }
+  return {
+    ...rest,
+    tool_name: row.tool_name ?? 'unknown',
+    input: toolInput ?? input ?? (Object.keys(flattened).length > 0 ? flattened : null),
+  };
+}
+
 function buildClaudeHookLiveItem(
   row: EventRow,
   metadata: Record<string, unknown>,
@@ -146,11 +164,7 @@ function buildClaudeHookLiveItem(
         status: row.status,
         created_at: createdAt,
         source_item_id: toolUseId ? `claude-hook:${toolUseId}:${row.event_id ?? row.id}` : baseId,
-        payload: {
-          tool_name: row.tool_name ?? 'unknown',
-          input: metadata.tool_input ?? metadata.input ?? null,
-          ...metadata,
-        },
+        payload: hookToolCallPayload(row, metadata),
       };
     }
     case 'file_change':
@@ -262,17 +276,18 @@ export function syncClaudeHookLiveEvent(
     clearEndedAtOnActive: true,
   });
 
+  const stored = db.prepare(`
+    SELECT live_status, last_item_at, fidelity, integration_mode
+    FROM browsing_sessions
+    WHERE id = ?
+  `).get(row.session_id) as {
+    live_status: string | null;
+    last_item_at: string | null;
+    fidelity: ProjectionFidelity | null;
+    integration_mode: string | null;
+  } | undefined;
+
   if (isTranscriptBacked) {
-    const stored = db.prepare(`
-      SELECT live_status, last_item_at, fidelity, integration_mode
-      FROM browsing_sessions
-      WHERE id = ?
-    `).get(row.session_id) as {
-      live_status: string | null;
-      last_item_at: string | null;
-      fidelity: ProjectionFidelity | null;
-      integration_mode: string | null;
-    } | undefined;
     return {
       inserted_turns: 0,
       inserted_items: 0,
@@ -309,8 +324,8 @@ export function syncClaudeHookLiveEvent(
   return {
     inserted_turns: insertedTurns,
     inserted_items: insertedItems,
-    live_status: liveStatus,
-    last_item_at: timestamp,
+    live_status: stored?.live_status ?? liveStatus,
+    last_item_at: stored?.last_item_at ?? timestamp,
     fidelity: 'summary',
     integration_mode: 'claude-hook',
   };

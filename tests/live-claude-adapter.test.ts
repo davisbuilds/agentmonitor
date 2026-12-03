@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
+import type { EventRow } from '../src/db/queries.js';
 import type { ParsedSession } from '../src/parser/claude-code.js';
 
 let tempDir = '';
@@ -13,6 +14,7 @@ let initSchema: typeof import('../src/db/schema.js').initSchema;
 let parseSessionMessages: typeof import('../src/parser/claude-code.js').parseSessionMessages;
 let insertParsedSession: typeof import('../src/parser/claude-code.js').insertParsedSession;
 let syncClaudeLiveSession: typeof import('../src/live/claude-adapter.js').syncClaudeLiveSession;
+let syncClaudeHookLiveEvent: typeof import('../src/live/claude-adapter.js').syncClaudeHookLiveEvent;
 /* eslint-enable @typescript-eslint/consistent-type-imports */
 
 before(async () => {
@@ -24,7 +26,7 @@ before(async () => {
   closeDb = dbModule.closeDb;
   ({ initSchema } = await import('../src/db/schema.js'));
   ({ parseSessionMessages, insertParsedSession } = await import('../src/parser/claude-code.js'));
-  ({ syncClaudeLiveSession } = await import('../src/live/claude-adapter.js'));
+  ({ syncClaudeLiveSession, syncClaudeHookLiveEvent } = await import('../src/live/claude-adapter.js'));
 
   initSchema();
 });
@@ -455,4 +457,136 @@ test('Claude hooks project a claude-hook summary row, upgrade cleanly to claude-
   const itemsAfterHook = db.prepare('SELECT COUNT(*) FROM session_items WHERE session_id = ?').pluck().get(sessionId);
   assert.equal(turnsAfterHook, 2);
   assert.equal(itemsAfterHook, 2);
+});
+
+function makeHookRow(overrides: Partial<EventRow> & Pick<EventRow, 'id' | 'session_id' | 'event_type'>): EventRow {
+  return {
+    event_id: `claude-hook-row-${overrides.id}`,
+    schema_version: 1,
+    agent_type: 'claude_code',
+    tool_name: null,
+    status: 'success',
+    tokens_in: 0,
+    tokens_out: 0,
+    branch: null,
+    project: 'demo-app',
+    duration_ms: null,
+    created_at: '2026-03-24 12:00:00',
+    client_timestamp: new Date().toISOString(),
+    metadata: '{}',
+    payload_truncated: 0,
+    model: null,
+    cost_usd: null,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    source: 'hook',
+    ...overrides,
+  };
+}
+
+const ARGUMENTS_OFF = {
+  capturePrompts: true,
+  captureReasoning: true,
+  captureToolArguments: false,
+  diffPayloadMaxBytes: 1024,
+};
+
+test('Claude hook tool calls keep no copy of their arguments when argument capture is off', () => {
+  const db = getDb();
+  const sessionId = 'live-claude-hook-args-off';
+  syncClaudeHookLiveEvent(db, makeHookRow({
+    id: 9001,
+    session_id: sessionId,
+    event_type: 'tool_use',
+    tool_name: 'Bash',
+    metadata: JSON.stringify({
+      tool_use_id: 'toolu_args_off',
+      command: 'cat secret-command-marker',
+      file_path: 'secret-path-marker',
+      pattern: 'secret-pattern-marker',
+      query: 'secret-query-marker',
+      url: 'https://secret-url-marker.example',
+      tool_input: { command: 'secret-tool-input-marker' },
+      lines_added: 3,
+    }),
+  }), { privacyPolicy: ARGUMENTS_OFF });
+
+  const payloadJson = db.prepare('SELECT payload_json FROM session_items WHERE session_id = ?')
+    .pluck().get(sessionId) as string;
+  assert.doesNotMatch(payloadJson, /secret-/);
+  const payload = JSON.parse(payloadJson) as Record<string, unknown>;
+  assert.deepEqual(payload.input, { redacted: true });
+  assert.equal(payload.input_redacted, true);
+  assert.equal(payload.tool_name, 'Bash');
+  assert.equal(payload.tool_use_id, 'toolu_args_off');
+  assert.equal(payload.lines_added, 3);
+});
+
+test('Claude hook tool calls carry the flattened hook arguments as input when capture is on', () => {
+  const db = getDb();
+  const sessionId = 'live-claude-hook-args-on';
+  syncClaudeHookLiveEvent(db, makeHookRow({
+    id: 9002,
+    session_id: sessionId,
+    event_type: 'tool_use',
+    tool_name: 'Grep',
+    metadata: JSON.stringify({ tool_use_id: 'toolu_args_on', pattern: 'TODO', file_path: 'src' }),
+  }), { privacyPolicy: { ...ARGUMENTS_OFF, captureToolArguments: true } });
+
+  const payload = JSON.parse(db.prepare('SELECT payload_json FROM session_items WHERE session_id = ?')
+    .pluck().get(sessionId) as string) as Record<string, unknown>;
+  assert.deepEqual(payload.input, { pattern: 'TODO', file_path: 'src' });
+  assert.equal(payload.pattern, undefined);
+  assert.equal(payload.file_path, undefined);
+});
+
+function sessionLifecycle(sessionId: string) {
+  return getDb().prepare(`
+    SELECT live_status, ended_at, last_item_at FROM browsing_sessions WHERE id = ?
+  `).get(sessionId) as { live_status: string | null; ended_at: string | null; last_item_at: string | null };
+}
+
+test('a spooled session_end older than the session\'s newest hook activity keeps the session open', () => {
+  const db = getDb();
+  const sessionId = 'live-claude-hook-stale-end';
+  const older = new Date(Date.now() - 60_000).toISOString();
+  const newer = new Date().toISOString();
+
+  syncClaudeHookLiveEvent(db, makeHookRow({
+    id: 9010, session_id: sessionId, event_type: 'user_prompt', client_timestamp: newer,
+    metadata: JSON.stringify({ prompt: 'Keep working' }),
+  }));
+  const result = syncClaudeHookLiveEvent(db, makeHookRow({
+    id: 9011, session_id: sessionId, event_type: 'session_end', client_timestamp: older,
+  }));
+
+  assert.deepEqual(sessionLifecycle(sessionId), { live_status: 'live', ended_at: null, last_item_at: newer });
+  assert.equal(result.live_status, 'live');
+  assert.equal(result.last_item_at, newer);
+  const statuses = db.prepare(`
+    SELECT status FROM session_items WHERE session_id = ? AND kind = 'status_change'
+  `).pluck().all(sessionId);
+  assert.deepEqual(statuses, ['session_end']);
+});
+
+test('a spooled session_end older than a transcript-backed session\'s newest activity keeps it open', () => {
+  const db = getDb();
+  const sessionId = 'live-claude-transcript-stale-end';
+  const older = new Date(Date.now() - 60_000).toISOString();
+  const newer = new Date().toISOString();
+  const jsonl = makeSession(sessionId, [
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Start' }] }, timestamp: newer },
+  ]);
+  const parsed = parseSessionMessages(jsonl, sessionId, `/tmp/${sessionId}.jsonl`);
+  insertParsedSession(db, parsed, `/tmp/${sessionId}.jsonl`, 128, 'hash-stale-end');
+  syncClaudeLiveSession(db, parsed);
+  const before = sessionLifecycle(sessionId);
+
+  const result = syncClaudeHookLiveEvent(db, makeHookRow({
+    id: 9020, session_id: sessionId, event_type: 'session_end', client_timestamp: older,
+  }));
+
+  assert.equal(before.live_status, 'live');
+  assert.deepEqual(sessionLifecycle(sessionId), before);
+  assert.equal(result.live_status, before.live_status);
 });

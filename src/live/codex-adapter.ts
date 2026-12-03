@@ -396,17 +396,18 @@ export function syncCodexSummaryLiveEvent(
     clearEndedAtOnActive: true,
   });
 
+  const stored = db.prepare(`
+    SELECT live_status, last_item_at, fidelity, integration_mode
+    FROM browsing_sessions
+    WHERE id = ?
+  `).get(row.session_id) as {
+    live_status: string | null;
+    last_item_at: string | null;
+    fidelity: ProjectionFidelity | null;
+    integration_mode: string | null;
+  } | undefined;
+
   if (isTranscriptBacked) {
-    const stored = db.prepare(`
-      SELECT live_status, last_item_at, fidelity, integration_mode
-      FROM browsing_sessions
-      WHERE id = ?
-    `).get(row.session_id) as {
-      live_status: string | null;
-      last_item_at: string | null;
-      fidelity: ProjectionFidelity | null;
-      integration_mode: string | null;
-    } | undefined;
     return {
       inserted_turns: 0,
       inserted_items: 0,
@@ -443,8 +444,8 @@ export function syncCodexSummaryLiveEvent(
   return {
     inserted_turns: insertedTurns,
     inserted_items: insertedItems,
-    live_status: liveStatus,
-    last_item_at: timestamp,
+    live_status: stored?.live_status ?? liveStatus,
+    last_item_at: stored?.last_item_at ?? timestamp,
     fidelity: 'summary',
     integration_mode: integrationMode,
   };

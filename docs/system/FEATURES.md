@@ -510,7 +510,10 @@ enter activity or usage totals.
 
 - Live prompt, reasoning, and tool-argument capture can each be disabled.
 - Tool names and structural evidence can remain visible while sensitive arguments
-  are redacted.
+  are redacted. With tool-argument capture off, live tool calls and command
+  executions keep no copy of their arguments anywhere in the item, including the
+  flattened `command`/`file_path`/`pattern`/`query`/`url` fields the Claude hooks
+  send and nested OTEL payload arguments.
 - Instruction-load telemetry records file identity and provider metadata; the hook
   does not read or emit instruction contents.
 - Trace-quality list rows and aggregate warehouse exports are content-free.
