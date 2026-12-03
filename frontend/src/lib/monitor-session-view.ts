@@ -1,19 +1,30 @@
 import type { AgentEvent, Session } from './api/client';
 import { parseTimestamp } from './format';
 import { mergeSessionAggregates } from './monitor-session-merge';
+import { getSessionPreviewText } from './session-text';
 
 /** How many of a session's events its Monitor view reads and keeps. */
 export const SESSION_EVENT_LIMIT = 50;
+
+const PROJECTION_FIELDS = [
+  'title', 'first_message', 'context_used_tokens', 'context_window_tokens', 'context_pct',
+  'integration_mode', 'fidelity', 'parent_session_id',
+] as const;
 
 /**
  * The followed session's figures. The card's row is the one live events keep
  * current; the session's own read covers a session the cards do not list
  * (ended, or hidden by the agent filter). With both, each figure takes the
- * larger, as a card's backfill does.
+ * larger, as a card's backfill does; title and occupancy come from the card,
+ * which backfills refresh, else from the session's read.
  */
 export function followedSessionSummary(cardRow: Session | null, detailRow: Session | null): Session | null {
-  if (cardRow && detailRow) return mergeSessionAggregates(cardRow, detailRow);
-  return cardRow ?? detailRow;
+  if (!cardRow || !detailRow) return cardRow ?? detailRow;
+  const merged: Session = mergeSessionAggregates(cardRow, detailRow);
+  for (const field of PROJECTION_FIELDS) {
+    (merged as unknown as Record<string, unknown>)[field] = cardRow[field] ?? detailRow[field] ?? null;
+  }
+  return merged;
 }
 
 function eventTime(event: AgentEvent): number {
@@ -77,4 +88,23 @@ export function sessionEventDetail(event: AgentEvent): string | null {
     if (value) return value;
   }
   return text(nested(meta.error, 'message')) ?? text(nested(meta.arguments, 'cmd'));
+}
+
+export interface SessionOccupancy { used: number | null; window: number | null; pct: number; }
+
+/** The session's context-window occupancy, or null while the projection has no window evidence. */
+export function sessionOccupancy(session: Session | null): SessionOccupancy | null {
+  if (session?.context_pct == null) return null;
+  return {
+    used: session.context_used_tokens ?? null,
+    window: session.context_window_tokens ?? null,
+    pct: session.context_pct,
+  };
+}
+
+/** The session's harness title or opening prompt, or null when neither is known. */
+export function monitorSessionTitle(session: Session): string | null {
+  const title = session.title?.replace(/\s+/g, ' ').trim();
+  if (title) return title;
+  return getSessionPreviewText(session.first_message);
 }

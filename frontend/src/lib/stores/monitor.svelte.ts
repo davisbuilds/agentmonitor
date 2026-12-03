@@ -1,4 +1,4 @@
-import { fetchSessionDetail, fetchLiveSessions, statsParams, type Stats, type AgentEvent, type Session, type FilterOptions, type QuotaMonitorData } from '../api/client';
+import { fetchSessionDetail, statsParams, type Stats, type AgentEvent, type Session, type FilterOptions, type QuotaMonitorData } from '../api/client';
 import { parseTimestamp } from '../format';
 import { mergeSessionAggregates } from '../monitor-session-merge';
 import { addEventUsage } from '../monitor-token-totals';
@@ -116,27 +116,6 @@ export function trackedEditedFileSessionCount(): number { return editedFilesBySe
 // the current agent filter hides a session.
 export const EDITED_FILE_SESSION_CAP = 500;
 
-// WHY: Occupancy is a v2 projection. Join it by ID at render so v1 stream updates cannot overwrite it.
-export interface SessionOccupancy { used: number | null; window: number | null; pct: number; }
-let occupancyBySession = $state<Record<string, SessionOccupancy>>({});
-export function getSessionOccupancy(id: string): SessionOccupancy | null {
-  return occupancyBySession[id] ?? null;
-}
-export async function refreshOccupancy(): Promise<void> {
-  try {
-    // WHY: Request the endpoint ceiling so a short default page cannot omit occupancy for a displayed
-    // card.
-    const res = await fetchLiveSessions({ limit: 500 });
-    const next: Record<string, SessionOccupancy> = {};
-    for (const s of res.data) {
-      if (s.context_pct == null) continue;
-      next[s.id] = { used: s.context_used_tokens, window: s.context_window_tokens, pct: s.context_pct };
-    }
-    occupancyBySession = next;
-  } catch (err) {
-    console.error('Failed to load session occupancy:', err);
-  }
-}
 let autoImportSignal = $state(0);
 export function getAutoImportSignal(): number { return autoImportSignal; }
 
@@ -186,7 +165,6 @@ export function handleSessionUpdate(update: Record<string, unknown>): void {
     // card.
     if (sessions.some((s) => s.id === update.session_id)) {
       void backfillSession(update.session_id);
-      void refreshOccupancy();
     }
   }
 }

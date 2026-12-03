@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { AgentEvent, Session } from './api/client';
 import {
   followedSessionSummary,
+  monitorSessionTitle,
+  sessionOccupancy,
   sessionEventDetail,
   sessionEventLabel,
   sessionRecentEvents,
@@ -123,5 +125,49 @@ describe('sessionEventDetail', () => {
     expect(sessionEventDetail(event({ metadata: undefined }))).toBeNull();
     expect(sessionEventDetail(event({ metadata: '{not json' }))).toBeNull();
     expect(sessionEventDetail(event({ metadata: { command: '   ' } }))).toBeNull();
+  });
+});
+
+describe('sessionOccupancy', () => {
+  it('reads the projected occupancy off the session row', () => {
+    expect(sessionOccupancy(session({ context_used_tokens: 50_000, context_window_tokens: 200_000, context_pct: 25 })))
+      .toEqual({ used: 50_000, window: 200_000, pct: 25 });
+  });
+
+  it('is unknown without a projected percentage', () => {
+    expect(sessionOccupancy(session({ context_used_tokens: 50_000, context_window_tokens: null, context_pct: null }))).toBeNull();
+    expect(sessionOccupancy(session())).toBeNull();
+    expect(sessionOccupancy(null)).toBeNull();
+  });
+});
+
+describe('monitorSessionTitle', () => {
+  it('prefers the harness title, then the opening prompt', () => {
+    expect(monitorSessionTitle(session({ title: '  Parser   repair ', first_message: 'Fix it' }))).toBe('Parser repair');
+    expect(monitorSessionTitle(session({ title: null, first_message: 'Fix the\nparser' }))).toBe('Fix the parser');
+  });
+
+  it('is nothing when the projection names no title', () => {
+    expect(monitorSessionTitle(session())).toBeNull();
+    expect(monitorSessionTitle(session({ first_message: '<local-command-caveat>x</local-command-caveat>' }))).toBeNull();
+  });
+});
+
+describe('followedSessionSummary projection fields', () => {
+  it('carries the projection fields from the session\'s own read', () => {
+    const card = session({ event_count: 5 });
+    const detail = session({ event_count: 3, title: 'Parser repair', context_pct: 40, context_used_tokens: 80, context_window_tokens: 200 });
+    const summary = followedSessionSummary(card, detail);
+    expect(summary?.title).toBe('Parser repair');
+    expect(sessionOccupancy(summary)).toEqual({ used: 80, window: 200, pct: 40 });
+    expect(summary?.event_count).toBe(5);
+  });
+
+  it('keeps the card\'s refreshed projection over the session\'s earlier read', () => {
+    const card = session({ title: 'Renamed', context_pct: 55, context_used_tokens: 110, context_window_tokens: 200 });
+    const detail = session({ title: 'Parser repair', context_pct: 40, context_used_tokens: 80, context_window_tokens: 200 });
+    const summary = followedSessionSummary(card, detail);
+    expect(summary?.title).toBe('Renamed');
+    expect(sessionOccupancy(summary)).toEqual({ used: 110, window: 200, pct: 55 });
   });
 });

@@ -5,7 +5,6 @@
     getAutoImportSignal,
     getEvents,
     getReconnectSignal,
-    getSessionOccupancy,
     getSessions,
   } from '../../stores/monitor.svelte';
   import {
@@ -33,7 +32,7 @@
   import { ApiError, fetchSessionDetail, type AgentEvent, type Session } from '../../api/client';
   import { pairedToolResult } from '../../live-stream-rows';
   import { buildActiveAgentLabel } from '../../monitor-analytics';
-  import { SESSION_EVENT_LIMIT, followedSessionSummary, sessionRecentEvents } from '../../monitor-session-view';
+  import { SESSION_EVENT_LIMIT, followedSessionSummary, sessionOccupancy, sessionRecentEvents } from '../../monitor-session-view';
   import ItemStream from '../live/ItemStream.svelte';
   import InspectorPanel from '../live/InspectorPanel.svelte';
   import SessionEvents from './SessionEvents.svelte';
@@ -208,7 +207,7 @@
     <SessionSummary
       session={summary}
       label={agentLabel}
-      occupancy={eventsOnly ? getSessionOccupancy(sessionId) : null}
+      occupancy={eventsOnly ? sessionOccupancy(summary) : null}
     />
   {/if}
 

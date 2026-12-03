@@ -120,21 +120,21 @@ so later readers know what still needs checking.
   nested transcripts over duplicate audit records. Do not claim full desktop
   coverage from local coding samples alone.
 
-### Converge v1 (`events`/`sessions`) and v2 (`browsing_sessions`/`session_items`) live projections
+### Converge v1 (`events`/`sessions`) and v2 (`browsing_sessions`/`session_items`) write paths
 
-- **What**: Eliminate the dual-store projection split where each harness
-  maintains two separate ingestion pipelines (`import_state` -> `events`/`sessions`
-  and `watched_files` -> `browsing_sessions`/`session_items`), a third
-  reconciliation layer (`session_trace_summary`), and separate UI readers
-  (Monitor Active Agents on v1 versus Live on v2).
+- **What**: each harness still maintains two ingestion pipelines
+  (`import_state` -> `events`/`sessions` and `watched_files` ->
+  `browsing_sessions`/`session_items`) plus a third reconciliation layer
+  (`session_trace_summary`). The UI reader split is closed: Monitor session rows
+  read title, occupancy, and projection contract from `browsing_sessions` by
+  primary key (2026-12-03).
 - **Why or evidence**: observed during the 2026-11-27 Antigravity parity work.
-  Maintaining parallel write paths per provider creates
-  cross-store drift, forces metadata-preservation guards to prevent one
-  pipeline from clobbering fields owned by the other, and multiplies the work
-  required to add or update any harness.
-- **Next**: converge Monitor Active Agents onto the v2 live projection, or
-  enforce a single unified write path per provider snapshot that updates every
-  derived read surface atomically.
+  Parallel write paths per provider create cross-store drift, force
+  metadata-preservation guards so one pipeline does not clobber fields the other
+  owns, and multiply the work of adding or updating a harness.
+- **Next**: enforce a single write path per provider snapshot that updates every
+  derived read surface atomically; overlaps the deferred `messages` versus
+  `session_items` payload deduplication.
 
 ### Tier 2 index consolidation
 

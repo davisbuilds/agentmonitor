@@ -213,6 +213,7 @@ test('QuotaPill and Monitor card display live Antigravity quota and context occu
   await expect(card).toBeVisible();
   await expect(card.locator('[title="Context: 355.9K / 1.0M tokens"]')).toBeVisible();
   await expect(card.getByText('34%')).toBeVisible();
+  await expect(card.getByTestId('agent-card-title')).toHaveText('Configuring Custom Instructions Files');
 });
 
 test('Sessions list shows Antigravity summary title, project, and nested subagent lineage', async ({ page }) => {
