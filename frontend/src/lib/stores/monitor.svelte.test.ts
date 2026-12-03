@@ -443,3 +443,34 @@ describe('edited-file tracking', () => {
     expect(store.getSessions()[0].files_edited).toBe(2);
   });
 });
+
+describe('projection fields on session cards', () => {
+  const projected = {
+    title: 'Parser repair',
+    context_used_tokens: 80_000,
+    context_window_tokens: 200_000,
+    context_pct: 40,
+    integration_mode: 'claude-jsonl',
+    fidelity: 'full',
+  };
+
+  it('keeps them when a live event updates the card', () => {
+    store.setSessions([session('s1', projected)]);
+    store.handleEventForSession(ev(1, {
+      session_id: 's1', agent_type: 'claude_code', event_type: 'tool_use', tool_name: 'Read',
+      created_at: '2026-09-11T00:05:00Z', metadata: '{}',
+    } as Partial<AgentEvent>));
+    expect(store.getSessions()[0]).toMatchObject({ ...projected, event_count: 1 });
+  });
+
+  it('refreshes them from the session read when its transcript is parsed', async () => {
+    fetchSessionDetail.mockReset();
+    fetchSessionDetail.mockResolvedValueOnce({ session: session('s1', { ...projected, context_pct: 55, context_used_tokens: 110_000 }) });
+    store.setSessions([session('s1', projected)]);
+
+    store.handleSessionUpdate({ type: 'session_parsed', session_id: 's1' });
+
+    await vi.waitFor(() => expect(store.getSessions()[0].context_pct).toBe(55));
+    expect(store.getSessions()[0].context_used_tokens).toBe(110_000);
+  });
+});

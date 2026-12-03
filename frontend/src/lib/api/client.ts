@@ -115,6 +115,15 @@ export interface Session {
   files_edited?: number;
   lines_added?: number;
   lines_removed?: number;
+  /** Projection fields from the session's browsing row. Only the Monitor sessions endpoints supply them; null when it has none. */
+  title?: string | null;
+  first_message?: string | null;
+  context_used_tokens?: number | null;
+  context_window_tokens?: number | null;
+  context_pct?: number | null;
+  integration_mode?: string | null;
+  fidelity?: string | null;
+  parent_session_id?: string | null;
 }
 
 export interface SelectOption {
@@ -1210,11 +1219,6 @@ export async function unpinSessionMessage(sessionId: string, messageId: number):
     method: 'DELETE',
   });
   return checkedJson(res, 'unpinSessionMessage');
-}
-
-export async function fetchLiveSessions(params: Record<string, string | number | boolean | undefined> = {}): Promise<{ data: LiveSession[]; total: number; cursor?: string }> {
-  const res = await fetch(`/api/v2/live/sessions${qs(params)}`);
-  return checkedJson(res, 'fetchLiveSessions');
 }
 
 export async function fetchLiveSettings(): Promise<LiveSettings> {

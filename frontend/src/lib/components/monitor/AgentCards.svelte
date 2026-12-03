@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { getSessions, getEvents, getSessionOccupancy } from '../../stores/monitor.svelte';
+  import { getSessions, getEvents } from '../../stores/monitor.svelte';
   import { formatCost, formatNumber, timeAgo, agentColor, parseTimestamp } from '../../format';
   import type { AgentEvent, Session } from '../../api/client';
   import { buildActiveAgentLabel, collapseEventRuns } from '../../monitor-analytics';
+  import { monitorSessionTitle, sessionOccupancy } from '../../monitor-session-view';
   import { SectionHeader, EmptyState, Badge } from '../ui';
   import AgentIcon from '../shared/AgentIcon.svelte';
   import ContextPill from './ContextPill.svelte';
@@ -58,7 +59,8 @@
   <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
     {#each sorted as session (session.id)}
       {@const recentEvents = eventsBySession.get(session.id) || []}
-      {@const occupancy = getSessionOccupancy(session.id)}
+      {@const occupancy = sessionOccupancy(session)}
+      {@const title = monitorSessionTitle(session)}
       <button
         class="w-full cursor-pointer rounded-lg border border-line bg-surface p-4 text-left transition-colors hover:border-line-strong"
         onclick={() => openSession(session.id)}
@@ -87,6 +89,10 @@
             <span class="text-meta text-text-faint">{timeAgo(session.last_event_at)}</span>
           </div>
         </div>
+
+        {#if title}
+          <div class="mb-1 truncate text-body text-text" title={title} data-testid="agent-card-title">{title}</div>
+        {/if}
 
         {#if session.project || session.branch}
           <div class="mb-2 truncate text-meta text-text-muted">

@@ -43,7 +43,8 @@ current command contract.
 Monitor provides current sessions as agent cards, recent events, aggregate stats,
 provider-native quota snapshots, and context-window occupancy. It consumes the v2
 Monitor reads and the shared SSE stream. Cards show the agent's icon or a generic
-terminal glyph and label idle or ended sessions. A card folds repeated recent
+terminal glyph, the session's title (the harness title, else its opening prompt,
+when the session browser has a row for it), and label idle or ended sessions. A card folds repeated recent
 events into one row with a count. The header's quota pill uses provider icons
 with accessible names and shows what is left of each provider's most-used window.
 The last known reading stays visible in a muted style when a refresh fails,

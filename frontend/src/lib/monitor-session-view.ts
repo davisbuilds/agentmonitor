@@ -1,6 +1,7 @@
 import type { AgentEvent, Session } from './api/client';
 import { parseTimestamp } from './format';
 import { mergeSessionAggregates } from './monitor-session-merge';
+import { getSessionPreviewText } from './session-text';
 
 /** How many of a session's events its Monitor view reads and keeps. */
 export const SESSION_EVENT_LIMIT = 50;
@@ -77,4 +78,23 @@ export function sessionEventDetail(event: AgentEvent): string | null {
     if (value) return value;
   }
   return text(nested(meta.error, 'message')) ?? text(nested(meta.arguments, 'cmd'));
+}
+
+export interface SessionOccupancy { used: number | null; window: number | null; pct: number; }
+
+/** The session's context-window occupancy, or null while the projection has no window evidence. */
+export function sessionOccupancy(session: Session | null): SessionOccupancy | null {
+  if (session?.context_pct == null) return null;
+  return {
+    used: session.context_used_tokens ?? null,
+    window: session.context_window_tokens ?? null,
+    pct: session.context_pct,
+  };
+}
+
+/** The session's harness title or opening prompt, or null when neither is known. */
+export function monitorSessionTitle(session: Session): string | null {
+  const title = session.title?.replace(/\s+/g, ' ').trim();
+  if (title) return title;
+  return getSessionPreviewText(session.first_message);
 }

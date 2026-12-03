@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Session } from '../../api/client';
   import { agentColor, formatCost, formatNumber, timeAgo } from '../../format';
-  import type { SessionOccupancy } from '../../stores/monitor.svelte';
+  import type { SessionOccupancy } from '../../monitor-session-view';
   import { Badge } from '../ui';
   import ContextPill from './ContextPill.svelte';
 

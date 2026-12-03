@@ -19,7 +19,6 @@
     getAutoImportSignal,
     getReconnectSignal,
     getStatsRefreshSignal,
-    refreshOccupancy,
   } from '../../stores/monitor.svelte';
   import { fetchStats, fetchEvents, fetchMonitorSessions, fetchFilterOptions, fetchUsageSummary, statsParams } from '../../api/client';
   import { monitorCostWindowParams } from '../../monitor-analytics';
@@ -77,7 +76,6 @@
       setQuotaMonitor(statsData.quota_monitor || statsData.usage_monitor || []);
       setEvents(eventsData.events || []);
       setSessions(sessionsData.sessions || []);
-      void refreshOccupancy();
     } catch (err) {
       if (!isCurrent()) return;
       console.error('Failed to load monitor data:', err);
