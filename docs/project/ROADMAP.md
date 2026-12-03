@@ -34,8 +34,8 @@ possibilities.
 - Treat `/app/`, `/api/v2/*`, and the `amon` CLI as the product center, and keep
   CLI access at parity with UI data so agents can retrieve the same evidence
   without browser automation.
-- Preserve v1 where ingestion, provider quotas, shared SSE, or current tests still
-  depend on it; add no new product reads there.
+- Keep v1 to ingestion, provider quotas, health, and shared SSE; its read routes
+  are retired, and every read belongs on `/api/v2/*`.
 - Close capture gaps in the sources already ingested before adding new ones:
   Codex sessions archived before their first import, Codex interruptions, and
   Codex app jobs told apart by their recorded `originator` rather than prompt
