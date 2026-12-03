@@ -180,6 +180,34 @@ test('a merged pull request whose details answered in part keeps what was known,
   assert.equal(asked.length, 2, 'and, whole, never again');
 });
 
+for (const state of ['MERGED', 'CLOSED'] as const) {
+  test(`a ${state.toLowerCase()} pull request that GitHub later reports missing keeps its final state, and is not asked about again`, async () => {
+    const repo = `owner/zeta-${state.toLowerCase()}`;
+    const mergedAt = state === 'MERGED' ? '2026-03-02T00:00:00Z' : null;
+    db.prepare(`INSERT INTO github_pull_requests (repo, number, state, merged_at, created_at, checked_at, additions, details_at)
+      VALUES (?, 5, ?, ?, '2026-03-01T00:00:00Z', '2026-03-02T01:00:00Z', 12, NULL)`).run(repo, state, mergedAt);
+    db.prepare("INSERT INTO github_pull_request_commits (repo, number, sha, source) VALUES (?, 5, 'kept', 'local')").run(repo);
+    const keys = [{ repo, number: 5 }];
+    let asked = 0;
+    const lookup: Lookup = async keysAsked => {
+      asked += keysAsked.length;
+      return new Map(keysAsked.map(key => [pullRequestKey(key), null]));
+    };
+    const now = new Date('2026-04-01T00:00:00Z');
+
+    const report = await syncPullRequestStates(db, keys, { lookup, now });
+    assert.equal(asked, 1);
+    assert.deepEqual(report, { checked: 1, merged: 0, unanswered: 0 });
+    assert.deepEqual(db.prepare('SELECT state, merged_at, created_at, checked_at, additions, details_at FROM github_pull_requests WHERE repo = ?').get(repo), {
+      state, merged_at: mergedAt, created_at: '2026-03-01T00:00:00Z', checked_at: now.toISOString(), additions: 12, details_at: now.toISOString(),
+    });
+    assert.deepEqual(members(repo, 5), ['kept local']);
+
+    await syncPullRequestStates(db, keys, { lookup, now: new Date(now.getTime() + 60_000) });
+    if (state === 'MERGED') assert.equal(asked, 1, 'a merged pull request with its details settled is not asked about again');
+  });
+}
+
 test("the search asks for the user's pull requests merged in a window, a page at a time, with their size and commits", () => {
   const query = searchQuery({ from: '2026-10-01', to: '2026-10-31' }, 'Y3Vyc29y');
   assert.match(query, /search\(type: ISSUE, first: 25, after: "Y3Vyc29y", query: "is:pr is:merged author:@me merged:2026-10-01\.\.2026-10-31"\)/);
