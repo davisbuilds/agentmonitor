@@ -196,7 +196,10 @@ boundaries (`POST /api/events`, `POST /api/events/batch`,
 `POST /api/otel/v1/logs`, `POST /api/otel/v1/metrics`, and hook-spool drain)
 broadcast any resulting live projection update over `liveBroadcaster`
 (`/api/v2/live/stream`) for newly stored events only (never on deduplicated
-events or offline imports).
+events or offline imports). A summary increment older than the session's
+`last_item_at` (a spooled hook drained late) still projects its item but leaves
+`live_status`, `ended_at`, and `last_item_at` alone, and the broadcast reports
+the stored lifecycle.
 
 ### Harness Adapters (`src/harnesses/`)
 

@@ -331,6 +331,7 @@ export function upsertProjectedSessionIncrement(
   const encoded = serializeContract(contract);
   const clearEndedAtOnActive = options.clearEndedAtOnActive === true;
   const isTranscriptBacked = `(browsing_sessions.file_path IS NOT NULL OR browsing_sessions.integration_mode IN ('codex-jsonl', 'claude-jsonl', 'antigravity-transcript'))`;
+  const isOlderThanStored = `(julianday(excluded.last_item_at) < julianday(browsing_sessions.last_item_at))`;
 
   db.prepare(`
     INSERT INTO browsing_sessions (
@@ -347,6 +348,7 @@ export function upsertProjectedSessionIncrement(
       relationship_type = COALESCE(browsing_sessions.relationship_type, excluded.relationship_type),
       started_at = COALESCE(browsing_sessions.started_at, excluded.started_at),
       ended_at = CASE
+        WHEN ${isOlderThanStored} THEN browsing_sessions.ended_at
         WHEN excluded.ended_at IS NOT NULL THEN excluded.ended_at
         WHEN ${isTranscriptBacked} THEN CASE
           WHEN ${clearEndedAtOnActive ? `excluded.live_status IN (${sqlStringList(RECENT_LIVE_STATUSES)})` : '0'} THEN NULL
@@ -364,6 +366,7 @@ export function upsertProjectedSessionIncrement(
         ELSE browsing_sessions.user_message_count + excluded.user_message_count
       END,
       live_status = CASE
+        WHEN ${isOlderThanStored} THEN COALESCE(browsing_sessions.live_status, excluded.live_status)
         WHEN ${isTranscriptBacked} THEN CASE
           WHEN excluded.ended_at IS NOT NULL
             OR excluded.live_status IN (${sqlStringList(RECENT_LIVE_STATUSES)})
@@ -381,6 +384,7 @@ export function upsertProjectedSessionIncrement(
           WHEN excluded.last_item_at IS NOT NULL AND excluded.last_item_at > browsing_sessions.last_item_at THEN excluded.last_item_at
           ELSE browsing_sessions.last_item_at
         END
+        WHEN ${isOlderThanStored} THEN browsing_sessions.last_item_at
         ELSE COALESCE(excluded.last_item_at, browsing_sessions.last_item_at)
       END,
       integration_mode = CASE
