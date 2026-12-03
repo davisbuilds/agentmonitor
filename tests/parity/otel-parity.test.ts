@@ -136,7 +136,7 @@ function makeCumulativeMetricsPayload(sessionId: string, value: number) {
 }
 
 async function getSessionEvents(sessionId: string): Promise<Array<Record<string, unknown>>> {
-  const res = await getJson(`/api/sessions/${encodeURIComponent(sessionId)}?event_limit=50`);
+  const res = await getJson(`/api/v2/monitor/sessions/${encodeURIComponent(sessionId)}?event_limit=50`);
   assert.equal(res.status, 200);
   const body = await res.json();
   return body.events as Array<Record<string, unknown>>;

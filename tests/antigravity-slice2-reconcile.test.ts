@@ -500,14 +500,14 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
     try {
       let activeIds: string[] = [];
       for (let i = 0; i < 60; i++) {
-        const res = await fetch(`${baseUrl}/api/sessions?exclude_status=ended&limit=0`);
+        const res = await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=0`);
         const body = await res.json() as { sessions: Array<{ id: string; status: string }> };
         activeIds = body.sessions.map(s => s.id);
         if (activeIds.includes(rootId) && activeIds.includes(childId)) break;
         await delay(100);
       }
-      assert.ok(activeIds.includes(rootId), 'active root Antigravity session appears in /api/sessions');
-      assert.ok(activeIds.includes(childId), 'active child Antigravity subagent appears in /api/sessions');
+      assert.ok(activeIds.includes(rootId), 'active root Antigravity session appears in /api/v2/monitor/sessions');
+      assert.ok(activeIds.includes(childId), 'active child Antigravity subagent appears in /api/v2/monitor/sessions');
       assert.ok(!activeIds.includes(oldId), 'historical Antigravity session excluded from Active Agents');
 
       const monitorV2 = await (await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=0`)).json() as {

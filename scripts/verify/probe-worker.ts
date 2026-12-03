@@ -293,7 +293,6 @@ function planRoutes(ids: { codexSession?: string; claudeSession?: string; monito
     `${prefix}/${name}?${window}`, `${prefix}/${name}?${window}&agent=codex`,
   ]);
   const routes = [
-    '/api/stats', '/api/events?limit=50', '/api/events?agent_type=codex&limit=50', '/api/sessions?limit=50', '/api/filter-options',
     '/api/v2/agents', '/api/v2/projects',
     ...withAgent('/api/v2/analytics', ['activity', 'agents', 'hour-of-week', 'projects', 'skills/daily', 'skills/health', 'summary', 'tools', 'top-sessions', 'velocity']),
     ...withAgent('/api/v2/usage', ['agents', 'daily', 'facets', 'models', 'models/daily', 'overview', 'projects', 'summary', 'top-sessions', 'tiers']),

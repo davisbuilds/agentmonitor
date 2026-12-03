@@ -47,13 +47,13 @@ View only Codex events in the API:
 
 ```bash
 # All Codex events
-curl http://localhost:3141/api/events?agent_type=codex
+curl 'http://localhost:3141/api/v2/monitor/events?agent=codex'
 
 # Only OTel-sourced events
-curl http://localhost:3141/api/events?source=otel
+curl 'http://localhost:3141/api/v2/monitor/events?source=otel'
 
 # Combined filters
-curl http://localhost:3141/api/events?agent_type=codex&source=otel
+curl 'http://localhost:3141/api/v2/monitor/events?agent=codex&source=otel'
 ```
 
 ## Notes

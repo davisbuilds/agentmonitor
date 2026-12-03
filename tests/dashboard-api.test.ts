@@ -68,7 +68,7 @@ async function seedTestData() {
   assert.ok(res.status >= 200 && res.status < 300, `batch ingest failed: ${res.status}`);
 }
 
-describe('GET /api/stats', () => {
+describe('GET /api/v2/monitor/stats', () => {
   test('includes provider quota snapshots on initial load', async () => {
     await seedTestData();
     await postJson(`${baseUrl}/api/provider-quotas/claude/statusline`, {
@@ -85,7 +85,7 @@ describe('GET /api/stats', () => {
       secondary: { used_percent: 24, resets_at: 1_777_416_387, window_minutes: 10080 },
     });
 
-    const res = await fetch(`${baseUrl}/api/stats`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/stats`);
     assert.equal(res.status, 200);
 
     const body = await res.json() as {
@@ -167,7 +167,7 @@ describe('GET /api/stats', () => {
     const batch = await postJson(`${baseUrl}/api/events/batch`, { events });
     assert.equal(batch.status, 201);
 
-    const res = await fetch(`${baseUrl}/api/stats?agent_type=codex`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/stats?agent_type=codex`);
     assert.equal(res.status, 200);
     const body = await res.json() as {
       total_events: number;
@@ -183,11 +183,11 @@ describe('GET /api/stats', () => {
   });
 });
 
-describe('GET /api/stats/tools', () => {
+describe('GET /api/v2/monitor/tools', () => {
   test('returns tool analytics with frequency, error rate, avg duration', async () => {
     await seedTestData();
 
-    const res = await fetch(`${baseUrl}/api/stats/tools`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/tools`);
     assert.equal(res.status, 200);
 
     const body = await res.json() as { tools: Array<Record<string, unknown>> };
@@ -209,7 +209,7 @@ describe('GET /api/stats/tools', () => {
   test('filters by agent_type', async () => {
     await seedTestData();
 
-    const res = await fetch(`${baseUrl}/api/stats/tools?agent_type=codex`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/tools?agent_type=codex`);
     const body = await res.json() as { tools: Array<Record<string, unknown>> };
 
     assert.ok(body.tools.every(t => {
@@ -219,7 +219,7 @@ describe('GET /api/stats/tools', () => {
   });
 
   test('returns empty array when no tool events', async () => {
-    const res = await fetch(`${baseUrl}/api/stats/tools`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/tools`);
     const body = await res.json() as { tools: Array<Record<string, unknown>> };
     assert.deepEqual(body.tools, []);
   });
@@ -231,7 +231,7 @@ describe('GET /api/stats/tools', () => {
     startOfDay.setUTCHours(0, 0, 0, 0);
     const since = encodeURIComponent(startOfDay.toISOString());
 
-    const res = await fetch(`${baseUrl}/api/stats/tools?since=${since}`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/tools?since=${since}`);
     assert.equal(res.status, 200);
     const body = await res.json() as { tools: Array<Record<string, unknown>> };
 
@@ -240,170 +240,11 @@ describe('GET /api/stats/tools', () => {
   });
 });
 
-describe('GET /api/stats/cost', () => {
-  test('returns cost breakdowns by model, session, and timeline', async () => {
-    await seedTestData();
-
-    const res = await fetch(`${baseUrl}/api/stats/cost`);
-    assert.equal(res.status, 200);
-
-    const body = await res.json() as {
-      by_model: Array<Record<string, unknown>>;
-      by_project: Array<Record<string, unknown>>;
-      timeline: Array<Record<string, unknown>>;
-    };
-
-    assert.ok(Array.isArray(body.by_model));
-    assert.ok(body.by_model.length >= 2);
-    const sonnet = body.by_model.find(m => m.model === 'claude-sonnet-4-5-20250929');
-    assert.ok(sonnet);
-    assert.ok((sonnet.cost_usd as number) > 0);
-
-    assert.ok(Array.isArray(body.by_project));
-
-    assert.ok(Array.isArray(body.timeline));
-    assert.ok(body.timeline.length >= 1);
-    assert.ok(body.timeline[0].bucket);
-    assert.ok((body.timeline[0].cost_usd as number) > 0);
-  });
-
-  test('returns empty arrays when no cost data', async () => {
-    const res = await fetch(`${baseUrl}/api/stats/cost`);
-    const body = await res.json() as {
-      by_model: unknown[];
-      by_project: unknown[];
-      timeline: unknown[];
-    };
-    assert.deepEqual(body.by_model, []);
-    assert.deepEqual(body.by_project, []);
-    assert.deepEqual(body.timeline, []);
-  });
-
-  test('respects agent_type filter', async () => {
-    await seedTestData();
-
-    const res = await fetch(`${baseUrl}/api/stats/cost?agent_type=codex`);
-    const body = await res.json() as { timeline: Array<Record<string, unknown>> };
-
-    const totalCost = body.timeline.reduce((sum, b) => sum + (b.cost_usd as number), 0);
-    assert.ok(totalCost > 0);
-    assert.ok(totalCost < 0.03);
-  });
-
-  test('excludes overlapping Codex OTEL usage from cost breakdowns', async () => {
-    const events = [
-      {
-        event_id: 'cost-codex-import-usage',
-        session_id: 'cost-codex-overlap',
-        agent_type: 'codex',
-        event_type: 'llm_response',
-        status: 'success',
-        project: 'reconcile',
-        model: 'gpt-5.4',
-        tokens_in: 1000,
-        tokens_out: 100,
-        cost_usd: 10,
-        client_timestamp: '2026-05-01T10:02:00Z',
-        source: 'import',
-      },
-      {
-        event_id: 'cost-codex-otel-duplicate',
-        session_id: 'cost-codex-overlap',
-        agent_type: 'codex',
-        event_type: 'llm_response',
-        status: 'success',
-        project: 'reconcile',
-        model: 'gpt-5.4',
-        tokens_in: 900,
-        tokens_out: 90,
-        cost_usd: 9,
-        client_timestamp: '2026-05-01T10:01:00Z',
-        source: 'otel',
-      },
-      {
-        event_id: 'cost-codex-otel-after-import',
-        session_id: 'cost-codex-overlap',
-        agent_type: 'codex',
-        event_type: 'llm_response',
-        status: 'success',
-        project: 'reconcile',
-        model: 'gpt-5.4',
-        tokens_in: 400,
-        tokens_out: 40,
-        cost_usd: 4,
-        client_timestamp: '2026-05-01T10:03:00Z',
-        source: 'otel',
-      },
-      {
-        event_id: 'cost-codex-otel-live-only',
-        session_id: 'cost-codex-live-only',
-        agent_type: 'codex',
-        event_type: 'llm_response',
-        status: 'success',
-        project: 'reconcile',
-        model: 'gpt-5.4',
-        tokens_in: 300,
-        tokens_out: 30,
-        cost_usd: 3,
-        client_timestamp: '2026-05-01T10:04:00Z',
-        source: 'otel',
-      },
-    ];
-    const batch = await postJson(`${baseUrl}/api/events/batch`, { events });
-    assert.equal(batch.status, 201);
-
-    const res = await fetch(`${baseUrl}/api/stats/cost?agent_type=codex`);
-    assert.equal(res.status, 200);
-    const body = await res.json() as {
-      by_model: Array<{ model: string; cost_usd: number; event_count: number; tokens_in: number; tokens_out: number }>;
-      timeline: Array<{ cost_usd: number; event_count: number; tokens_in: number; tokens_out: number }>;
-    };
-
-    const model = body.by_model.find(row => row.model === 'gpt-5.4');
-    assert.ok(model);
-    assert.equal(model.cost_usd, 17);
-    assert.equal(model.event_count, 3);
-    assert.equal(model.tokens_in, 1700);
-    assert.equal(model.tokens_out, 170);
-
-    const totals = body.timeline.reduce(
-      (acc, row) => ({
-        cost_usd: acc.cost_usd + row.cost_usd,
-        event_count: acc.event_count + row.event_count,
-        tokens_in: acc.tokens_in + row.tokens_in,
-        tokens_out: acc.tokens_out + row.tokens_out,
-      }),
-      { cost_usd: 0, event_count: 0, tokens_in: 0, tokens_out: 0 },
-    );
-    assert.deepEqual(totals, { cost_usd: 17, event_count: 3, tokens_in: 1700, tokens_out: 170 });
-  });
-
-  test('since filter accepts ISO timestamps for same-day rows', async () => {
-    await seedTestData();
-
-    const startOfDay = new Date();
-    startOfDay.setUTCHours(0, 0, 0, 0);
-    const since = encodeURIComponent(startOfDay.toISOString());
-
-    const res = await fetch(`${baseUrl}/api/stats/cost?since=${since}`);
-    assert.equal(res.status, 200);
-
-    const body = await res.json() as {
-      by_model: Array<Record<string, unknown>>;
-      by_project: Array<Record<string, unknown>>;
-      timeline: Array<Record<string, unknown>>;
-    };
-    assert.ok(body.timeline.length > 0);
-    assert.ok(body.by_model.length > 0);
-  });
-});
-
-
-describe('GET /api/filter-options', () => {
+describe('GET /api/v2/monitor/filter-options', () => {
   test('returns distinct filter values from events', async () => {
     await seedTestData();
 
-    const res = await fetch(`${baseUrl}/api/filter-options`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/filter-options`);
     assert.equal(res.status, 200);
 
     const body = await res.json() as Record<string, string[]>;
@@ -416,7 +257,7 @@ describe('GET /api/filter-options', () => {
   });
 });
 
-describe('GET /api/sessions/:id/transcript', () => {
+describe('GET /api/v2/monitor/sessions/:id/transcript', () => {
   test('returns ordered transcript entries from session events', async () => {
     const events = [
       { event_id: 'tx-1', session_id: 'tx-sess', agent_type: 'claude_code', event_type: 'session_start', status: 'success', tokens_in: 0, tokens_out: 0 },
@@ -430,7 +271,7 @@ describe('GET /api/sessions/:id/transcript', () => {
     const res = await postJson(`${baseUrl}/api/events/batch`, { events });
     assert.ok(res.status >= 200 && res.status < 300);
 
-    const txRes = await fetch(`${baseUrl}/api/sessions/tx-sess/transcript`);
+    const txRes = await fetch(`${baseUrl}/api/v2/monitor/sessions/tx-sess/transcript`);
     assert.equal(txRes.status, 200);
 
     const body = await txRes.json() as { session_id: string; entries: Array<Record<string, unknown>> };
@@ -465,7 +306,7 @@ describe('GET /api/sessions/:id/transcript', () => {
   });
 
   test('returns 404 for session with no events', async () => {
-    const res = await fetch(`${baseUrl}/api/sessions/nonexistent-session/transcript`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/sessions/nonexistent-session/transcript`);
     assert.equal(res.status, 404);
   });
 
@@ -475,7 +316,7 @@ describe('GET /api/sessions/:id/transcript', () => {
     ];
     await postJson(`${baseUrl}/api/events/batch`, { events });
 
-    const res = await fetch(`${baseUrl}/api/sessions/tx-min/transcript`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/sessions/tx-min/transcript`);
     const body = await res.json() as { entries: Array<Record<string, unknown>> };
 
     assert.equal(body.entries.length, 1);
@@ -492,7 +333,7 @@ describe('GET /api/sessions/:id/transcript', () => {
     ];
     await postJson(`${baseUrl}/api/events/batch`, { events });
 
-    const res = await fetch(`${baseUrl}/api/sessions/tx-rich/transcript`);
+    const res = await fetch(`${baseUrl}/api/v2/monitor/sessions/tx-rich/transcript`);
     const body = await res.json() as { entries: Array<Record<string, unknown>> };
 
     assert.equal(body.entries[0].model, 'claude-opus-4-6');

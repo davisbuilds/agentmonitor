@@ -973,7 +973,7 @@ async function postJson(url: string, body: unknown): Promise<Response> {
 }
 
 async function getEvents(params = ''): Promise<{ events: Array<Record<string, unknown>>; total: number }> {
-  const response = await fetch(`${baseUrl}/api/events?limit=50${params ? '&' + params : ''}`);
+  const response = await fetch(`${baseUrl}/api/v2/monitor/events?limit=50${params ? '&' + params : ''}`);
   assert.equal(response.status, 200);
   return response.json() as Promise<{ events: Array<Record<string, unknown>>; total: number }>;
 }
@@ -1180,7 +1180,7 @@ describe('Pricing auto-calculation on ingest', () => {
       tokens_out: 1_000_000,
     });
 
-    const statsRes = await fetch(`${baseUrl}/api/stats`);
+    const statsRes = await fetch(`${baseUrl}/api/v2/monitor/stats`);
     assert.equal(statsRes.status, 200);
     const stats = await statsRes.json() as { total_cost_usd: number };
     assert.ok(Math.abs(stats.total_cost_usd - 18.0) < 0.0001, `Expected ~$18.00, got $${stats.total_cost_usd}`);

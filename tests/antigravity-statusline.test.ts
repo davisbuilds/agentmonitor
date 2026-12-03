@@ -277,9 +277,9 @@ describe('Antigravity statusline bridge', () => {
       assert.equal(res.status, 202);
       assert.ok(events.some(chunk => chunk.includes('"type":"session_update"') && chunk.includes('"session_parsed"') && chunk.includes('agr-sse-1')));
 
-      const usageMonitorRes = await fetch(`${baseUrl}/api/stats/usage-monitor`);
+      const usageMonitorRes = await fetch(`${baseUrl}/api/v2/monitor/stats`);
       assert.equal(usageMonitorRes.status, 200);
-      const usageMonitor = await usageMonitorRes.json() as Array<Record<string, unknown>>;
+      const usageMonitor = (await usageMonitorRes.json() as { quota_monitor: Array<Record<string, unknown>> }).quota_monitor;
       const agrUsage = usageMonitor.find(row => row.provider === 'antigravity');
       assert.ok(agrUsage);
       assert.equal(agrUsage.agent_type, 'antigravity');

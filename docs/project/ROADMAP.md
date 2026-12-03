@@ -88,7 +88,6 @@ possibilities.
 
 ### Legacy Surface Reduction
 
-- Move parity and ingestion-readback tests before removing the remaining v1 reads.
 - Keep the existing shared SSE path while it provides value; revisit a v2-only
   stream when maintaining both broadcasters becomes a measured cost.
 

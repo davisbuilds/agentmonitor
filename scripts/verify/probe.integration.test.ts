@@ -489,7 +489,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(result.status, 'observed', result.errors.join(' '));
       const observations = result.observations as RouteObservations;
       assertCoverage(observations, 'partial');
-      assert.equal(observations.failed_routes['/api/stats'], 500);
+      assert.equal(observations.failed_routes['/api/v2/monitor/sessions'], 500);
       assert.ok(observations.coverage.routes_succeeded > 0);
       assert.ok(observations.coverage.statements_succeeded > 0);
     } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }

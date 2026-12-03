@@ -23,9 +23,10 @@ remote settings. These references hold intent, boundaries, and procedures:
 
 ## Implementation Guardrails
 
-- Extend the `/app/` product path and v2 contracts. Add no behavior to the v1 read
-  endpoints (`GET /api/events|stats|sessions|filter-options`); they remain only for
-  ingestion clients, SSE, provider quotas, and the parity harness.
+- Extend the `/app/` product path and v2 contracts; every read belongs on `/api/v2/*`.
+  The unversioned `/api/*` routes are ingestion (`POST /api/events`, `/batch`,
+  `/api/otel/*`), provider quota bridges, `GET /api/health`, and the shared SSE
+  stream (`GET /api/stream`); the v1 read routes were retired.
 - Keep Portless at the human-facing `amon serve` boundary
   (`https://agentmonitor.localhost`). Hook and OTEL ingestion stay on the fixed
   `127.0.0.1:3141` backend.
