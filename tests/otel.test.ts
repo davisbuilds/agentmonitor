@@ -38,7 +38,7 @@ async function postProtobuf(url: string): Promise<Response> {
 }
 
 async function getEvents(params = ''): Promise<{ events: Array<Record<string, unknown>>; total: number }> {
-  const response = await fetch(`${baseUrl}/api/events?limit=50${params ? '&' + params : ''}`);
+  const response = await fetch(`${baseUrl}/api/v2/monitor/events?limit=50${params ? '&' + params : ''}`);
   assert.equal(response.status, 200);
   return response.json() as Promise<{ events: Array<Record<string, unknown>>; total: number }>;
 }
@@ -1753,7 +1753,7 @@ describe('Codex OTLP integration', () => {
     assert.equal(meta.success, false);
   });
 
-  test('projects the bounded Codex output in the live item and both transcript routes', async () => {
+  test('projects the bounded Codex output in the live item and the transcript route', async () => {
     const outputPreview = 'x'.repeat(511);
     const payload = buildLogPayload({
       serviceName: 'codex_cli_rs',
@@ -1803,12 +1803,10 @@ describe('Codex OTLP integration', () => {
     assert.equal(payloadJson.tool_name, 'shell');
     assert.equal(payloadJson.output, outputPreview);
 
-    for (const route of ['sessions', 'v2/monitor/sessions']) {
-      const transcript = await fetch(`${baseUrl}/api/${route}/codex-tool-result-1/transcript`);
-      assert.equal(transcript.status, 200);
-      const body = await transcript.json() as { entries: Array<{ detail: string }> };
-      assert.deepEqual(body.entries.map(entry => entry.detail), [outputPreview, 'pwd']);
-    }
+    const transcript = await fetch(`${baseUrl}/api/v2/monitor/sessions/codex-tool-result-1/transcript`);
+    assert.equal(transcript.status, 200);
+    const body = await transcript.json() as { entries: Array<{ detail: string }> };
+    assert.deepEqual(body.entries.map(entry => entry.detail), [outputPreview, 'pwd']);
   });
 
   test('extracts apply_patch metadata from object arguments and strips the raw patch', async () => {

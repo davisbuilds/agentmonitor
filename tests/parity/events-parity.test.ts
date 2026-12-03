@@ -55,7 +55,7 @@ test('POST /api/events auto-calculates cost when model and tokens are provided',
   });
   assert.equal(ingest.status, 201);
 
-  const transcriptRes = await getJson(`/api/sessions/${sessionId}/transcript`);
+  const transcriptRes = await getJson(`/api/v2/monitor/sessions/${sessionId}/transcript`);
   assert.equal(transcriptRes.status, 200);
   const transcript = await transcriptRes.json();
   assert.equal(Array.isArray(transcript.entries), true);
@@ -83,7 +83,7 @@ test('POST /api/events preserves explicit cost_usd from client', async () => {
   });
   assert.equal(ingest.status, 201);
 
-  const transcriptRes = await getJson(`/api/sessions/${sessionId}/transcript`);
+  const transcriptRes = await getJson(`/api/v2/monitor/sessions/${sessionId}/transcript`);
   assert.equal(transcriptRes.status, 200);
   const transcript = await transcriptRes.json();
   const entry = transcript.entries.find((row: { model?: string }) => row.model === 'o3')
@@ -256,20 +256,8 @@ test('POST /api/events/batch dedup counted separately', async () => {
   assert.equal(body.duplicates, 1);
 });
 
-test('GET /api/stats returns expected shape', async () => {
-  const res = await getJson('/api/stats');
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(typeof body.total_events, 'number');
-  assert.equal(typeof body.active_sessions, 'number');
-  assert.equal(typeof body.total_sessions, 'number');
-  assert.equal(typeof body.total_tokens_in, 'number');
-  assert.equal(typeof body.total_tokens_out, 'number');
-  assert.equal(typeof body.total_cost_usd, 'number');
-});
-
-test('GET /api/stats reflects ingested events', async () => {
-  const before = await getJson('/api/stats');
+test('GET /api/v2/monitor/stats reflects ingested events', async () => {
+  const before = await getJson('/api/v2/monitor/stats');
   const statsBefore = await before.json();
 
   await postJson('/api/events', {
@@ -281,7 +269,7 @@ test('GET /api/stats reflects ingested events', async () => {
     cost_usd: 0.005,
   });
 
-  const after = await getJson('/api/stats');
+  const after = await getJson('/api/v2/monitor/stats');
   const statsAfter = await after.json();
   assert.ok(statsAfter.total_events > statsBefore.total_events);
   assert.ok(statsAfter.total_tokens_in > statsBefore.total_tokens_in);

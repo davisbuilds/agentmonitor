@@ -1930,10 +1930,13 @@ describe('existing API regression', () => {
     assert.deepEqual([body.build.tracked, body.build.stale], [false, false]);
   });
 
-  test('GET /api/events still works', async () => {
-    const res = await fetch(`${baseUrl}/api/events`);
-    assert.equal(res.status, 200);
-    const body = await res.json() as { events: unknown[] };
-    assert.ok(Array.isArray(body.events));
+  test('the retired v1 read routes no longer answer', async () => {
+    for (const route of [
+      '/api/events', '/api/stats', '/api/stats/tools', '/api/stats/cost', '/api/stats/usage-monitor',
+      '/api/sessions', '/api/sessions/any-session', '/api/sessions/any-session/transcript', '/api/filter-options',
+    ]) {
+      const res = await fetch(`${baseUrl}${route}`);
+      assert.equal(res.status, 404, route);
+    }
   });
 });

@@ -31,7 +31,7 @@ async function postRawJson(url: string, body: string): Promise<Response> {
 }
 
 async function getEvents(): Promise<{ events: Array<Record<string, unknown>>; total: number }> {
-  const response = await fetch(`${baseUrl}/api/events?limit=20`);
+  const response = await fetch(`${baseUrl}/api/v2/monitor/events?limit=20`);
   assert.equal(response.status, 200);
   return response.json() as Promise<{ events: Array<Record<string, unknown>>; total: number }>;
 }
@@ -205,11 +205,8 @@ test('duplicate event_id does not refresh existing session activity', async () =
   const secondBody = await second.json() as { duplicates: number };
   assert.equal(secondBody.duplicates, 1);
 
-  const detailRes = await fetch(`${baseUrl}/api/sessions/${sessionId}`);
-  assert.equal(detailRes.status, 200);
-  const detail = await detailRes.json() as { session: { status: string; last_event_at: string } };
-  assert.equal(detail.session.status, 'idle');
-  assert.equal(detail.session.last_event_at, '2000-01-01 00:00:00');
+  const stored = getDb().prepare('SELECT status, last_event_at FROM sessions WHERE id = ?').get(sessionId);
+  assert.deepEqual({ ...stored as object }, { status: 'idle', last_event_at: '2000-01-01 00:00:00' });
 });
 
 test('POST /api/events/batch reports received, duplicates, and rejected items', async () => {
@@ -299,7 +296,7 @@ test('POST /api/events preserves caller-supplied branch without probing local gi
   });
   assert.equal(response.status, 201);
 
-  const detailRes = await fetch(`${baseUrl}/api/sessions/${sessionId}`);
+  const detailRes = await fetch(`${baseUrl}/api/v2/monitor/sessions/${sessionId}`);
   assert.equal(detailRes.status, 200);
   const detail = await detailRes.json() as { session: { branch: string | null } };
   assert.equal(detail.session.branch, worktreeBranch);
@@ -314,7 +311,7 @@ test('POST /api/events preserves caller-supplied branch without probing local gi
   });
   assert.equal(noBranchRes.status, 201);
 
-  const noBranchDetailRes = await fetch(`${baseUrl}/api/sessions/${noBranchSessionId}`);
+  const noBranchDetailRes = await fetch(`${baseUrl}/api/v2/monitor/sessions/${noBranchSessionId}`);
   assert.equal(noBranchDetailRes.status, 200);
   const noBranchDetail = await noBranchDetailRes.json() as { session: { branch: string | null } };
   assert.equal(noBranchDetail.session.branch, null);
@@ -383,7 +380,7 @@ test('turn_end transitions live sessions to idle across all agents without ended
     });
     assert.equal(turnEndRes.status, 201);
 
-    const idleRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+    const idleRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?limit=0`);
     assert.equal(idleRes.status, 200);
     const idleBody = await idleRes.json() as { sessions: Array<{ id: string; status: string; ended_at: string | null }> };
     const idled = idleBody.sessions.find(item => item.id === sessionId);
@@ -399,7 +396,7 @@ test('turn_end transitions live sessions to idle across all agents without ended
       source: 'hook',
     });
 
-    const activeRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+    const activeRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?limit=0`);
     assert.equal(activeRes.status, 200);
     const activeBody = await activeRes.json() as { sessions: Array<{ id: string; status: string }> };
     const reactivated = activeBody.sessions.find(item => item.id === sessionId);
@@ -425,7 +422,7 @@ test('session_end ends live sessions uniformly across all agents including claud
       source: 'hook',
     });
 
-    const allRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+    const allRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?limit=0`);
     assert.equal(allRes.status, 200);
     const body = await allRes.json() as { sessions: Array<{ id: string; status: string; ended_at: string | null }> };
     const ended = body.sessions.find(item => item.id === sessionId);
@@ -452,12 +449,12 @@ test('stale idle sessions are finalized to ended on read even with ended_at alre
     WHERE id = '${sessionId}'
   `);
 
-  const liveRes = await fetch(`${baseUrl}/api/sessions?exclude_status=ended&limit=0`);
+  const liveRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=0`);
   assert.equal(liveRes.status, 200);
   const liveBody = await liveRes.json() as { sessions: Array<{ id: string }> };
   assert.ok(!liveBody.sessions.some(s => s.id === sessionId));
 
-  const allRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+  const allRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?limit=0`);
   assert.equal(allRes.status, 200);
   const allBody = await allRes.json() as { sessions: Array<{ id: string; status: string }> };
   const session = allBody.sessions.find(s => s.id === sessionId);
@@ -465,7 +462,7 @@ test('stale idle sessions are finalized to ended on read even with ended_at alre
   assert.equal(session.status, 'ended');
 });
 
-test('GET /api/sessions supports limit=0 as unbounded', async () => {
+test('GET /api/v2/monitor/sessions supports limit=0 as unbounded', async () => {
   for (let i = 0; i < 3; i += 1) {
     const response = await postJson(`${baseUrl}/api/events`, {
       session_id: `session-unbounded-${i}`,
@@ -475,18 +472,18 @@ test('GET /api/sessions supports limit=0 as unbounded', async () => {
     assert.equal(response.status, 201);
   }
 
-  const limitedRes = await fetch(`${baseUrl}/api/sessions?exclude_status=ended&limit=1`);
+  const limitedRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=1`);
   assert.equal(limitedRes.status, 200);
   const limitedBody = await limitedRes.json() as { sessions: Array<{ id: string }> };
   assert.equal(limitedBody.sessions.length, 1);
 
-  const unboundedRes = await fetch(`${baseUrl}/api/sessions?exclude_status=ended&limit=0`);
+  const unboundedRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=0`);
   assert.equal(unboundedRes.status, 200);
   const unboundedBody = await unboundedRes.json() as { sessions: Array<{ id: string }> };
   assert.equal(unboundedBody.sessions.length, 3);
 });
 
-test('GET /api/sessions ignores malformed JSON metadata rows', async () => {
+test('GET /api/v2/monitor/sessions ignores malformed JSON metadata rows', async () => {
   const sessionId = 'session-malformed-json';
   const ingestRes = await postJson(`${baseUrl}/api/events`, {
     session_id: sessionId,
@@ -500,12 +497,12 @@ test('GET /api/sessions ignores malformed JSON metadata rows', async () => {
   if (!getDb) throw new Error('Database not initialized');
   getDb().exec(`UPDATE events SET metadata = '{"broken":' WHERE session_id = '${sessionId}'`);
 
-  const sessionsRes = await fetch(`${baseUrl}/api/sessions?limit=10`);
+  const sessionsRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?limit=10`);
   assert.equal(sessionsRes.status, 200);
   const sessionsBody = await sessionsRes.json() as { sessions: Array<{ id: string }> };
   assert.ok(sessionsBody.sessions.some(session => session.id === sessionId));
 
-  const detailRes = await fetch(`${baseUrl}/api/sessions/${sessionId}`);
+  const detailRes = await fetch(`${baseUrl}/api/v2/monitor/sessions/${sessionId}`);
   assert.equal(detailRes.status, 200);
   const detailBody = await detailRes.json() as { session: { id: string } };
   assert.equal(detailBody.session.id, sessionId);
@@ -553,7 +550,7 @@ test('recent import events remain visible as live sessions', async () => {
   });
   assert.equal(response.status, 201);
 
-  const sessionsRes = await fetch(`${baseUrl}/api/sessions?exclude_status=ended&limit=0`);
+  const sessionsRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=0`);
   assert.equal(sessionsRes.status, 200);
   const sessionsBody = await sessionsRes.json() as { sessions: Array<{ id: string; status: string }> };
   const session = sessionsBody.sessions.find(s => s.id === sessionId);
@@ -573,14 +570,14 @@ test('historical import events are finalized as ended', async () => {
   });
   assert.equal(response.status, 201);
 
-  const allRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+  const allRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?limit=0`);
   assert.equal(allRes.status, 200);
   const allBody = await allRes.json() as { sessions: Array<{ id: string; status: string }> };
   const session = allBody.sessions.find(s => s.id === sessionId);
   assert.ok(session);
   assert.equal(session.status, 'ended');
 
-  const liveRes = await fetch(`${baseUrl}/api/sessions?exclude_status=ended&limit=0`);
+  const liveRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=0`);
   assert.equal(liveRes.status, 200);
   const liveBody = await liveRes.json() as { sessions: Array<{ id: string }> };
   assert.ok(!liveBody.sessions.some(s => s.id === sessionId));
@@ -598,7 +595,7 @@ test('recent import session_end does not force session to ended', async () => {
   });
   assert.equal(response.status, 201);
 
-  const liveRes = await fetch(`${baseUrl}/api/sessions?exclude_status=ended&limit=0`);
+  const liveRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?exclude_status=ended&limit=0`);
   assert.equal(liveRes.status, 200);
   const liveBody = await liveRes.json() as { sessions: Array<{ id: string; status: string }> };
   const session = liveBody.sessions.find(s => s.id === sessionId);
@@ -636,7 +633,7 @@ test('duplicate session_end does not re-end an active session', async () => {
   const duplicateBody = await duplicateEndRes.json() as { duplicates: number };
   assert.equal(duplicateBody.duplicates, 1);
 
-  const allRes = await fetch(`${baseUrl}/api/sessions?limit=0`);
+  const allRes = await fetch(`${baseUrl}/api/v2/monitor/sessions?limit=0`);
   assert.equal(allRes.status, 200);
   const allBody = await allRes.json() as { sessions: Array<{ id: string; status: string }> };
   const session = allBody.sessions.find(s => s.id === sessionId);

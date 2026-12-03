@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { insertEvent, getEvents } from '../db/queries.js';
+import { insertEvent } from '../db/queries.js';
 import { broadcaster } from '../sse/emitter.js';
 import { broadcastLiveProjection } from './v2/live-stream.js';
 import { normalizeIngestEvent } from '../contracts/event-contract.js';
@@ -69,22 +69,4 @@ eventsRouter.post('/batch', (req: Request, res: Response) => {
     duplicates,
     rejected,
   });
-});
-
-eventsRouter.get('/', (req: Request, res: Response) => {
-  const result = getEvents({
-    limit: req.query.limit ? parseInt(req.query.limit as string, 10) : undefined,
-    offset: req.query.offset ? parseInt(req.query.offset as string, 10) : undefined,
-    agentType: req.query.agent_type as string | undefined,
-    eventType: req.query.event_type as string | undefined,
-    toolName: req.query.tool_name as string | undefined,
-    sessionId: req.query.session_id as string | undefined,
-    branch: req.query.branch as string | undefined,
-    model: req.query.model as string | undefined,
-    source: req.query.source as string | undefined,
-    since: req.query.since as string | undefined,
-    until: req.query.until as string | undefined,
-  });
-
-  res.json(result);
 });

@@ -5,13 +5,14 @@ import path from 'node:path';
 import test, { after, before, describe } from 'node:test';
 import type Database from 'better-sqlite3';
 import type { importBenchmarkResults as ImportBenchmarkResults } from '../src/import/benchmark.js';
-import type { getEvents as GetEvents, insertEvent as InsertEvent } from '../src/db/queries.js';
+import type { insertEvent as InsertEvent } from '../src/db/queries.js';
+import type { listMonitorEvents as ListMonitorEvents } from '../src/db/v2-queries.js';
 import type { runDataMigrations as RunDataMigrations } from '../src/db/schema.js';
 
 let tempDir = '';
 let closeDb: (() => void) | null = null;
 let importBenchmarkResults: typeof ImportBenchmarkResults;
-let getEvents: typeof GetEvents;
+let listMonitorEvents: typeof ListMonitorEvents;
 let insertEvent: typeof InsertEvent;
 let runDataMigrations: typeof RunDataMigrations;
 let getDb: () => Database.Database;
@@ -93,7 +94,8 @@ before(async () => {
   assert.equal(dbModule.getDb().name, path.join(tempDir, 'test.db'));
 
   ({ importBenchmarkResults } = await import('../src/import/benchmark.js'));
-  ({ getEvents, insertEvent } = await import('../src/db/queries.js'));
+  ({ insertEvent } = await import('../src/db/queries.js'));
+  ({ listMonitorEvents } = await import('../src/db/v2-queries.js'));
   ({ runDataMigrations } = await import('../src/db/schema.js'));
 });
 
@@ -112,7 +114,7 @@ describe('importBenchmarkResults', () => {
     assert.equal(result.duplicates, 0);
     assert.deepEqual(result.unpricedModels, []);
 
-    const events = getEvents({ source: 'benchmark' }).events;
+    const events = listMonitorEvents({ source: 'benchmark' }).events;
     assert.equal(events.length, 2);
 
     const minimax = events.find(e => e.model === 'minimax-m3');
@@ -148,10 +150,10 @@ describe('importBenchmarkResults', () => {
 
   test('dry-run counts without writing', () => {
     const file = writeResults([{ ...minimaxRow, run_id: 'codex:task-c:minimax-m3:trial1' }]);
-    const before = getEvents({ source: 'benchmark' }).events.length;
+    const before = listMonitorEvents({ source: 'benchmark' }).events.length;
     const result = importBenchmarkResults(file, { dryRun: true });
     assert.equal(result.eventsImported, 1);
-    assert.equal(getEvents({ source: 'benchmark' }).events.length, before);
+    assert.equal(listMonitorEvents({ source: 'benchmark' }).events.length, before);
   });
 
   test('does not project codex benchmark cells into the live session browser', () => {
@@ -171,7 +173,7 @@ describe('importBenchmarkResults', () => {
       { run_id: runId, harness: 'codex', model: 'mystery-model', tokens_input_uncached: 500, tokens_output: 100, cost_usd: null },
     ]);
     importBenchmarkResults(first);
-    const stored = getEvents({ source: 'benchmark' }).events.find(e => e.session_id.endsWith(`::${runId}`));
+    const stored = listMonitorEvents({ source: 'benchmark' }).events.find(e => e.session_id.endsWith(`::${runId}`));
     assert.ok(stored);
     assert.equal(stored.cost_usd, null, 'cost is null while the model is unpriced');
 
@@ -182,7 +184,7 @@ describe('importBenchmarkResults', () => {
     assert.equal(result.duplicates, 1, 'the run_id already exists');
     assert.equal(result.costsBackfilled, 1, 'the previously-null cost is backfilled');
 
-    const refreshed = getEvents({ source: 'benchmark' }).events.find(e => e.session_id.endsWith(`::${runId}`));
+    const refreshed = listMonitorEvents({ source: 'benchmark' }).events.find(e => e.session_id.endsWith(`::${runId}`));
     assert.ok(Math.abs((refreshed?.cost_usd ?? 0) - 0.42) < 1e-9, `expected backfilled 0.42, got ${refreshed?.cost_usd}`);
     assert.equal((refreshed as { cost_source?: string }).cost_source, 'reported', 'a captured cost is the provider bill');
   });

@@ -898,7 +898,7 @@ describe('Import orchestrator integration', () => {
     assert.equal(result.totalDuplicates, 0);
     assert.equal(result.skippedFiles, 0);
 
-    const eventsRes = await fetch(`${baseUrl}/api/events?limit=10&source=import`);
+    const eventsRes = await fetch(`${baseUrl}/api/v2/monitor/events?limit=10&source=import`);
     const body = await eventsRes.json() as { events: Array<Record<string, unknown>>; total: number };
     assert.equal(body.total, 2);
     assert.ok(body.events.every(e => e.source === 'import'));
@@ -916,7 +916,7 @@ describe('Import orchestrator integration', () => {
     assert.equal(result.totalFiles, 1);
     assert.equal(result.totalEventsImported, 3);
 
-    const eventsRes = await fetch(`${baseUrl}/api/events?limit=10&source=import`);
+    const eventsRes = await fetch(`${baseUrl}/api/v2/monitor/events?limit=10&source=import`);
     const body = await eventsRes.json() as { events: Array<Record<string, unknown>>; total: number };
     assert.equal(body.total, 3);
     assert.ok(body.events.every(e => e.agent_type === 'codex'));
@@ -1259,7 +1259,7 @@ describe('Import orchestrator integration', () => {
     assert.equal(result.totalEventsFound, 2);
     assert.equal(result.totalEventsImported, 2);
 
-    const eventsRes = await fetch(`${baseUrl}/api/events?limit=10`);
+    const eventsRes = await fetch(`${baseUrl}/api/v2/monitor/events?limit=10`);
     const body = await eventsRes.json() as { total: number };
     assert.equal(body.total, 0);
   });
@@ -1269,7 +1269,7 @@ describe('Import orchestrator integration', () => {
 
     runImport({ source: 'claude-code', claudeDir, force: true });
 
-    const eventsRes = await fetch(`${baseUrl}/api/events?limit=10&source=import`);
+    const eventsRes = await fetch(`${baseUrl}/api/v2/monitor/events?limit=10&source=import`);
     const body = await eventsRes.json() as { events: Array<Record<string, unknown>> };
 
     const toolEvent = body.events.find(e => e.event_type === 'tool_use');

@@ -6,6 +6,7 @@ import test, { after, before, beforeEach } from 'node:test';
 
 import type Database from 'better-sqlite3';
 import type * as QueriesModule from '../src/db/queries.js';
+import type * as V2QueriesModule from '../src/db/v2-queries.js';
 import type { SessionSweep } from '../src/db/queries.js';
 
 let tempDir = '';
@@ -13,6 +14,7 @@ let dbPath = '';
 let getDb: () => Database.Database;
 let closeDb: () => void;
 let queries: typeof QueriesModule;
+let v2Queries: typeof V2QueriesModule;
 
 before(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-session-sweep-'));
@@ -23,6 +25,7 @@ before(async () => {
   getDb = connection.getDb as () => Database.Database;
   closeDb = connection.closeDb;
   queries = await import('../src/db/queries.js');
+  v2Queries = await import('../src/db/v2-queries.js');
   initSchema();
 });
 
@@ -76,7 +79,7 @@ test('a sweep that only ends sessions still reaches listeners, whichever caller 
   const heard: SessionSweep[] = [];
   const stop = queries.onSessionSweep(sweep => heard.push(sweep));
   try {
-    queries.getSessions({ excludeStatus: 'ended', limit: 10 });
+    v2Queries.listMonitorSessions({ exclude_status: 'ended', limit: 10 });
     assert.equal(heard.length, 1);
     assert.deepEqual(heard[0].transitions, [{ session_id: 'gone', status: 'ended' }]);
 
