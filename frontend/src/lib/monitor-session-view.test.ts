@@ -162,4 +162,12 @@ describe('followedSessionSummary projection fields', () => {
     expect(sessionOccupancy(summary)).toEqual({ used: 80, window: 200, pct: 40 });
     expect(summary?.event_count).toBe(5);
   });
+
+  it('keeps the card\'s refreshed projection over the session\'s earlier read', () => {
+    const card = session({ title: 'Renamed', context_pct: 55, context_used_tokens: 110, context_window_tokens: 200 });
+    const detail = session({ title: 'Parser repair', context_pct: 40, context_used_tokens: 80, context_window_tokens: 200 });
+    const summary = followedSessionSummary(card, detail);
+    expect(summary?.title).toBe('Renamed');
+    expect(sessionOccupancy(summary)).toEqual({ used: 110, window: 200, pct: 55 });
+  });
 });
