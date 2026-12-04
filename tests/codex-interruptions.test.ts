@@ -42,34 +42,38 @@ function seed(id: string, agent: 'codex' | 'claude', rows: Array<[string, string
   ).lastInsertRowid));
 }
 
-seed('cx-interrupted', 'codex', [
+seed('cx-both', 'codex', [
   ['user', text('port the parser')],
   ['assistant', text('working on it')],
   ['user', text(ABORTED)],
   ['developer', text(DEVELOPER_COPY)],
   ['user', text('carry on, but skip the tests')],
   ['assistant', text('resuming')],
-  ['user', text(`  ${ABORTED}\n`)],
   ['developer', text(DEVELOPER_COPY)],
+  ['user', text(`  ${ABORTED}\n`)],
+]);
+seed('cx-developer', 'codex', [
+  ['user', text('summarize the log')],
+  ['assistant', text('reading it')],
+  ['developer', text(DEVELOPER_COPY)],
+  ['user', text('only the errors')],
+  ['assistant', text('summary')],
+]);
+seed('cx-only-aborted', 'codex', [
+  ['assistant', text('resumed thread')],
+  ['user', text(ABORTED)],
 ]);
 seed('cx-mixed', 'codex', [
   ['user', text(`${ABORTED}\nplease also check the importer`)],
   ['assistant', text('checking')],
   ['user', text(`${ABORTED}\nand the exporter\n${ABORTED}`)],
-]);
-seed('cx-developer', 'codex', [
-  ['user', text('summarize the log')],
-  ['developer', text(DEVELOPER_COPY)],
-  ['assistant', text('summary')],
+  ['developer', text(`${DEVELOPER_COPY}\nAlso run the linter before replying.`)],
 ]);
 seed('cl-tagged', 'claude', [
   ['user', text(ABORTED)],
   ['assistant', text('that looks like markup')],
+  ['developer', text(DEVELOPER_COPY)],
 ], null);
-seed('cx-only-aborted', 'codex', [
-  ['assistant', text('resumed thread')],
-  ['user', text(ABORTED)],
-]);
 
 const codexSkill = seed('cx-skill', 'codex', [
   ['assistant', '[]'],
@@ -77,8 +81,15 @@ const codexSkill = seed('cx-skill', 'codex', [
   ['user', text('try again')],
 ]);
 toolCall.run(codexSkill[0], 'cx-skill', JSON.stringify({ skill: 'codex-probe' }));
+const codexNoticeSkill = seed('cx-skill-notice', 'codex', [
+  ['assistant', '[]'],
+  ['developer', text(DEVELOPER_COPY)],
+  ['user', text('try again')],
+]);
+toolCall.run(codexNoticeSkill[0], 'cx-skill-notice', JSON.stringify({ skill: 'codex-notice-probe' }));
 const claudeSkill = seed('cl-skill', 'claude', [
   ['assistant', '[]'],
+  ['developer', text(DEVELOPER_COPY)],
   ['user', text(ABORTED)],
   ['user', text('try again')],
 ], null);
@@ -86,20 +97,23 @@ toolCall.run(claudeSkill[0], 'cl-skill', JSON.stringify({ skill: 'claude-probe' 
 
 const range = { date_from: '2026-04-01', date_to: '2026-04-30' };
 const promptsPerSession: Record<string, number> = {
-  'cx-interrupted': 2, 'cx-mixed': 2, 'cx-developer': 1, 'cl-tagged': 1, 'cx-only-aborted': 0, 'cx-skill': 1, 'cl-skill': 2,
+  'cx-both': 2, 'cx-developer': 2, 'cx-only-aborted': 0, 'cx-mixed': 2, 'cl-tagged': 1,
+  'cx-skill': 1, 'cx-skill-notice': 1, 'cl-skill': 2,
 };
 
-test('a Codex interruption counts in friction, opening at its message', () => {
-  assert.deepEqual(queries.getSessionFriction('cx-interrupted'), [{ kind: 'interruptions', count: 2, ordinal: 2 }]);
+test('a Codex interruption counts once in friction, opening at its message, from either form', () => {
+  assert.deepEqual(queries.getSessionFriction('cx-both'), [{ kind: 'interruptions', count: 2, ordinal: 2 }]);
+  assert.deepEqual(queries.getSessionFriction('cx-developer'), [{ kind: 'interruptions', count: 1, ordinal: 2 }]);
+  assert.deepEqual(queries.getSessionFriction('cx-only-aborted'), [{ kind: 'interruptions', count: 1, ordinal: 1 }]);
 });
 
-test('the marker in another harness, beside other text, or as the developer copy is not an interruption', () => {
+test('the marker in another harness or beside other text is not an interruption', () => {
   assert.deepEqual(queries.getSessionFriction('cl-tagged'), []);
   assert.deepEqual(queries.getSessionFriction('cx-mixed'), []);
-  assert.deepEqual(queries.getSessionFriction('cx-developer'), []);
   const friction = queries.getAnalyticsFriction(range);
-  assert.deepEqual(friction.recent.map(row => row.id).sort(), ['cx-interrupted', 'cx-only-aborted', 'cx-skill']);
-  assert.equal(friction.interruptions, 3);
+  assert.deepEqual(friction.recent.map(row => row.id).sort(),
+    ['cx-both', 'cx-developer', 'cx-only-aborted', 'cx-skill', 'cx-skill-notice']);
+  assert.equal(friction.interruptions, 5);
 });
 
 test('hour-of-week prompt slots do not count an interruption as a prompt', () => {
@@ -119,11 +133,13 @@ test('session activity buckets do not count an interruption as a user message', 
 test('daily activity does not take an interruption as evidence of a conversation', () => {
   const daily = queries.getDailyConversationActivity('2026-04-06', '2026-04-06');
   const codex = Object.fromEntries(daily.data.filter(row => row.agent === 'codex').map(row => [row.classification, row.count]));
-  assert.deepEqual(codex, { conversation: 4, unclassified: 1 });
+  assert.deepEqual(codex, { conversation: 5, unclassified: 1 });
 });
 
 test('a skill invocation followed by a Codex interruption misfires; the same text in Claude does not', () => {
   const health = new Map(queries.getAnalyticsSkillsHealth(range).map(row => [row.name, row]));
-  assert.deepEqual([health.get('codex-probe')?.misfireEligible, health.get('codex-probe')?.misfires], [1, 1]);
-  assert.deepEqual([health.get('claude-probe')?.misfireEligible, health.get('claude-probe')?.misfires], [1, 0]);
+  const misfire = (name: string) => [health.get(name)?.misfireEligible, health.get(name)?.misfires];
+  assert.deepEqual(misfire('codex-probe'), [1, 1]);
+  assert.deepEqual(misfire('codex-notice-probe'), [1, 1]);
+  assert.deepEqual(misfire('claude-probe'), [1, 0]);
 });

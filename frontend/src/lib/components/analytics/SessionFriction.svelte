@@ -12,7 +12,7 @@
   <div class="mb-3 flex items-center gap-1.5">
     <h3 id="session-friction-heading" class="text-h3">Friction</h3>
     <InfoTip label="Friction">
-      <p>Sessions you started where the agent got stuck: three or more tool calls failing in a row, or you stopping it. Both are inferred from transcripts and telemetry, and neither grows with how long a session ran, so a deep session is not counted as a troubled one. Codex interruptions count where Codex records them as your message; those it records only as a notice to the model are not counted yet. Select a signal to open the session where it starts.</p>
+      <p>Sessions you started where the agent got stuck: three or more tool calls failing in a row, or you stopping it. Both are inferred from transcripts and telemetry, and neither grows with how long a session ran, so a deep session is not counted as a troubled one. A Codex interruption that leaves no record in its transcript is not counted. Select a signal to open the session where it starts.</p>
     </InfoTip>
   </div>
 
