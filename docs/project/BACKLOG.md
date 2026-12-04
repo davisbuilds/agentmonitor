@@ -194,30 +194,31 @@ so later readers know what still needs checking.
 - **Revisit when**: Codex writes thread names or a job marker into rollouts or
   telemetry, or Codex app jobs reappear in the Sessions list.
 
-### Codex interruptions are not recorded
+### Codex interruptions recorded only as developer notices
 
-- **What**: Friction counts a Claude session's interruptions from the marker in
-  its transcript, while Codex rollouts record interruptions as user-role
-  `<turn_aborted>` messages (and `event_msg/turn_aborted` lifecycle records,
-  which the parser drops). Nothing recognizes `<turn_aborted>` as an
-  interruption at read time, so friction shows zero Codex interruptions and the
-  marker can be counted as a prompt.
-- **Why or evidence**: on 2026-10-30 a rollout with two aborted turns had no
-  trace of them in friction; code inspection on 2026-12-03 confirmed that
-  `src/parser/codex-sessions.ts` already persists user-role `<turn_aborted>`
-  messages (and `session-title.ts` skips them) while `frictionSignals` /
-  `loadUserTurnBoundaries` only recognize Claude's `[Request interrupted by
-  user` marker.
-- **Next**: ship as a small standalone PR (kept out of Wave C's storage
-  migration): recognize Codex user-role `<turn_aborted>`-only messages at read
-  time in `frictionSignals`, hour-of-week prompt slots, session activity
-  buckets, and daily-activity prompt evidence, and update the stale copy in
-  `SessionFriction.svelte`. Confirm whether any rollouts emit
-  `event_msg/turn_aborted` without a `<turn_aborted>` user message, keep Codex
-  twin coverage comparing like-with-like if `user_message_count` changes later,
-  and note that `buildAnalyticsSkillsHealth` currently computes misfire
-  boundaries only for Claude's `explicit_skill_tool` unless Codex misfire
-  eligibility is explicitly opted in.
+- **What**: friction, misfire boundaries and the prompt counts recognize a
+  Codex interruption at read time when the rollout records it as a user-role
+  message holding only a `<turn_aborted>` element. Other Codex rollouts record
+  the same interruption only as an `event_msg/turn_aborted` lifecycle record
+  (which the parser drops) and a developer-role `<turn_aborted>` notice to the
+  model, with no user-role message, so those sessions still show zero Codex
+  interruptions.
+- **Why or evidence**: a read-only measurement on 2026-12-04 found the two
+  shapes in disjoint sessions, interleaved over the same months. On the
+  maintainer's store, half of the Codex sessions holding any `<turn_aborted>`
+  element hold only developer-role notices. Among rollouts still on disk,
+  roughly three in four with an `event_msg/turn_aborted` record (and five in
+  six such records) have no user-role `<turn_aborted>` message; every one of
+  those rollouts carries the developer notice, though a few aborts in a row
+  leave fewer notices than lifecycle records. Rollouts on both shapes came from
+  the same CLI versions and originators, so neither decides the shape.
+- **Next**: decide whether an element-only developer-role `<turn_aborted>`
+  notice in a Codex session counts as an interruption (read-time, extending
+  `codexInterruptionCondition` in `src/db/codex-interruption.ts`) or whether
+  the parser should persist `event_msg/turn_aborted`, which would also catch
+  aborts that leave no notice and need a re-sync. Misfire eligibility is a
+  separate choice: `buildAnalyticsSkillsHealth` assesses only
+  `explicit_skill_tool` occurrences, so Codex reads stay misfire-ineligible.
 
 ### Mini and MacBook activity live in separate stores
 

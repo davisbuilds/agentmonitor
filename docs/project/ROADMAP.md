@@ -37,10 +37,9 @@ possibilities.
 - Keep v1 to ingestion, provider quotas, health, and shared SSE; its read routes
   are retired, and every read belongs on `/api/v2/*`.
 - Close capture gaps in the sources already ingested before adding new ones:
-  Codex sessions archived before their first import, Codex interruptions, and
-  Codex app jobs told apart by their recorded `originator` rather than prompt
-  text (Backlog: Codex archived rollout discovery, Codex interruptions are not
-  recorded, Codex thread names and app-job detection).
+  Codex sessions archived before their first import, and Codex app jobs told
+  apart by their recorded `originator` rather than prompt text (Backlog: Codex
+  archived rollout discovery, Codex thread names and app-job detection).
 - Extend trustworthy skill-context evidence: the
   [Codex evidence contract](../specs/2026-11-27-codex-context-evidence-spec.md)
   is implemented; native Claude attachments have a
