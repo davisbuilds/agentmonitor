@@ -38,17 +38,6 @@ Measured on a snapshot of one store on 2026-12-03:
 - Items with no transcript behind them (OTEL and hook summaries) are under 2%
   of item payload bytes.
 
-The same work closes two Codex gaps that read the same transcript.
-
-- **Interruptions.** Codex already records an interruption as a user-role
-  `<turn_aborted>` message in the stored transcript, but nothing treats it as
-  one, so friction shows no Codex interruptions and the marker can read as a
-  prompt.
-- **Inter-agent messages.** Codex `response_item/agent_message` records, the
-  messages between a root agent and its subagents (author and recipient are
-  agent paths), are not projected. They appear in over 90% of recent rollouts,
-  so a parent's transcript omits what it sent to and heard from its subagents.
-
 ## Contract
 
 When this ships:
@@ -59,7 +48,6 @@ When this ships:
   text.
 - Every reader receives byte-identical `payload_json` text to what it receives
   today.
-- Codex interruptions are recognized and inter-agent messages are projected.
 
 It is verified when:
 
@@ -70,7 +58,7 @@ It is verified when:
   `amon database compact`, reports the `session_items` table (excluding its
   indexes) at least 60% smaller and the database file at least 10% smaller;
 - `pnpm test` covers the reference integrity invariant, resolver stability, and
-  the Codex behaviors.
+  migration and guard behavior.
 
 ## Success Criteria
 
@@ -113,12 +101,16 @@ It is verified when:
     Antigravity non-zero-exit matching over payload text;
   - the skill invocation ledger, including the Antigravity shell-command
     non-zero-exit exclusion;
-  - friction signals, other than the Codex interruption counts added below;
+  - friction signals;
   - the CLI session formatters.
 
-  Storage maintenance previews (`prune-live-bloat`, Codex twin detection) keep
-  their counts and digests and continue to report stored bytes. Resolved bytes
-  appear only in the integrity probe.
+  Storage maintenance previews (`prune-live-bloat`, Codex twin detection,
+  including when invoked through `amon database storage --detailed` on a
+  read-only connection) keep their counts and digests and continue to report
+  stored bytes. Codex twin parity comparison resolves reference-row payloads
+  when comparing rollout items against import twins, and read-only openers
+  handle both pre-migration and migrated schemas. Resolved bytes appear only
+  in the integrity probe.
 - **SC-04 — Reference integrity.** On a store this build has written, every
   reference resolves to an existing block of a message in the same session,
   and resolving it with its recorded resolver version reproduces the item's
@@ -130,11 +122,22 @@ It is verified when:
   - `prune-live-bloat` categories;
   - session deletion paths.
 
+  The `(message_id, block_index)` pointer is a soft reference (consistent with
+  `tool_calls.message_id` and `pinned_messages.message_id`), enforced
+  transactionally rather than through a SQL `FOREIGN KEY` or `ON DELETE CASCADE`,
+  since transcript re-sync deletes replaced `messages` before replacing their
+  `session_items` in the same transaction and `prune-live-bloat` asserts exact
+  deleted row counts.
+
   A reference that fails to resolve anyway reads as an explicit unavailable
   payload (`{"unavailable":true,"reason":"source_message_missing"}`), never as
   another message's content and never as a request error.
 - **SC-05 — Resolver stability.** A resolver version's output for a given block
-  is byte-stable for the life of the stores that use it. A change to
+  is byte-stable for the life of the stores that use it. Resolver v1 reproduces
+  today's stored item payloads, including applying `stripInlineImages`
+  (matching `projector.ts`, because the Codex and Antigravity-SQLite parsers do
+  not strip inline images when writing `messages.content`) and reading
+  Antigravity's `block.thinking` field alongside `block.text`. A change to
   normalization, relabelling (developer or system to instructions), privacy
   transforms, or image stripping that would alter a resolved payload must
   introduce a new resolver version and re-project the affected sessions from
@@ -174,58 +177,7 @@ It is verified when:
   read-only or maintenance opener. That build is deployed to every host before
   the migration ships, and the migration's release checks each host's
   installed build for the guard.
-- **SC-09 — Codex interruptions.** An interruption is a user-role message in
-  a Codex session that consists only of the `<turn_aborted>` harness element.
-  The same text in another harness, or alongside other content, is not one.
-  The developer-role copy that tells the model about the abort is not one.
-  - **Read-time recognition (no re-sync).** These readers recognize it in the
-    stored transcript, so existing sessions are covered immediately:
-    - friction signals count it as they count Claude's interruption marker,
-      and report its message ordinal;
-    - skill misfire boundaries (`loadUserTurnBoundaries`,
-      `invocationMisfired`) classify it as an interrupt, as they classify
-      Claude's marker;
-    - hour-of-week prompt slots and session activity buckets do not count it
-      as a prompt;
-    - daily-activity prompt evidence does not count it.
-
-    Titles already skip the element.
-  - **Stored counts (with the inter-agent re-sync).** The parser stops counting it in
-    `user_message_count`. Stored Codex counts change only through the Codex
-    re-sync that adds inter-agent messages (below).
-  - **Twin coverage.** Codex twin coverage compares like with like. It applies
-    the recognition only when the stored `user_message_count` came from a
-    parser that already excludes the marker, and otherwise compares unfiltered
-    counts, so no session's coverage result changes before or after its
-    re-sync.
-- **SC-10 — Codex inter-agent messages.** A Codex `response_item/agent_message`
-  is stored as a transcript message with a distinct `agent` role, its author
-  and recipient agent paths, and its visible text. Encrypted content is
-  recorded only as an `encrypted` marker with its block count, never as
-  ciphertext.
-  - **Display and search.** It appears in order in the session browser and, as
-    a reference row of distinct kind `inter_agent_message`, in the live
-    stream. Its visible text is searchable.
-  - **Counts.** The parser's message count, its checkpoint message count,
-    ordinal bounds, `browsing_sessions.message_count`, and Codex twin coverage
-    keep counting every stored message, `agent` rows included, so append
-    checkpoints and reset detection are unchanged. `agent` rows are excluded
-    from `user_message_count` (they are not user-role), titles, and the
-    analytics that read roles: hour-of-week message and prompt counts, session
-    activity buckets (which today count every non-user role as assistant), and
-    assistant-turn counts. The OTEL `item_type: agent_message` keeps its
-    current meaning.
-  - **Author label.** The transcript UI and search results show these messages
-    under a distinct inter-agent author label, never as assistant turns.
-  - **Duplicates.** A copy in a subagent's inherited history before the
-    subagent boundary is not projected, including after an unresolved boundary
-    later resolves. A message that appears in both the sender's and the
-    recipient's rollout is shown and searchable in each session.
-  - **Pins.** The re-sync that adds these messages shifts later ordinals. It
-    keeps every existing pin on the message with the same content, or reports
-    the pin as orphaned; no pin ever resolves to different content. Among
-    messages with identical content, a pin keeps its occurrence order.
-- **SC-11 — Storage and read cost.**
+- **SC-09 — Storage and read cost.**
   - **Table and file.** On a snapshot of a real store, after migration and
     compaction, the `session_items` table pages (excluding indexes, by
     `dbstat`) shrink at least 60% and the database file at least 10%.
@@ -242,11 +194,7 @@ It is verified when:
     consumer output, then migrate the snapshot and record them again.
   - The live items comparison covers every item ID, not a sample, plus a page
     walk in both directions with each cursor form.
-  - Outputs must be byte-equal. The only allowed differences are:
-    - the SC-09 read-time readers it names, and only for sessions holding an
-      interruption;
-    - SC-10's additions, and SC-09's stored-count change, which appear only
-      after the Codex re-sync.
+  - Outputs must be 100% byte-equal with zero exceptions.
 - **Non-degenerate floor.** The differential snapshot must contain:
   - at least one item of every transcript-backed kind;
   - OTEL-only items and items with a NULL `turn_id`;
@@ -263,13 +211,15 @@ It is verified when:
   - receipts whose ordinal is not their block index;
   - a transcript whose earlier message changes so the projection resets;
   - a Codex session that holds both OTEL and transcript items;
-  - a session with a pinned message after the first inter-agent message.
+  - a Codex or Antigravity-SQLite message containing base64 inline image data
+    (resolver v1 strips inline images identically to pre-migration output);
+  - an Antigravity thinking block using the `thinking` field.
 - **Integrity probe.** A repeatable check on a store or snapshot reports:
   - dangling references (expected zero) and stale-resolver references;
   - left-inline counts by reason;
   - stored versus resolved payload bytes.
 
-  It also measures SC-11's growth ratio on a replayed corpus.
+  It also measures SC-09's growth ratio on a replayed corpus.
 - **Storage, latency, and migration timing.** Measure on the same snapshot
   before and after migration plus compaction:
   - `amon database storage --detailed --json`;
@@ -287,17 +237,20 @@ It is verified when:
   consumer in SC-03.
 - The reference integrity invariant across re-sync, reset, reconciliation,
   pruning, and deletion.
-- Codex interruptions (SC-09) and Codex inter-agent messages (SC-10),
-  including SC-10's additions to `messages` and search, and pin preservation.
-- Docs: ARCHITECTURE (storage model, reader contract), FEATURES (Codex
-  interruptions and inter-agent messages), OPERATIONS (guard, migration,
-  rollback, integrity probe), and BACKLOG reconciliation.
+- Docs: ARCHITECTURE (storage model, reader contract), OPERATIONS (guard,
+  migration, rollback, integrity probe), and BACKLOG reconciliation.
 
 ### Out of Scope
 
-- Any other change to `messages`, its search index, pins, or the
-  `/api/v2/sessions/*` transcript contract beyond SC-09 and SC-10.
-  `messages` stays the canonical transcript copy.
+- Any change to `messages`, its search index, pins, or the
+  `/api/v2/sessions/*` transcript contract. `messages` stays the canonical
+  transcript copy.
+- Codex interruptions (`<turn_aborted>` read-time recognition) and Codex
+  inter-agent messages (`response_item/agent_message`). Both are tracked in
+  `BACKLOG.md` as separate PRs — interruptions as a small standalone change,
+  and inter-agent messages sequenced after Wave C so new inter-agent rows write
+  as reference rows without coupling an ordinal-shifting re-sync, pin
+  remapping, and UI role changes into this storage migration.
 - `tool_calls` storage. Claude and Antigravity `input_json` duplicates message
   blocks, but Codex `input_json` does not, and its readers aggregate it in SQL.
   The never-written `result_content` and `result_content_length` columns are
@@ -310,7 +263,7 @@ It is verified when:
 ## Assumptions And Constraints
 
 - Measurements come from one store. Other hosts' stores are re-measured during
-  rollout, and the SC-11 floors are checked on each before apply.
+  rollout, and the SC-09 floors are checked on each before apply.
 - Items are rebuilt from messages within one transcript sync today, so a
   reference to `(message id, block index)` is stable for the life of that
   projection. A re-sync that rewrites messages rewrites their items in the
@@ -371,15 +324,10 @@ It is verified when:
   supported paths (fault injection) reads as the explicit unavailable payload.
   The request succeeds, no other content is returned, and the integrity probe
   reports the dangling reference.
-- **EV-NEG-03 (SC-10).** An inter-agent message with only encrypted content
-  stores no ciphertext, is excluded from counts and titles, and is not
-  duplicated in a subagent's inherited history. This holds both when the
-  boundary resolves on first parse and when it resolves only on a later full
-  parse.
-- **EV-NEG-04 (SC-07).** A CLI read against a pre-migration store owned by a
+- **EV-NEG-03 (SC-07).** A CLI read against a pre-migration store owned by a
   running runtime does not migrate. It refuses or reads without migrating, and
   the runtime keeps serving unchanged items.
-- **EV-NEG-05 (SC-05).** A normalizer change that alters a resolved payload
+- **EV-NEG-04 (SC-05).** A normalizer change that alters a resolved payload
   without a new resolver version fails the golden-fixture tests.
 - **EV-REC-01 (SC-07).** Killing the process during migration leaves the store
   on the previous schema version with every payload unchanged from the
@@ -395,12 +343,6 @@ It is verified when:
   fresh full sync.
 - **EV-CON-02 (SC-04).** Repeating the same sync, migration, or prune is
   idempotent: the item set, IDs, and resolved payloads do not change.
-- **EV-CON-03 (SC-09, SC-10).** Appending to a Codex rollout after an
-  interruption, and after an inter-agent message, re-syncs with
-  `reset = false` from the correct ordinal, and each is counted once.
-- **EV-NEG-06 (SC-09).** A Claude user message containing the
-  `<turn_aborted>` text, and a Codex user message with it plus other content,
-  are not counted as interruptions.
 - **EV-LEG-01 (SC-07).** A pre-migration store migrates with zero
   failed-verification items on the differential snapshot. Items that cannot be
   verified stay inline and are counted.
@@ -408,10 +350,11 @@ It is verified when:
   is newer than its own, through server startup, read initialization, and the
   read-only and maintenance openers, without writing. The verification
   harness's own newer-version fixture is updated to expect the refusal.
-- **EV-LEG-03 (SC-10).** Existing Codex sessions gain inter-agent messages only
-  through the explicit re-sync. That re-sync equals a fresh full sync of the
-  same rollout, sends the reset signal a rebuilt projection sends today, and
-  keeps pins on the same content or reports them orphaned.
+- **EV-LEG-03 (SC-03).** Codex twin detection and
+  `amon database storage --detailed --json` (read-only) produce the same twin
+  counts and inventory digests on a migrated store with reference rows as on
+  the pre-migration store, and continue to work on pre-migration read-only
+  snapshots.
 
 ## Readiness Review
 

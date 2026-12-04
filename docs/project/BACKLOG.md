@@ -197,14 +197,27 @@ so later readers know what still needs checking.
 ### Codex interruptions are not recorded
 
 - **What**: Friction counts a Claude session's interruptions from the marker in
-  its transcript, but the Codex parser drops the rollout's
-  `event_msg` `turn_aborted` (`reason: "interrupted"`), so no Codex session
-  shows one.
+  its transcript, while Codex rollouts record interruptions as user-role
+  `<turn_aborted>` messages (and `event_msg/turn_aborted` lifecycle records,
+  which the parser drops). Nothing recognizes `<turn_aborted>` as an
+  interruption at read time, so friction shows zero Codex interruptions and the
+  marker can be counted as a prompt.
 - **Why or evidence**: on 2026-10-30 a rollout with two aborted turns had no
-  trace of them in the store.
-- **Next**: specified in the [Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md) (SC-09): keep aborted turns as
-  `status_change` items, count them in `frictionSignals`, and re-sync stored
-  rollouts with `amon sync sessions --source codex --force`.
+  trace of them in friction; code inspection on 2026-12-03 confirmed that
+  `src/parser/codex-sessions.ts` already persists user-role `<turn_aborted>`
+  messages (and `session-title.ts` skips them) while `frictionSignals` /
+  `loadUserTurnBoundaries` only recognize Claude's `[Request interrupted by
+  user` marker.
+- **Next**: ship as a small standalone PR (kept out of Wave C's storage
+  migration): recognize Codex user-role `<turn_aborted>`-only messages at read
+  time in `frictionSignals`, hour-of-week prompt slots, session activity
+  buckets, and daily-activity prompt evidence, and update the stale copy in
+  `SessionFriction.svelte`. Confirm whether any rollouts emit
+  `event_msg/turn_aborted` without a `<turn_aborted>` user message, keep Codex
+  twin coverage comparing like-with-like if `user_message_count` changes later,
+  and note that `buildAnalyticsSkillsHealth` currently computes misfire
+  boundaries only for Claude's `explicit_skill_tool` unless Codex misfire
+  eligibility is explicitly opted in.
 
 ### Mini and MacBook activity live in separate stores
 
@@ -275,9 +288,15 @@ so later readers know what still needs checking.
 - **Why or evidence**: 2026-10-26 inventory of local rollouts; the types are
   listed as known-unused in `src/parser/record-types.ts`, so the ingestion probe
   reports them under `known_unused`.
-- **Next**: decided as transcript content with author and recipient agent
-  paths; specified in the [Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md) (SC-10), including the subagent
-  boundary and exclusion from prompt counts and titles.
+- **Next**: decided as transcript content with a distinct `agent` role, author
+  and recipient agent paths, encrypted-only marker (no ciphertext), distinct
+  `inter_agent_message` live kind, subagent inherited-history exclusion, and
+  pin preservation across the ordinal-shifting re-sync. Ship as its own PR
+  after Wave C (so new inter-agent rows write as reference rows instead of
+  coupling UI/role/pin changes into the storage migration); during design,
+  decide whether `author`/`recipient` JSON strings should be excluded from
+  `messages_search` FTS indexing and how `browsing_sessions.message_count`
+  reconciles with activity buckets that exclude `agent` rows.
 
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's

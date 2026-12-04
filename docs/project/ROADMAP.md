@@ -56,8 +56,7 @@ possibilities.
   pull request size and reports whether the two agents overlap enough to compare
   (Backlog: Claude vs Codex cost per outcome).
 - Wave C: store transcript-backed live items as reference rows into `messages`
-  instead of a second copy of the transcript, and project Codex interruptions
-  and inter-agent messages
+  instead of a second copy of the transcript
   ([spec](../specs/2026-12-03-transcript-reference-rows-spec.md)).
 - Fix the small reliability defects the backlog records, mostly from the
   2026-11-11 state-machine audit: CLI repairs that fail as locked beside the
