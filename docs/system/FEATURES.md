@@ -253,12 +253,14 @@ counted apart. Friction counts the started sessions where the agent got stuck,
 by two signals that do not grow with how long a session ran: three or more
 tool calls failing in a row (in the order their outcomes arrived, across a
 Codex session's rollout and UUID rows), and the user interrupting the agent.
-A Claude interruption is its transcript's `[Request interrupted by user` marker;
-a Codex interruption is a user-role message holding only a `<turn_aborted>`
-element, recognized at read time, so it also leaves the prompt counts of
-hour-of-week, session activity and daily conversation activity. Codex records
-some interruptions only as a developer-role notice to the model; those are not
-counted yet. Counts of failed calls or of edits
+A Claude interruption is its transcript's `[Request interrupted by user` marker.
+A Codex interruption, recognized at read time, is a message holding only a
+`<turn_aborted>` element: a user-role marker or a developer-role notice to the
+model. A notice next to a marker is the same interruption and counts once.
+User-role markers also leave the prompt counts of hour-of-week, session
+activity and daily conversation activity, which never counted developer
+messages. A Codex abort that leaves neither record is not counted. Counts of
+failed calls or of edits
 to one file were tried and left out: on the maintainer's store every session
 they flagged was long, at ordinary error rates. Friction lists the latest such
 sessions, and each signal opens the session where it starts. Activity charts sessions per day by the
