@@ -267,18 +267,21 @@ describe('Shell hook scripts', () => {
 
   test('session_end.sh emits turn_end for Stop or missing hook_event_name and session_end for SessionEnd', async () => {
     const script = path.join(HOOKS_DIR, 'session_end.sh');
-    const missingName = JSON.stringify({ session_id: 'test-session-001', cwd: '/home/user/my-project' });
+    const stop = JSON.stringify({ ...JSON.parse(makeStopInput()), session_id: 'stop' });
+    const missingName = JSON.stringify({ session_id: 'missing-name', cwd: '/home/user/my-project' });
     const sessionEnd = JSON.stringify({
-      session_id: 'test-session-001',
+      session_id: 'session-end',
       cwd: '/home/user/my-project',
       hook_event_name: 'SessionEnd',
     });
     const payloads = await captureHookPayloads([
-      { executable: 'bash', args: [script], stdin: makeStopInput() },
+      { executable: 'bash', args: [script], stdin: stop },
       { executable: 'bash', args: [script], stdin: missingName },
       { executable: 'bash', args: [script], stdin: sessionEnd },
     ]);
-    assert.deepEqual(payloads.map(payload => payload.event_type), ['turn_end', 'turn_end', 'session_end']);
+    const bySession = Object.fromEntries(payloads.map(payload => [payload.session_id, payload.event_type]));
+    assert.deepEqual(bySession, { stop: 'turn_end', 'missing-name': 'turn_end', 'session-end': 'session_end' });
+    assert.equal(payloads.length, 3);
   });
 
   test('post_tool_use.sh exits 0 for Bash tool', () => {
@@ -372,18 +375,21 @@ describe('Python hook scripts', () => {
 
   test('session_end.py emits turn_end for Stop or missing hook_event_name and session_end for SessionEnd', async () => {
     const script = path.join(PYTHON_DIR, 'session_end.py');
-    const missingName = JSON.stringify({ session_id: 'test-session-001', cwd: '/home/user/my-project' });
+    const stop = JSON.stringify({ ...JSON.parse(makeStopInput()), session_id: 'stop' });
+    const missingName = JSON.stringify({ session_id: 'missing-name', cwd: '/home/user/my-project' });
     const sessionEnd = JSON.stringify({
-      session_id: 'test-session-001',
+      session_id: 'session-end',
       cwd: '/home/user/my-project',
       hook_event_name: 'SessionEnd',
     });
     const payloads = await captureHookPayloads([
-      { executable: 'python3', args: [script], stdin: makeStopInput() },
+      { executable: 'python3', args: [script], stdin: stop },
       { executable: 'python3', args: [script], stdin: missingName },
       { executable: 'python3', args: [script], stdin: sessionEnd },
     ]);
-    assert.deepEqual(payloads.map(payload => payload.event_type), ['turn_end', 'turn_end', 'session_end']);
+    const bySession = Object.fromEntries(payloads.map(payload => [payload.session_id, payload.event_type]));
+    assert.deepEqual(bySession, { stop: 'turn_end', 'missing-name': 'turn_end', 'session-end': 'session_end' });
+    assert.equal(payloads.length, 3);
   });
 
   test('post_tool_use.py exits 0 for Bash tool', () => {
