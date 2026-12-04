@@ -2132,8 +2132,7 @@ interface UserTurnBoundary {
 
 /**
  * For each session, the ordinal-sorted list of genuine user turns (interrupts
- * and prompts). A Codex interruption is an interrupt in its own shape; see
- * codexInterruptionCondition. Pre-filtered in SQL to user messages that carry a text block,
+ * and prompts). Pre-filtered in SQL to user messages that carry a text block,
  * which drops the tool-result-only messages that otherwise dominate the payload.
  */
 function loadUserTurnBoundaries(sessionIds: string[]): Map<string, UserTurnBoundary[]> {
