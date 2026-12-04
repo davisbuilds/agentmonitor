@@ -125,6 +125,7 @@ export function registerDatabaseCommands(): void {
           ].join('\n') + '\n',
         );
       } catch (error) {
+        if (error instanceof DatabaseSchemaTooNewError) throw error;
         if (error instanceof RuntimeOwnershipError) {
           throw new CliError(`${error.message}\nStop the server before pruning: the prune needs the database to itself.`);
         }
@@ -166,6 +167,7 @@ export function registerDatabaseCommands(): void {
           `  digest: ${result.digest}`,
         ].join('\n') + '\n');
       } catch (error) {
+        if (error instanceof DatabaseSchemaTooNewError) throw error;
         if (error instanceof RuntimeOwnershipError) {
           throw new CliError(`${error.message}\nStop the server before pruning its Git cache.`);
         }
@@ -218,6 +220,7 @@ export function registerDatabaseCommands(): void {
           ...result.next_commands.map(command => `  next: ${command}`),
         ].join('\n') + '\n');
       } catch (error) {
+        if (error instanceof DatabaseSchemaTooNewError) throw error;
         if (error instanceof RuntimeOwnershipError) {
           throw new CliError(`${error.message}\nStop the server before applying the live projection prune.`);
         }
@@ -256,6 +259,7 @@ export function registerDatabaseCommands(): void {
           ...result.next_commands.map(command => `  next: ${command}`),
         ].join('\n') + '\n');
       } catch (error) {
+        if (error instanceof DatabaseSchemaTooNewError) throw error;
         if (error instanceof RuntimeOwnershipError) {
           throw new CliError(`${error.message}\nStop the server before applying the OTEL metadata scrub.`);
         }
@@ -299,6 +303,7 @@ export function registerDatabaseCommands(): void {
           ].join('\n') + '\n',
         );
       } catch (error) {
+        if (error instanceof DatabaseSchemaTooNewError) throw error;
         if (error instanceof DatabaseCompactPolicyError || error instanceof DatabaseBackupPolicyError) {
           throw invalidUsage(error.message);
         }

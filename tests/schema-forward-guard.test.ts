@@ -76,6 +76,7 @@ async function assertRefusedAsync(action: () => Promise<unknown>): Promise<void>
 function runCli(args: string[]) {
   const loader = cliEntrypoint.endsWith('.ts') ? ['--import', 'tsx'] : [];
   return spawnSync(process.execPath, [...loader, cliEntrypoint, '--db-path', dbPath, ...args], {
+    env: { ...process.env, AGENTMONITOR_GIT_EXCLUDE_DIRS: path.join(tempDir, 'excluded') },
     encoding: 'utf8',
     timeout: 20_000,
   });
@@ -125,8 +126,15 @@ test('server startup refuses a newer store', async () => {
   await assertRefusedAsync(() => startAgentMonitorRuntime({ noWatch: true, noImport: true, noQuotaPolling: true }));
 });
 
-test('CLI reads report the mismatch and exit as unavailable', () => {
-  for (const args of [['usage', 'overview', '--json'], ['database', 'storage', '--json']]) {
+test('CLI reads and maintenance commands report the mismatch and exit as unavailable', () => {
+  const maintenance = [
+    ['database', 'prune-codex-fragments', '--json'],
+    ['database', 'prune-git-cache', '--json'],
+    ['database', 'prune-live-bloat', '--json'],
+    ['database', 'scrub-otel-metadata', '--json'],
+    ['database', 'compact', '--backup', path.join(tempDir, 'compact-backup.db'), '--json'],
+  ];
+  for (const args of [['usage', 'overview', '--json'], ['database', 'storage', '--json'], ...maintenance]) {
     const before = storeState();
     const result = runCli(args);
     assert.equal(result.status, 3, `${args.join(' ')}: ${result.stderr}`);
