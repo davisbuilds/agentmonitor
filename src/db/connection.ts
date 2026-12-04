@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { config } from '../config.js';
 import { resolveDbPath } from '../db-path.js';
+import { assertSchemaVersionSupported } from './schema-version.js';
 
 let db: Database.Database | undefined;
 const SQLITE_BUSY_TIMEOUT_MS = 30_000;
@@ -33,6 +34,7 @@ export function openReadOnlyDb(dbPath = config.dbPath): Database.Database {
   const reader = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: SQLITE_BUSY_TIMEOUT_MS });
   try {
     reader.pragma('query_only = ON');
+    assertSchemaVersionSupported(reader);
     return reader;
   } catch (error) {
     reader.close();
@@ -55,10 +57,17 @@ export function getDb({ fileMustExist = false, readonly = false } = {}): Databas
       fs.mkdirSync(dbDir, { recursive: true });
     }
 
-    db = new Database(config.dbPath, { timeout: SQLITE_BUSY_TIMEOUT_MS, fileMustExist });
-    // WHY: A short-lived CLI can encounter an existing writer even while setting pragmas; install
-    // the busy handler first.
-    db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+    const writer = new Database(config.dbPath, { timeout: SQLITE_BUSY_TIMEOUT_MS, fileMustExist });
+    try {
+      // WHY: A short-lived CLI can encounter an existing writer even while setting pragmas; install
+      // the busy handler first.
+      writer.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+      assertSchemaVersionSupported(writer);
+    } catch (error) {
+      writer.close();
+      throw error;
+    }
+    db = writer;
     const journalMode = db.pragma('journal_mode', { simple: true });
     if (journalMode !== 'wal') db.pragma('journal_mode = WAL');
     db.pragma('synchronous = NORMAL');
