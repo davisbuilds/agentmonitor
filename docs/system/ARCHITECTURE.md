@@ -146,6 +146,12 @@ be rebuildable and must never silently replace their inputs.
   writer. Writer initialization uses `PRAGMA user_version` and required schema
   objects to skip redundant migrations on current stores. CLI previews open a
   dedicated read-only connection.
+- A build refuses a store whose `PRAGMA user_version` is newer than the data
+  schema version it knows. Every opener checks before it reads or writes: server
+  startup, schema initialization, the read-only and writable connections, and
+  the maintenance writers (repairs, pruning, compaction). Only
+  `amon database backup` copies such a store, because a copy does not interpret
+  the schema.
 - Query plans on the installed store are evaluated with `sqlite_stat1` absent.
   Index changes are checked against the recorded query corpus and populated
   fixtures before a schema migration retires any index.

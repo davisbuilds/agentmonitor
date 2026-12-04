@@ -12,6 +12,7 @@ import { config } from '../config.js';
 import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.js';
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
 import { pricingRegistry } from '../pricing/index.js';
+import { assertSchemaVersionSupported, DATA_SCHEMA_VERSION } from './schema-version.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import {
   hasCodexIdentityRowsToMigrate,
@@ -1041,6 +1042,7 @@ function ensurePreV33RollbackBackup(db: Database): void {
  * observing an additive column as absent and issuing the same ALTER TABLE.
  */
 export function initSchema(db = getDb()): void {
+  assertSchemaVersionSupported(db);
   if (db.readonly) throw new Error('Cannot initialize the schema on a read-only database');
   if (hasCurrentSchema(db)) return;
   // WHY: SQLite requires foreign_keys to change outside a transaction; recheck the table once the
@@ -1129,7 +1131,6 @@ function messageSearchIsCurrent(stored: (name: string) => string | undefined): b
     && MESSAGE_SEARCH_TRIGGERS.every(name => stored(name) !== undefined);
 }
 
-const DATA_SCHEMA_VERSION = 33;
 const REQUIRED_SCHEMA_TABLES = [
   'execution_receipts', 'agents', 'sessions', 'events', 'import_state',
   'provider_quotas', 'provider_quota_samples', 'git_repos', 'git_commits',
@@ -1177,6 +1178,7 @@ function hasCurrentSchema(db: Database): boolean {
  * complete initialization path before any query runs.
  */
 export function ensureSchemaForRead(db = getDb()): void {
+  assertSchemaVersionSupported(db);
   const current = (db.pragma('user_version', { simple: true }) as number) ?? 0;
   if (current >= DATA_SCHEMA_VERSION) return;
   initSchema(db);

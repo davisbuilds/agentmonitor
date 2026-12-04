@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import Database from 'better-sqlite3';
 import { assertTestDbIsIsolated, openReadOnlyDb } from './connection.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
+import { assertSchemaVersionSupported } from './schema-version.js';
 
 interface MaintenanceOptions {
   dbPath: string;
@@ -27,6 +28,7 @@ function openMaintenanceWriter(dbPath: string): Database.Database {
       throw new Error('Database file identity changed while opening for maintenance. Preview again.');
     }
     assertLocalSidecars(dbPath);
+    assertSchemaVersionSupported(db);
     return db;
   } catch (error) {
     db.close();

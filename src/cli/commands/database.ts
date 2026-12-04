@@ -3,6 +3,7 @@ import type { StorageReport } from '../../db/storage.js';
 import { parseOptionSet, rejectExtraPositionals } from '../args.js';
 import { registerCommand } from '../commands.js';
 import { CliError, invalidUsage, messageForError } from '../errors.js';
+import { DatabaseSchemaTooNewError } from '../../db/schema-version.js';
 import { writeHuman, writeJson } from '../output.js';
 
 export function registerDatabaseCommands(): void {
@@ -68,6 +69,7 @@ export function registerDatabaseCommands(): void {
       try {
         db = openReadOnlyDb(resolveDbPath(process.env));
       } catch (error) {
+        if (error instanceof DatabaseSchemaTooNewError) throw error;
         throw new CliError(`Cannot open the database: ${messageForError(error)}`);
       }
       try {
