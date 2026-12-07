@@ -558,6 +558,8 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       events.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, created_at)
         VALUES ('probe-event-only', 'probe-event-only-session', 'claude_code', 'session_start', '2026-11-01 00:00:00')`).run();
       events.prepare("DELETE FROM session_trace_summary WHERE session_id = 'probe-event-only-session'").run();
+      events.prepare(`INSERT INTO session_trace_summary (session_id, trace_id, started_at, projection_version)
+        VALUES ('probe-old-trace', 'probe-old-trace', '2001-01-01T00:00:00Z', 'probe')`).run();
       events.pragma('wal_checkpoint(TRUNCATE)');
       events.close();
       const rebuilt = await probe('readers', { db: eventOnly });
@@ -565,6 +567,9 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const rebuiltKeys = fs.readFileSync(path.join(rebuilt.directory, 'readers', 'trace-summary-rebuilt.jsonl'), 'utf8')
         .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
       assert.ok(rebuiltKeys.includes('probe-event-only-session'), 'an event-only session is rebuilt, not just re-read');
+      const traceKeys = fs.readFileSync(path.join(rebuilt.directory, 'readers', 'traces.jsonl'), 'utf8')
+        .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
+      assert.ok(traceKeys.includes('/api/v2/trace-quality/traces/probe-old-trace'), 'a trace outside every recorded date is still read');
 
       const migrating = path.join(dir, 'migrating.db');
       fs.copyFileSync(source, migrating);

@@ -1395,7 +1395,8 @@ compiled app on the copy and records a SHA-256 and byte count for:
 - every item the live items API returns, plus the page walks (forward with
   `cursor`, backward from `tail` with `before`, and first pages by kind and
   limit);
-- every trace-quality trace and its observations;
+- every trace-quality trace and its observations, discovered without a date
+  filter;
 - `session_trace_summary` rows, before and after a rebuild of every session's
   summary;
 - per-session Git and friction;

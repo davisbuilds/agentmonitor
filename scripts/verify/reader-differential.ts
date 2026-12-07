@@ -122,8 +122,12 @@ export async function recordReaders(options: RecordReadersOptions) {
       SELECT date(MIN(day), '-1 day') AS date_from, date(MAX(day), '+1 day') AS date_to FROM (
         SELECT date(started_at) AS day FROM browsing_sessions WHERE started_at IS NOT NULL
         UNION ALL SELECT date(COALESCE(last_item_at, ended_at)) FROM browsing_sessions WHERE COALESCE(last_item_at, ended_at) IS NOT NULL
+        UNION ALL SELECT date(MIN(COALESCE(client_timestamp, created_at))) FROM events
+        UNION ALL SELECT date(MAX(COALESCE(client_timestamp, created_at))) FROM events
         UNION ALL SELECT date(MIN(created_at)) FROM events
         UNION ALL SELECT date(MAX(created_at)) FROM events
+        UNION ALL SELECT date(MIN(COALESCE(started_at, updated_at))) FROM session_trace_summary
+        UNION ALL SELECT date(MAX(COALESCE(ended_at, started_at, updated_at))) FROM session_trace_summary
       ) WHERE day IS NOT NULL
     `).get() as { date_from: string | null; date_to: string | null };
     const dates = range.date_from && range.date_to
@@ -171,7 +175,7 @@ export async function recordReaders(options: RecordReadersOptions) {
 
     const traceIds: string[] = [];
     for (let offset = 0; ; offset += 500) {
-      const page = await record('traces', `/api/v2/trace-quality/traces?limit=500&offset=${offset}${dates ? `&${dates}` : ''}`);
+      const page = await record('traces', `/api/v2/trace-quality/traces?limit=500&offset=${offset}`);
       const data = (page?.data as Array<{ id: string }> | undefined) ?? [];
       traceIds.push(...data.map(trace => trace.id));
       if (data.length < 500) break;
