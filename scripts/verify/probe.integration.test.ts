@@ -532,6 +532,15 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.ok(diff.mismatches.some(entry => entry.category === 'items' && entry.key === `${target.session_id}#${target.id}`), JSON.stringify(diff.mismatches));
       assert.equal(diff.categories.items.mismatched, 1);
 
+      const partial = path.join(dir, 'partial');
+      fs.cpSync(second.directory, partial, { recursive: true });
+      const partialResult = JSON.parse(fs.readFileSync(path.join(partial, 'result.json'), 'utf8')) as { status: string };
+      partialResult.status = 'blocked';
+      fs.writeFileSync(path.join(partial, 'result.json'), JSON.stringify(partialResult));
+      const incomplete = compareReaders(first.directory, partial);
+      assert.equal(incomplete.equal, false, 'a run that did not finish never compares equal');
+      assert.match(incomplete.incomplete.join(' '), /b: probe status is blocked/);
+
       const cli = (a: string, b: string) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', 'readers-compare', a, b, '--json'], { encoding: 'utf8' });
       assert.equal(cli(first.directory, second.directory).status, 0);
       assert.equal(cli(first.directory, third.directory).status, 1);

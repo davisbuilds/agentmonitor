@@ -118,7 +118,7 @@ export async function recordReaders(options: RecordReadersOptions) {
 
   try {
     const range = db.prepare(`
-      SELECT MIN(day) AS date_from, MAX(day) AS date_to FROM (
+      SELECT date(MIN(day), '-1 day') AS date_from, date(MAX(day), '+1 day') AS date_to FROM (
         SELECT date(started_at) AS day FROM browsing_sessions WHERE started_at IS NOT NULL
         UNION ALL SELECT date(COALESCE(last_item_at, ended_at)) FROM browsing_sessions WHERE COALESCE(last_item_at, ended_at) IS NOT NULL
         UNION ALL SELECT date(MIN(created_at)) FROM events
@@ -306,14 +306,23 @@ export function compareReaders(evidenceA: string, evidenceB: string) {
     summary[category] = { a: a.size, b: b.size, mismatched };
     total += mismatched;
   }
-  const latencyOf = (evidence: string) => {
-    try {
-      const result = JSON.parse(fs.readFileSync(path.join(evidence, 'result.json'), 'utf8')) as { measurements?: { latency?: Record<string, { p95_ms?: number }> } };
-      return result.measurements?.latency ?? {};
-    } catch { return {}; }
+  type ProbeResult = {
+    status?: string;
+    measurements?: { latency?: Record<string, { p95_ms?: number }> };
+    observations?: { coverage?: { every_item_seen?: boolean }; failed_routes?: Record<string, number> };
   };
-  const latencyA = latencyOf(evidenceA);
-  const latencyB = latencyOf(evidenceB);
+  const resultOf = (evidence: string): ProbeResult => {
+    try { return JSON.parse(fs.readFileSync(path.join(evidence, 'result.json'), 'utf8')) as ProbeResult; } catch { return {}; }
+  };
+  const incomplete: string[] = [];
+  const results = [resultOf(evidenceA), resultOf(evidenceB)];
+  for (const [index, result] of results.entries()) {
+    const side = index === 0 ? 'a' : 'b';
+    if (result.status !== 'observed') incomplete.push(`${side}: probe status is ${result.status ?? 'missing'}, not observed`);
+    if (result.observations?.coverage?.every_item_seen !== true) incomplete.push(`${side}: not every stored item was read`);
+  }
+  const latencyA = results[0].measurements?.latency ?? {};
+  const latencyB = results[1].measurements?.latency ?? {};
   const latency: Record<string, { a_p95_ms: number | null; b_p95_ms: number | null; ratio: number | null }> = {};
   for (const name of ['tail', 'before', 'observations']) {
     const left = latencyA[name]?.p95_ms ?? null;
@@ -321,7 +330,9 @@ export function compareReaders(evidenceA: string, evidenceB: string) {
     latency[name] = { a_p95_ms: left, b_p95_ms: right, ratio: left && right ? Math.round((right / left) * 100) / 100 : null };
   }
   return {
-    equal: total === 0 && categories.length > 0,
+    equal: total === 0 && categories.length > 0 && incomplete.length === 0,
+    incomplete,
+    failed_routes: { a: results[0].observations?.failed_routes ?? {}, b: results[1].observations?.failed_routes ?? {} },
     mismatched: total,
     categories: summary,
     mismatches,

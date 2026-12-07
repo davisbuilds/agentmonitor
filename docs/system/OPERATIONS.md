@@ -1409,7 +1409,10 @@ evidence holds digests, not content.
 
 To compare two builds, keep one snapshot read-only, run `readers` from each
 build's checkout against it, and pass the two evidence directories to
-`readers-compare`. Request-time `asOf` fields are left out of analytics digests.
+`readers-compare`. It only reports a match when both runs finished and read
+every stored item. Request-time `asOf` fields are left out of analytics
+digests, and the date range is widened by a day on each side so that no
+reporting time zone cuts off boundary data.
 Stored byte counts in maintenance output are reported but not compared, since a
 storage change is expected to move them. On a store of a few hundred thousand
 items a run takes about a quarter of an hour, most of it the per-session Git
