@@ -5,6 +5,7 @@ import { scenarios, scenarioById } from './contracts.js';
 import { control, readSession, startSession, stopSession } from './session.js';
 import { runScenario } from './run.js';
 import { probes, runProbe } from './probe.js';
+import { compareReaders } from './reader-differential.js';
 
 const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify list [--json]
@@ -21,6 +22,8 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify probe plans --db SNAPSHOT (--index NAME | --index-sql 'CREATE INDEX ...') [--json]
   pnpm --silent verify probe hotspots --db SNAPSHOT [--json]
   pnpm --silent verify probe index-audit [--table NAME ...] [--corpus DIR ...] [--db PATH] [--json]
+  pnpm --silent verify probe readers --db SNAPSHOT [--json]
+  pnpm --silent verify readers-compare <baseline-evidence-DIR> <candidate-evidence-DIR> [--json]
 
 start keeps a disposable compiled app running for up to one hour.
 run owns and stops its app unless --session is given. Evidence and fixtures
@@ -43,6 +46,11 @@ checks an empty copy of the schema plans them as the database does, then
 reports a joint drop set that leaves no plan worse. Repeat --table to audit
 multiple tables together. The default table is events. Repeat --corpus to read
 sql-corpus directories from earlier index-audit, plans or hotspots runs.
+Readers copies the --db file (never writing it), runs this checkout's compiled
+app on the copy, and records digests of what every payload reader serves. Run it
+from two checkouts on the same snapshot, then readers-compare the two evidence
+directories: it exits 0 when every digest matches and 1 on any mismatch. Stored
+byte counts in maintenance previews are reported, not compared.
 sum_statement_medians_ms is a sum of separate timings, not endpoint latency.
 Ingestion scope comes from options, then the caller's environment, then defaults;
 it is recorded but is not asserted to match the running service's configuration.
@@ -66,9 +74,9 @@ try {
   if (values.help || positionals.length === 0) { process.stdout.write(help); }
   else {
     const [command, target] = positionals;
-    if (!['list', 'start', 'run', 'inspect', 'advance', 'stop', 'probe'].includes(command)) throw new Error(`Unknown command: ${command}`);
+    if (!['list', 'start', 'run', 'inspect', 'advance', 'stop', 'probe', 'readers-compare'].includes(command)) throw new Error(`Unknown command: ${command}`);
     const needsTarget = !['list', 'start'].includes(command);
-    const expected = command === 'probe' && target === 'resync' ? 3 : needsTarget ? 2 : 1;
+    const expected = (command === 'probe' && target === 'resync') || command === 'readers-compare' ? 3 : needsTarget ? 2 : 1;
     if (positionals.length !== expected) throw new Error(`Invalid arguments for ${command}; use --help`);
     if (command !== 'run' && (values.session || values['max-api-ms'] || values['max-ui-ms'])) throw new Error('Run options require run');
     const probeOptions = ['retain-transcripts', 'claude-dir', 'codex-home', 'exclude', 'db', 'url', 'agent', 'since', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table'] as const;
@@ -128,6 +136,12 @@ try {
           const session = readSession(target);
           output = session.status === 'running' ? await control(session, 'status') : session;
         }
+        break;
+      }
+      case 'readers-compare': {
+        const comparison = compareReaders(target, positionals[2]);
+        output = comparison;
+        process.exitCode = comparison.equal ? 0 : 1;
         break;
       }
       case 'advance': output = await control(readSession(target), 'advance'); break;

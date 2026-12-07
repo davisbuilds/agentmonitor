@@ -1283,6 +1283,8 @@ pnpm --silent verify probe plans --db <snapshot> --index-sql 'CREATE INDEX ...' 
 pnpm --silent verify probe hotspots --db <snapshot> --json   # slowest reads behind the routes
 pnpm --silent verify probe reclaim --json                    # what database compact would free
 pnpm --silent verify probe index-audit --json                # which events indexes statements still need
+pnpm --silent verify probe readers --db <snapshot-file> --json  # digests of what every payload reader serves
+pnpm --silent verify readers-compare <evidence-a> <evidence-b> --json  # exit 0 when two readers runs match
 ```
 
 Read probes open the database `readonly` with `query_only` in a child process
@@ -1383,6 +1385,42 @@ store and compares output parity, query plans, and warm and cold reads.
 ```bash
 node --import tsx scripts/verify/index-benchmark.ts
 ```
+
+`readers` checks that a change to how items are stored leaves what readers
+serve unchanged. It copies the `--db` file into its evidence directory and
+never writes the source: it refuses a source with an uncheckpointed WAL, and it
+fails if the source changed during the run. It then runs this checkout's
+compiled app on the copy and records a SHA-256 and byte count for:
+
+- every item the live items API returns, plus the page walks (forward with
+  `cursor`, backward from `tail` with `before`, and first pages by kind and
+  limit);
+- every trace-quality trace and its observations, discovered without a date
+  filter;
+- `session_trace_summary` rows, before and after a rebuild of every session's
+  summary, plus the traces and observations of summaries the rebuild created
+  (their `created_at`, which is the rebuild time, is left out);
+- per-session Git and friction;
+- the analytics routes over the snapshot's full date range;
+- `amon live items` output for one session per harness;
+- the reclaimable row counts in the `database storage --detailed` report
+  (physical layout such as page counts and the largest objects is reported,
+  not compared), and the live-bloat inventory taken with a fixed path so its
+  digest compares across copies.
+
+It also records live items and observations latency on the largest session. The
+evidence holds digests, not content.
+
+To compare two builds, keep one snapshot read-only, run `readers` from each
+build's checkout against it, and pass the two evidence directories to
+`readers-compare`. It only reports a match when both runs finished, read every
+stored item, and had no failed reader request. Request-time `asOf` fields are left out of analytics
+digests, and the date range is widened by a day on each side so that no
+reporting time zone cuts off boundary data.
+Stored byte counts in maintenance output are reported but not compared, since a
+storage change is expected to move them. On a store of a few hundred thousand
+items a run takes about a quarter of an hour, most of it the per-session Git
+route.
 
 Monitor-stats and hotspots name their timing sum `sum_statement_medians_ms`.
 It adds separately measured statement medians; it is not endpoint latency or a

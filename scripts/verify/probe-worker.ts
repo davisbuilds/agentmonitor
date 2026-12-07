@@ -13,6 +13,8 @@ import type * as TranscriptFile from '../../src/util/transcript-file.js';
 import type * as Config from '../../src/config.js';
 import type * as App from '../../src/app.js';
 import type * as Storage from '../../src/db/storage.js';
+import type * as TraceSummary from '../../src/trace-quality/summary.js';
+import type * as LiveBloat from '../../src/db/prune-live-bloat.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,6 +30,7 @@ import { planFlags } from './plan-flags.js';
 import { auditIndexes, explain, replicateSchema, type AuditStatement, type StatementOrigin } from './index-audit.js';
 import { reviveParams, serializeParams } from './record-sql.js';
 import { repoRoot, writeJson } from './session.js';
+import { READERS_COPY, READERS_DIR, recordReaders } from './reader-differential.js';
 import { RECLAIM_COPY, SNAPSHOT_FILE, SUITE_TMP, type DatabaseTarget, type ProbeId, type ProbeOptions } from './probe.js';
 
 const request = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')) as {
@@ -749,8 +752,49 @@ async function indexAudit(options: ProbeOptions) {
   }
 }
 
+async function readers() {
+  const copy = path.join(request.evidence, READERS_COPY);
+  const { initSchema } = await import(built('db/schema.js')) as typeof Schema;
+  const { getDb, closeDb } = await import(built('db/connection.js')) as typeof Connection;
+  const { createApp } = await import(built('app.js')) as typeof App;
+  const { maintainSessionTraceSummary } = await import(built('trace-quality/summary.js')) as typeof TraceSummary;
+  const { readLiveBloatInventory, LIVE_BLOAT_CATEGORIES } = await import(built('db/prune-live-bloat.js')) as typeof LiveBloat;
+  initSchema();
+  const db = getDb();
+  assert.equal(fs.realpathSync(db.name), fs.realpathSync(copy), 'the app must run only on its copy');
+  const server = createApp().listen(0, '127.0.0.1');
+  // WHY: The CLI runs synchronously and blocks this event loop; an idle-timeout close would reset the next pooled request.
+  server.keepAliveTimeout = 0;
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const cli = (args: string[]) => {
+    const run = spawnSync(process.execPath, [path.join(repoRoot, 'dist', 'cli.js'), '--db-path', copy, ...args], {
+      encoding: 'utf8', env: { ...process.env, AGENTMONITOR_DB_PATH: copy }, maxBuffer: 256 * 1024 * 1024, timeout: 600_000,
+    });
+    return { status: run.status, stdout: run.stdout };
+  };
+  try {
+    const recorded = await recordReaders({
+      base, db, dir: path.join(request.evidence, READERS_DIR), cli,
+      rebuildSummary: sessionId => maintainSessionTraceSummary(sessionId, db),
+      liveBloatInventory: () => readLiveBloatInventory(db, 'snapshot', LIVE_BLOAT_CATEGORIES),
+    });
+    return {
+      measurements: { latency: recorded.latency, requests: recorded.requests, digests: recorded.counts },
+      observations: { range: recorded.range, coverage: recorded.coverage, failed_routes: recorded.failures },
+      limits: [
+        `Analytics and trace listings use the snapshot's full range: ${recorded.range.date_from} to ${recorded.range.date_to}`,
+        'Analytics digests leave out request-time fields (asOf); the live-bloat inventory is taken with a fixed path so its digest compares across copies',
+      ],
+    };
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDb();
+  }
+}
+
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, reclaim, 'index-audit': indexAudit,
+  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, reclaim, 'index-audit': indexAudit,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);

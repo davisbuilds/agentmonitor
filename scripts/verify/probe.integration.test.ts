@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import { startSession, stopSession } from './session.js';
 import { zstdCompressSync } from 'node:zlib';
 import { runProbe, snapshotPrefix } from './probe.js';
+import { compareReaders } from './reader-differential.js';
 
 const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -493,6 +494,106 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.ok(observations.coverage.routes_succeeded > 0);
       assert.ok(observations.coverage.statements_succeeded > 0);
     } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
+  });
+
+  await t.test('readers digests every item from a copy, matches itself, and names a one-byte change', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-readers-test-'));
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const before = digest(source);
+      type Coverage = { items_stored: number; items_seen: number; every_item_seen: boolean; item_sessions: number };
+      const first = await probe('readers', { db: source });
+      assert.equal(first.status, 'observed', first.errors.join(' '));
+      const coverage = (first.observations as { coverage: Coverage }).coverage;
+      assert.ok(coverage.items_stored > 0, 'the fixture holds live items');
+      assert.equal(coverage.every_item_seen, true);
+      assert.equal(first.cleanup, 'complete');
+      assert.deepEqual(fs.readdirSync(first.directory).filter(name => name.startsWith('readers-copy')), []);
+      assert.deepEqual(fs.readdirSync(first.directory).filter(name => name.endsWith('.db')), []);
+      assert.equal(digest(source), before, 'the source is never written');
+
+      const second = await probe('readers', { db: source });
+      assert.equal(second.status, 'observed', second.errors.join(' '));
+      const same = compareReaders(first.directory, second.directory);
+      assert.equal(same.equal, true, JSON.stringify(same.mismatches));
+      assert.ok(same.categories.items.a === coverage.items_stored);
+
+      const changed = path.join(dir, 'changed.db');
+      fs.copyFileSync(source, changed);
+      const writer = new Database(changed);
+      const target = writer.prepare('SELECT id, session_id FROM session_items ORDER BY id LIMIT 1').get() as { id: number; session_id: string };
+      writer.prepare("UPDATE session_items SET payload_json = payload_json || ' ' WHERE id = ?").run(target.id);
+      writer.pragma('wal_checkpoint(TRUNCATE)');
+      writer.close();
+      const third = await probe('readers', { db: changed });
+      assert.equal(third.status, 'observed', third.errors.join(' '));
+      const diff = compareReaders(first.directory, third.directory);
+      assert.equal(diff.equal, false);
+      assert.ok(diff.mismatches.some(entry => entry.category === 'items' && entry.key === `${target.session_id}#${target.id}`), JSON.stringify(diff.mismatches));
+      assert.equal(diff.categories.items.mismatched, 1);
+
+      const partial = path.join(dir, 'partial');
+      fs.cpSync(second.directory, partial, { recursive: true });
+      const partialResult = JSON.parse(fs.readFileSync(path.join(partial, 'result.json'), 'utf8')) as { status: string };
+      partialResult.status = 'blocked';
+      fs.writeFileSync(path.join(partial, 'result.json'), JSON.stringify(partialResult));
+      const incomplete = compareReaders(first.directory, partial);
+      assert.equal(incomplete.equal, false, 'a run that did not finish never compares equal');
+      assert.match(incomplete.incomplete.join(' '), /b: probe status is blocked/);
+      partialResult.status = 'observed';
+      (partialResult as { observations?: { failed_routes?: Record<string, number> } }).observations!.failed_routes = { '/api/v2/trace-quality/traces': 500 };
+      fs.writeFileSync(path.join(partial, 'result.json'), JSON.stringify(partialResult));
+      const failedRoute = compareReaders(first.directory, partial);
+      assert.equal(failedRoute.equal, false, 'a failed reader request never compares equal');
+      assert.match(failedRoute.incomplete.join(' '), /b: 1 reader request\(s\) failed/);
+
+      const cli = (a: string, b: string) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', 'readers-compare', a, b, '--json'], { encoding: 'utf8' });
+      assert.equal(cli(first.directory, second.directory).status, 0);
+      assert.equal(cli(first.directory, third.directory).status, 1);
+
+      const eventOnly = path.join(dir, 'event-only.db');
+      fs.copyFileSync(source, eventOnly);
+      const events = new Database(eventOnly);
+      events.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, created_at)
+        VALUES ('probe-event-only', 'probe-event-only-session', 'claude_code', 'session_start', '2026-11-01 00:00:00')`).run();
+      events.prepare("DELETE FROM session_trace_summary WHERE session_id = 'probe-event-only-session'").run();
+      events.prepare(`INSERT INTO session_trace_summary (session_id, trace_id, started_at, projection_version)
+        VALUES ('probe-old-trace', 'probe-old-trace', '2001-01-01T00:00:00Z', 'probe')`).run();
+      events.pragma('wal_checkpoint(TRUNCATE)');
+      events.close();
+      const rebuilt = await probe('readers', { db: eventOnly });
+      assert.equal(rebuilt.status, 'observed', rebuilt.errors.join(' '));
+      const rebuiltKeys = fs.readFileSync(path.join(rebuilt.directory, 'readers', 'trace-summary-rebuilt.jsonl'), 'utf8')
+        .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
+      assert.ok(rebuiltKeys.includes('probe-event-only-session'), 'an event-only session is rebuilt, not just re-read');
+      const traceKeys = fs.readFileSync(path.join(rebuilt.directory, 'readers', 'traces.jsonl'), 'utf8')
+        .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
+      assert.ok(traceKeys.includes('/api/v2/trace-quality/traces/probe-old-trace'), 'a trace outside every recorded date is still read');
+      const rebuiltTraces = path.join(rebuilt.directory, 'readers', 'observations-rebuilt.jsonl');
+      assert.ok(fs.existsSync(rebuiltTraces) && fs.readFileSync(rebuiltTraces, 'utf8').trim().length > 0,
+        'a trace the rebuild created has its observations read');
+
+      const migrating = path.join(dir, 'migrating.db');
+      fs.copyFileSync(source, migrating);
+      const legacy = new Database(migrating);
+      legacy.prepare(`INSERT INTO browsing_sessions (id, agent, project, started_at)
+        VALUES ('rollout-2026-11-01T00-00-00-11111111-1111-4111-8111-111111111111', 'codex', 'probe', '2026-11-01T00:00:00Z')`).run();
+      legacy.pragma('user_version = 32');
+      legacy.pragma('wal_checkpoint(TRUNCATE)');
+      legacy.close();
+      const migrated = await probe('readers', { db: migrating });
+      assert.equal(migrated.status, 'observed', migrated.errors.join(' '));
+      assert.equal(migrated.cleanup, 'complete');
+      assert.match(fs.readFileSync(path.join(migrated.directory, 'worker.log'), 'utf8'), /pre-v33 rollback backup/, 'the startup migration wrote a backup beside the copy');
+      const left = fs.readdirSync(migrated.directory, { recursive: true }).map(String).filter(name => /\.db$|backups/.test(name));
+      assert.deepEqual(left, [], 'a rollback backup written by a startup migration is removed with the copy');
+
+      fs.writeFileSync(changed + '-wal', 'pending');
+      const refused = await probe('readers', { db: changed });
+      assert.equal(refused.status, 'blocked');
+      assert.match(refused.errors.join(' '), /uncheckpointed WAL/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   await t.test('index-audit classifies indexes from a corpus without writing the database', async () => {
