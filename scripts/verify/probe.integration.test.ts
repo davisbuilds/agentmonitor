@@ -552,6 +552,20 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(cli(first.directory, second.directory).status, 0);
       assert.equal(cli(first.directory, third.directory).status, 1);
 
+      const eventOnly = path.join(dir, 'event-only.db');
+      fs.copyFileSync(source, eventOnly);
+      const events = new Database(eventOnly);
+      events.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, created_at)
+        VALUES ('probe-event-only', 'probe-event-only-session', 'claude_code', 'session_start', '2026-11-01 00:00:00')`).run();
+      events.prepare("DELETE FROM session_trace_summary WHERE session_id = 'probe-event-only-session'").run();
+      events.pragma('wal_checkpoint(TRUNCATE)');
+      events.close();
+      const rebuilt = await probe('readers', { db: eventOnly });
+      assert.equal(rebuilt.status, 'observed', rebuilt.errors.join(' '));
+      const rebuiltKeys = fs.readFileSync(path.join(rebuilt.directory, 'readers', 'trace-summary-rebuilt.jsonl'), 'utf8')
+        .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
+      assert.ok(rebuiltKeys.includes('probe-event-only-session'), 'an event-only session is rebuilt, not just re-read');
+
       const migrating = path.join(dir, 'migrating.db');
       fs.copyFileSync(source, migrating);
       const legacy = new Database(migrating);

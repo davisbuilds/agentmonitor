@@ -245,7 +245,10 @@ export async function recordReaders(options: RecordReadersOptions) {
       latency.items_in_session = largest.n;
     }
 
-    for (const sessionId of browsingSessions) options.rebuildSummary(sessionId);
+    const summarySources = db.prepare(`
+      SELECT id FROM browsing_sessions UNION SELECT DISTINCT session_id FROM events WHERE session_id IS NOT NULL ORDER BY 1
+    `).pluck().all() as string[];
+    for (const sessionId of summarySources) options.rebuildSummary(sessionId);
     for (const row of summaryRows()) {
       const { updated_at: _updatedAt, ...stable } = row;
       recorder.add('trace-summary-rebuilt', String(row.session_id), JSON.stringify(stable));
@@ -261,6 +264,7 @@ export async function recordReaders(options: RecordReadersOptions) {
       coverage: {
         item_sessions: itemSessions.length,
         browsing_sessions: browsingSessions.length,
+        summary_sources: summarySources.length,
         traces: traceIds.length,
         cli_samples: samples.length,
         items_stored: storedItems,
