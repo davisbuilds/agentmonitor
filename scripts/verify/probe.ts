@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { provenance, repoRoot, writeJson } from './session.js';
-import { READERS_COPY } from './reader-differential.js';
+import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -283,6 +283,7 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     }
     if (probe.id === 'readers' && target) {
       sourceStamp = stampOf(target.path);
+      fs.mkdirSync(path.dirname(readersCopy), { mode: 0o700 });
       fs.copyFileSync(target.path, readersCopy);
       fs.chmodSync(readersCopy, 0o600);
     }
@@ -382,7 +383,8 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     if (drivesApp(probe.id) && result.target?.kind === 'snapshot') result.content_artifacts.push(result.target.path);
     if (probe.id === 'readers') {
       try {
-        for (const suffix of ['', '-wal', '-shm']) fs.rmSync(readersCopy + suffix, { force: true });
+        // WHY: Startup migrations on the copy can write a rollback backup beside it; the whole folder holds database content.
+        fs.rmSync(path.join(directory, READERS_COPY_DIR), { recursive: true, force: true });
         result.cleanup = 'complete';
       } catch (error) {
         result.cleanup = 'failed';

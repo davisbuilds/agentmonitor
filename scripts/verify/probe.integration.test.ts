@@ -510,6 +510,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(coverage.every_item_seen, true);
       assert.equal(first.cleanup, 'complete');
       assert.deepEqual(fs.readdirSync(first.directory).filter(name => name.startsWith('readers-copy')), []);
+      assert.deepEqual(fs.readdirSync(first.directory).filter(name => name.endsWith('.db')), []);
       assert.equal(digest(source), before, 'the source is never written');
 
       const second = await probe('readers', { db: source });
@@ -550,6 +551,21 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const cli = (a: string, b: string) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', 'readers-compare', a, b, '--json'], { encoding: 'utf8' });
       assert.equal(cli(first.directory, second.directory).status, 0);
       assert.equal(cli(first.directory, third.directory).status, 1);
+
+      const migrating = path.join(dir, 'migrating.db');
+      fs.copyFileSync(source, migrating);
+      const legacy = new Database(migrating);
+      legacy.prepare(`INSERT INTO browsing_sessions (id, agent, project, started_at)
+        VALUES ('rollout-2026-11-01T00-00-00-11111111-1111-4111-8111-111111111111', 'codex', 'probe', '2026-11-01T00:00:00Z')`).run();
+      legacy.pragma('user_version = 32');
+      legacy.pragma('wal_checkpoint(TRUNCATE)');
+      legacy.close();
+      const migrated = await probe('readers', { db: migrating });
+      assert.equal(migrated.status, 'observed', migrated.errors.join(' '));
+      assert.equal(migrated.cleanup, 'complete');
+      assert.match(fs.readFileSync(path.join(migrated.directory, 'worker.log'), 'utf8'), /pre-v33 rollback backup/, 'the startup migration wrote a backup beside the copy');
+      const left = fs.readdirSync(migrated.directory, { recursive: true }).map(String).filter(name => /\.db$|backups/.test(name));
+      assert.deepEqual(left, [], 'a rollback backup written by a startup migration is removed with the copy');
 
       fs.writeFileSync(changed + '-wal', 'pending');
       const refused = await probe('readers', { db: changed });

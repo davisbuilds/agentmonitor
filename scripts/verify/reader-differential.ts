@@ -4,7 +4,8 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 
 export const READERS_DIR = 'readers';
-export const READERS_COPY = 'readers-copy.db';
+export const READERS_COPY_DIR = 'readers-copy';
+export const READERS_COPY = `${READERS_COPY_DIR}/agentmonitor.db`;
 
 const ITEM_PAGE = 200;
 const LATENCY_RUNS = 20;
@@ -194,11 +195,16 @@ export async function recordReaders(options: RecordReadersOptions) {
         GROUP BY i.session_id
       ) WHERE rank = 1 ORDER BY session_id
     `).pluck().all() as string[];
+    const cli = (args: string[]) => {
+      const run = options.cli(args);
+      if (run.status !== 0) failures[`cli: ${args.join(' ')}`] = run.status ?? -1;
+      return run;
+    };
     for (const sessionId of samples) {
-      const run = options.cli(['live', 'items', sessionId, '--limit', '500']);
+      const run = cli(['live', 'items', sessionId, '--limit', '500']);
       recorder.add('cli', `live items ${sessionId}`, `${run.status}\n${run.stdout}`);
     }
-    const storage = options.cli(STORAGE_REPORT);
+    const storage = cli(STORAGE_REPORT);
     let storageText = storage.stdout;
     let layout: Record<string, number> | undefined;
     try {
