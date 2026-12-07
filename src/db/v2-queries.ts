@@ -2132,9 +2132,7 @@ interface UserTurnBoundary {
 
 /**
  * For each session, the ordinal-sorted list of genuine user turns (interrupts
- * and prompts). Pre-filtered in SQL to user messages, and Codex developer-role
- * interruption notices, that carry a text block,
- * which drops the tool-result-only messages that otherwise dominate the payload.
+ * and prompts).
  */
 function loadUserTurnBoundaries(sessionIds: string[]): Map<string, UserTurnBoundary[]> {
   const boundaries = new Map<string, UserTurnBoundary[]>();
