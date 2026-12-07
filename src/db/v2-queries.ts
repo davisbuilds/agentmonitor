@@ -106,6 +106,7 @@ import { RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS } from '../pricing/index.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
+import { codexInterruptionCondition } from './codex-interruption.js';
 import { computeOccupancy } from '../pricing/context-windows.js';
 import { classifyModelForUsage, type ModelClassification } from '../pricing/model-classification.js';
 import { getProviderQuotas, getStatsForBroadcast, monitorUsageSql, sumMonitorUsage, updateIdleSessions } from './queries.js';
@@ -396,7 +397,9 @@ export function getDailyConversationActivity(since: string, until: string) {
   const query = `WITH browser AS MATERIALIZED (
     SELECT b.*, b.id AS session_id,
       ${observedInstant('b.started_at')} AS instant,
-      EXISTS (SELECT 1 FROM messages m WHERE m.session_id = b.id AND m.role = 'user') AS has_user_evidence
+      EXISTS (
+        SELECT 1 FROM messages m WHERE m.session_id = b.id AND m.role = 'user' AND ${codexInterruptionCondition('m')} = 0
+      ) AS has_user_evidence
     FROM browsing_sessions b
   ), evidence AS (
     SELECT b.agent, b.session_id, ${observedInstant('m.timestamp')} AS instant
@@ -842,9 +845,10 @@ export function getSessionActivity(sessionId: string): SessionActivity {
         ordinal,
         role,
         timestamp,
+        ${codexInterruptionCondition('m')} as codex_interruption,
         ROW_NUMBER() OVER (ORDER BY ordinal) - 1 as seq,
         COUNT(*) OVER () as total_count
-      FROM messages
+      FROM messages m
       WHERE session_id = ?
     ),
     bucketed AS (
@@ -852,7 +856,8 @@ export function getSessionActivity(sessionId: string): SessionActivity {
         MIN(CAST((seq * ?) / total_count AS INTEGER), ? - 1) as bucket_index,
         ordinal,
         role,
-        timestamp
+        timestamp,
+        codex_interruption
       FROM ordered
     )
     SELECT
@@ -860,7 +865,7 @@ export function getSessionActivity(sessionId: string): SessionActivity {
       MIN(ordinal) as start_ordinal,
       MAX(ordinal) as end_ordinal,
       COUNT(*) as message_count,
-      COALESCE(SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END), 0) as user_message_count,
+      COALESCE(SUM(CASE WHEN role = 'user' AND NOT codex_interruption THEN 1 ELSE 0 END), 0) as user_message_count,
       COALESCE(SUM(CASE WHEN role != 'user' THEN 1 ELSE 0 END), 0) as assistant_message_count,
       MIN(timestamp) as first_timestamp,
       MAX(timestamp) as last_timestamp
@@ -2127,8 +2132,7 @@ interface UserTurnBoundary {
 
 /**
  * For each session, the ordinal-sorted list of genuine user turns (interrupts
- * and prompts). Pre-filtered in SQL to user messages that carry a text block,
- * which drops the tool-result-only messages that otherwise dominate the payload.
+ * and prompts).
  */
 function loadUserTurnBoundaries(sessionIds: string[]): Map<string, UserTurnBoundary[]> {
   const boundaries = new Map<string, UserTurnBoundary[]>();
@@ -2140,16 +2144,17 @@ function loadUserTurnBoundaries(sessionIds: string[]): Map<string, UserTurnBound
     const chunk = sessionIds.slice(i, i + CHUNK);
     const placeholders = chunk.map(() => '?').join(', ');
     const rows = db.prepare(`
-      SELECT session_id, ordinal, content
-      FROM messages
-      WHERE role = 'user'
+      SELECT session_id, ordinal, content, ${codexInterruptionCondition('m')} AS codex_interruption
+      FROM messages m
+      WHERE role IN ('user', 'developer')
         AND session_id IN (${placeholders})
         AND content LIKE '%"type":"text"%'
+        AND (role = 'user' OR ${codexInterruptionCondition('m')} = 1)
       ORDER BY session_id, ordinal
-    `).all(...chunk) as Array<{ session_id: string; ordinal: number; content: string | null }>;
+    `).all(...chunk) as Array<{ session_id: string; ordinal: number; content: string | null; codex_interruption: number }>;
 
     for (const row of rows) {
-      const kind = classifyUserMessage(row.content);
+      const kind = row.codex_interruption ? 'interrupt' : classifyUserMessage(row.content);
       if (!kind) continue;
       const list = boundaries.get(row.session_id) ?? [];
       list.push({ ordinal: row.ordinal, kind });
@@ -2395,6 +2400,7 @@ export function getAnalyticsHourOfWeek(params: AnalyticsParams = {}): HourOfWeek
     SELECT m.session_id, ${slot} AS slot
     FROM messages m INDEXED BY idx_messages_daily_activity
     WHERE ${windowConditions.join(' AND ')} AND m.role = 'user'
+      AND ${codexInterruptionCondition('m')} = 0
       AND json_valid(m.content) AND EXISTS (
         SELECT 1 FROM json_each(m.content) block
         WHERE COALESCE(json_extract(block.value, '$.type'), '') != 'tool_result'
