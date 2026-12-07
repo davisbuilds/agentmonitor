@@ -13,7 +13,7 @@ const ANALYTICS_ROUTES = [
   '/api/v2/analytics/outcomes', '/api/v2/analytics/skills/health', '/api/v2/analytics/skills/daily',
   '/api/v2/analytics/friction',
 ];
-const MAINTENANCE_COMMANDS = [['database', 'storage', '--detailed', '--json']];
+const STORAGE_REPORT = ['database', 'storage', '--detailed', '--json'];
 export const REQUEST_TIME_KEYS = ['asOf'];
 
 export interface ReaderEntry {
@@ -198,17 +198,18 @@ export async function recordReaders(options: RecordReadersOptions) {
       const run = options.cli(['live', 'items', sessionId, '--limit', '500']);
       recorder.add('cli', `live items ${sessionId}`, `${run.status}\n${run.stdout}`);
     }
-    for (const args of MAINTENANCE_COMMANDS) {
-      const run = options.cli(args);
-      let text = run.stdout;
-      let stored: Record<string, number> | undefined;
-      try {
-        const normalized = withoutStoredBytes(JSON.parse(run.stdout));
-        text = JSON.stringify(normalized.value);
-        stored = normalized.found;
-      } catch { /* WHY: Non-JSON output is compared byte for byte, so a failed command still shows up as a mismatch. */ }
-      recorder.add('maintenance', args.join(' '), `${run.status}\n${text}`, stored);
-    }
+    const storage = options.cli(STORAGE_REPORT);
+    let storageText = storage.stdout;
+    let layout: Record<string, number> | undefined;
+    try {
+      const report = JSON.parse(storage.stdout) as Record<string, unknown>;
+      storageText = JSON.stringify(withoutStoredBytes({ bloat: report.bloat }).value);
+      layout = withoutStoredBytes(report).found;
+      for (const key of ['table_pages', 'index_pages', 'free_pages', 'page_count']) {
+        if (typeof report[key] === 'number') layout[key] = report[key];
+      }
+    } catch { /* WHY: Non-JSON output is compared byte for byte, so a failed command still shows up as a mismatch. */ }
+    recorder.add('maintenance', `${STORAGE_REPORT.join(' ')} (reclaimable rows)`, `${storage.status}\n${storageText}`, layout);
     const inventory = withoutStoredBytes(options.liveBloatInventory());
     recorder.add('maintenance', 'live-bloat inventory (all categories)', JSON.stringify(inventory.value), inventory.found);
 
@@ -320,6 +321,8 @@ export function compareReaders(evidenceA: string, evidenceB: string) {
     const side = index === 0 ? 'a' : 'b';
     if (result.status !== 'observed') incomplete.push(`${side}: probe status is ${result.status ?? 'missing'}, not observed`);
     if (result.observations?.coverage?.every_item_seen !== true) incomplete.push(`${side}: not every stored item was read`);
+    const failed = Object.keys(result.observations?.failed_routes ?? {});
+    if (failed.length > 0) incomplete.push(`${side}: ${failed.length} reader request(s) failed, so the readers behind them were not exercised (first: ${failed[0]})`);
   }
   const latencyA = results[0].measurements?.latency ?? {};
   const latencyB = results[1].measurements?.latency ?? {};

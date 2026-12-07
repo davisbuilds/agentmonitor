@@ -1401,16 +1401,18 @@ compiled app on the copy and records a SHA-256 and byte count for:
 - per-session Git and friction;
 - the analytics routes over the snapshot's full date range;
 - `amon live items` output for one session per harness;
-- the `database storage --detailed` report, and the live-bloat inventory taken
-  with a fixed path so its digest compares across copies.
+- the reclaimable row counts in the `database storage --detailed` report
+  (physical layout such as page counts and the largest objects is reported,
+  not compared), and the live-bloat inventory taken with a fixed path so its
+  digest compares across copies.
 
 It also records live items and observations latency on the largest session. The
 evidence holds digests, not content.
 
 To compare two builds, keep one snapshot read-only, run `readers` from each
 build's checkout against it, and pass the two evidence directories to
-`readers-compare`. It only reports a match when both runs finished and read
-every stored item. Request-time `asOf` fields are left out of analytics
+`readers-compare`. It only reports a match when both runs finished, read every
+stored item, and had no failed reader request. Request-time `asOf` fields are left out of analytics
 digests, and the date range is widened by a day on each side so that no
 reporting time zone cuts off boundary data.
 Stored byte counts in maintenance output are reported but not compared, since a

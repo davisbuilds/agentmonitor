@@ -540,6 +540,12 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const incomplete = compareReaders(first.directory, partial);
       assert.equal(incomplete.equal, false, 'a run that did not finish never compares equal');
       assert.match(incomplete.incomplete.join(' '), /b: probe status is blocked/);
+      partialResult.status = 'observed';
+      (partialResult as { observations?: { failed_routes?: Record<string, number> } }).observations!.failed_routes = { '/api/v2/trace-quality/traces': 500 };
+      fs.writeFileSync(path.join(partial, 'result.json'), JSON.stringify(partialResult));
+      const failedRoute = compareReaders(first.directory, partial);
+      assert.equal(failedRoute.equal, false, 'a failed reader request never compares equal');
+      assert.match(failedRoute.incomplete.join(' '), /b: 1 reader request\(s\) failed/);
 
       const cli = (a: string, b: string) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', 'readers-compare', a, b, '--json'], { encoding: 'utf8' });
       assert.equal(cli(first.directory, second.directory).status, 0);
