@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { provenance, repoRoot, writeJson } from './session.js';
+import { READERS_COPY } from './reader-differential.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -82,6 +83,17 @@ export const probes = [
       'Reports SQL text (truncated) and plans, not results; sql-corpus/routes.jsonl in the evidence directory keeps each statement with its parameters (identifiers such as session ids) for index-audit',
     ],
     deadline_ms: 900_000,
+  },
+  {
+    id: 'readers',
+    target: 'snapshot',
+    description: 'Reader differential: copy a read-only snapshot (--db), run the compiled app of this checkout on the copy, and record a digest of every item the live items API serves, every page walk, trace-quality reads, trace summaries before and after a rebuild, analytics over the snapshot\'s full date range, per-session Git and friction, CLI formatter samples, and maintenance previews. Compare two runs with `verify readers-compare`',
+    limits: [
+      'Never writes the --db file: it is copied first, the copy is deleted when the probe ends, and the probe fails if the source changed',
+      'Records digests and byte counts, not content; latency is measured on the largest session only',
+      'Runs this checkout\'s dist/; to compare builds, run the probe from each build\'s checkout on the same --db',
+    ],
+    deadline_ms: 3_600_000,
   },
   {
     id: 'reclaim',
@@ -178,6 +190,15 @@ function isSnapshot(file: string): boolean {
 }
 
 export function resolveTarget(probe: ReturnType<typeof probeById>, options: ProbeOptions, evidence: string): DatabaseTarget | null {
+  if (probe.id === 'readers') {
+    if (!options.db || !fs.existsSync(options.db) || !fs.statSync(options.db).isFile()) {
+      throw new Error('readers needs --db naming a snapshot file to copy');
+    }
+    if ((fs.statSync(options.db + '-wal', { throwIfNoEntry: false })?.size ?? 0) > 0) {
+      throw new Error(`${options.db} has an uncheckpointed WAL; copy a snapshot made by \`verify probe snapshot\``);
+    }
+    return { kind: isSnapshot(options.db) ? 'snapshot' : 'explicit', path: fs.realpathSync(options.db), resolved_by: '--db (read-only source, copied)' };
+  }
   if (probe.id === 'resync' || drivesApp(probe.id)) {
     if (!options.db && probe.id === 'resync') return { kind: 'scratch', path: path.join(evidence, 'scratch.db'), resolved_by: 'fresh scratch database' };
     if (!options.db || !fs.existsSync(options.db) || !isSnapshot(options.db)) {
@@ -237,13 +258,19 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     limits: [...probe.limits] as string[],
     errors: [] as string[],
     content_artifacts: [] as string[],
-    cleanup: ['resync', 'reclaim', 'snapshot', 'index-audit'].includes(probe.id) ? 'pending' : 'not_applicable',
+    cleanup: ['resync', 'reclaim', 'snapshot', 'index-audit', 'readers'].includes(probe.id) ? 'pending' : 'not_applicable',
   };
   const persist = () => writeJson(path.join(directory, 'result.json'), result);
   persist();
   // WHY: The worker can die mid-backup. The parent needs the directory name to remove the partial
   // copy.
   let snapshotDir: string | null = null;
+  const readersCopy = path.join(directory, READERS_COPY);
+  let sourceStamp: string | null = null;
+  const stampOf = (file: string) => {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.size}:${stat.mtimeNs}:${stat.ino}`;
+  };
   try {
     options.signal?.throwIfAborted();
     result.runtime = provenance();
@@ -254,6 +281,11 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       snapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), snapshotPrefix));
       fs.chmodSync(snapshotDir, 0o700);
     }
+    if (probe.id === 'readers' && target) {
+      sourceStamp = stampOf(target.path);
+      fs.copyFileSync(target.path, readersCopy);
+      fs.chmodSync(readersCopy, 0o600);
+    }
     const request = path.join(directory, 'request.json');
     writeJson(request, { probe: probe.id, target, options: result.request, evidence: directory, snapshot_dir: snapshotDir });
     const env: NodeJS.ProcessEnv = {};
@@ -262,7 +294,8 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS = process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS;
     }
     if ((probe.id === 'resync' || drivesApp(probe.id)) && target) env.AGENTMONITOR_DB_PATH = target.path;
-    if (drivesApp(probe.id)) {
+    if (probe.id === 'readers') env.AGENTMONITOR_DB_PATH = readersCopy;
+    if (drivesApp(probe.id) || probe.id === 'readers') {
       // WHY: The compiled app reads these paths at startup; the probe must not open live catalogs.
       const empty = path.join(directory, 'empty');
       fs.mkdirSync(empty);
@@ -347,6 +380,20 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       }
     }
     if (drivesApp(probe.id) && result.target?.kind === 'snapshot') result.content_artifacts.push(result.target.path);
+    if (probe.id === 'readers') {
+      try {
+        for (const suffix of ['', '-wal', '-shm']) fs.rmSync(readersCopy + suffix, { force: true });
+        result.cleanup = 'complete';
+      } catch (error) {
+        result.cleanup = 'failed';
+        result.status = 'blocked';
+        result.errors.push(`Copy cleanup failed in ${directory}: ${String(error)}`);
+      }
+      if (sourceStamp && result.target && stampOf(result.target.path) !== sourceStamp) {
+        result.status = 'blocked';
+        result.errors.push(`The source ${result.target.path} changed while the probe ran`);
+      }
+    }
     result.finished_at = new Date().toISOString();
     persist();
   }

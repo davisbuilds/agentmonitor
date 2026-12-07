@@ -233,10 +233,9 @@ depend on when the baseline was taken.
 
 - Create: `scripts/verify/reader-differential.ts`
 - Modify: `scripts/verify/probe.ts` (register the readers probe and a
-  snapshot-copy option that passes the CLI-made-snapshot check)
+  readers-compare command in `scripts/verify/cli.ts`)
 - Modify: `scripts/verify/probe-worker.ts`
 - Test: `scripts/verify/probe.integration.test.ts`
-- Modify: `package.json` (the test:verify script lists files by name)
 - Modify: `docs/system/OPERATIONS.md` (Verification section)
 
 **Dependencies**
@@ -252,10 +251,12 @@ Task 0.
 
 **Implementation Steps**
 
-1. `verify probe readers --snapshot <S> --build <dist-dir>` copies S into a
-   fresh CLI-made snapshot directory and starts the given compiled build on
-   the copy. Requests carry explicit `from` and `to` date parameters taken from
-   S, so runs at different times compare equal. It records the SHA-256 and
+1. `verify probe readers --db <S>` copies S into its evidence directory and
+   starts the compiled build of the checkout it runs from on the copy. To
+   compare builds, run it from each build's worktree. It refuses a source with
+   an uncheckpointed WAL and fails if S changed during the run. Requests carry
+   explicit `date_from` and `date_to` parameters taken from S, so runs at
+   different times compare equal; request-time `asOf` fields are left out. It records the SHA-256 and
    byte length of each output below. Raw outputs stay in the private evidence
    directory.
    - **Live items API.** For every session with items, call
@@ -268,8 +269,7 @@ Task 0.
      Record per-item digests keyed by item ID.
    - **Trace quality.** For every trace:
      - `GET /api/v2/trace-quality/traces`, `/traces/:id` and
-       `/traces/:id/observations`;
-     - `amon artifacts --json`.
+       `/traces/:id/observations`, all pages.
    - **Trace summaries.** `session_trace_summary` rows, recorded before and
      after a forced rebuild of every session's summary on the copy.
    - **Analytics.**
@@ -281,12 +281,14 @@ Task 0.
    - **CLI formatters.** The CLI session items output for a fixed sample of
      sessions, one per harness and kind mix.
    - **Maintenance previews.** Counts, digests and stored bytes from
-     `amon database storage --detailed --json` and
-     `amon database prune-live-bloat --json`.
-   - **Cost.** Live items `tail` and `before` latency (p50 and p95 over 20
-     warm runs) on the largest session, and `verify probe resync` timing on a
-     fixed sample of transcripts.
-2. `readers-compare <evidence-a> <evidence-b>` reports every mismatching
+     `amon database storage --detailed --json`, and the live-bloat inventory
+     for all categories, taken with a fixed path so its digest compares across
+     copies.
+   - **Cost.** Live items `tail` and `before` latency, plus observations
+     latency (p50 and p95 over 20 warm runs), on the largest session. Resync
+     timing comes from the existing `verify probe resync`, run separately with
+     each build.
+2. `verify readers-compare <evidence-a> <evidence-b>` reports every mismatching
    output and item ID and exits non-zero on any mismatch. Stored bytes are the
    one allowed difference, and only in maintenance previews. It prints the
    latency ratio; SC-09's 2× cap is checked against it.
@@ -448,7 +450,7 @@ Task 1.
 - Run: `pnpm --silent verify probe item-integrity --db <copy of S> --json`
 - Expect the removable share to meet SC-09's table floor. This is the stop
   gate.
-- Run: `pnpm --silent verify probe readers-compare <merge-base-plain> <task2-converted>`
+- Run: `pnpm --silent verify readers-compare <merge-base-plain> <task2-converted>`
 - Expect zero mismatches.
 
 **Test Discovery Verified**
@@ -590,7 +592,7 @@ Task 2 merged and deployed, with its stop gate passed.
   - a refused CLI leaves `rollback.db` untouched;
   - `initWriteDb` followed by repair `--apply` works on a v34 store;
   - `initSchema` on `:memory:` creates no lock file.
-- Run: `pnpm --silent verify probe readers-compare <merge-base-plain> <task3-migrated>`
+- Run: `pnpm --silent verify readers-compare <merge-base-plain> <task3-migrated>`
 - Expect zero mismatches, and a latency ratio of 2 or less.
 - Run: `pnpm --silent verify probe item-integrity --db <migrated copy> --json`
 - Expect zero dangling references, zero hash mismatches and zero failed
@@ -691,7 +693,7 @@ Task 3 merged by the maintainer. Task 0 and Task 2 deployed on both hosts.
 | Requirement | Proof command | Expected signal |
 | --- | --- | --- |
 | Guard on every host (SC-08) | Task 0 scratch-store check | Exit 0, then exit 3, on both hosts |
-| Readers equivalent (SC-03) | `pnpm --silent verify probe readers-compare <baseline> <candidate>` | Zero mismatches in Task 2 (converted copy) and Task 3 (migrated copy) |
+| Readers equivalent (SC-03) | `pnpm --silent verify readers-compare <baseline> <candidate>` | Zero mismatches in Task 2 (converted copy) and Task 3 (migrated copy) |
 | Resolver stable (SC-05) | `node --import tsx --test tests/item-resolver.test.ts tests/codebase/item-resolver-frozen.test.ts` | Golden fixtures pass; mutations fail them; no shared imports |
 | Integrity (SC-04) | `pnpm --silent verify probe item-integrity --json` | Zero dangling references and zero hash mismatches |
 | Migration safety (SC-07) | `node --import tsx --test tests/reference-rows-migration.test.ts` | EV-REC-01/02, EV-NEG-03, EV-LEG-01 and the gate tests pass |
@@ -705,7 +707,7 @@ Task 3 merged by the maintainer. Task 0 and Task 2 deployed on both hosts.
 | --- | --- | --- |
 | SC-01 | Task 3 | `node --import tsx --test tests/reference-rows-writers.test.ts` |
 | SC-02 | Task 3 | `node --import tsx --test tests/reference-rows-writers.test.ts` |
-| SC-03 | Task 1, Task 2, Task 3 | `pnpm --silent verify probe readers-compare <baseline> <candidate>` |
+| SC-03 | Task 1, Task 2, Task 3 | `pnpm --silent verify readers-compare <baseline> <candidate>` |
 | SC-04 | Task 2, Task 3 | `pnpm --silent verify probe item-integrity --json` |
 | SC-05 | Task 2 | `node --import tsx --test tests/item-resolver.test.ts` |
 | SC-06 | Task 3 | `node --import tsx --test tests/reference-rows-writers.test.ts` |
@@ -723,7 +725,7 @@ Task 3 merged by the maintainer. Task 0 and Task 2 deployed on both hosts.
 | EV-CON-02 | Task 3 | `node --import tsx --test tests/reference-rows-migration.test.ts` |
 | EV-LEG-01 | Task 3 | `node --import tsx --test tests/reference-rows-migration.test.ts` |
 | EV-LEG-02 | Task 0, Task 3 | `node --import tsx --test tests/schema-forward-guard.test.ts` |
-| EV-LEG-03 | Task 2, Task 3 | `pnpm --silent verify probe readers-compare <baseline> <candidate>` |
+| EV-LEG-03 | Task 2, Task 3 | `pnpm --silent verify readers-compare <baseline> <candidate>` |
 
 ### Capability And Authority Map
 

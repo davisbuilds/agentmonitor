@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import { startSession, stopSession } from './session.js';
 import { zstdCompressSync } from 'node:zlib';
 import { runProbe, snapshotPrefix } from './probe.js';
+import { compareReaders } from './reader-differential.js';
 
 const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -493,6 +494,53 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.ok(observations.coverage.routes_succeeded > 0);
       assert.ok(observations.coverage.statements_succeeded > 0);
     } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
+  });
+
+  await t.test('readers digests every item from a copy, matches itself, and names a one-byte change', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-readers-test-'));
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const before = digest(source);
+      type Coverage = { items_stored: number; items_seen: number; every_item_seen: boolean; item_sessions: number };
+      const first = await probe('readers', { db: source });
+      assert.equal(first.status, 'observed', first.errors.join(' '));
+      const coverage = (first.observations as { coverage: Coverage }).coverage;
+      assert.ok(coverage.items_stored > 0, 'the fixture holds live items');
+      assert.equal(coverage.every_item_seen, true);
+      assert.equal(first.cleanup, 'complete');
+      assert.deepEqual(fs.readdirSync(first.directory).filter(name => name.startsWith('readers-copy')), []);
+      assert.equal(digest(source), before, 'the source is never written');
+
+      const second = await probe('readers', { db: source });
+      assert.equal(second.status, 'observed', second.errors.join(' '));
+      const same = compareReaders(first.directory, second.directory);
+      assert.equal(same.equal, true, JSON.stringify(same.mismatches));
+      assert.ok(same.categories.items.a === coverage.items_stored);
+
+      const changed = path.join(dir, 'changed.db');
+      fs.copyFileSync(source, changed);
+      const writer = new Database(changed);
+      const target = writer.prepare('SELECT id, session_id FROM session_items ORDER BY id LIMIT 1').get() as { id: number; session_id: string };
+      writer.prepare("UPDATE session_items SET payload_json = payload_json || ' ' WHERE id = ?").run(target.id);
+      writer.pragma('wal_checkpoint(TRUNCATE)');
+      writer.close();
+      const third = await probe('readers', { db: changed });
+      assert.equal(third.status, 'observed', third.errors.join(' '));
+      const diff = compareReaders(first.directory, third.directory);
+      assert.equal(diff.equal, false);
+      assert.ok(diff.mismatches.some(entry => entry.category === 'items' && entry.key === `${target.session_id}#${target.id}`), JSON.stringify(diff.mismatches));
+      assert.equal(diff.categories.items.mismatched, 1);
+
+      const cli = (a: string, b: string) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', 'readers-compare', a, b, '--json'], { encoding: 'utf8' });
+      assert.equal(cli(first.directory, second.directory).status, 0);
+      assert.equal(cli(first.directory, third.directory).status, 1);
+
+      fs.writeFileSync(changed + '-wal', 'pending');
+      const refused = await probe('readers', { db: changed });
+      assert.equal(refused.status, 'blocked');
+      assert.match(refused.errors.join(' '), /uncheckpointed WAL/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   await t.test('index-audit classifies indexes from a corpus without writing the database', async () => {
