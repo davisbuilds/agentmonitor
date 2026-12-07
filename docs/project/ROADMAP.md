@@ -56,7 +56,8 @@ possibilities.
   (Backlog: Claude vs Codex cost per outcome).
 - Wave C: store transcript-backed live items as reference rows into `messages`
   instead of a second copy of the transcript
-  ([spec](../specs/2026-12-03-transcript-reference-rows-spec.md)).
+  ([spec](../specs/2026-12-03-transcript-reference-rows-spec.md),
+  [plan](../plans/2026-12-04-transcript-reference-rows-plan.md)).
 - Fix the small reliability defects the backlog records, mostly from the
   2026-11-11 state-machine audit: CLI repairs that fail as locked beside the
   server, the operational insert that fails a request after usage is stored,
