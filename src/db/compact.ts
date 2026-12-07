@@ -3,6 +3,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
 import { createValidatedDatabaseBackup } from './backup.js';
+import { assertSchemaVersionSupported } from './schema-version.js';
 import { readStorageReport, type StorageReport } from './storage.js';
 
 const SQLITE_BUSY_TIMEOUT_MS = 30_000;
@@ -59,6 +60,7 @@ export async function compactDatabase(options: DatabaseCompactOptions): Promise<
   try {
     const db = new Database(source, { fileMustExist: true, timeout: SQLITE_BUSY_TIMEOUT_MS });
     try {
+      assertSchemaVersionSupported(db);
       const before = readStorageReport(db);
       const current = before.database_bytes + before.wal_bytes;
       const storeDir = path.dirname(source);

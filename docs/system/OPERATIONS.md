@@ -447,6 +447,12 @@ the backup, and inspect ownership:
 lsof -nP data/agentmonitor.db data/agentmonitor.db-wal data/agentmonitor.db-shm
 ```
 
+A build refuses a store that a newer build has migrated. The server does not
+start, and CLI commands exit with status 3 and name both schema versions. Nothing
+is written. To keep using the store, install the build that migrated it; going
+back to an older backup instead discards everything written since. `amon
+database backup` still copies such a store.
+
 A raw forensic snapshot must keep the database, WAL, and SHM together. Copying a
 live main database alone is incomplete. Tests refuse to open the install database,
 but maintenance commands may mutate an explicitly selected database.

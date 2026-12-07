@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { openReadOnlyDb } from './connection.js';
+import { assertSchemaVersionSupported } from './schema-version.js';
 import { isExcludedGitDirectory } from '../git/exclusions.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
 
@@ -57,6 +58,7 @@ export function pruneGitCache(options: {
       ? new Database(dbPath, { fileMustExist: true, timeout: 30_000 })
       : openReadOnlyDb(dbPath);
     try {
+      assertSchemaVersionSupported(db);
       const run = db.transaction(() => {
         const plan = gitCacheInventory(db, dbPath, options.excludedDirs);
         if (applied) {
