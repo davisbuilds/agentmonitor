@@ -194,30 +194,22 @@ so later readers know what still needs checking.
 - **Revisit when**: Codex writes thread names or a job marker into rollouts or
   telemetry, or Codex app jobs reappear in the Sessions list.
 
-### Codex interruptions are not recorded
+### Codex aborts that leave no transcript record
 
-- **What**: Friction counts a Claude session's interruptions from the marker in
-  its transcript, while Codex rollouts record interruptions as user-role
-  `<turn_aborted>` messages (and `event_msg/turn_aborted` lifecycle records,
-  which the parser drops). Nothing recognizes `<turn_aborted>` as an
-  interruption at read time, so friction shows zero Codex interruptions and the
-  marker can be counted as a prompt.
-- **Why or evidence**: on 2026-10-30 a rollout with two aborted turns had no
-  trace of them in friction; code inspection on 2026-12-03 confirmed that
-  `src/parser/codex-sessions.ts` already persists user-role `<turn_aborted>`
-  messages (and `session-title.ts` skips them) while `frictionSignals` /
-  `loadUserTurnBoundaries` only recognize Claude's `[Request interrupted by
-  user` marker.
-- **Next**: ship as a small standalone PR (kept out of Wave C's storage
-  migration): recognize Codex user-role `<turn_aborted>`-only messages at read
-  time in `frictionSignals`, hour-of-week prompt slots, session activity
-  buckets, and daily-activity prompt evidence, and update the stale copy in
-  `SessionFriction.svelte`. Confirm whether any rollouts emit
-  `event_msg/turn_aborted` without a `<turn_aborted>` user message, keep Codex
-  twin coverage comparing like-with-like if `user_message_count` changes later,
-  and note that `buildAnalyticsSkillsHealth` currently computes misfire
-  boundaries only for Claude's `explicit_skill_tool` unless Codex misfire
-  eligibility is explicitly opted in.
+- **What**: friction and misfire boundaries count a Codex interruption from the
+  `<turn_aborted>` element Codex writes into the transcript (a user-role marker
+  or a developer-role notice). Some aborts leave only an
+  `event_msg/turn_aborted` lifecycle record, which the parser drops, so they
+  are not counted.
+- **Why or evidence**: a read-only scan of the rollouts still on disk on
+  2026-12-04 found about 1 in 10 `event_msg/turn_aborted` records with neither
+  element before them. Every element record sat directly before a lifecycle
+  record, and no abort had both forms.
+- **Next**: if the gap matters, persist `event_msg/turn_aborted` in the Codex
+  parser as an interruption record (needs a re-sync) and count it once with the
+  element it accompanies. Misfire eligibility is a separate choice:
+  `buildAnalyticsSkillsHealth` assesses only `explicit_skill_tool`
+  occurrences, so Codex reads stay misfire-ineligible.
 
 ### Mini and MacBook activity live in separate stores
 
