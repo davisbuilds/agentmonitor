@@ -1398,7 +1398,8 @@ compiled app on the copy and records a SHA-256 and byte count for:
 - every trace-quality trace and its observations, discovered without a date
   filter;
 - `session_trace_summary` rows, before and after a rebuild of every session's
-  summary;
+  summary, plus the traces and observations of summaries the rebuild created
+  (their `created_at`, which is the rebuild time, is left out);
 - per-session Git and friction;
 - the analytics routes over the snapshot's full date range;
 - `amon live items` output for one session per harness;

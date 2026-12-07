@@ -570,6 +570,9 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const traceKeys = fs.readFileSync(path.join(rebuilt.directory, 'readers', 'traces.jsonl'), 'utf8')
         .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
       assert.ok(traceKeys.includes('/api/v2/trace-quality/traces/probe-old-trace'), 'a trace outside every recorded date is still read');
+      const rebuiltTraces = path.join(rebuilt.directory, 'readers', 'observations-rebuilt.jsonl');
+      assert.ok(fs.existsSync(rebuiltTraces) && fs.readFileSync(rebuiltTraces, 'utf8').trim().length > 0,
+        'a trace the rebuild created has its observations read');
 
       const migrating = path.join(dir, 'migrating.db');
       fs.copyFileSync(source, migrating);

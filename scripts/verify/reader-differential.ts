@@ -16,6 +16,7 @@ const ANALYTICS_ROUTES = [
 ];
 const STORAGE_REPORT = ['database', 'storage', '--detailed', '--json'];
 export const REQUEST_TIME_KEYS = ['asOf'];
+export const REBUILD_TIME_KEYS = ['created_at'];
 
 export interface ReaderEntry {
   key: string;
@@ -173,21 +174,29 @@ export async function recordReaders(options: RecordReadersOptions) {
       await record('session-routes', `${session}/friction`);
     }
 
-    const traceIds: string[] = [];
-    for (let offset = 0; ; offset += 500) {
-      const page = await record('traces', `/api/v2/trace-quality/traces?limit=500&offset=${offset}`);
-      const data = (page?.data as Array<{ id: string }> | undefined) ?? [];
-      traceIds.push(...data.map(trace => trace.id));
-      if (data.length < 500) break;
-    }
-    for (const traceId of traceIds) {
-      const trace = `/api/v2/trace-quality/traces/${encodeURIComponent(traceId)}`;
-      await record('traces', trace);
-      for (let offset = 0; ; offset += 1000) {
-        const page = await record('observations', `${trace}/observations?limit=1000&offset=${offset}`);
-        if (!page || offset + 1000 >= Number(page.total ?? 0)) break;
+    const discoverTraces = async (category: string | null) => {
+      const ids: string[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const route = `/api/v2/trace-quality/traces?limit=500&offset=${offset}`;
+        const page = category ? await record(category, route) : await get(route).then(({ status, text }) => status === 200 ? JSON.parse(text) as Record<string, unknown> : null);
+        const data = (page?.data as Array<{ id: string }> | undefined) ?? [];
+        ids.push(...data.map(trace => trace.id));
+        if (data.length < 500) break;
       }
-    }
+      return ids;
+    };
+    const readTraces = async (ids: string[], traceCategory: string, observationCategory: string, volatileKeys: readonly string[] = []) => {
+      for (const traceId of ids) {
+        const trace = `/api/v2/trace-quality/traces/${encodeURIComponent(traceId)}`;
+        await record(traceCategory, trace, volatileKeys);
+        for (let offset = 0; ; offset += 1000) {
+          const page = await record(observationCategory, `${trace}/observations?limit=1000&offset=${offset}`, volatileKeys);
+          if (!page || offset + 1000 >= Number(page.total ?? 0)) break;
+        }
+      }
+    };
+    const traceIds = await discoverTraces('traces');
+    await readTraces(traceIds, 'traces', 'observations');
 
     for (const route of ANALYTICS_ROUTES) await record('analytics', `${route}${dates ? `?${dates}` : ''}`, REQUEST_TIME_KEYS);
 
@@ -257,6 +266,9 @@ export async function recordReaders(options: RecordReadersOptions) {
       const { updated_at: _updatedAt, ...stable } = row;
       recorder.add('trace-summary-rebuilt', String(row.session_id), JSON.stringify(stable));
     }
+    const known = new Set(traceIds);
+    const rebuiltTraceIds = (await discoverTraces(null)).filter(id => !known.has(id)).sort();
+    await readTraces(rebuiltTraceIds, 'traces-rebuilt', 'observations-rebuilt', REBUILD_TIME_KEYS);
 
     const storedItems = (db.prepare('SELECT COUNT(*) FROM session_items').pluck().get() as number);
     return {
@@ -270,6 +282,7 @@ export async function recordReaders(options: RecordReadersOptions) {
         browsing_sessions: browsingSessions.length,
         summary_sources: summarySources.length,
         traces: traceIds.length,
+        traces_created_by_rebuild: rebuiltTraceIds.length,
         cli_samples: samples.length,
         items_stored: storedItems,
         items_seen: itemsSeen,
