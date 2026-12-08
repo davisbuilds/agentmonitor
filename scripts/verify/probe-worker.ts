@@ -230,6 +230,7 @@ async function resync(options: ProbeOptions) {
   start = performance.now();
   const second = sync(db, copy);
   const appendMs = elapsed(start);
+  const replayedSession = second.session_id ?? first.session_id ?? base;
 
   const phaseId = `${base}-phases`;
   const phaseFile = path.join(dir, `${phaseId}.jsonl`);
@@ -273,10 +274,10 @@ async function resync(options: ProbeOptions) {
     appended_lines: append,
     end_to_end_results: [first.result, second.result],
     end_to_end_parses: [first.parse ?? null, second.parse ?? null],
-    messages_after: countMessages(base),
+    messages_after: countMessages(replayedSession),
     stored_bytes: (() => {
       const scope = request.target!.kind === 'scratch' ? '' : ' WHERE session_id = ?';
-      const args = request.target!.kind === 'scratch' ? [] : [base];
+      const args = request.target!.kind === 'scratch' ? [] : [replayedSession];
       const messageBytes = db.prepare(`SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) FROM messages${scope}`).pluck().get(...args) as number;
       const itemBytes = db.prepare(`SELECT COALESCE(SUM(length(CAST(payload_json AS BLOB))), 0) FROM session_items${scope}`).pluck().get(...args) as number;
       return { messages: messageBytes, item_payloads: itemBytes, item_to_message_ratio: messageBytes > 0 ? Math.round((itemBytes / messageBytes) * 10_000) / 10_000 : null };
