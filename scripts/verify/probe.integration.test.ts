@@ -635,7 +635,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const migrated = await probe('readers', { db: migrating });
       assert.equal(migrated.status, 'observed', migrated.errors.join(' '));
       assert.equal(migrated.cleanup, 'complete');
-      assert.match(fs.readFileSync(path.join(migrated.directory, 'worker.log'), 'utf8'), /pre-v33 rollback backup/, 'the startup migration wrote a backup beside the copy');
+      assert.match(fs.readFileSync(path.join(migrated.directory, 'worker.log'), 'utf8'), /created validated pre-v\d+ rollback backup at \S*readers-copy/, 'the startup migration wrote a backup beside the copy');
       const left = fs.readdirSync(migrated.directory, { recursive: true }).map(String).filter(name => /\.db$|backups/.test(name));
       assert.deepEqual(left, [], 'a rollback backup written by a startup migration is removed with the copy');
 

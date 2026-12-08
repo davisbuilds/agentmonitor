@@ -274,6 +274,13 @@ async function resync(options: ProbeOptions) {
     end_to_end_results: [first.result, second.result],
     end_to_end_parses: [first.parse ?? null, second.parse ?? null],
     messages_after: countMessages(base),
+    stored_bytes: (() => {
+      const scope = request.target!.kind === 'scratch' ? '' : ' WHERE session_id = ?';
+      const args = request.target!.kind === 'scratch' ? [] : [base];
+      const messageBytes = db.prepare(`SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) FROM messages${scope}`).pluck().get(...args) as number;
+      const itemBytes = db.prepare(`SELECT COALESCE(SUM(length(CAST(payload_json AS BLOB))), 0) FROM session_items${scope}`).pluck().get(...args) as number;
+      return { messages: messageBytes, item_payloads: itemBytes, item_to_message_ratio: messageBytes > 0 ? Math.round((itemBytes / messageBytes) * 10_000) / 10_000 : null };
+    })(),
   };
   closeDb();
   return {
@@ -799,6 +806,7 @@ async function itemIntegrity(options: ProbeOptions) {
   let file = request.target!.path;
   let conversion: ItemReferences.ReferenceConversion | null = null;
   let conversionMs: number | null = null;
+  let upgradeMs: number | null = null;
   if (options.convertCopy) {
     const copy = path.join(options.convertCopy, SNAPSHOT_FILE);
     fs.copyFileSync(file, copy);
@@ -806,7 +814,9 @@ async function itemIntegrity(options: ProbeOptions) {
     const { initSchema } = await import(built('db/schema.js')) as typeof Schema;
     const writer = new Database(copy);
     try {
+      const upgradeStart = performance.now();
       initSchema(writer);
+      upgradeMs = elapsed(upgradeStart);
       const start = performance.now();
       conversion = writer.transaction(() => refs.convertItemsToReferences(writer))();
       conversionMs = elapsed(start);
@@ -824,13 +834,7 @@ async function itemIntegrity(options: ProbeOptions) {
       FROM session_items i LEFT JOIN session_turns t ON t.id = i.turn_id
       WHERE i.id > ? ORDER BY i.id LIMIT ${BATCH}
     `);
-    const messageAt = db.prepare('SELECT id, content FROM messages WHERE session_id = ? AND ordinal = ?');
-    let cached: { key: string; message: { id: number; content: string } | undefined } | null = null;
-    const findMessage = (sessionId: string, ordinal: number) => {
-      const key = `${sessionId}\u0000${ordinal}`;
-      if (cached?.key !== key) cached = { key, message: messageAt.get(sessionId, ordinal) as { id: number; content: string } | undefined };
-      return cached.message;
-    };
+    const findMessage = refs.messageFinder(db);
     const counts = { items: 0, payload_bytes: 0, would_convert: 0, removable_payload_bytes: 0, references: 0, referenced_stored_bytes: 0, referenced_resolved_bytes: 0 };
     const inline: Record<string, number> = {};
     const unresolved: Record<string, number> = {};
@@ -875,6 +879,7 @@ async function itemIntegrity(options: ProbeOptions) {
         removable_share_of_table: share(counts.removable_payload_bytes, tableBytes),
         conversion,
         conversion_ms: conversionMs,
+        upgrade_ms: upgradeMs,
       },
       observations: {
         schema_version: db.pragma('user_version', { simple: true }),
