@@ -1419,8 +1419,39 @@ digests, and the date range is widened by a day on each side so that no
 reporting time zone cuts off boundary data.
 Stored byte counts in maintenance output are reported but not compared, since a
 storage change is expected to move them. On a store of a few hundred thousand
-items a run takes about a quarter of an hour, most of it the per-session Git
-route.
+items a run takes between a quarter of an hour and three quarters, depending on
+machine load, most of it the per-session Git route.
+
+`item-integrity` checks reference rows on a read-only connection. For every
+transcript-backed live item it reports:
+
+- whether resolver v1 would turn it into a reference;
+- why the rest stay inline (`too_small`, `not_transcript`, `mismatch`,
+  `no_block`);
+- the payload and table bytes conversion would free;
+- for references that already exist, the totals and any that do not resolve
+  (`source_message_missing`, `unknown_resolver`, `payload_mismatch`).
+
+With `--convert-copy NEW-DIR` it first copies `--db` into that directory,
+upgrades the copy with this checkout, and converts its items. Running `readers`
+on that copy against a plain copy shows whether every reader is unchanged.
+
+```bash
+pnpm --silent verify probe item-integrity --db <snapshot-file> --json
+pnpm --silent verify probe item-integrity --db <snapshot-file> --convert-copy <new-dir> --json
+```
+
+Schema version 34 only adds the empty `ref_*` columns to `session_items`, so
+an older build that refuses the store can be given it back. Do this only after
+checking two things:
+
+- `PRAGMA user_version` is 34;
+- `SELECT COUNT(*) FROM session_items WHERE ref_message_id IS NOT NULL`
+  returns 0.
+
+Then set `PRAGMA user_version = 33` while no server runs. If any reference
+exists, restore `data/backups/rollback.db` instead: an older build would serve
+a reference row's partial inline payload as if it were the whole item.
 
 Monitor-stats and hotspots name their timing sum `sum_statement_medians_ms`.
 It adds separately measured statement medians; it is not endpoint latency or a

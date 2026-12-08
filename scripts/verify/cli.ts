@@ -23,6 +23,7 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify probe hotspots --db SNAPSHOT [--json]
   pnpm --silent verify probe index-audit [--table NAME ...] [--corpus DIR ...] [--db PATH] [--json]
   pnpm --silent verify probe readers --db SNAPSHOT [--json]
+  pnpm --silent verify probe item-integrity [--db PATH] [--convert-copy NEW-DIR] [--json]
   pnpm --silent verify readers-compare <baseline-evidence-DIR> <candidate-evidence-DIR> [--json]
 
 start keeps a disposable compiled app running for up to one hour.
@@ -67,7 +68,7 @@ try {
     'claude-dir': { type: 'string' }, 'codex-home': { type: 'string' }, exclude: { type: 'string', multiple: true },
     db: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, since: { type: 'string' },
     runs: { type: 'string' }, 'append-lines': { type: 'string' }, 'timeout-ms': { type: 'string' },
-    index: { type: 'string' }, 'index-sql': { type: 'string' },
+    index: { type: 'string' }, 'index-sql': { type: 'string' }, 'convert-copy': { type: 'string' },
     corpus: { type: 'string', multiple: true }, table: { type: 'string', multiple: true },
   }, allowPositionals: true, strict: true });
   json = values.json ?? false;
@@ -79,7 +80,7 @@ try {
     const expected = (command === 'probe' && target === 'resync') || command === 'readers-compare' ? 3 : needsTarget ? 2 : 1;
     if (positionals.length !== expected) throw new Error(`Invalid arguments for ${command}; use --help`);
     if (command !== 'run' && (values.session || values['max-api-ms'] || values['max-ui-ms'])) throw new Error('Run options require run');
-    const probeOptions = ['retain-transcripts', 'claude-dir', 'codex-home', 'exclude', 'db', 'url', 'agent', 'since', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table'] as const;
+    const probeOptions = ['retain-transcripts', 'claude-dir', 'codex-home', 'exclude', 'db', 'url', 'agent', 'since', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
     if (command !== 'probe' && probeOptions.some(name => values[name] !== undefined)) throw new Error('Probe options require probe');
     if (values['retain-transcripts'] && (command !== 'probe' || target !== 'resync')) throw new Error('--retain-transcripts requires probe resync');
     if ((values['claude-dir'] !== undefined || values['codex-home'] !== undefined || values.exclude !== undefined)
@@ -89,6 +90,9 @@ try {
     }
     if ((values.corpus !== undefined || values.table !== undefined) && (command !== 'probe' || target !== 'index-audit')) {
       throw new Error('--corpus and --table require probe index-audit');
+    }
+    if (values['convert-copy'] !== undefined && (command !== 'probe' || target !== 'item-integrity')) {
+      throw new Error('--convert-copy requires probe item-integrity');
     }
     if (command === 'probe' && target === 'plans' && (values.index === undefined) === (values['index-sql'] === undefined)) {
       throw new Error('probe plans needs exactly one of --index or --index-sql');
@@ -115,6 +119,7 @@ try {
           timeoutMs: count(values['timeout-ms'], '--timeout-ms'), transcript: positionals[2], signal: abort.signal,
           index: values.index, indexSql: values['index-sql'], corpus: values.corpus,
           table: values.table?.length === 1 ? values.table[0] : values.table,
+          convertCopy: values['convert-copy'] ? path.resolve(values['convert-copy']) : undefined,
         });
         output = result;
         process.exitCode = result.status === 'observed' ? 0 : 2;

@@ -96,6 +96,16 @@ export const probes = [
     deadline_ms: 3_600_000,
   },
   {
+    id: 'item-integrity',
+    target: 'installed',
+    description: 'Reference-row integrity: on a read-only connection, count the transcript-backed live items resolver v1 would turn into references (and why the rest stay inline), the payload and table bytes that would free, and the state of existing references (dangling, mismatched, unknown resolver). With --convert-copy DIR, first copy --db into DIR, upgrade the copy with this checkout, convert its items, and analyze the copy',
+    limits: [
+      'Reads the target through a read-only connection; only --convert-copy writes, and only to its own copy',
+      'The removable share is computed from payload bytes; table pages after compaction are measured separately',
+    ],
+    deadline_ms: 3_600_000,
+  },
+  {
     id: 'reclaim',
     target: 'installed',
     description: 'What `amon database compact` would reclaim: copy the database with the online backup API, run compact\'s search-index optimize and VACUUM on the copy, and report current against projected sizes',
@@ -148,6 +158,7 @@ export interface ProbeOptions {
   claudeDir?: string;
   codexHome?: string;
   excludePatterns?: string[];
+  convertCopy?: string;
   signal?: AbortSignal;
 }
 
@@ -190,6 +201,17 @@ function isSnapshot(file: string): boolean {
 }
 
 export function resolveTarget(probe: ReturnType<typeof probeById>, options: ProbeOptions, evidence: string): DatabaseTarget | null {
+  if (probe.id === 'item-integrity' && options.convertCopy) {
+    if (!options.db || !fs.existsSync(options.db) || !fs.statSync(options.db).isFile()) {
+      throw new Error('--convert-copy needs --db naming the snapshot file to copy');
+    }
+    if ((fs.statSync(options.db + '-wal', { throwIfNoEntry: false })?.size ?? 0) > 0) {
+      throw new Error(`${options.db} has an uncheckpointed WAL; copy a snapshot made by \`verify probe snapshot\``);
+    }
+    const existing = fs.existsSync(options.convertCopy) ? fs.readdirSync(options.convertCopy) : [];
+    if (existing.length > 0) throw new Error(`--convert-copy ${options.convertCopy} must be a new or empty directory`);
+    return { kind: isSnapshot(options.db) ? 'snapshot' : 'explicit', path: fs.realpathSync(options.db), resolved_by: '--db (read-only source, copied)' };
+  }
   if (probe.id === 'readers') {
     if (!options.db || !fs.existsSync(options.db) || !fs.statSync(options.db).isFile()) {
       throw new Error('readers needs --db naming a snapshot file to copy');
@@ -296,6 +318,13 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     }
     if ((probe.id === 'resync' || drivesApp(probe.id)) && target) env.AGENTMONITOR_DB_PATH = target.path;
     if (probe.id === 'readers') env.AGENTMONITOR_DB_PATH = readersCopy;
+    if (probe.id === 'item-integrity' && options.convertCopy) {
+      const copyDir = path.resolve(options.convertCopy);
+      fs.mkdirSync(copyDir, { recursive: true, mode: 0o700 });
+      env.AGENTMONITOR_DB_PATH = path.join(copyDir, SNAPSHOT_FILE);
+      result.request.convertCopy = copyDir;
+      writeJson(request, { probe: probe.id, target, options: result.request, evidence: directory, snapshot_dir: snapshotDir });
+    }
     if (drivesApp(probe.id) || probe.id === 'readers') {
       // WHY: The compiled app reads these paths at startup; the probe must not open live catalogs.
       const empty = path.join(directory, 'empty');
@@ -381,6 +410,9 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       }
     }
     if (drivesApp(probe.id) && result.target?.kind === 'snapshot') result.content_artifacts.push(result.target.path);
+    if (probe.id === 'item-integrity' && options.convertCopy && result.status === 'observed') {
+      result.content_artifacts.push(path.join(path.resolve(options.convertCopy), SNAPSHOT_FILE));
+    }
     if (probe.id === 'readers') {
       try {
         // WHY: Startup migrations on the copy can write a rollback backup beside it; the whole folder holds database content.

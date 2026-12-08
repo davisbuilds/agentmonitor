@@ -15,6 +15,7 @@ import type * as App from '../../src/app.js';
 import type * as Storage from '../../src/db/storage.js';
 import type * as TraceSummary from '../../src/trace-quality/summary.js';
 import type * as LiveBloat from '../../src/db/prune-live-bloat.js';
+import type * as ItemReferences from '../../src/db/item-references.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -793,8 +794,104 @@ async function readers() {
   }
 }
 
+async function itemIntegrity(options: ProbeOptions) {
+  const refs = await import(built('db/item-references.js')) as typeof ItemReferences;
+  let file = request.target!.path;
+  let conversion: ItemReferences.ReferenceConversion | null = null;
+  let conversionMs: number | null = null;
+  if (options.convertCopy) {
+    const copy = path.join(options.convertCopy, SNAPSHOT_FILE);
+    fs.copyFileSync(file, copy);
+    fs.chmodSync(copy, 0o600);
+    const { initSchema } = await import(built('db/schema.js')) as typeof Schema;
+    const writer = new Database(copy);
+    try {
+      initSchema(writer);
+      const start = performance.now();
+      conversion = writer.transaction(() => refs.convertItemsToReferences(writer))();
+      conversionMs = elapsed(start);
+      writer.pragma('wal_checkpoint(TRUNCATE)');
+    } finally { writer.close(); }
+    file = copy;
+  }
+
+  const db = openReadOnly(file);
+  try {
+    const BATCH = 5000;
+    const select = refs.itemReferenceSelect(db, 'i');
+    const batch = db.prepare(`
+      SELECT i.id, i.session_id, i.ordinal, i.payload_json, t.source_turn_id AS turn_source_id, ${select}
+      FROM session_items i LEFT JOIN session_turns t ON t.id = i.turn_id
+      WHERE i.id > ? ORDER BY i.id LIMIT ${BATCH}
+    `);
+    const messageAt = db.prepare('SELECT id, content FROM messages WHERE session_id = ? AND ordinal = ?');
+    let cached: { key: string; message: { id: number; content: string } | undefined } | null = null;
+    const findMessage = (sessionId: string, ordinal: number) => {
+      const key = `${sessionId}\u0000${ordinal}`;
+      if (cached?.key !== key) cached = { key, message: messageAt.get(sessionId, ordinal) as { id: number; content: string } | undefined };
+      return cached.message;
+    };
+    const counts = { items: 0, payload_bytes: 0, would_convert: 0, removable_payload_bytes: 0, references: 0, referenced_stored_bytes: 0, referenced_resolved_bytes: 0 };
+    const inline: Record<string, number> = {};
+    const unresolved: Record<string, number> = {};
+    let after = 0;
+    for (;;) {
+      const rows = batch.all(after) as Array<ItemReferences.PlannableItem & ItemReferences.ItemReference & { id: number }>;
+      if (rows.length === 0) break;
+      after = rows[rows.length - 1].id;
+      const referenced = rows.filter(row => typeof row.ref_message_id === 'number');
+      const storedBytes = new Map(referenced.map(row => [row.id, Buffer.byteLength(row.payload_json)]));
+      for (const row of rows) {
+        const bytes = Buffer.byteLength(row.payload_json);
+        counts.items++;
+        counts.payload_bytes += bytes;
+        if (typeof row.ref_message_id === 'number') continue;
+        const plan = refs.planItemReference(row, findMessage);
+        if (plan.kind === 'inline') {
+          inline[plan.reason] = (inline[plan.reason] ?? 0) + 1;
+          continue;
+        }
+        counts.would_convert++;
+        counts.removable_payload_bytes += bytes - Buffer.byteLength(plan.residue);
+      }
+      for (const resolved of refs.resolveItemRows(db, referenced)) {
+        counts.references++;
+        counts.referenced_stored_bytes += storedBytes.get(resolved.id) ?? 0;
+        counts.referenced_resolved_bytes += Buffer.byteLength(resolved.payload_json);
+        const reason = /^\{"unavailable":true,"reason":"([a-z_]+)"\}$/.exec(resolved.payload_json)?.[1];
+        if (reason) unresolved[reason] = (unresolved[reason] ?? 0) + 1;
+      }
+    }
+    const tableBytes = (db.prepare("SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = 'session_items'").pluck().get() as number);
+    const share = (part: number, whole: number) => whole > 0 ? Math.round((part / whole) * 10_000) / 10_000 : null;
+    return {
+      measurements: {
+        items: counts.items,
+        payload_bytes: counts.payload_bytes,
+        table_bytes: tableBytes,
+        would_convert: counts.would_convert,
+        removable_payload_bytes: counts.removable_payload_bytes,
+        removable_share_of_payload: share(counts.removable_payload_bytes, counts.payload_bytes),
+        removable_share_of_table: share(counts.removable_payload_bytes, tableBytes),
+        conversion,
+        conversion_ms: conversionMs,
+      },
+      observations: {
+        schema_version: db.pragma('user_version', { simple: true }),
+        left_inline_by_reason: inline,
+        references: {
+          total: counts.references,
+          unresolved_by_reason: unresolved,
+          stored_bytes: counts.referenced_stored_bytes,
+          resolved_bytes: counts.referenced_resolved_bytes,
+        },
+      },
+    };
+  } finally { db.close(); }
+}
+
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, reclaim, 'index-audit': indexAudit,
+  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);

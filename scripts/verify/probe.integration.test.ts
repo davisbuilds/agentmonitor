@@ -496,6 +496,56 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
   });
 
+  await t.test('item-integrity counts what would convert, and --convert-copy converts only its own copy', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-integrity-test-'));
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const seed = new Database(source);
+      const text = `Inspect the parser. ${'detail '.repeat(40)}`;
+      seed.prepare("INSERT INTO browsing_sessions (id, agent, project, started_at) VALUES ('integrity-claude', 'claude', 'probe', '2026-11-20T10:00:00Z')").run();
+      seed.prepare("INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES ('integrity-claude', 0, 'user', ?, '2026-11-20T10:00:00Z')")
+        .run(JSON.stringify([{ type: 'text', text }]));
+      const turn = seed.prepare("INSERT INTO session_turns (session_id, agent_type, source_turn_id, status) VALUES ('integrity-claude', 'claude', 'claude-message:0', 'completed')").run();
+      seed.prepare("INSERT INTO session_items (session_id, turn_id, ordinal, kind, status, payload_json) VALUES ('integrity-claude', ?, 0, 'user_message', 'success', ?)")
+        .run(turn.lastInsertRowid, JSON.stringify({ text }));
+      seed.pragma('wal_checkpoint(TRUNCATE)');
+      seed.close();
+      const before = digest(source);
+      type Measurements = { would_convert: number; removable_payload_bytes: number; conversion: { converted: number } | null };
+      type Observations = { references: { total: number; unresolved_by_reason: Record<string, number> } };
+      const readOnly = await probe('item-integrity', { db: source });
+      assert.equal(readOnly.status, 'observed', readOnly.errors.join(' '));
+      const plan = readOnly.measurements as Measurements;
+      assert.ok(plan.would_convert > 0, 'the fixture holds transcript items that convert');
+      assert.ok(plan.removable_payload_bytes > 0);
+      assert.equal((readOnly.observations as Observations).references.total, 0);
+
+      const converted = path.join(dir, 'converted');
+      const result = await probe('item-integrity', { db: source, convertCopy: converted });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      const measured = result.measurements as Measurements;
+      const observed = result.observations as Observations;
+      assert.equal(measured.conversion?.converted, plan.would_convert);
+      assert.equal(measured.would_convert, 0);
+      assert.equal(observed.references.total, plan.would_convert);
+      assert.deepEqual(observed.references.unresolved_by_reason, {});
+      assert.deepEqual(result.content_artifacts, [path.join(converted, 'agentmonitor.db')]);
+      assert.equal(digest(source), before, 'the source is never written');
+
+      const copy = new Database(path.join(converted, 'agentmonitor.db'));
+      copy.prepare(`UPDATE session_items SET ref_payload_sha256 = '0000000000000000'
+        WHERE id = (SELECT MIN(id) FROM session_items WHERE ref_message_id IS NOT NULL)`).run();
+      copy.close();
+      const broken = await probe('item-integrity', { db: path.join(converted, 'agentmonitor.db') });
+      assert.deepEqual((broken.observations as Observations).references.unresolved_by_reason, { payload_mismatch: 1 });
+
+      const refused = await probe('item-integrity', { db: source, convertCopy: converted });
+      assert.equal(refused.status, 'blocked');
+      assert.match(refused.errors.join(' '), /must be a new or empty directory/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   await t.test('readers digests every item from a copy, matches itself, and names a one-byte change', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-readers-test-'));
     try {
