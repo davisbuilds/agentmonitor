@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { RESOLVER_V1, itemBlocksV1, resolvePayloadV1, type ResolvedBlockV1 } from '../live/item-resolver-v1.js';
+import { RESOLVER_V1, itemBlocksV1, type ResolvedBlockV1 } from '../live/item-resolver-v1.js';
 
 export const ITEM_REFERENCE_COLUMNS = ['ref_message_id', 'ref_block_index', 'ref_resolver', 'ref_payload_sha256', 'ref_payload_bytes'] as const;
 export const ITEM_REFERENCE_SELECT = ITEM_REFERENCE_COLUMNS.join(', ');
@@ -53,10 +53,20 @@ function referenceResidue(payload: string): string {
   return JSON.stringify(kept);
 }
 
-function resolveOne(reference: ItemReference, sessionId: string, message: ReferencedMessage | undefined): string {
+export type ResolvedBlockCache = Map<number, Map<number, string>>;
+
+function resolveOne(
+  reference: ItemReference, sessionId: string, message: ReferencedMessage | undefined, blocks: ResolvedBlockCache,
+): string {
   if (reference.ref_resolver !== RESOLVER_V1) return unavailablePayload('unknown_resolver');
   if (!message || message.session_id !== sessionId) return unavailablePayload('source_message_missing');
-  const payload = resolvePayloadV1(message.content, reference.ref_block_index ?? -1);
+  const key = reference.ref_message_id ?? -1;
+  let resolved = blocks.get(key);
+  if (!resolved) {
+    resolved = new Map(itemBlocksV1(message.content).map(block => [block.block_index, block.payload]));
+    blocks.set(key, resolved);
+  }
+  const payload = resolved.get(reference.ref_block_index ?? -1) ?? null;
   if (payload === null) return unavailablePayload('source_message_missing');
   const digest = payloadDigest(payload);
   if (digest.sha256 !== reference.ref_payload_sha256 || digest.bytes !== reference.ref_payload_bytes) {
@@ -69,6 +79,7 @@ export function resolveItemRows<T extends WithReference>(
   db: Database.Database,
   rows: T[],
   loaded?: ReadonlyMap<number, ReferencedMessage>,
+  blocks: ResolvedBlockCache = new Map(),
 ): Array<WithoutReference<T>> {
   const messages = new Map<number, ReferencedMessage>();
   const wanted = [...new Set(rows.map(row => row.ref_message_id).filter((id): id is number => typeof id === 'number'))];
@@ -91,6 +102,7 @@ export function resolveItemRows<T extends WithReference>(
       { ref_message_id, ref_block_index: ref_block_index ?? null, ref_resolver: ref_resolver ?? null, ref_payload_sha256: ref_payload_sha256 ?? null, ref_payload_bytes: ref_payload_bytes ?? null },
       row.session_id,
       messages.get(ref_message_id),
+      blocks,
     );
     return rest as WithoutReference<T>;
   });

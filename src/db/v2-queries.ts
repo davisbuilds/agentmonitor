@@ -149,7 +149,7 @@ import {
   parseStoredTimestamp,
   reportingTimeZone,
 } from '../util/local-day.js';
-import { ITEM_REFERENCE_SELECT, resolveItemRows } from './item-references.js';
+import { ITEM_REFERENCE_SELECT, resolveItemRows, type ResolvedBlockCache } from './item-references.js';
 import {
   allocate,
   OUTCOME_CLASSES,
@@ -2931,6 +2931,7 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
     session_id: string; agent: string; cwd: string | null; title: string | null; first_message: string | null;
     timestamp: string; tool_name: string; input_json: string | null; tool_use_id: string | null;
   }>;
+  const resolvedBlocks: ResolvedBlockCache = new Map();
   const result = db.prepare(`
     SELECT session_id, status, payload_json, ${ITEM_REFERENCE_SELECT} FROM session_items
     WHERE kind = 'tool_result' AND source_item_id IN (?, ?) AND session_id = ?
@@ -2993,7 +2994,7 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
   const resultInfoOf = (sessionId: string, toolUseId: string | null, agent?: string): { status: string | null; payload: string } | null => {
     if (!toolUseId) return null;
     const stored = result.get(toolUseId, `${toolUseId}:result`, sessionId) as { session_id: string; status: string | null; payload_json: string } | undefined;
-    const row = stored ? resolveItemRows(db, [stored])[0] : undefined;
+    const row = stored ? resolveItemRows(db, [stored], undefined, resolvedBlocks)[0] : undefined;
     if (agent === 'codex') {
       const eventRow = codexEventResultOf(sessionId, toolUseId);
       const eventPayload = eventRow?.metadata ? extractCodexEventResultPayload(eventRow.metadata) : '';

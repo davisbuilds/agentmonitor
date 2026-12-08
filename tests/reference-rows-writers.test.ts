@@ -96,7 +96,7 @@ test('at v35 the writers store transcript items as references that read exactly 
   assert.deepEqual(integrity(), { references: stored, unresolved: 0 });
 });
 
-test('projecting a message with many blocks reads and parses that message once, not once per item', () => {
+test('writing and reading a message with many blocks reads and parses that message once, not once per item', () => {
   const lookups: string[] = [];
   const traced = new Database(path.join(tempDir, 'traced.db'), {
     verbose: sql => { if (/^SELECT id, content FROM messages WHERE session_id = /.test(String(sql))) lookups.push(String(sql)); },
@@ -116,6 +116,21 @@ test('projecting a message with many blocks reads and parses that message once, 
     })();
     assert.equal(traced.prepare("SELECT COUNT(*) FROM session_items WHERE session_id = 'writer-wide' AND ref_message_id IS NOT NULL").pluck().get(), 41);
     assert.equal(lookups.length, 2, 'one lookup per projected message');
+
+    const content = traced.prepare("SELECT content FROM messages WHERE session_id = 'writer-wide' AND ordinal = 1").pluck().get() as string;
+    const rows = traced.prepare(`SELECT id, session_id, payload_json, ${ITEM_REFERENCE_SELECT} FROM session_items WHERE session_id = 'writer-wide' ORDER BY id`)
+      .all() as Array<{ id: number; session_id: string; payload_json: string }>;
+    const parse = JSON.parse;
+    let parses = 0;
+    JSON.parse = ((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+      if (text === content) parses++;
+      return parse(text, reviver);
+    }) as typeof JSON.parse;
+    let resolved: Array<{ payload_json: string }>;
+    try { resolved = resolveItemRows(traced, rows); } finally { JSON.parse = parse; }
+    assert.equal(resolved.length, 41);
+    assert.equal(resolved.filter(row => row.payload_json.startsWith('{"unavailable":true')).length, 0);
+    assert.equal(parses, 1, 'reading the items parses their source message once, not once per item');
   } finally {
     traced.close();
   }
