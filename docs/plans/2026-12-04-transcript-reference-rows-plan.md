@@ -3,7 +3,7 @@ date: 2026-12-04
 author: Claude
 topic: transcript-reference-rows
 stage: plan
-status: draft
+status: complete
 source: conversation
 spec: docs/specs/2026-12-03-transcript-reference-rows-spec.md
 risk_profile: high
@@ -815,9 +815,16 @@ critique confirmed those 4 closed, then raised 1 new blocking finding (the
 ledger subquery must not become a join) and 5 non-blocking ones. All are
 addressed above.
 
-## Handoff
+## Outcome
 
-The next action is Task 1, once #336 is merged and Task 0 is done. Codex
-interruptions are PR #337 and touch no item storage. Its `frictionSignals`
-change appears on both sides of every compare, because the baseline is rerun
-beside each candidate.
+Complete on 2026-12-08. Tasks 0 to 3 shipped as #336, #340, #342 and #343;
+Task 4 ran on both hosts the day #343 merged.
+
+- Every reference resolves on both stores after the upgrade and again after
+  compaction: zero unresolved and zero hash mismatches.
+- The boot conversion took a few seconds on each host. Item payload bytes fell
+  96% and 95%; after compaction the database files were 18% and 24% smaller.
+- Between 0.002% and 0.005% of items stay inline because resolver v1 does not
+  reproduce them (`mismatch` and `no_block`).
+- The integrity probe could not find the installed store behind a pnpm 11
+  `amon` shim; it now reads the shim's `cmd-shim-target` line.

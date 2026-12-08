@@ -3,13 +3,18 @@ date: 2026-12-03
 author: Claude
 topic: transcript-reference-rows
 stage: spec
-status: draft
+status: reference
 source: conversation
 risk_profile: high
 readiness: ready
 ---
 
 # Wave C: Transcript Reference Rows Spec
+
+Shipped as schema v35 (#336, #340, #342 and #343) and rolled out on both
+hosts on 2026-12-08. This spec stays the contract for item references: their
+resolver versions, the integrity invariant and the reader equivalence rule.
+[ARCHITECTURE](../system/ARCHITECTURE.md) summarizes the current storage model.
 
 ## Problem
 

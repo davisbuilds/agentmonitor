@@ -24,6 +24,9 @@ possibilities.
   lived in loose strings and flag combinations was made explicit. The Mac mini
   now runs its own service and store; a cross-host view is deferred.
 - The local gate now matches CI, and the HTTP contract suites run there.
+- Transcript-backed live items are stored as references into `messages`
+  rather than a second copy of the transcript (schema v35,
+  [spec](../specs/2026-12-03-transcript-reference-rows-spec.md)).
 - User-facing days use one reporting zone, while the optional warehouse export
   deliberately keeps UTC days until a consumer justifies a migration.
 
@@ -54,10 +57,6 @@ possibilities.
   read-only Claude vs Codex cost-per-outcome probe that controls for project and
   pull request size and reports whether the two agents overlap enough to compare
   (Backlog: Claude vs Codex cost per outcome).
-- Wave C: store transcript-backed live items as reference rows into `messages`
-  instead of a second copy of the transcript
-  ([spec](../specs/2026-12-03-transcript-reference-rows-spec.md),
-  [plan](../plans/2026-12-04-transcript-reference-rows-plan.md)).
 - Fix the small reliability defects the backlog records, mostly from the
   2026-11-11 state-machine audit: CLI repairs that fail as locked beside the
   server, the operational insert that fails a request after usage is stored,
