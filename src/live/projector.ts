@@ -477,13 +477,17 @@ export function ensureProjectedTurn(
   };
 }
 
-function planReference(db: Database.Database, sessionId: string, turnId: number | null, ordinal: number, payload: string) {
+type MessageFinder = ReturnType<typeof messageFinder>;
+
+function planReference(
+  db: Database.Database, sessionId: string, turnId: number | null, ordinal: number, payload: string, findMessage?: MessageFinder,
+) {
   if (turnId === null) return null;
   if (Number(db.pragma('user_version', { simple: true })) < REFERENCE_ROWS_SCHEMA_VERSION) return null;
   const turn = db.prepare('SELECT source_turn_id FROM session_turns WHERE id = ?').get(turnId) as { source_turn_id: string | null } | undefined;
   const plan = planItemReference(
     { session_id: sessionId, ordinal, payload_json: payload, turn_source_id: turn?.source_turn_id ?? null },
-    messageFinder(db),
+    findMessage ?? messageFinder(db),
   );
   return plan.kind === 'reference' ? plan : null;
 }
@@ -493,9 +497,10 @@ export function insertProjectedItem(
   sessionId: string,
   turnId: number | null,
   item: ProjectedItemInput,
+  findMessage?: MessageFinder,
 ): void {
   const payload = stripInlineImages(JSON.stringify(item.payload));
-  const plan = planReference(db, sessionId, turnId, item.ordinal, payload);
+  const plan = planReference(db, sessionId, turnId, item.ordinal, payload, findMessage);
   const row = [sessionId, turnId, item.ordinal, item.source_item_id ?? null, item.kind, item.status ?? null];
   if (!plan) {
     db.prepare(`

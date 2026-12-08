@@ -22,6 +22,7 @@ import {
   upsertProjectedSessionSnapshot,
   type ProjectionFidelity,
 } from './projector.js';
+import { messageFinder } from '../db/item-references.js';
 import type { ClaudeLiveSyncResult, LiveSyncOptions } from './claude-adapter.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt, promptTitleFromTexts } from '../parser/session-title.js';
@@ -498,6 +499,7 @@ export function syncCodexLiveSession(
     diffPayloadMaxBytes: config.live.diffPayloadMaxBytes,
   };
 
+  const findMessage = messageFinder(db);
   for (const message of parsed.messages) {
     if (message.ordinal < startOrdinal) continue;
     const blocks = parseMessageBlocks(message);
@@ -537,7 +539,7 @@ export function syncCodexLiveSession(
         status: normalized.status ?? 'success',
         payload: normalized.payload,
         created_at: normalized.created_at ?? message.timestamp,
-      });
+      }, findMessage);
       insertedItems++;
     }
   }
@@ -559,7 +561,7 @@ export function syncCodexLiveSession(
       status: normalized.status ?? 'success',
       payload: normalized.payload,
       created_at: normalized.created_at ?? receipt.block.timestamp ?? null,
-    });
+    }, findMessage);
     insertedItems++;
   }
 

@@ -96,6 +96,31 @@ test('at v35 the writers store transcript items as references that read exactly 
   assert.deepEqual(integrity(), { references: stored, unresolved: 0 });
 });
 
+test('projecting a message with many blocks reads and parses that message once, not once per item', () => {
+  const lookups: string[] = [];
+  const traced = new Database(path.join(tempDir, 'traced.db'), {
+    verbose: sql => { if (/^SELECT id, content FROM messages WHERE session_id = /.test(String(sql))) lookups.push(String(sql)); },
+  });
+  try {
+    initSchema(traced);
+    const blocks = Array.from({ length: 40 }, (_, index) => ({ type: 'tool_use', id: `wide-${index}`, name: 'Bash', input: { command: long(`wide ${index}`) } }));
+    const jsonl = [
+      { type: 'user', message: { role: 'user', content: [{ type: 'text', text: long('wide request') }] }, timestamp: '2026-11-20T10:00:00.000Z' },
+      { type: 'assistant', message: { role: 'assistant', content: blocks }, timestamp: '2026-11-20T10:00:05.000Z' },
+    ].map(line => JSON.stringify({ sessionId: 'writer-wide', cwd: '/Users/dev/project', ...line })).join('\n') + '\n';
+    const parsed = parseSessionMessages(jsonl, 'writer-wide', '/tmp/writer-wide.jsonl');
+    traced.transaction(() => {
+      insertParsedSession(traced, parsed, '/tmp/writer-wide.jsonl', jsonl.length, 'hash-wide');
+      lookups.length = 0;
+      syncClaudeLiveSession(traced, parsed);
+    })();
+    assert.equal(traced.prepare("SELECT COUNT(*) FROM session_items WHERE session_id = 'writer-wide' AND ref_message_id IS NOT NULL").pluck().get(), 41);
+    assert.equal(lookups.length, 2, 'one lookup per projected message');
+  } finally {
+    traced.close();
+  }
+});
+
 test('items written while a capture setting redacts them stay inline and stay redacted', () => {
   const db = getDb();
   const off = { capturePrompts: false, captureReasoning: false, captureToolArguments: false, diffPayloadMaxBytes: 0 };

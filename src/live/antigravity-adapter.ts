@@ -12,6 +12,7 @@ import {
   nextMessageTurnOrdinal,
   upsertProjectedSessionSnapshot,
 } from './projector.js';
+import { messageFinder } from '../db/item-references.js';
 import type { ClaudeLiveSyncResult, LiveSyncOptions } from './claude-adapter.js';
 import { liveStatusFromActivity } from './live-status.js';
 
@@ -59,6 +60,7 @@ export function syncAntigravityLiveSession(
     diffPayloadMaxBytes: config.live.diffPayloadMaxBytes,
   };
 
+  const findMessage = messageFinder(db);
   for (const message of parsed.messages) {
     if (message.ordinal < startOrdinal) continue;
     const blocks = parseMessageBlocks(message);
@@ -96,7 +98,7 @@ export function syncAntigravityLiveSession(
         status: normalized.status ?? 'success',
         payload: normalized.payload,
         created_at: normalized.created_at ?? message.timestamp,
-      });
+      }, findMessage);
       insertedItems++;
     }
   }
