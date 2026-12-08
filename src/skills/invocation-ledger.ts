@@ -16,6 +16,7 @@ import { codexOtelSkillReadFailed, codexOtelSkillReads } from '../otel/tool-resu
 import { dateParamLowerBound, dateParamUpperExclusive, localDayOf, parseStoredTimestamp } from '../util/local-day.js';
 import { browserAgentName } from '../util/agent-identity.js';
 import { sqlStringList } from '../util/sql-literals.js';
+import { ITEM_REFERENCE_SELECT, resolveItemRows } from '../db/item-references.js';
 import { hasCurrentCodexContextEvidence } from './codex-evidence-version.js';
 
 export type SkillInvocationDetectionSource =
@@ -652,14 +653,14 @@ export function selectSkillInvocationOccurrences(
         tc.tool_use_id,
         tc.input_json,
         (
-          SELECT si.payload_json
+          SELECT si.id
           FROM session_items si
           WHERE si.session_id = tc.session_id
             AND si.kind = 'tool_result'
             AND si.source_item_id = tc.tool_use_id
             AND si.status = 'success'
           LIMIT 1
-        ) AS item_result_payload,
+        ) AS item_result_id,
         (
           SELECT json_extract(block.value, '$.content')
           FROM messages rm, json_each(rm.content) block
@@ -688,9 +689,18 @@ export function selectSkillInvocationOccurrences(
       tool_name: string;
       tool_use_id: string | null;
       input_json: string | null;
-      item_result_payload: string | null;
+      item_result_id: number | null;
       msg_result_content: string | null;
     }>;
+    const itemResultIds = [...new Set(agrRows.map(row => row.item_result_id).filter((id): id is number => id !== null))];
+    const itemResultPayloads = new Map<number, string>();
+    for (let start = 0; start < itemResultIds.length; start += 500) {
+      const chunk = itemResultIds.slice(start, start + 500);
+      const stored = db.prepare(`
+        SELECT id, session_id, payload_json, ${ITEM_REFERENCE_SELECT} FROM session_items WHERE id IN (${chunk.map(() => '?').join(', ')})
+      `).all(...chunk) as Array<{ id: number; session_id: string; payload_json: string }>;
+      for (const item of resolveItemRows(db, stored)) itemResultPayloads.set(item.id, item.payload_json);
+    }
 
     const extractResultText = (itemPayload: string | null, msgContent: string | null): string => {
       if (itemPayload) {
@@ -709,7 +719,10 @@ export function selectSkillInvocationOccurrences(
       if (params.project && row.project !== params.project) continue;
       if (!row.timestamp || !isDateWithinRange(localDayOf(row.timestamp) ?? row.timestamp.slice(0, 10), params)) continue;
       if (isAntigravityShellTool(row.tool_name)) {
-        const resultText = extractResultText(row.item_result_payload, row.msg_result_content);
+        const resultText = extractResultText(
+          row.item_result_id === null ? null : itemResultPayloads.get(row.item_result_id) ?? null,
+          row.msg_result_content,
+        );
         if (hasAntigravityNonZeroExit(resultText)) continue;
       }
       const skillNames = extractAntigravitySkillNamesFromToolCall(row.tool_name, row.input_json, {

@@ -25,6 +25,7 @@ import type {
   getSessionChildren as getSessionChildrenFn,
   searchMessages as searchMessagesFn,
 } from '../src/db/v2-queries.js';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amon-codex-v33-'));
 const dbPath = path.join(tempDir, 'test.db');
@@ -808,7 +809,7 @@ test('initSchema writes a validated pre-v33 rollback backup before migrating an 
 
     initSchema(upgradeDb);
 
-    assert.equal(upgradeDb.pragma('user_version', { simple: true }), 33);
+    assert.equal(upgradeDb.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
     assert.ok(upgradeDb.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(uuid));
     assert.equal(upgradeDb.prepare('SELECT id FROM browsing_sessions WHERE id = ?').get(rollout), undefined);
 
@@ -832,7 +833,7 @@ test('initSchema writes a validated pre-v33 rollback backup before migrating an 
     initSchema(emptyDb);
     emptyDb.pragma('user_version = 32');
     initSchema(emptyDb);
-    assert.equal(emptyDb.pragma('user_version', { simple: true }), 33);
+    assert.equal(emptyDb.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
     assert.equal(fs.existsSync(path.join(emptyDir, 'backups', 'rollback.db')), false);
   } finally {
     upgradeDb.close();

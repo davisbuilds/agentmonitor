@@ -6,6 +6,7 @@ import { inferProjectionCapabilities } from '../live/projector.js';
 import { parseStoredTimestamp } from '../util/local-day.js';
 import { extractCodexRolloutUuid, isCodexUuid } from '../util/codex-session-id.js';
 import type { EventRow } from './queries.js';
+import { itemReferenceSelect, resolveItemRows } from './item-references.js';
 
 type BrowserRow = BrowsingSessionDbRow & {
   cwd: string | null;
@@ -152,10 +153,12 @@ export function inventoryCodexImportTwins(db: Database): { eligible: string[]; e
     WHERE m.session_id = ? ORDER BY m.ordinal, m.id
   `);
   const items = db.prepare(`
-    SELECT i.kind, i.status, i.created_at, i.payload_json, i.source_item_id, t.source_turn_id AS turn_source_id
+    SELECT i.session_id, i.kind, i.status, i.created_at, i.payload_json, i.source_item_id, t.source_turn_id AS turn_source_id,
+      ${itemReferenceSelect(db, 'i')}
     FROM session_items i LEFT JOIN session_turns t ON t.id = i.turn_id
     WHERE i.session_id = ? ORDER BY i.id
   `);
+  const itemsOf = (sessionId: string): TwinItem[] => resolveItemRows(db, items.all(sessionId) as Array<TwinItem & { session_id: string }>);
   const referenced = db.prepare(`
     SELECT 1 WHERE
       EXISTS (SELECT 1 FROM pinned_messages WHERE session_id = @id) OR
@@ -219,7 +222,7 @@ export function inventoryCodexImportTwins(db: Database): { eligible: string[]; e
       return (namedEvent.get(params) ?? (source.startsWith('codex-event:') ? numberedEvent.get(params) : undefined)) as EventRow | undefined;
     };
     if (!eventBacked.get(native.id, native.id) || !browserCovers(native, rollout) || !transcriptCovers(
-      rollout, messages.all(twinId) as TwinMessage[], items.all(native.id) as TwinItem[], items.all(twinId) as TwinItem[], eventForProjection,
+      rollout, messages.all(twinId) as TwinMessage[], itemsOf(native.id), itemsOf(twinId), eventForProjection,
     )) {
       excluded.parity++;
       continue;

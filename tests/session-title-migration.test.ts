@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-session-title-migration-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -51,7 +52,7 @@ test('v19 flags transcripts for reparse and corrects rows that cannot be reparse
   db.pragma('user_version = 18');
   runDataMigrations(db);
 
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 
   const hashes = Object.fromEntries((db.prepare('SELECT file_path, file_hash FROM watched_files').all() as Array<{
     file_path: string; file_hash: string;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { test } from 'node:test';
 import { runDataMigrations } from '../src/db/schema.js';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 test('v4 invalidates eligible watched session files exactly once', () => {
   const db = new Database(':memory:');
@@ -28,7 +29,7 @@ test('v4 invalidates eligible watched session files exactly once', () => {
   `);
 
   runDataMigrations(db);
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
   assert.deepEqual(
     db.prepare('SELECT file_path, file_hash FROM watched_files ORDER BY file_path').all(),
     [

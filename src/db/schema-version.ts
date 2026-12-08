@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 
-export const DATA_SCHEMA_VERSION = 33;
+export const DATA_SCHEMA_VERSION = 34;
 
 export class DatabaseSchemaTooNewError extends Error {
   constructor(readonly found: number, readonly supported: number) {

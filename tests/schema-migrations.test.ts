@@ -6,6 +6,7 @@ import test, { after, before } from 'node:test';
 
 import type { closeDb as closeDbType, getDb as getDbType } from '../src/db/connection.js';
 import type { initSchema as initSchemaType } from '../src/db/schema.js';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 let tempDir = '';
 let initSchema: typeof initSchemaType;
@@ -84,7 +85,7 @@ test('initSchema upgrades legacy event and provider quota tables in place', () =
     assert.ok(eventColumns.has(column), `missing migrated events.${column}`);
   }
 
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 
   const importStateColumns = new Set(
     (db.prepare('PRAGMA table_info(import_state)').all() as Array<{ name: string }>).map(col => col.name),

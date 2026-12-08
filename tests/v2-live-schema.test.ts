@@ -60,7 +60,10 @@ test('session_items table exists with expected columns', () => {
   const colNames = columns.map(c => c.name);
 
   assert.deepEqual(
-    ['id', 'session_id', 'turn_id', 'ordinal', 'source_item_id', 'kind', 'status', 'payload_json', 'created_at'],
+    [
+      'id', 'session_id', 'turn_id', 'ordinal', 'source_item_id', 'kind', 'status', 'payload_json', 'created_at',
+      'ref_message_id', 'ref_block_index', 'ref_resolver', 'ref_payload_sha256', 'ref_payload_bytes',
+    ],
     colNames,
   );
 });
