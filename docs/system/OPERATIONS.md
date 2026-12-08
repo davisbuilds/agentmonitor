@@ -1441,6 +1441,30 @@ pnpm --silent verify probe item-integrity --db <snapshot-file> --json
 pnpm --silent verify probe item-integrity --db <snapshot-file> --convert-copy <new-dir> --json
 ```
 
+Schema version 35 converts transcript-backed live items into reference rows
+the first time the server starts with that build.
+
+- **Before rows change.** The runtime owns the store, writes and validates
+  `data/backups/rollback.db`, then converts inside the migration transaction.
+  It prints the converted and left-inline counts and the duration on stderr.
+  On a store of about 3 GB and 450,000 items the whole upgrade, backup
+  included, took under half a minute.
+- **During the upgrade.** Health is unavailable while it runs. Hook events are
+  spooled and replayed, but OTEL exports sent in that window are lost, so
+  upgrade while no agent sessions are active.
+- **If the process dies mid-conversion,** the store stays on v34 with every
+  payload intact, and the next start converts again.
+- **CLI commands meanwhile.** A CLI write command that finds the conversion
+  pending while a server owns the store refuses with exit status 3 and asks for
+  `amon service restart`. CLI reads keep working against v34 without
+  converting.
+- **Afterwards.** Compact to return the freed pages:
+  `amon service stop`, `amon database compact --backup <private path>`, then
+  `amon service start`. Remove `rollback.db` and the compact backup once
+  health and the data are verified.
+- **Rolling back** from v35 means restoring `rollback.db`, which discards
+  every event received since the upgrade, then reinstalling a v34 build.
+
 Schema version 34 only adds the empty `ref_*` columns to `session_items`, so
 an older build that refuses the store can be given it back. Do this only after
 checking two things:

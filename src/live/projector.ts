@@ -3,6 +3,8 @@ import { OPEN_LIVE_STATUSES, RECENT_LIVE_STATUSES } from '../contracts/session-l
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import type { CanonicalLiveItem } from './normalize.js';
+import { messageFinder, planItemReference } from '../db/item-references.js';
+import { REFERENCE_ROWS_SCHEMA_VERSION } from '../db/schema-version.js';
 
 export type ProjectionFidelity = 'summary' | 'full';
 export type ProjectionCapabilityLevel = 'none' | 'summary' | 'full';
@@ -475,25 +477,47 @@ export function ensureProjectedTurn(
   };
 }
 
+type MessageFinder = ReturnType<typeof messageFinder>;
+
+function planReference(
+  db: Database.Database, sessionId: string, turnId: number | null, ordinal: number, payload: string, findMessage?: MessageFinder,
+) {
+  if (turnId === null) return null;
+  if (Number(db.pragma('user_version', { simple: true })) < REFERENCE_ROWS_SCHEMA_VERSION) return null;
+  const turn = db.prepare('SELECT source_turn_id FROM session_turns WHERE id = ?').get(turnId) as { source_turn_id: string | null } | undefined;
+  const plan = planItemReference(
+    { session_id: sessionId, ordinal, payload_json: payload, turn_source_id: turn?.source_turn_id ?? null },
+    findMessage ?? messageFinder(db),
+  );
+  return plan.kind === 'reference' ? plan : null;
+}
+
 export function insertProjectedItem(
   db: Database.Database,
   sessionId: string,
   turnId: number | null,
   item: ProjectedItemInput,
+  findMessage?: MessageFinder,
 ): void {
+  const payload = stripInlineImages(JSON.stringify(item.payload));
+  const plan = planReference(db, sessionId, turnId, item.ordinal, payload, findMessage);
+  const row = [sessionId, turnId, item.ordinal, item.source_item_id ?? null, item.kind, item.status ?? null];
+  if (!plan) {
+    db.prepare(`
+      INSERT INTO session_items (session_id, turn_id, ordinal, source_item_id, kind, status, payload_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(...row, payload, item.created_at ?? null);
+    return;
+  }
+  const { reference } = plan;
   db.prepare(`
     INSERT INTO session_items (
-      session_id, turn_id, ordinal, source_item_id, kind, status, payload_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      session_id, turn_id, ordinal, source_item_id, kind, status, payload_json, created_at,
+      ref_message_id, ref_block_index, ref_resolver, ref_payload_sha256, ref_payload_bytes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    sessionId,
-    turnId,
-    item.ordinal,
-    item.source_item_id ?? null,
-    item.kind,
-    item.status ?? null,
-    stripInlineImages(JSON.stringify(item.payload)),
-    item.created_at ?? null,
+    ...row, plan.residue, item.created_at ?? null,
+    reference.ref_message_id, reference.ref_block_index, reference.ref_resolver, reference.ref_payload_sha256, reference.ref_payload_bytes,
   );
 }
 

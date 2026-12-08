@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import pkg from '../package.json' with { type: 'json' };
-import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
+import { READ_COMPATIBLE_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_CLI = path.join(ROOT, 'dist', 'cli.js');
@@ -239,7 +239,7 @@ test('concurrent built local reads initialize an older database before querying'
     }
 
     const upgraded = new Database(dbPath, { readonly: true });
-    assert.equal(upgraded.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+    assert.equal(upgraded.pragma('user_version', { simple: true }), READ_COMPATIBLE_SCHEMA_VERSION);
     upgraded.close();
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });

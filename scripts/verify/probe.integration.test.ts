@@ -242,6 +242,30 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
         assert.ok(fs.existsSync(snapshot));
       } finally { fs.rmSync(path.dirname(snapshot), { recursive: true }); }
 
+      const sessionUuid = '019c0000-0000-7000-8000-000000000901';
+      const rollout = path.join(dir, `rollout-2026-10-01T12-00-00-019c0000-0000-7000-8000-000000000902.jsonl`);
+      fs.writeFileSync(rollout, [
+        { timestamp: '2026-10-01T12:00:00Z', type: 'session_meta', payload: { id: sessionUuid, cwd: '/probe', originator: 'codex_cli_rs', timestamp: '2026-10-01T12:00:00Z' } },
+        ...Array.from({ length: 6 }, (_, index) => ({
+          timestamp: new Date(Date.UTC(2026, 9, 1, 12, 0, index + 1)).toISOString(), type: 'response_item',
+          payload: index % 2
+            ? { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `answer ${index}` }] }
+            : { type: 'message', role: 'user', content: [{ type: 'input_text', text: `question ${index}` }] },
+        })),
+      ].map(line => JSON.stringify(line)).join('\n') + '\n');
+      const codexBackup = await probe('snapshot', { db: fixture });
+      assert.equal(codexBackup.status, 'observed', codexBackup.errors.join(' '));
+      const codexSnapshot = String(codexBackup.observations.snapshot);
+      try {
+        const replayed = await probe('resync', { transcript: rollout, db: codexSnapshot, appendLines: 2 });
+        assert.equal(replayed.status, 'observed', replayed.errors.join(' '));
+        const measured = replayed.observations as { agent: string; messages_after: number; stored_bytes: { messages: number; item_payloads: number } };
+        assert.equal(measured.agent, 'codex');
+        assert.equal(measured.messages_after, 6, 'a snapshot replay counts the canonical session, not the rollout filename');
+        assert.ok(measured.stored_bytes.messages > 0, 'a snapshot replay measures the canonical session\'s message bytes');
+        assert.ok(measured.stored_bytes.item_payloads > 0);
+      } finally { fs.rmSync(path.dirname(codexSnapshot), { recursive: true }); }
+
       fs.writeFileSync(transcript, lines.repeat(300));
       const before = new Set(fs.readdirSync(os.tmpdir()));
       const abort = new AbortController();
@@ -635,7 +659,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const migrated = await probe('readers', { db: migrating });
       assert.equal(migrated.status, 'observed', migrated.errors.join(' '));
       assert.equal(migrated.cleanup, 'complete');
-      assert.match(fs.readFileSync(path.join(migrated.directory, 'worker.log'), 'utf8'), /pre-v33 rollback backup/, 'the startup migration wrote a backup beside the copy');
+      assert.match(fs.readFileSync(path.join(migrated.directory, 'worker.log'), 'utf8'), /created validated pre-v\d+ rollback backup at \S*readers-copy/, 'the startup migration wrote a backup beside the copy');
       const left = fs.readdirSync(migrated.directory, { recursive: true }).map(String).filter(name => /\.db$|backups/.test(name));
       assert.deepEqual(left, [], 'a rollback backup written by a startup migration is removed with the copy');
 

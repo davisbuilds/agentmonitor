@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
+import { READ_COMPATIBLE_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 // WHY: Historical rows lack a retry key, so matching projected attributes cannot tell a duplicate
 // from two real source series.
@@ -71,5 +71,5 @@ test('a read-only command adds the retry key to a v16 database', async () => {
   const columns = (db.prepare('PRAGMA table_info(otel_metrics)').all() as Array<{ name: string }>).map(column => column.name);
   assert.ok(columns.includes('point_id'));
   assert.deepEqual(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'idx_otel_metrics_point_id'`).all(), [{ name: 'idx_otel_metrics_point_id' }]);
-  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+  assert.equal(db.pragma('user_version', { simple: true }), READ_COMPATIBLE_SCHEMA_VERSION);
 });

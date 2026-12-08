@@ -155,7 +155,17 @@ be rebuildable and must never silently replace their inputs.
 - Transcript-backed `session_items` can hold a reference to the message
   content block their payload came from, instead of a second copy of its text
   ([Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md)).
-  Schema version 34 adds the `ref_*` columns; nothing writes references yet.
+  - Schema version 34 adds the `ref_*` columns.
+  - Version 35 writes them: `insertProjectedItem` stores a reference
+    whenever resolver v1 reproduces the item's payload byte for byte and the
+    reference saves at least 64 bytes. Everything else stays inline, including
+    hook and OTEL items and items redacted by a capture setting.
+  - The v35 upgrade converts existing items the same way, inside the
+    migration transaction. It runs only in the process that owns the store:
+    `initSchema` claims runtime ownership before it writes the rollback backup.
+    A process that finds another owner refuses with
+    `ReferenceConversionPendingError`, while CLI reads stay on the
+    read-compatible v34 and never convert.
   - Every reader that serves item payloads goes through `resolveItemRows`
     (`src/db/item-references.ts`). It rebuilds the payload from the message
     with a resolver version, and checks the stored SHA-256 prefix and byte

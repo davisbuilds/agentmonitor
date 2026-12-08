@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { RESOLVER_V1, itemBlocksV1, resolvePayloadV1 } from '../live/item-resolver-v1.js';
+import { RESOLVER_V1, itemBlocksV1, type ResolvedBlockV1 } from '../live/item-resolver-v1.js';
 
 export const ITEM_REFERENCE_COLUMNS = ['ref_message_id', 'ref_block_index', 'ref_resolver', 'ref_payload_sha256', 'ref_payload_bytes'] as const;
 export const ITEM_REFERENCE_SELECT = ITEM_REFERENCE_COLUMNS.join(', ');
@@ -53,10 +53,20 @@ function referenceResidue(payload: string): string {
   return JSON.stringify(kept);
 }
 
-function resolveOne(reference: ItemReference, sessionId: string, message: ReferencedMessage | undefined): string {
+export type ResolvedBlockCache = Map<number, Map<number, string>>;
+
+function resolveOne(
+  reference: ItemReference, sessionId: string, message: ReferencedMessage | undefined, blocks: ResolvedBlockCache,
+): string {
   if (reference.ref_resolver !== RESOLVER_V1) return unavailablePayload('unknown_resolver');
   if (!message || message.session_id !== sessionId) return unavailablePayload('source_message_missing');
-  const payload = resolvePayloadV1(message.content, reference.ref_block_index ?? -1);
+  const key = reference.ref_message_id ?? -1;
+  let resolved = blocks.get(key);
+  if (!resolved) {
+    resolved = new Map(itemBlocksV1(message.content).map(block => [block.block_index, block.payload]));
+    blocks.set(key, resolved);
+  }
+  const payload = resolved.get(reference.ref_block_index ?? -1) ?? null;
   if (payload === null) return unavailablePayload('source_message_missing');
   const digest = payloadDigest(payload);
   if (digest.sha256 !== reference.ref_payload_sha256 || digest.bytes !== reference.ref_payload_bytes) {
@@ -69,6 +79,7 @@ export function resolveItemRows<T extends WithReference>(
   db: Database.Database,
   rows: T[],
   loaded?: ReadonlyMap<number, ReferencedMessage>,
+  blocks: ResolvedBlockCache = new Map(),
 ): Array<WithoutReference<T>> {
   const messages = new Map<number, ReferencedMessage>();
   const wanted = [...new Set(rows.map(row => row.ref_message_id).filter((id): id is number => typeof id === 'number'))];
@@ -91,6 +102,7 @@ export function resolveItemRows<T extends WithReference>(
       { ref_message_id, ref_block_index: ref_block_index ?? null, ref_resolver: ref_resolver ?? null, ref_payload_sha256: ref_payload_sha256 ?? null, ref_payload_bytes: ref_payload_bytes ?? null },
       row.session_id,
       messages.get(ref_message_id),
+      blocks,
     );
     return rest as WithoutReference<T>;
   });
@@ -99,6 +111,25 @@ export function resolveItemRows<T extends WithReference>(
 export type ReferencePlan =
   | { kind: 'reference'; reference: ItemReference; residue: string }
   | { kind: 'inline'; reason: 'not_transcript' | 'no_message' | 'no_block' | 'mismatch' | 'too_small' };
+
+export interface PlannableMessage {
+  id: number;
+  content: string;
+  blocks?: ResolvedBlockV1[];
+}
+
+export function messageFinder(db: Database.Database): (sessionId: string, ordinal: number) => PlannableMessage | undefined {
+  const messageAt = db.prepare('SELECT id, content FROM messages WHERE session_id = ? AND ordinal = ?');
+  let cached: { key: string; message: PlannableMessage | undefined } | null = null;
+  return (sessionId, ordinal) => {
+    const key = `${sessionId}\u0000${ordinal}`;
+    if (cached?.key !== key) {
+      const found = messageAt.get(sessionId, ordinal) as { id: number; content: string } | undefined;
+      cached = { key, message: found ? { ...found, blocks: itemBlocksV1(found.content) } : undefined };
+    }
+    return cached.message;
+  };
+}
 
 export interface PlannableItem {
   session_id: string;
@@ -109,7 +140,7 @@ export interface PlannableItem {
 
 export function planItemReference(
   item: PlannableItem,
-  findMessage: (sessionId: string, ordinal: number) => { id: number; content: string } | undefined,
+  findMessage: (sessionId: string, ordinal: number) => PlannableMessage | undefined,
 ): ReferencePlan {
   const prefix = TRANSCRIPT_TURN_PREFIXES.find(candidate => item.turn_source_id?.startsWith(candidate));
   if (!prefix) return { kind: 'inline', reason: 'not_transcript' };
@@ -117,7 +148,7 @@ export function planItemReference(
   if (!Number.isInteger(messageOrdinal)) return { kind: 'inline', reason: 'not_transcript' };
   const message = findMessage(item.session_id, messageOrdinal);
   if (!message) return { kind: 'inline', reason: 'no_message' };
-  const block = itemBlocksV1(message.content)[item.ordinal];
+  const block = (message.blocks ?? itemBlocksV1(message.content))[item.ordinal];
   if (!block) return { kind: 'inline', reason: 'no_block' };
   if (block.payload !== item.payload_json) return { kind: 'inline', reason: 'mismatch' };
   const residue = referenceResidue(item.payload_json);
@@ -153,18 +184,12 @@ export function convertItemsToReferences(db: Database.Database, options: { sessi
     WHERE i.id > ? AND i.ref_message_id IS NULL ${options.sessionId === undefined ? '' : 'AND i.session_id = ?'}
     ORDER BY i.id LIMIT ${CONVERSION_BATCH}
   `);
-  const messageAt = db.prepare('SELECT id, content FROM messages WHERE session_id = ? AND ordinal = ?');
+  const findMessage = messageFinder(db);
   const update = db.prepare(`
     UPDATE session_items SET payload_json = ?, ref_message_id = ?, ref_block_index = ?, ref_resolver = ?,
       ref_payload_sha256 = ?, ref_payload_bytes = ?
     WHERE id = ?
   `);
-  let cached: { key: string; message: { id: number; content: string } | undefined } | null = null;
-  const findMessage = (sessionId: string, ordinal: number) => {
-    const key = `${sessionId}\u0000${ordinal}`;
-    if (cached?.key !== key) cached = { key, message: messageAt.get(sessionId, ordinal) as { id: number; content: string } | undefined };
-    return cached.message;
-  };
   let after = 0;
   for (;;) {
     const params: unknown[] = [after];

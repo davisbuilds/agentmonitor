@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseCli } from './cli/args.js';
 import { dispatchCommand, listCommands } from './cli/commands.js';
 import { CliError, EXIT_SUCCESS, exitCodeForError, messageForError, unavailable } from './cli/errors.js';
-import { DatabaseSchemaTooNewError } from './db/schema-version.js';
+import { DatabaseSchemaTooNewError, ReferenceConversionPendingError } from './db/schema-version.js';
 import { rootHelp } from './cli/help.js';
 import { packageVersion } from './cli/package.js';
 import { registerAllCommands } from './cli/register.js';
@@ -44,7 +44,8 @@ export async function main(argv: string[] = process.argv, io = {
     await dispatchCommand(ctx, parsed.args);
     return { exitCode: EXIT_SUCCESS };
   } catch (caught) {
-    const error = caught instanceof DatabaseSchemaTooNewError ? unavailable(caught.message) : caught;
+    const error = caught instanceof DatabaseSchemaTooNewError || caught instanceof ReferenceConversionPendingError
+      ? unavailable(caught.message) : caught;
     const parsed = (() => {
       try {
         return parseCli(argv);

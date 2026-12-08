@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
+import { DATA_SCHEMA_VERSION, READ_COMPATIBLE_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-ref-columns-'));
 const dbPath = path.join(tempDir, 'test.db');
@@ -32,7 +32,7 @@ function asV33Store(): void {
 test('a read on a v33 store adds the reference columns without touching rows', () => {
   asV33Store();
   ensureSchemaForRead(getDb());
-  assert.equal(getDb().pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+  assert.equal(getDb().pragma('user_version', { simple: true }), READ_COMPATIBLE_SCHEMA_VERSION);
   for (const column of ITEM_REFERENCE_COLUMNS) assert.ok(columns().has(column), column);
   assert.deepEqual(getDb().prepare('SELECT session_id, payload_json, ref_message_id FROM session_items').all(), [
     { session_id: 'kept', payload_json: '{"text":"hi"}', ref_message_id: null },
