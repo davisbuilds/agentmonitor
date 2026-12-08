@@ -184,9 +184,11 @@ export function installedDatabase(): DatabaseTarget {
   // CLI.
   let cli = fs.realpathSync(binary);
   if (!cli.endsWith(`${path.sep}dist${path.sep}cli.js`)) {
-    const target = fs.readFileSync(cli, 'utf8').match(/"\$basedir\/([^"]+\/dist\/cli\.js)"/)?.[1];
-    if (!target) throw new Error(`Cannot tell which checkout ${binary} runs; pass --db <path>`);
-    cli = fs.realpathSync(path.join(path.dirname(binary), target));
+    const shim = fs.readFileSync(cli, 'utf8');
+    const absolute = shim.match(/^# cmd-shim-target=(\/.+\/dist\/cli\.js)$/m)?.[1];
+    const relative = shim.match(/"\$basedir\/([^"]+\/dist\/cli\.js)"/)?.[1];
+    if (!absolute && !relative) throw new Error(`Cannot tell which checkout ${binary} runs; pass --db <path>`);
+    cli = fs.realpathSync(absolute ?? path.join(path.dirname(binary), relative!));
   }
   const root = path.dirname(path.dirname(cli));
   const file = path.join(root, 'data', 'agentmonitor.db');

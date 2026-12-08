@@ -283,9 +283,9 @@ so later readers know what still needs checking.
 - **Next**: decided as transcript content with a distinct `agent` role, author
   and recipient agent paths, encrypted-only marker (no ciphertext), distinct
   `inter_agent_message` live kind, subagent inherited-history exclusion, and
-  pin preservation across the ordinal-shifting re-sync. Ship as its own PR
-  after Wave C (so new inter-agent rows write as reference rows instead of
-  coupling UI/role/pin changes into the storage migration); during design,
+  pin preservation across the ordinal-shifting re-sync. Wave C has shipped
+  (schema v35), so this is unblocked and new inter-agent rows will write as
+  reference rows. Ship it as its own PR; during design,
   decide whether `author`/`recipient` JSON strings should be excluded from
   `messages_search` FTS indexing and how `browsing_sessions.message_count`
   reconciles with activity buckets that exclude `agent` rows.
