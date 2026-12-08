@@ -12,8 +12,11 @@ import { config } from '../config.js';
 import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.js';
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
 import { pricingRegistry } from '../pricing/index.js';
-import { assertSchemaVersionSupported, DATA_SCHEMA_VERSION } from './schema-version.js';
-import { ITEM_REFERENCE_COLUMNS } from './item-references.js';
+import {
+  assertSchemaVersionSupported, DATA_SCHEMA_VERSION, READ_COMPATIBLE_SCHEMA_VERSION, REFERENCE_ROWS_SCHEMA_VERSION, ReferenceConversionPendingError,
+} from './schema-version.js';
+import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-references.js';
+import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import {
   hasCodexIdentityRowsToMigrate,
@@ -93,7 +96,7 @@ function hasLegacyExportForeignKeys(sql: string | undefined): boolean {
   return sql != null && /REFERENCES\s+["`[]?trace_quality_(traces|observations)\b/i.test(sql);
 }
 
-function initSchemaLocked(db: Database): void {
+function initSchemaLocked(db: Database, target: number): void {
   db.exec(`CREATE TABLE IF NOT EXISTS execution_receipts (
     producer TEXT NOT NULL, execution_id TEXT NOT NULL, run_id TEXT NOT NULL,
     agent TEXT NOT NULL, role TEXT NOT NULL, started_at TEXT NOT NULL,
@@ -1024,14 +1027,38 @@ function initSchemaLocked(db: Database): void {
       ON retired_session_aliases(canonical_session_id);
   `);
 
-  runDataMigrations(db);
+  runDataMigrations(db, target);
 }
 
-function ensurePreV33RollbackBackup(db: Database): void {
+const TRANSCRIPT_TURN_PATTERNS = ['claude-message:%', 'codex-message:%', 'antigravity-message:%'];
+
+function hasFileStore(db: Database): boolean {
+  return Boolean(db.name) && db.name !== ':memory:' && db.name !== '';
+}
+
+function referenceConversionPending(db: Database, target: number): boolean {
   const current = Number(db.pragma('user_version', { simple: true })) || 0;
-  if (current >= 33) return;
-  if (!db.name || db.name === ':memory:') return;
-  if (!hasCodexIdentityRowsToMigrate(db)) return;
+  if (current >= REFERENCE_ROWS_SCHEMA_VERSION || target < REFERENCE_ROWS_SCHEMA_VERSION || !hasFileStore(db)) return false;
+  const tables = db.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('session_items', 'session_turns')").pluck().get();
+  if (tables !== 2) return false;
+  return db.prepare(`
+    SELECT 1 FROM session_items i JOIN session_turns t ON t.id = i.turn_id
+    WHERE ${TRANSCRIPT_TURN_PATTERNS.map(() => 't.source_turn_id LIKE ?').join(' OR ')} LIMIT 1
+  `).get(...TRANSCRIPT_TURN_PATTERNS) !== undefined;
+}
+
+function claimReferenceConversion(db: Database): RuntimeOwnershipHandle | null {
+  const owner = readRuntimeOwner(db.name);
+  if (owner?.pid === process.pid) return null;
+  if (owner) throw new ReferenceConversionPendingError(owner.pid);
+  return acquireRuntimeOwnership(db.name);
+}
+
+function ensureRollbackBackup(db: Database, conversionPending: boolean): void {
+  const current = Number(db.pragma('user_version', { simple: true })) || 0;
+  if (!hasFileStore(db)) return;
+  const identityPending = current < 33 && hasCodexIdentityRowsToMigrate(db);
+  if (!identityPending && !conversionPending) return;
 
   const resolvedDbPath = fs.realpathSync(db.name);
   const backupDir = path.join(path.dirname(resolvedDbPath), 'backups');
@@ -1041,7 +1068,7 @@ function ensurePreV33RollbackBackup(db: Database): void {
   const backupPath = path.join(backupDir, 'rollback.db');
   const backup = createValidatedDatabaseBackupSync(db, { output: backupPath, replace: true });
   console.error(
-    `[migration] created validated pre-v33 rollback backup at ${backup.output} (${backup.bytes} bytes); `
+    `[migration] created validated pre-v${conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION : 33} rollback backup at ${backup.output} (${backup.bytes} bytes); `
     + 'remove it after verifying service health and migrated data',
   );
 }
@@ -1051,18 +1078,27 @@ function ensurePreV33RollbackBackup(db: Database): void {
  * full structural guard pass. This prevents concurrent processes from both
  * observing an additive column as absent and issuing the same ALTER TABLE.
  */
-export function initSchema(db = getDb()): void {
+export function initSchema(db = getDb(), options: { targetVersion?: number } = {}): void {
   assertSchemaVersionSupported(db);
   if (db.readonly) throw new Error('Cannot initialize the schema on a read-only database');
-  if (hasCurrentSchema(db)) return;
+  const target = options.targetVersion ?? DATA_SCHEMA_VERSION;
+  if (hasCurrentSchema(db, target)) return;
   // WHY: SQLite requires foreign_keys to change outside a transaction; recheck the table once the
   // write lock is held.
   ensureTraceQualityExportStateFkFree(db);
-  // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before v33 mutates rows.
-  ensurePreV33RollbackBackup(db);
-  db.transaction(() => {
-    if (!hasCurrentSchema(db)) initSchemaLocked(db);
-  }).immediate();
+  const conversionPending = referenceConversionPending(db, target);
+  // WHY: Only the process that owns the store may convert it, and a refused process must not
+  // replace rollback.db; claim before the backup.
+  const claim = conversionPending ? claimReferenceConversion(db) : null;
+  try {
+    // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before rows change.
+    ensureRollbackBackup(db, conversionPending);
+    db.transaction(() => {
+      if (!hasCurrentSchema(db, target)) initSchemaLocked(db, target);
+    }).immediate();
+  } finally {
+    claim?.release();
+  }
   forgetPendingCostIndex(db);
 }
 
@@ -1157,8 +1193,8 @@ const REQUIRED_SCHEMA_NAMES = sqlStringList([
   'idx_retired_session_aliases_canonical',
 ]);
 
-function hasCurrentSchema(db: Database): boolean {
-  if (Number(db.pragma('user_version', { simple: true })) < DATA_SCHEMA_VERSION) return false;
+function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): boolean {
+  if (Number(db.pragma('user_version', { simple: true })) < target) return false;
   const objects = db.prepare(`
     SELECT name, type, tbl_name, sql FROM sqlite_master WHERE name IN (${REQUIRED_SCHEMA_NAMES})
   `).all() as Array<{ name: string; type: string; tbl_name: string; sql: string }>;
@@ -1191,8 +1227,8 @@ function hasCurrentSchema(db: Database): boolean {
 export function ensureSchemaForRead(db = getDb()): void {
   assertSchemaVersionSupported(db);
   const current = (db.pragma('user_version', { simple: true }) as number) ?? 0;
-  if (current >= DATA_SCHEMA_VERSION) return;
-  initSchema(db);
+  if (current >= READ_COMPATIBLE_SCHEMA_VERSION) return;
+  initSchema(db, { targetVersion: READ_COMPATIBLE_SCHEMA_VERSION });
 }
 
 /**
@@ -1217,15 +1253,15 @@ function dateStoredQuotaWindows(db: Database): void {
  * Each runs at most once and is wrapped in a transaction so a crash mid-run
  * cannot leave a partially-migrated table (which would risk double-correction).
  */
-export function runDataMigrations(db: Database): void {
+export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VERSION): void {
   const observedVersion = (db.pragma('user_version', { simple: true }) as number) ?? 0;
-  if (observedVersion >= DATA_SCHEMA_VERSION) return;
+  if (observedVersion >= target) return;
 
   // WHY: Another connection may advance the version while this one waits, and the first correction
   // is non-idempotent.
   const run = db.transaction(() => {
     const current = (db.pragma('user_version', { simple: true }) as number) ?? 0;
-    if (current >= DATA_SCHEMA_VERSION) return;
+    if (current >= target) return;
     // WHY: Older repairs use json_extract on data that may still contain malformed JSON.
     if (current < 31 && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").get()) {
       db.exec(`
@@ -1266,7 +1302,19 @@ export function runDataMigrations(db: Database): void {
         );
       }
     }
-    db.pragma(`user_version = ${DATA_SCHEMA_VERSION}`);
+    const liveTables = db.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('session_items', 'session_turns', 'messages')").pluck().get();
+    if (current < REFERENCE_ROWS_SCHEMA_VERSION && target >= REFERENCE_ROWS_SCHEMA_VERSION && liveTables === 3) {
+      const start = performance.now();
+      const stats = convertItemsToReferences(db);
+      if (stats.converted > 0 || Object.keys(stats.inline).length > 0) {
+        const inline = Object.entries(stats.inline).map(([reason, count]) => `${reason}=${count}`).join(', ') || 'none';
+        console.error(
+          `[migration] reference rows: converted=${stats.converted}, left inline: ${inline}, `
+          + `payload bytes ${stats.payload_bytes_before} -> ${stats.payload_bytes_after}, ${Math.round(performance.now() - start)} ms`,
+        );
+      }
+    }
+    db.pragma(`user_version = ${target}`);
   });
   run.immediate();
 }

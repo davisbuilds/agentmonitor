@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
-import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
+import { READ_COMPATIBLE_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-quota-samples-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -94,5 +94,5 @@ test('a read command on a store from before quota history still gets the table',
   db.exec('DROP TABLE provider_quota_samples; PRAGMA user_version = 24');
   ensureSchemaForRead();
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'provider_quota_samples'").get());
-  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+  assert.equal(db.pragma('user_version', { simple: true }), READ_COMPATIBLE_SCHEMA_VERSION);
 });

@@ -132,10 +132,10 @@ so later readers know what still needs checking.
   Parallel write paths per provider create cross-store drift, force
   metadata-preservation guards so one pipeline does not clobber fields the other
   owns, and multiply the work of adding or updating a harness.
-- **Next**: the `messages` versus `session_items` payload duplicate is specified
-  in the [Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md) (transcript items become reference rows). What
-  remains here is one parse per provider snapshot for both event import and
-  transcript sync.
+- **Next**: the `messages` versus `session_items` payload duplicate was closed by
+  [Wave C](../specs/2026-12-03-transcript-reference-rows-spec.md): transcript
+  items are reference rows from schema v35. What remains here is one parse per
+  provider snapshot for both event import and transcript sync.
 
 ### Tier 2 index consolidation
 
@@ -608,6 +608,19 @@ Follow-ups deferred from skill trigger health's first phase.
 - **Next**: on the next failure, record how long the child takes to exit after
   SIGTERM (and what it is doing, e.g. `sample` on macOS), before raising the
   wait.
+
+#### Probe deadline test scans every process on the machine
+
+- **What**: `the deadline also kills what the worker started` in
+  `scripts/verify/probe.integration.test.ts` lists all processes with `ps` and
+  expects no recorder process. It failed twice during Wave C, once on the
+  process check and once on `cleanup` reporting `failed`, while other suites
+  ran on the same machine. Both reruns passed.
+- **Why or evidence**: the check is machine-wide, so an unrelated recorder from
+  a parallel run can fail it. 2026-12-07 and 2026-12-08, on the MacBook.
+- **Next**: scope the check to the probe's own process group or evidence
+  directory, then confirm it still fails when the deadline does not kill the
+  child.
 
 #### Watcher live tests miss a chokidar event under load
 - **What**: `tests/watcher-service-live.test.ts` (`a file created after the

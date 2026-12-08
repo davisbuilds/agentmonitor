@@ -51,8 +51,14 @@ function buildSession(sessionId: string): void {
   ];
   const jsonl = lines.map(line => JSON.stringify({ sessionId, cwd: '/Users/dev/project', ...line })).join('\n') + '\n';
   const parsed = parseSessionMessages(jsonl, sessionId, `/tmp/${sessionId}.jsonl`);
-  insertParsedSession(db, parsed, `/tmp/${sessionId}.jsonl`, jsonl.length, `hash-${sessionId}`);
-  syncClaudeLiveSession(db, parsed);
+  const version = db.pragma('user_version', { simple: true }) as number;
+  db.pragma('user_version = 34');
+  try {
+    insertParsedSession(db, parsed, `/tmp/${sessionId}.jsonl`, jsonl.length, `hash-${sessionId}`);
+    syncClaudeLiveSession(db, parsed);
+  } finally {
+    db.pragma(`user_version = ${version}`);
+  }
 }
 
 function itemsSnapshot(sessionId: string) {
