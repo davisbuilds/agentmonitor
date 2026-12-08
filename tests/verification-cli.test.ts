@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { assertUsage, usageExpected, scenarioById } from '../scripts/verify/contracts.js';
-import { probeById, resolveTarget, snapshotPrefix } from '../scripts/verify/probe.js';
+import { installedDatabase, probeById, resolveTarget, snapshotPrefix } from '../scripts/verify/probe.js';
 import { openReadOnly } from '../scripts/verify/readonly.js';
 import { planFlags } from '../scripts/verify/plan-flags.js';
 import { createCandidateIndex } from '../scripts/verify/candidate-index.js';
@@ -75,6 +75,42 @@ describe('verification probes', () => {
       assert.equal((db.prepare('SELECT COUNT(*) AS n FROM t').get() as { n: number }).n, 1);
       db.close();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('the installed database is found through npm, pnpm and pnpm 11 amon shims', () => {
+    const dir = temp();
+    const pathBefore = process.env.PATH;
+    try {
+      const checkout = path.join(dir, 'checkout');
+      fs.mkdirSync(path.join(checkout, 'dist'), { recursive: true });
+      fs.mkdirSync(path.join(checkout, 'data'));
+      fs.writeFileSync(path.join(checkout, 'dist', 'cli.js'), '', { mode: 0o755 });
+      fs.writeFileSync(path.join(checkout, 'data', 'agentmonitor.db'), '');
+      const store = fs.realpathSync(path.join(checkout, 'data', 'agentmonitor.db'));
+      const global = path.join(dir, 'pnpm', 'global', 'v11', 'abc', 'node_modules');
+      fs.mkdirSync(global, { recursive: true });
+      fs.symlinkSync(checkout, path.join(global, 'agentmonitor'));
+      const shims: Record<string, (bin: string) => void> = {
+        npm: bin => fs.symlinkSync(path.join(checkout, 'dist', 'cli.js'), path.join(bin, 'amon')),
+        pnpm: bin => fs.writeFileSync(path.join(bin, 'amon'),
+          `#!/bin/sh\nexec node "$basedir/${path.relative(bin, checkout)}/dist/cli.js" "$@"\n`, { mode: 0o755 }),
+        pnpm11: bin => fs.writeFileSync(path.join(bin, 'amon'), [
+          '#!/bin/sh',
+          'exec node  "$basedir_abs/../global/v11/abc/node_modules/agentmonitor/dist/cli.js" "$@"',
+          `# cmd-shim-target=${path.join(global, 'agentmonitor', 'dist', 'cli.js')}`,
+        ].join('\n') + '\n', { mode: 0o755 }),
+      };
+      for (const [kind, install] of Object.entries(shims)) {
+        const bin = path.join(dir, 'pnpm', `bin-${kind}`);
+        fs.mkdirSync(bin);
+        install(bin);
+        process.env.PATH = `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`;
+        assert.equal(installedDatabase().path, store, `${kind} shim`);
+      }
+    } finally {
+      process.env.PATH = pathBefore;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('resync writes only to a scratch database or a snapshot made by the CLI', () => {
