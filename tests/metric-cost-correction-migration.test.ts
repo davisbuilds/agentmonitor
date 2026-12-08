@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-metric-cost-migration-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -48,5 +49,5 @@ test('v10 clears the table estimate a Claude token metric row billed on top of t
   assert.deepEqual(rows['log-usage'], [2, null], 'rows outside the metric path are untouched');
   assert.deepEqual(rows['tokens-only'], [2, null], 'no companion cost metric, so the estimate stays');
   assert.deepEqual(rows['other-interval'], [2, null], 'a cost metric from another interval does not cover it');
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 });

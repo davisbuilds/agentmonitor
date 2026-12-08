@@ -6,6 +6,7 @@ import test, { after, before } from 'node:test';
 
 import type { closeDb as closeDbType, getDb as getDbType } from '../src/db/connection.js';
 import type { initSchema as initSchemaType } from '../src/db/schema.js';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 let tempDir = '';
 let initSchema: typeof initSchemaType;
@@ -103,7 +104,7 @@ test('v31 retires Tier 1 indexes and leaves deterministic plans', () => {
   for (const retired of ['idx_events_usage_ts', 'idx_events_created_at', 'idx_events_session_cost']) {
     assert.ok(!names.has(retired), retired);
   }
-  assert.equal(getDb().pragma('user_version', { simple: true }), 33);
+  assert.equal(getDb().pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
   assert.equal(getDb().prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").get(), undefined);
   const plan = queryPlan('SELECT SUM(tokens_in), SUM(tokens_out), SUM(cost_usd) FROM events WHERE session_id = ?', 'session-1');
   assert.match(plan, /SEARCH events USING INDEX \w+ \(session_id=\?\)/);

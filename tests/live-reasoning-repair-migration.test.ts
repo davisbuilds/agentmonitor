@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-live-reasoning-migration-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -81,7 +82,7 @@ test('v18 restores live reasoning text from the transcript and removes empty rea
   const turns = db.prepare('SELECT source_turn_id FROM session_turns WHERE session_id = ? ORDER BY source_turn_id')
     .pluck().all(SESSION);
   assert.deepEqual(turns, ['claude-message:0', 'claude-message:1', 'claude-message:3']);
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 });
 
 test('the trace summary is re-derived without the removed reasoning', () => {

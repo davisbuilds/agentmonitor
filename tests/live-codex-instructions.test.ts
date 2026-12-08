@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
 import type { ParsedSession } from '../src/parser/claude-code.js';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-live-codex-instructions-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -108,7 +109,7 @@ test('v20 relabels stored Codex developer items as instructions and leaves the r
   assert.deepEqual(items('codex-instructions-v20').map(item => item.kind), ['instructions', 'user_message', 'assistant_message']);
   assert.deepEqual(items('codex-instructions-v20')[0].payload, { text: 'Injected instructions' });
   assert.deepEqual(items('claude-not-codex-v20').map(item => item.kind), ['assistant_message', 'user_message', 'assistant_message']);
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 });
 
 test('v20 applies the current prompt capture policy to what it relabels', () => {

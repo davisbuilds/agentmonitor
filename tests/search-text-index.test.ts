@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import type Database from 'better-sqlite3';
 import { assertSearchIndexMatchesMessages } from './helpers/search-index.js';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 /* eslint-disable @typescript-eslint/consistent-type-imports */
 let getDb: typeof import('../src/db/connection.js').getDb;
@@ -112,7 +113,7 @@ test('a database indexed the old way is reindexed on upgrade', () => {
   assert.equal(keyHits, 4, 'control: the old index matches the "text" key');
 
   initSchema();
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
   assert.deepEqual(ordinals('text'), []);
   assert.deepEqual(ordinals('fibonacci'), [0]);
   assertSearchIndexMatchesMessages(db);

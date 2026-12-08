@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before, describe } from 'node:test';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-backfill-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -70,7 +71,7 @@ describe('cache-inclusive input backfill migration', () => {
   test('version guard makes it run exactly once', () => {
     const db = getDb();
     const before = getRow('openai-old');
-    assert.equal(db.pragma('user_version', { simple: true }), 33);
+    assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 
     runDataMigrations(db);
 

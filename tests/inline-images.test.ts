@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 
 import { stripInlineImages } from '../src/util/inline-images.js';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const bytes = Buffer.alloc(3000, 7);
 const data = bytes.toString('base64');
@@ -150,5 +151,5 @@ test('v16 strips images already stored, and the search index forgets them', () =
   assert.ok(!call.input_json.includes(data.slice(0, 200)) && !call.result_content.includes(data.slice(0, 200)), 'tool calls keep no image data');
   assert.equal(hits(imageToken), 0, 'the index no longer holds the image data');
   assert.equal(hits('screenshot'), 1, 'the message text is still searchable');
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 });

@@ -13,6 +13,7 @@ import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { assertSchemaVersionSupported, DATA_SCHEMA_VERSION } from './schema-version.js';
+import { ITEM_REFERENCE_COLUMNS } from './item-references.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import {
   hasCodexIdentityRowsToMigrate,
@@ -911,6 +912,15 @@ function initSchemaLocked(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_si_source_item_id ON session_items(source_item_id);
   `);
 
+  const sessionItemColumns = new Set(
+    (db.prepare('PRAGMA table_info(session_items)').all() as Array<{ name: string }>).map(col => col.name),
+  );
+  for (const column of ITEM_REFERENCE_COLUMNS) {
+    if (sessionItemColumns.has(column)) continue;
+    const type = column === 'ref_payload_sha256' ? 'TEXT' : 'INTEGER';
+    db.exec(`ALTER TABLE session_items ADD COLUMN ${column} ${type}`);
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS trace_quality_export_state (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1164,6 +1174,7 @@ function hasCurrentSchema(db: Database): boolean {
     && /\bparser_version\s+INTEGER\b/i.test(stored('watched_files') ?? '')
     && /\bparser_version\s+INTEGER\b/i.test(stored('import_state') ?? '')
     && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
+    && ITEM_REFERENCE_COLUMNS.every(column => new RegExp(`\\b${column}\\s+(INTEGER|TEXT)\\b`, 'i').test(stored('session_items') ?? ''))
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
     && hasIndex('idx_retired_session_aliases_canonical', 'retired_session_aliases')

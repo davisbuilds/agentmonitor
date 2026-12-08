@@ -149,6 +149,7 @@ import {
   parseStoredTimestamp,
   reportingTimeZone,
 } from '../util/local-day.js';
+import { ITEM_REFERENCE_SELECT, resolveItemRows } from './item-references.js';
 import {
   allocate,
   OUTCOME_CLASSES,
@@ -702,6 +703,8 @@ interface LiveItemsResult {
  * forward from the start (`cursor`); `tail` reads the newest page, where a
  * stream opens, and `before` the page just older than an item, for scrolling up.
  */
+const LIVE_ITEM_COLUMNS = 'id, session_id, turn_id, ordinal, source_item_id, kind, status, payload_json, created_at';
+
 export function getSessionItems(sessionId: string, params: LiveItemsListParams = {}): LiveItemsResult {
   const db = getDb();
   const limit = Math.min(Math.max(params.limit ?? 200, 1), 500);
@@ -727,9 +730,9 @@ export function getSessionItems(sessionId: string, params: LiveItemsListParams =
   ).get(sessionId) as CountResult).c;
 
   values.push(limit + 1);
-  const rows = db.prepare(
-    `SELECT * FROM session_items ${where} ORDER BY id ${backward ? 'DESC' : 'ASC'} LIMIT ?`
-  ).all(...values) as LiveItemRow[];
+  const rows = resolveItemRows(db, db.prepare(
+    `SELECT ${LIVE_ITEM_COLUMNS}, ${ITEM_REFERENCE_SELECT} FROM session_items ${where} ORDER BY id ${backward ? 'DESC' : 'ASC'} LIMIT ?`
+  ).all(...values) as LiveItemRow[]);
   const more = rows.length > limit;
   const page = rows.slice(0, limit);
 
@@ -756,12 +759,12 @@ export function getTraceQualitySessionSourceRows(sessionId: string, db: Database
   const turns = db.prepare(
     'SELECT * FROM session_turns WHERE session_id = ? ORDER BY COALESCE(started_at, created_at), id'
   ).all(sessionId) as LiveTurnRow[];
-  const sessionItems = db.prepare(
-    'SELECT * FROM session_items WHERE session_id = ? ORDER BY ordinal, id'
-  ).all(sessionId) as LiveItemRow[];
   const messages = db.prepare(
     'SELECT * FROM messages WHERE session_id = ? ORDER BY ordinal, id'
   ).all(sessionId) as MessageRow[];
+  const sessionItems = resolveItemRows(db, db.prepare(
+    `SELECT ${LIVE_ITEM_COLUMNS}, ${ITEM_REFERENCE_SELECT} FROM session_items WHERE session_id = ? ORDER BY ordinal, id`
+  ).all(sessionId) as LiveItemRow[], new Map(messages.map(message => [message.id, message])));
   const toolCalls = db.prepare(
     'SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id'
   ).all(sessionId) as ToolCallRow[];
@@ -2929,7 +2932,7 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
     timestamp: string; tool_name: string; input_json: string | null; tool_use_id: string | null;
   }>;
   const result = db.prepare(`
-    SELECT status, payload_json FROM session_items
+    SELECT session_id, status, payload_json, ${ITEM_REFERENCE_SELECT} FROM session_items
     WHERE kind = 'tool_result' AND source_item_id IN (?, ?) AND session_id = ?
     ORDER BY ordinal DESC, id DESC
     LIMIT 1
@@ -2989,7 +2992,8 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
   };
   const resultInfoOf = (sessionId: string, toolUseId: string | null, agent?: string): { status: string | null; payload: string } | null => {
     if (!toolUseId) return null;
-    const row = result.get(toolUseId, `${toolUseId}:result`, sessionId) as { status: string | null; payload_json: string } | undefined;
+    const stored = result.get(toolUseId, `${toolUseId}:result`, sessionId) as { session_id: string; status: string | null; payload_json: string } | undefined;
+    const row = stored ? resolveItemRows(db, [stored])[0] : undefined;
     if (agent === 'codex') {
       const eventRow = codexEventResultOf(sessionId, toolUseId);
       const eventPayload = eventRow?.metadata ? extractCodexEventResultPayload(eventRow.metadata) : '';

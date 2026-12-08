@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
 import Database from 'better-sqlite3';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-parser-versioning-'));
 const dbPath = path.join(tempDir, 'agentmonitor.db');
@@ -184,7 +185,7 @@ test('v31 -> v32 migration is additive, adds zero indexes on events, passes fast
 
     initSchema(db);
 
-    assert.equal(db.pragma('user_version', { simple: true }), 33);
+    assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
     const indexesAfter = (db.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' ORDER BY name",
     ).pluck().all() as string[]);

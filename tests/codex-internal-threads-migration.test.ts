@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-codex-internal-migration-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -53,5 +54,5 @@ test('v24 marks the Codex threads no one started as internal, and leaves real se
   ).get(id(n)) as { relationship_type: string | null }).relationship_type;
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(relationship), ['internal', 'internal', null, null, 'subagent', 'internal']);
   assert.equal(db.prepare("SELECT COUNT(*) FROM browsing_sessions WHERE id LIKE 'rollout-%'").pluck().get(), 0);
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 });

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-git-outcome-schema-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'v28.db');
@@ -52,5 +53,5 @@ test('v29 adds pull request size, membership and commit landing to a v28 store, 
   assert.deepEqual(db.prepare('SELECT state, additions FROM github_pull_requests').get(), { state: 'MERGED', additions: null });
   assert.throws(() => db.prepare("UPDATE git_commits SET landing = 'elsewhere'").run(), /CHECK/);
   assert.throws(() => db.prepare("INSERT INTO github_pull_request_commits VALUES ('owner/repo', 7, 'abc', 'guess')").run(), /CHECK/);
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 });

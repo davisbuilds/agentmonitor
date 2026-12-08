@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
+import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-codex-model-migration-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -41,7 +42,7 @@ test('the GPT-5.6 model-attribution migration invalidates only Codex event impor
     { source: 'claude-code', file_hash: 'claude-hash' },
     { source: 'codex', file_hash: '' },
   ]);
-  assert.equal(db.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 
   db.prepare("UPDATE import_state SET file_hash = 'restored' WHERE source = 'codex'").run();
   runDataMigrations(db);

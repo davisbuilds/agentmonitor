@@ -152,6 +152,22 @@ be rebuildable and must never silently replace their inputs.
   the maintenance writers (repairs, pruning, compaction). Only
   `amon database backup` copies such a store, because a copy does not interpret
   the schema.
+- Transcript-backed `session_items` can hold a reference to the message
+  content block their payload came from, instead of a second copy of its text
+  ([Wave C spec](../specs/2026-12-03-transcript-reference-rows-spec.md)).
+  Schema version 34 adds the `ref_*` columns; nothing writes references yet.
+  - Every reader that serves item payloads goes through `resolveItemRows`
+    (`src/db/item-references.ts`). It rebuilds the payload from the message
+    with a resolver version, and checks the stored SHA-256 prefix and byte
+    length.
+  - A missing or foreign message, an unknown resolver, or a hash mismatch reads
+    as an explicit `{"unavailable":true,...}` payload, never as other content.
+  - Resolver v1 (`src/live/item-resolver-v1.ts`) is a frozen copy of the item
+    pipeline that imports no project code. A normalizer change that would alter
+    resolved bytes needs resolver v2 and a schema version.
+  - A reference row keeps the fields SQL readers extract inline in
+    `payload_json`: call and tool IDs, outcome, item type, tool name, error flag
+    and output bytes.
 - Query plans on the installed store are evaluated with `sqlite_stat1` absent.
   Index changes are checked against the recorded query corpus and populated
   fixtures before a schema migration retires any index.
