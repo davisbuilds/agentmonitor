@@ -268,3 +268,32 @@ test('a trigger that changes an approved row in a later batch invalidates the wr
   }
   assert.equal(scrubOtelMetadata({ dbPath, expectDigest: plan.digest }).applied, true);
 });
+
+test('replaces stored Codex ciphertext with markers in tool arguments and quoted prompts', () => {
+  const ciphertext = `gAAAAAB${'x'.repeat(120)}==`;
+  const marker = { encrypted: true, bytes: ciphertext.length };
+  const quote = `tool send_message call: {"target":"/root","message":"${ciphertext}"}`;
+  const result = insertEvent('send_message', { ...eventMetadata, arguments: { target: '/root/review', message: ciphertext }, output: '' });
+  const decision = insertEvent('spawn_agent', { ...eventMetadata, otel_event_name: 'codex.tool_decision', arguments: { task_name: 'review', message: ciphertext } });
+  const prompt = insertEvent('', { otel_event_name: 'codex.user_prompt', message: `Review: ${quote}` });
+  const truncated = insertEvent('', { _truncated: true, _original_bytes: 10_298, message: `Review: ${quote}` });
+  const plain = insertEvent('exec', { ...eventMetadata, otel_event_name: 'codex.tool_decision', arguments: { cmd: 'ls' } });
+  getDb().prepare("UPDATE events SET event_type = 'user_prompt', tool_name = NULL WHERE id IN (?, ?)").run(prompt, truncated);
+  const before = eventRows();
+
+  const plan = scrubOtelMetadata({ dbPath });
+  assert.equal(plan.rows, 4);
+  scrubOtelMetadata({ dbPath, expectDigest: plan.digest });
+  const after = new Map(eventRows().map(row => [row.id, row]));
+  const metadataOf = (id: number) => JSON.parse(after.get(id)!.metadata) as Record<string, unknown>;
+
+  assert.deepEqual(metadataOf(result).arguments, { target: '/root/review', message: marker });
+  assert.deepEqual(metadataOf(decision).arguments, { task_name: 'review', message: marker });
+  const markedQuote = `Review: tool send_message call: {"target":"/root","message":"[encrypted, ${ciphertext.length} bytes]"}`;
+  assert.equal(metadataOf(prompt).message, markedQuote);
+  assert.equal(metadataOf(truncated).message, markedQuote);
+  assert.equal(metadataOf(result).call_id, eventMetadata.call_id, 'provenance is kept');
+  assert.deepEqual(after.get(plain), before.find(row => row.id === plain));
+  assert.equal([...after.values()].some(row => row.metadata.includes('gAAAAA')), false);
+  assert.equal(scrubOtelMetadata({ dbPath }).rows, 0, 'a second preview finds nothing left');
+});

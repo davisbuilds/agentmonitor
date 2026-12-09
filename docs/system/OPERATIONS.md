@@ -526,8 +526,9 @@ requires a matching rollout with equivalent coverage and zero native user or
 transcript references. The preview reports excluded twins.
 
 `scrub-otel-metadata` applies the same normalization as new Codex OTEL tool
-results. It keeps the event, call outcome, edit statistics, usage, and cost
-fields. The report includes skip counts when a row cannot be parsed or the
+results. It also replaces Codex ciphertext with size markers in the arguments of
+any tool event and in prompt and response text, as ingest now does. It keeps the
+event, call outcome, edit statistics, usage, and cost fields. The report includes skip counts when a row cannot be parsed or the
 preview limits would discard skill or structured evidence.
 
 Review the preview on the target database. To apply, stop the server and pass
