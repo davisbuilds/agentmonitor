@@ -251,6 +251,11 @@ export function registerMaintenanceCommands(): void {
       initSchema();
       try {
         const db = getDb();
+        const { ensureParserUpgradeRollback } = await import('../../watcher/index.js');
+        ensureParserUpgradeRollback(db, selectedAdapters.map(adapter => ({
+          files: adapter.discoverSessionFiles({ ...overrides, excludePatterns, runtimeConfig }),
+          parserVersion: adapter.watcherParserVersion,
+        })));
         const statsById: Record<string, SyncStats> = {};
         for (const adapter of HARNESS_ADAPTERS) {
           statsById[adapter.id] = { parsed: 0, skipped: 0, errors: 0, total: 0, parserUpgrades: 0 };
