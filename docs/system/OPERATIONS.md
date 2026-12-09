@@ -1456,6 +1456,12 @@ the links.
 - **To hand the store back to a v35 build,** set `PRAGMA user_version = 35`
   while no server runs. A v35 build ignores the two columns.
 
+The release that adds Codex inter-agent messages raises the Codex watcher
+parser version again. The first start re-parses every Codex rollout in the
+startup sweep (about a minute and a half on a store of about 3 GB). This adds
+the `agent` turns and replaces stored ciphertext in tool arguments with markers.
+Pins move with their messages.
+
 Schema version 35 converts transcript-backed live items into reference rows
 the first time the server starts with that build.
 

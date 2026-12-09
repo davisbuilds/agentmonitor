@@ -272,30 +272,15 @@ so later readers know what still needs checking.
   message `tool_result` block (a content-free summary change) or stop claiming
   the field; then drop the two columns in a schema migration.
 
-#### Codex inter-agent messages are not projected
-- **What**: Codex rollouts record messages between agents as
-  `response_item/agent_message`, each with an author and recipient, beside
-  `inter_agent_communication_metadata`. The session browser shows neither, so a
-  parent's transcript omits what it sent to and heard from its subagents.
-- **Why or evidence**: 2026-10-26 inventory of local rollouts; the types are
-  listed as known-unused in `src/parser/record-types.ts`, so the ingestion probe
-  reports them under `known_unused`.
-- **Next**: decided as transcript content with a distinct `agent` role, author
-  and recipient agent paths, encrypted-only marker (no ciphertext), distinct
-  `inter_agent_message` live kind, subagent inherited-history exclusion, and
-  pin preservation across the ordinal-shifting re-sync. Encrypted messages
-  fold into one summary line per run ("6 encrypted messages from 3
-  subagents"); final answers show in full. Messages link to the subagent
-  session through `browsing_sessions.agent_handle` (schema v36). Their items
-  stay inline: resolver v1 is frozen and does not resolve an `agent_message`
-  block, and at about 1,400 mostly sub-100-byte messages a resolver v2 is not
-  worth it. Replace the Fernet ciphertext stored in Codex `send_message` and
-  `spawn_agent` arguments with an `{"encrypted": true, "bytes": N}` marker
-  through the parser, then re-sync the affected sessions, so messages and
-  their reference rows change together. During design,
-  decide whether `author`/`recipient` JSON strings should be excluded from
-  `messages_search` FTS indexing and how `browsing_sessions.message_count`
-  reconciles with activity buckets that exclude `agent` rows.
+#### Codex OTEL events still store encrypted inter-agent messages
+- **What**: Codex OTEL tool events for `spawn_agent` and `send_message` keep
+  the encrypted `message` argument in `events.metadata`. The transcript path
+  stores a size marker instead (2026-12-09), but every OTEL row for these
+  tools still carries the ciphertext.
+- **Why or evidence**: on 2026-12-09 all Codex OTEL rows for the two tools
+  held a Fernet token. It cannot be read here and only takes space.
+- **Next**: mark it at OTEL ingest, then rewrite the stored rows in a migration
+  that keeps a validated rollback copy, since it rewrites `events`.
 
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
@@ -620,14 +605,16 @@ Follow-ups deferred from skill trigger health's first phase.
 
 - **What**: `the deadline also kills what the worker started` in
   `scripts/verify/probe.integration.test.ts` lists all processes with `ps` and
-  expects no recorder process. It failed twice during Wave C, once on the
-  process check and once on `cleanup` reporting `failed`, while other suites
-  ran on the same machine. Both reruns passed.
-- **Why or evidence**: the check is machine-wide, so an unrelated recorder from
-  a parallel run can fail it. 2026-12-07 and 2026-12-08, on the MacBook.
-- **Next**: scope the check to the probe's own process group or evidence
-  directory, then confirm it still fails when the deadline does not kill the
-  child.
+  expects no recorder process, so an unrelated recorder from a parallel run on
+  the same machine can fail it.
+- **Why or evidence**: it failed on the process check once during Wave C
+  (2026-12-07, MacBook). Its other failure, `cleanup` reporting `failed`, was
+  an `ENOTEMPTY` race: the killed suite still wrote into `suite-tmp` while the
+  probe removed it. It failed 3 of 3 runs under `pnpm test:verify` on
+  2026-12-09 and passed 2 of 2 once the removal retried.
+- **Next**: scope the process check to the probe's own process group or
+  evidence directory, then confirm it still fails when the deadline does not
+  kill the child.
 
 #### Watcher live tests miss a chokidar event under load
 - **What**: `tests/watcher-service-live.test.ts` (`a file created after the
