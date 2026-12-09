@@ -115,7 +115,7 @@ function interAgentBlock(payload: Record<string, unknown>): ContentBlock | null 
   const parts = content.map(part => asRecord(part)).filter(part => part !== undefined);
   const header = parts.find(part => part['type'] === 'input_text' && typeof part['text'] === 'string')?.['text'] as string | undefined;
   const match = header?.match(INTER_AGENT_HEADER);
-  const text = (match ? match[2] : header ?? '').trim();
+  const text = withQuotedCiphertextMarked((match ? match[2] : header ?? '').trim());
   const encrypted = parts.some(part => part['type'] === 'encrypted_content');
   return {
     type: 'agent_message',

@@ -163,3 +163,13 @@ test('ciphertext quoted inside message text is replaced by a marker with its siz
   const [text] = JSON.parse(parsed.messages[0].content) as Array<{ text: string }>;
   assert.equal(text.text, `[117] tool send_message call: {"target":"review","message":"[encrypted, ${ciphertext.length} bytes]"} then continue`);
 });
+
+test('ciphertext quoted inside a readable inter-agent message is stored as a marker', () => {
+  const quoting = jsonl([
+    { timestamp: at(0), type: 'session_meta', payload: { id: parentUuid, cwd: '/work/project', timestamp: at(0), source: 'cli' } },
+    ...agentMessage(1, '/root/review', '/root', 'FINAL_ANSWER', `The call sent {"message":"${ciphertext}"} twice.`),
+  ]);
+  const parsed = parseCodexSessionMessages(quoting, parentUuid, '/work/rollout.jsonl');
+  const [block] = JSON.parse(parsed.messages[0].content) as Array<{ text: string }>;
+  assert.equal(block.text, `The call sent {"message":"[encrypted, ${ciphertext.length} bytes]"} twice.`);
+});
