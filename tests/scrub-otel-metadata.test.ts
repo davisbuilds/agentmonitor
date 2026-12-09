@@ -308,3 +308,17 @@ test('replaces stored Codex ciphertext with markers in tool arguments and quoted
   assert.equal([...after.values()].some(row => row.metadata.includes('gAAAAA')), false);
   assert.equal(scrubOtelMetadata({ dbPath }).rows, 0, 'a second preview finds nothing left');
 });
+
+test('scrubs a tool result whose output and preview both quote ciphertext', () => {
+  const ciphertext = `gAAAAAB${'y'.repeat(120)}==`;
+  const output = `sent {"message":"${ciphertext}"} ok`;
+  const id = insertEvent('exec', { ...eventMetadata, arguments: { cmd: 'cat log' }, output, content_preview: output });
+
+  const plan = scrubOtelMetadata({ dbPath });
+  assert.deepEqual(plan.skipped, { invalid_metadata: 0, skill_evidence: 0, structured_metadata: 0 });
+  assert.equal(plan.rows, 1);
+  scrubOtelMetadata({ dbPath, expectDigest: plan.digest });
+  const stored = JSON.parse(eventRows().find(row => row.id === id)!.metadata) as Record<string, unknown>;
+  assert.equal(stored.output, `sent {"message":"[encrypted, ${ciphertext.length} bytes]"} ok`);
+  assert.equal('content_preview' in stored, false);
+});
