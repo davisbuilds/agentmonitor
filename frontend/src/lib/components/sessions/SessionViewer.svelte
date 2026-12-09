@@ -25,7 +25,7 @@
   import { latestRequest } from '../../stores/latest-request';
   import ActivityMinimap from './ActivityMinimap.svelte';
   import MessageBlock from './MessageBlock.svelte';
-  import { agentSessionFor, transcriptRows } from '../../inter-agent';
+  import { agentSessionFor, runHolding, transcriptRows } from '../../inter-agent';
   import { Badge, Button, EmptyState, Select } from '../ui';
   import TraceDrillInLink from '../trace-quality/TraceDrillInLink.svelte';
 
@@ -206,7 +206,12 @@
     const resolvedOrdinal = findLoadedOrdinal(targetOrdinal);
     if (resolvedOrdinal == null || !transcriptEl) return;
 
-    const targetEl = transcriptEl.querySelector<HTMLElement>(`[data-message-ordinal="${resolvedOrdinal}"]`);
+    const run = runHolding(rows, resolvedOrdinal);
+    if (run !== null && !expandedRuns[run]) {
+      expandedRuns = { ...expandedRuns, [run]: true };
+      await tick();
+    }
+    const targetEl = Array.from(transcriptEl.querySelectorAll<HTMLElement>(`[data-message-ordinal="${resolvedOrdinal}"]`)).at(-1);
     if (!targetEl) return;
 
     markHighlightedOrdinal(resolvedOrdinal);

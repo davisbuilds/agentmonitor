@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentSessionFor, interAgentView, transcriptRows } from './inter-agent';
+import { agentSessionFor, interAgentView, runHolding, transcriptRows } from './inter-agent';
 
 let nextId = 1;
 const message = (blocks: unknown[], role = 'agent', timestamp = '2026-12-01T10:00:00Z') => ({
@@ -32,6 +32,20 @@ describe('transcriptRows', () => {
   it('leaves a transcript without inter-agent messages as it was', () => {
     const plain = [text('user'), text('assistant')];
     expect(transcriptRows(plain)).toEqual(plain.map(m => ({ kind: 'message', message: m })));
+  });
+});
+
+describe('runHolding', () => {
+  it('finds the folded run that holds a message, so a jump can open it, and nothing for a message shown on its own', () => {
+    const before = text('user');
+    const first = encrypted('/root/review');
+    const second = encrypted('/root/tests');
+    const after = answer('/root/review');
+    const rows = transcriptRows([before, first, second, after]);
+    expect(runHolding(rows, first.ordinal)).toBe(first.id);
+    expect(runHolding(rows, second.ordinal)).toBe(first.id);
+    expect(runHolding(rows, before.ordinal)).toBeNull();
+    expect(runHolding(rows, after.ordinal)).toBeNull();
   });
 });
 

@@ -41,6 +41,14 @@ export function transcriptRows(messages: Message[]): TranscriptRow[] {
   return rows;
 }
 
+/** The folded run holding the message at an ordinal, by the id of its first message. */
+export function runHolding(rows: TranscriptRow[], ordinal: number): number | null {
+  for (const row of rows) {
+    if (row.kind === 'encrypted' && row.messages.some(message => message.ordinal === ordinal)) return row.messages[0].id;
+  }
+  return null;
+}
+
 /**
  * Who an inter-agent message is with, from this session's side: received from
  * its author when this session is the recipient, otherwise sent to its
