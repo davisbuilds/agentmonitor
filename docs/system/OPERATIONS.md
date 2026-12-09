@@ -1441,6 +1441,21 @@ pnpm --silent verify probe item-integrity --db <snapshot-file> --json
 pnpm --silent verify probe item-integrity --db <snapshot-file> --convert-copy <new-dir> --json
 ```
 
+Schema version 36 adds `browsing_sessions.agent_handle` and
+`tool_calls.subagent_handle`, which link spawn calls to the subagent sessions
+they started. It also clears links on tools that never start a subagent. The
+same release raises the Claude, Codex and Antigravity watcher parser versions,
+so the first start re-parses every session file in its startup sweep to fill
+the links.
+
+- **During the sweep** the server answers, and `/api/health` reports
+  `startup.watcher_synced: false` until it finishes. On a store of about 3 GB
+  with 1,242 session files, a full re-parse took about two minutes.
+- **No rollback copy is needed.** The columns are additive, and the links the
+  upgrade clears pointed at sessions that never existed.
+- **To hand the store back to a v35 build,** set `PRAGMA user_version = 35`
+  while no server runs. A v35 build ignores the two columns.
+
 Schema version 35 converts transcript-backed live items into reference rows
 the first time the server starts with that build.
 
