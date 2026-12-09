@@ -164,6 +164,8 @@ export interface BrowsingSession {
   user_message_count: number;
   parent_session_id: string | null;
   relationship_type: string | null;
+  /** The name the parent session uses for this subagent, such as a Codex agent path. */
+  agent_handle?: string | null;
   capabilities: SessionCapabilities | null;
   integration_mode: string | null;
   fidelity: string | null;
@@ -277,6 +279,12 @@ export interface ContentBlock {
   content?: string;
   is_error?: boolean;
   tool_use_id?: string;
+  /** An inter-agent message's sender and recipient, as agent paths. */
+  author?: string;
+  recipient?: string;
+  message_type?: string;
+  /** The harness encrypted this message, so no text of it is kept. */
+  encrypted?: boolean;
 }
 
 export interface SearchResult {

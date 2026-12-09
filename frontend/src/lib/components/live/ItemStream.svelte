@@ -51,7 +51,7 @@
   }: Props = $props();
 
   const kindFilters: Array<{ value: string; label: string }> = [
-    { value: 'user_message,assistant_message', label: 'Messages' },
+    { value: 'user_message,assistant_message,inter_agent_message', label: 'Messages' },
     { value: 'reasoning', label: 'Thinking' },
     { value: 'tool_call', label: 'Tool calls' },
     { value: 'tool_result', label: 'Tool results' },

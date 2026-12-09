@@ -25,6 +25,12 @@ describe('isVisibleBlock', () => {
     expect(isVisibleBlock({ type: 'tool_result', content: '' })).toBe(true);
   });
 
+  it('shows an inter-agent message with text or marked encrypted, and hides one with neither', () => {
+    expect(isVisibleBlock({ type: 'agent_message', author: '/root/a', recipient: '/root', text: 'Done.' })).toBe(true);
+    expect(isVisibleBlock({ type: 'agent_message', author: '/root/a', recipient: '/root', encrypted: true })).toBe(true);
+    expect(isVisibleBlock({ type: 'agent_message', author: '/root/a', recipient: '/root' })).toBe(false);
+  });
+
   it('hides empty text, empty thinking, unnamed calls and unknown blocks', () => {
     expect(isVisibleBlock({ type: 'text', text: '   ' })).toBe(false);
     expect(isVisibleBlock({ type: 'thinking', text: '' })).toBe(false);
