@@ -71,6 +71,7 @@ interface ClaudeCodeLine {
   isMeta?: boolean;
   cwd?: string;
   timestamp?: string;
+  toolUseResult?: unknown;
   message?: {
     role?: string;
     content?: unknown;
@@ -107,6 +108,7 @@ export interface ParsedToolCall {
   tool_use_id: string | null;
   input_json: string | null;
   subagent_session_id: string | null;
+  subagent_handle?: string | null;
   message_ordinal: number;
 }
 
@@ -124,6 +126,7 @@ export interface ParsedSessionMetadata {
   user_message_count: number;
   parent_session_id: string | null;
   relationship_type: string | null;
+  agent_handle?: string | null;
   /** Undefined when the producer emits no invocation-mode signal. */
   mode?: 'interactive' | 'headless';
   /** Latest prompt occupancy, including cache reads and cache creation. */
@@ -142,6 +145,19 @@ export interface ParsedSession {
   skillContext?: ParsedSkillContext;
   /** Results for calls stored before this continued parse (Codex only). */
   receipts?: ParsedToolReceipt[];
+  /** Subagents named by tool results, applied to their calls after the calls are stored. */
+  subagentLinks?: ParsedSubagentLink[];
+}
+
+/**
+ * A tool result naming the subagent its call started: the handle the parent
+ * uses for it and, when the result says, the child's session id.
+ */
+export interface ParsedSubagentLink {
+  tool_use_id: string;
+  subagent_handle: string | null;
+  subagent_session_id?: string | null;
+  tool_name?: string;
 }
 
 function cleanPreviewText(text: string): string {
@@ -186,6 +202,8 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+const CLAUDE_SPAWN_TOOLS = new Set(['Agent', 'Task']);
+
 function extractSubagentSessionId(input: unknown): string | null {
   const visited = new Set<unknown>();
   const queue: unknown[] = [input];
@@ -193,13 +211,6 @@ function extractSubagentSessionId(input: unknown): string | null {
   while (queue.length > 0) {
     const current = queue.shift();
     if (current == null) continue;
-    if (typeof current === 'string') {
-      const trimmed = current.trim();
-      if (/^agent-[A-Za-z0-9._-]+$/.test(trimmed)) {
-        return trimmed;
-      }
-      continue;
-    }
     if (typeof current !== 'object') continue;
     if (visited.has(current)) continue;
     visited.add(current);
@@ -290,6 +301,64 @@ function linkParsedSessionRelationships(
 
 
 /**
+ * Connect spawn calls and the subagent sessions they started. A call names the
+ * child by the handle its parent uses for it (Claude's agent id, Codex's agent
+ * path, Antigravity's conversation id); the child records the same handle. A
+ * call links to the child of the same parent with the same handle, whichever
+ * of the two sessions is synced first.
+ */
+function linkSubagentHandles(
+  db: Database.Database,
+  sessionId: string,
+  links: Array<{ tool_use_id: string; subagent_handle: string | null; subagent_session_id?: string | null; tool_name?: string }>,
+): void {
+  const applyLink = db.prepare(`
+    UPDATE tool_calls
+    SET subagent_handle = COALESCE(@handle, subagent_handle),
+        subagent_session_id = COALESCE(@child, subagent_session_id)
+    WHERE session_id = @session AND tool_use_id = @call AND (@tool IS NULL OR tool_name = @tool)
+  `);
+  for (const link of links) {
+    applyLink.run({
+      session: sessionId, call: link.tool_use_id, handle: link.subagent_handle,
+      child: link.subagent_session_id ?? null, tool: link.tool_name ?? null,
+    });
+  }
+
+  db.prepare(`
+    UPDATE tool_calls
+    SET subagent_session_id = (
+      SELECT child.id FROM browsing_sessions child
+      WHERE child.parent_session_id = tool_calls.session_id AND child.agent_handle = tool_calls.subagent_handle
+      ORDER BY child.started_at, child.id LIMIT 1
+    )
+    WHERE session_id = ? AND subagent_handle IS NOT NULL AND subagent_session_id IS NULL
+  `).run(sessionId);
+
+  const self = db.prepare('SELECT parent_session_id, agent_handle FROM browsing_sessions WHERE id = ?')
+    .get(sessionId) as { parent_session_id: string | null; agent_handle: string | null } | undefined;
+  if (self?.parent_session_id && self.agent_handle) {
+    db.prepare(`
+      UPDATE tool_calls SET subagent_session_id = ?
+      WHERE session_id = ? AND subagent_handle = ? AND subagent_session_id IS NULL
+    `).run(sessionId, self.parent_session_id, self.agent_handle);
+  }
+
+  db.prepare(`
+    UPDATE browsing_sessions
+    SET agent_handle = (
+      SELECT tc.subagent_handle FROM tool_calls tc
+      WHERE tc.session_id = ? AND tc.subagent_session_id = browsing_sessions.id AND tc.subagent_handle IS NOT NULL
+      ORDER BY tc.id LIMIT 1
+    )
+    WHERE agent_handle IS NULL AND id IN (
+      SELECT subagent_session_id FROM tool_calls WHERE session_id = ? AND subagent_handle IS NOT NULL
+    )
+  `).run(sessionId, sessionId);
+}
+
+
+/**
  * Everything a parse carries from one line to the next, so a later parse can
  * continue after the last line this one read. Plain data: it holds no rows.
  */
@@ -343,6 +412,7 @@ export function parseSessionChunk(
 ): ParsedChunk<ClaudeParseState> {
   const messages: ParsedMessage[] = [];
   const toolCalls: ParsedToolCall[] = [];
+  const subagentLinks: ParsedSubagentLink[] = [];
   const ordinalBase = state?.messageCount ?? 0;
   let firstUserMessage: string | null = state?.firstUserMessage ?? null;
   let title: string | null = state?.title ?? null;
@@ -496,7 +566,7 @@ export function parseSessionChunk(
               category: categorizeToolName(block.name),
               tool_use_id: block.id ?? null,
               input_json: block.input != null ? stripInlineImages(JSON.stringify(block.input)) : null,
-              subagent_session_id: extractSubagentSessionId(block.input),
+              subagent_session_id: CLAUDE_SPAWN_TOOLS.has(block.name) ? extractSubagentSessionId(block.input) : null,
               message_ordinal: ordinalBase + messages.length,
             });
           }
@@ -514,6 +584,14 @@ export function parseSessionChunk(
           // render it.
           normalizedBlocks.push(block);
           break;
+      }
+    }
+
+    const spawnedAgentId = asRecord(line.toolUseResult)?.['agentId'];
+    if (typeof spawnedAgentId === 'string' && /^[A-Za-z0-9._-]+$/.test(spawnedAgentId)) {
+      for (const block of normalizedBlocks) {
+        if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+        subagentLinks.push({ tool_use_id: block.tool_use_id, subagent_handle: spawnedAgentId, subagent_session_id: `agent-${spawnedAgentId}` });
       }
     }
 
@@ -574,6 +652,7 @@ export function parseSessionChunk(
   const parsed: ParsedSession = {
     messages,
     toolCalls,
+    ...(subagentLinks.length > 0 ? { subagentLinks } : {}),
     metadata: {
       session_id: sessionId,
       project,
@@ -587,6 +666,7 @@ export function parseSessionChunk(
       user_message_count: userMessageCount,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
+      agent_handle: sessionId.startsWith('agent-') ? sessionId.slice('agent-'.length) : null,
       mode: claudeInvocationMode(entrypoint, promptSource),
       context_used_tokens: contextUsedTokens ?? sidechainContextUsedTokens,
       model: latestModel ?? sidechainLatestModel,
@@ -657,7 +737,6 @@ interface StoredToolCallRow {
   category: string | null;
   tool_use_id: string | null;
   input_json: string | null;
-  subagent_session_id: string | null;
 }
 
 function sameMessage(stored: StoredMessageRow, parsed: ParsedMessage): boolean {
@@ -674,8 +753,7 @@ function sameToolCall(stored: StoredToolCallRow, parsed: ParsedToolCall): boolea
     && stored.tool_name === parsed.tool_name
     && stored.category === parsed.category
     && stored.tool_use_id === parsed.tool_use_id
-    && stored.input_json === parsed.input_json
-    && stored.subagent_session_id === parsed.subagent_session_id;
+    && stored.input_json === parsed.input_json;
 }
 
 /**
@@ -704,7 +782,7 @@ function storedPrefixLength(
   if (keep === 0) return { keep: 0, storedIds: [] };
 
   const storedTools = db.prepare(`
-    SELECT m.ordinal, tc.tool_name, tc.category, tc.tool_use_id, tc.input_json, tc.subagent_session_id
+    SELECT m.ordinal, tc.tool_name, tc.category, tc.tool_use_id, tc.input_json
     FROM tool_calls tc
     LEFT JOIN messages m ON m.id = tc.message_id AND m.session_id = tc.session_id
     WHERE tc.session_id = ?
@@ -797,9 +875,9 @@ export function insertParsedSession(
         id, project, agent, first_message, title, cwd, started_at, ended_at, message_count,
         user_message_count, parent_session_id, relationship_type, file_path,
         file_size, file_hash, context_used_tokens, context_window_tokens,
-        project_identity, skill_context_capabilities_json
+        project_identity, skill_context_capabilities_json, agent_handle
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         project = ${preserveOrReplace('project')},
         agent = COALESCE(excluded.agent, browsing_sessions.agent),
@@ -823,7 +901,8 @@ export function insertParsedSession(
         context_used_tokens = ${preserveOrReplace('context_used_tokens')},
         context_window_tokens = ${preserveOrReplace('context_window_tokens')},
         project_identity = ${preserveOrReplace('project_identity')},
-        skill_context_capabilities_json = ${preserveOrReplace('skill_context_capabilities_json')}
+        skill_context_capabilities_json = ${preserveOrReplace('skill_context_capabilities_json')},
+        agent_handle = COALESCE(excluded.agent_handle, browsing_sessions.agent_handle)
     `).run(
       metadata.session_id,
       metadata.project,
@@ -844,6 +923,7 @@ export function insertParsedSession(
       contextWindow,
       skillContext?.projectIdentity ?? null,
       skillContext ? JSON.stringify(skillContext.capabilities) : null,
+      metadata.agent_handle ?? null,
     );
 
     const insertMsg = db.prepare(`
@@ -883,8 +963,8 @@ export function insertParsedSession(
     }
 
     const insertTc = db.prepare(`
-      INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, input_json, subagent_session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, input_json, subagent_session_id, subagent_handle)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const subagentSessionIds = new Set<string>();
@@ -901,6 +981,7 @@ export function insertParsedSession(
           tc.tool_use_id,
           tc.input_json,
           tc.subagent_session_id,
+          tc.subagent_handle ?? null,
         );
       }
     }
@@ -944,7 +1025,19 @@ export function insertParsedSession(
       }
     }
 
+    for (const link of parsed.subagentLinks ?? []) {
+      if (link.subagent_session_id) subagentSessionIds.add(link.subagent_session_id);
+    }
     linkParsedSessionRelationships(db, metadata.session_id, [...subagentSessionIds]);
+    if (!appending) {
+      db.prepare('UPDATE tool_calls SET subagent_session_id = NULL, subagent_handle = NULL WHERE session_id = ?').run(metadata.session_id);
+    }
+    linkSubagentHandles(db, metadata.session_id, [
+      ...toolCalls.flatMap(tc => tc.tool_use_id && (tc.subagent_session_id || tc.subagent_handle)
+        ? [{ tool_use_id: tc.tool_use_id, subagent_handle: tc.subagent_handle ?? null, subagent_session_id: tc.subagent_session_id }]
+        : []),
+      ...(parsed.subagentLinks ?? []),
+    ]);
     return { messagesKept: keep, messagesWritten: metadata.message_count - keep };
   });
 

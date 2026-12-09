@@ -13,6 +13,8 @@ const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
 const { hashAntigravityDb } = await import('../src/watcher/index.js');
 const { startWatcher, stopWatcher } = await import('../src/watcher/service.js');
+const { claudeHarnessAdapter } = await import('../src/harnesses/claude.js');
+const { antigravityHarnessAdapter } = await import('../src/harnesses/antigravity.js');
 initSchema();
 
 beforeEach(() => {
@@ -48,12 +50,13 @@ test('startup warns when a cached parsed Claude transcript has no browsing proje
   fs.writeFileSync(filePath, content);
 
   getDb().prepare(`
-    INSERT INTO watched_files (file_path, file_hash, file_mtime, status)
-    VALUES (?, ?, ?, 'parsed')
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, status, parser_version)
+    VALUES (?, ?, ?, 'parsed', ?)
   `).run(
     filePath,
     crypto.createHash('sha256').update(content).digest('hex'),
     new Date().toISOString(),
+    claudeHarnessAdapter.watcherParserVersion,
   );
 
   const warnings: string[] = [];
@@ -85,12 +88,13 @@ test('startup warns when a cached parsed Antigravity conversation has no browsin
   fs.writeFileSync(filePath, '');
 
   getDb().prepare(`
-    INSERT INTO watched_files (file_path, file_hash, file_mtime, status)
-    VALUES (?, ?, ?, 'parsed')
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, status, parser_version)
+    VALUES (?, ?, ?, 'parsed', ?)
   `).run(
     filePath,
     hashAntigravityDb(filePath),
     new Date().toISOString(),
+    antigravityHarnessAdapter.watcherParserVersion,
   );
 
   const warnings: string[] = [];
