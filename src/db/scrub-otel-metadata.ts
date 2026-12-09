@@ -141,11 +141,10 @@ function inspectRow(row: CandidateRow): MetadataChange | SkipReason | undefined 
   if (!metadata) return 'invalid_metadata';
 
   const tool = row.tool_name ?? undefined;
-  const slimmed = markCodexOtelCiphertext(
-    metadata.otel_event_name === 'codex.tool_result' ? slimCodexToolResultMetadata(metadata, tool) : metadata,
-  );
+  const toolResult = metadata.otel_event_name === 'codex.tool_result';
+  const slimmed = markCodexOtelCiphertext(toolResult ? slimCodexToolResultMetadata(metadata, tool) : metadata);
   if (isDeepStrictEqual(metadata, slimmed)) return undefined;
-  if (!preservesStructuredMetadata(metadata, slimmed, tool)) return 'structured_metadata';
+  if (toolResult && !preservesStructuredMetadata(metadata, slimmed, tool)) return 'structured_metadata';
 
   let after: string;
   try {

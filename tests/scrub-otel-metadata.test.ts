@@ -278,11 +278,17 @@ test('replaces stored Codex ciphertext with markers in tool arguments and quoted
   const prompt = insertEvent('', { otel_event_name: 'codex.user_prompt', message: `Review: ${quote}` });
   const truncated = insertEvent('', { _truncated: true, _original_bytes: 10_298, message: `Review: ${quote}` });
   const plain = insertEvent('exec', { ...eventMetadata, otel_event_name: 'codex.tool_decision', arguments: { cmd: 'ls' } });
+  const response = insertEvent('', {
+    otel_event_name: 'codex.response', text: `Sent: ${quote}`, content_preview: `Sent: ${quote}`,
+    payload: { type: 'message_from_assistant', content: [{ type: 'output_text', text: `Sent: ${quote}` }] },
+  });
   getDb().prepare("UPDATE events SET event_type = 'user_prompt', tool_name = NULL WHERE id IN (?, ?)").run(prompt, truncated);
+  getDb().prepare("UPDATE events SET event_type = 'response', tool_name = NULL WHERE id = ?").run(response);
   const before = eventRows();
 
   const plan = scrubOtelMetadata({ dbPath });
-  assert.equal(plan.rows, 4);
+  assert.deepEqual(plan.skipped, { invalid_metadata: 0, skill_evidence: 0, structured_metadata: 0 });
+  assert.equal(plan.rows, 5);
   scrubOtelMetadata({ dbPath, expectDigest: plan.digest });
   const after = new Map(eventRows().map(row => [row.id, row]));
   const metadataOf = (id: number) => JSON.parse(after.get(id)!.metadata) as Record<string, unknown>;
@@ -292,6 +298,11 @@ test('replaces stored Codex ciphertext with markers in tool arguments and quoted
   const markedQuote = `Review: tool send_message call: {"target":"/root","message":"[encrypted, ${ciphertext.length} bytes]"}`;
   assert.equal(metadataOf(prompt).message, markedQuote);
   assert.equal(metadataOf(truncated).message, markedQuote);
+  const markedSent = `Sent: ${markedQuote.slice('Review: '.length)}`;
+  assert.deepEqual(metadataOf(response), {
+    otel_event_name: 'codex.response', text: markedSent, content_preview: markedSent,
+    payload: { type: 'message_from_assistant', content: [{ type: 'output_text', text: markedSent }] },
+  });
   assert.equal(metadataOf(result).call_id, eventMetadata.call_id, 'provenance is kept');
   assert.deepEqual(after.get(plain), before.find(row => row.id === plain));
   assert.equal([...after.values()].some(row => row.metadata.includes('gAAAAA')), false);

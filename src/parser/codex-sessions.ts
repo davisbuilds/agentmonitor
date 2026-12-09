@@ -79,7 +79,6 @@ function parseToolInput(payload: CodexLine['payload']): unknown {
   return null;
 }
 
-/** Text that quotes an encrypted argument keeps a marker in its place. */
 function withQuotedCiphertextMarked(text: string | null): string | null {
   return text === null ? null : markQuotedCiphertext(text);
 }

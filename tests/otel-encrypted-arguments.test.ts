@@ -5,7 +5,7 @@ import { parseOtelLogs } from '../src/otel/parser.js';
 const ciphertext = `gAAAAAB${'x'.repeat(120)}==`;
 const marker = { encrypted: true, bytes: ciphertext.length };
 
-function codexLog(eventName: string, attributes: Record<string, string>) {
+function codexLog(eventName: string, attributes: Record<string, string>, body?: unknown) {
   return parseOtelLogs({
     resourceLogs: [{
       resource: { attributes: [
@@ -14,6 +14,7 @@ function codexLog(eventName: string, attributes: Record<string, string>) {
       ] },
       scopeLogs: [{ logRecords: [{
         timeUnixNano: String(Date.parse('2026-12-01T10:00:00Z') * 1_000_000),
+        ...(body === undefined ? {} : { body: { stringValue: JSON.stringify(body) } }),
         attributes: [
           { key: 'event.name', value: { stringValue: eventName } },
           ...Object.entries(attributes).map(([key, value]) => ({ key, value: { stringValue: value } })),
@@ -43,4 +44,21 @@ test('a Codex prompt that quotes an encrypted call keeps a marker in the quote',
     (event.metadata as Record<string, unknown>).message,
     `Review this: tool send_message call: {"target":"/root","message":"[encrypted, ${ciphertext.length} bytes]"}`,
   );
+});
+
+test('a Codex response that quotes an encrypted call keeps no ciphertext in its text or its content blocks', () => {
+  const quote = `The call sent {"message":"${ciphertext}"}.`;
+  const event = codexLog('codex.response', {}, {
+    type: 'response_item',
+    payload: { type: 'message_from_assistant', content: [{ type: 'output_text', text: quote }] },
+  });
+  const stored = JSON.stringify(event.metadata);
+  assert.equal(stored.includes('gAAAAA'), false);
+  assert.ok(stored.includes(`[encrypted, ${ciphertext.length} bytes]`));
+});
+
+test('a token-like run inside a longer base64 string is left alone', () => {
+  const blob = `iVBORw0KGgo${ciphertext.replace(/=+$/, '')}AAAA`;
+  const event = codexLog('codex.tool_result', { tool_name: 'exec', arguments: JSON.stringify({ cmd: `echo ${blob}` }) });
+  assert.deepEqual((event.metadata as Record<string, unknown>).arguments, { cmd: `echo ${blob}` });
 });
