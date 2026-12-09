@@ -117,8 +117,6 @@ export interface ToolCallRow {
   category: string | null;
   tool_use_id: string | null;
   input_json: string | null;
-  result_content: string | null;
-  result_content_length: number | null;
   subagent_session_id: string | null;
 }
 

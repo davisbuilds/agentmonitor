@@ -16,7 +16,7 @@ import { codexOtelSkillReadFailed, codexOtelSkillReads } from '../otel/tool-resu
 import { dateParamLowerBound, dateParamUpperExclusive, localDayOf, parseStoredTimestamp } from '../util/local-day.js';
 import { browserAgentName } from '../util/agent-identity.js';
 import { sqlStringList } from '../util/sql-literals.js';
-import { ITEM_REFERENCE_SELECT, resolveItemRows } from '../db/item-references.js';
+import { loadSuccessfulToolCallResults } from '../db/tool-call-results.js';
 import { hasCurrentCodexContextEvidence } from './codex-evidence-version.js';
 
 export type SkillInvocationDetectionSource =
@@ -603,29 +603,6 @@ export function selectSkillInvocationOccurrences(
       'tc.input_json IS NOT NULL',
       "tc.input_json LIKE '%SKILL.md%'",
       'tc.tool_use_id IS NOT NULL',
-      `(
-        EXISTS (
-          SELECT 1 FROM session_items si
-          WHERE si.session_id = tc.session_id
-            AND si.kind = 'tool_result'
-            AND si.source_item_id = tc.tool_use_id
-            AND si.status = 'success'
-        )
-        OR EXISTS (
-          SELECT 1 FROM messages rm
-          WHERE rm.session_id = tc.session_id
-            AND rm.role = 'user'
-            AND rm.content LIKE '%"type":"tool_result"%'
-            AND json_valid(rm.content)
-            AND EXISTS (
-              SELECT 1 FROM json_each(rm.content) block
-              WHERE json_extract(block.value, '$.type') = 'tool_result'
-                AND json_extract(block.value, '$.tool_use_id') = tc.tool_use_id
-                AND COALESCE(json_extract(block.value, '$.is_error'), 0) = 0
-                AND COALESCE(json_extract(block.value, '$.outcome'), '') != 'unrecorded'
-            )
-        )
-      )`,
     ];
     const agrValues: unknown[] = [];
     if (params.project) {
@@ -651,29 +628,7 @@ export function selectSkillInvocationOccurrences(
         m.ordinal,
         tc.tool_name,
         tc.tool_use_id,
-        tc.input_json,
-        (
-          SELECT si.id
-          FROM session_items si
-          WHERE si.session_id = tc.session_id
-            AND si.kind = 'tool_result'
-            AND si.source_item_id = tc.tool_use_id
-            AND si.status = 'success'
-          LIMIT 1
-        ) AS item_result_id,
-        (
-          SELECT json_extract(block.value, '$.content')
-          FROM messages rm, json_each(rm.content) block
-          WHERE rm.session_id = tc.session_id
-            AND rm.role = 'user'
-            AND rm.content LIKE '%"type":"tool_result"%'
-            AND json_valid(rm.content)
-            AND json_extract(block.value, '$.type') = 'tool_result'
-            AND json_extract(block.value, '$.tool_use_id') = tc.tool_use_id
-            AND COALESCE(json_extract(block.value, '$.is_error'), 0) = 0
-            AND COALESCE(json_extract(block.value, '$.outcome'), '') != 'unrecorded'
-          LIMIT 1
-        ) AS msg_result_content
+        tc.input_json
       FROM tool_calls tc
       JOIN browsing_sessions bs ON bs.id = tc.session_id
       LEFT JOIN messages m ON m.id = tc.message_id
@@ -689,42 +644,15 @@ export function selectSkillInvocationOccurrences(
       tool_name: string;
       tool_use_id: string | null;
       input_json: string | null;
-      item_result_id: number | null;
-      msg_result_content: string | null;
     }>;
-    const itemResultIds = [...new Set(agrRows.map(row => row.item_result_id).filter((id): id is number => id !== null))];
-    const itemResultPayloads = new Map<number, string>();
-    for (let start = 0; start < itemResultIds.length; start += 500) {
-      const chunk = itemResultIds.slice(start, start + 500);
-      const stored = db.prepare(`
-        SELECT id, session_id, payload_json, ${ITEM_REFERENCE_SELECT} FROM session_items WHERE id IN (${chunk.map(() => '?').join(', ')})
-      `).all(...chunk) as Array<{ id: number; session_id: string; payload_json: string }>;
-      for (const item of resolveItemRows(db, stored)) itemResultPayloads.set(item.id, item.payload_json);
-    }
-
-    const extractResultText = (itemPayload: string | null, msgContent: string | null): string => {
-      if (itemPayload) {
-        try {
-          const parsed = JSON.parse(itemPayload) as { content?: unknown };
-          if (typeof parsed.content === 'string') return parsed.content;
-        } catch {
-          return itemPayload;
-        }
-      }
-      return msgContent ?? '';
-    };
+    const findSuccessfulResult = loadSuccessfulToolCallResults(db, agrRows);
 
     const seenToolCalls = new Set<string>();
     for (const row of agrRows) {
       if (params.project && row.project !== params.project) continue;
       if (!row.timestamp || !isDateWithinRange(localDayOf(row.timestamp) ?? row.timestamp.slice(0, 10), params)) continue;
-      if (isAntigravityShellTool(row.tool_name)) {
-        const resultText = extractResultText(
-          row.item_result_id === null ? null : itemResultPayloads.get(row.item_result_id) ?? null,
-          row.msg_result_content,
-        );
-        if (hasAntigravityNonZeroExit(resultText)) continue;
-      }
+      const result = findSuccessfulResult(row);
+      if (!result || (isAntigravityShellTool(row.tool_name) && hasAntigravityNonZeroExit(result.text ?? ''))) continue;
       const skillNames = extractAntigravitySkillNamesFromToolCall(row.tool_name, row.input_json, {
         cwd: row.cwd,
         extraRoots: config.skillCatalogDirs,

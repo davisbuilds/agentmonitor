@@ -226,3 +226,20 @@ test('event-sourced metadata prefers the browsing session, then turns, then even
   event.run(967, 'm6', 's-meta-only', 'codex', null, '2026-05-03T12:20:00Z', '2026-05-03T12:00:00Z');
   assert.equal(deriveSessionTraceSummary('s-meta-only').agent_type, 'codex');
 });
+
+test('startup refreshes pre-tool-result summaries from retained result blocks', async () => {
+  const db = getDb();
+  assert.equal(path.resolve(db.name), path.join(tempDir, 'tq-summary.db'));
+  db.prepare("INSERT INTO browsing_sessions (id, agent) VALUES ('s-tool-result', 'claude')").run();
+  const content = JSON.stringify([{ type: 'tool_result', tool_use_id: 'failed-call', content: 'Read failed', is_error: true }]);
+  const message = db.prepare("INSERT INTO messages (session_id, ordinal, role, content) VALUES ('s-tool-result', 0, 'user', ?)").run(content);
+  db.prepare("INSERT INTO tool_calls (message_id, session_id, tool_name, tool_use_id) VALUES (?, 's-tool-result', 'Read', 'failed-call')")
+    .run(message.lastInsertRowid);
+  maintainSessionTraceSummary('s-tool-result');
+  db.prepare("UPDATE session_trace_summary SET projection_version = 'sts:v6', error_count = 0 WHERE session_id = 's-tool-result'").run();
+
+  const { ensureSessionTraceSummaryBackfill } = await import('../src/trace-quality/summary.js');
+  ensureSessionTraceSummaryBackfill();
+  const row = db.prepare("SELECT error_count FROM session_trace_summary WHERE session_id = 's-tool-result'").get() as { error_count: number };
+  assert.equal(row.error_count, 1);
+});

@@ -269,19 +269,6 @@ credential fields.
   receipt. Until then, a downstream reader that needs an outcome should read
   the preview, knowing it is absent when capture is off.
 
-#### `tool_calls` result columns are never written
-- **What**: `tool_calls.result_content` and `result_content_length` exist since
-  the Phase 1 session-browser schema but no parser writes them. Trace quality
-  still reads `result_content` for a tool call's output hash, output summary,
-  and `has_raw_output`, so those are always empty from tool calls.
-- **Why or evidence**: NULL in every row of one store's snapshot on 2026-12-03;
-  `git log -S result_content` shows no writer ever landed. Tool output is read
-  elsewhere: the skill invocation ledger takes it from the item payload, then
-  the message's `tool_result` block.
-- **Next**: decide whether trace quality should hash tool output from the
-  message `tool_result` block (a content-free summary change) or stop claiming
-  the field; then drop the two columns in a schema migration.
-
 #### Codex inter-agent messages are not projected
 - **What**: Codex rollouts record messages between agents as
   `response_item/agent_message`, each with an author and recipient, beside

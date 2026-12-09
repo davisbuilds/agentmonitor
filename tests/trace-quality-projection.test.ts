@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
 
 import { projectTraceQuality } from '../src/trace-quality/projection.js';
+import type { TraceQualityProjectionInput } from '../src/trace-quality/projection.js';
 import type { closeDb as closeDbType, getDb as getDbType } from '../src/db/connection.js';
 import type { initSchema as initSchemaType } from '../src/db/schema.js';
 
@@ -29,6 +31,107 @@ before(async () => {
 after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+function toolResultFixture(result?: Record<string, unknown>): TraceQualityProjectionInput {
+  return {
+    sessionId: 'tool-result-session',
+    agentType: 'claude_code',
+    toolCalls: [{
+      id: 201, message_id: 101, session_id: 'tool-result-session', tool_name: 'Read',
+      category: 'Read', tool_use_id: 'tool-result-1', input_json: '{}',
+      subagent_session_id: null,
+    }],
+    messages: result ? [{
+      id: 102, session_id: 'tool-result-session', ordinal: 2, role: 'user',
+      content: JSON.stringify([{ type: 'tool_result', tool_use_id: 'tool-result-1', ...result }]),
+      timestamp: '2026-12-01T12:00:00.000Z', has_thinking: 0, has_tool_use: 0, content_length: 100,
+    }] : [],
+  };
+}
+
+test('failed tool result blocks give tool calls error severity and stable output hashes', () => {
+  const input = toolResultFixture({ content: 'Permission denied\n  for file', is_error: true });
+  const first = projectTraceQuality(input);
+  const tool = first.observations.find(observation => observation.source_kind === 'tool_call');
+  assert.equal(tool?.status, 'error');
+  assert.equal(tool?.severity, 'error');
+  assert.equal(tool?.output_hash, createHash('sha256').update(JSON.stringify('Permission denied\n  for file')).digest('hex'));
+  assert.equal(tool?.output_summary, 'Permission denied for file');
+  assert.deepEqual(first, projectTraceQuality(input));
+  assert.equal(JSON.parse(first.traces[0].coverage_json).has_raw_output, true);
+});
+
+test('successful and empty recorded tool results have hashes while missing results stay successful', () => {
+  for (const content of ['Read complete', '']) {
+    const projection = projectTraceQuality(toolResultFixture({ content, is_error: false }));
+    const tool = projection.observations.find(observation => observation.source_kind === 'tool_call');
+    assert.equal(tool?.status, 'success');
+    assert.equal(tool?.severity, 'info');
+    assert.equal(tool?.output_hash, createHash('sha256').update(JSON.stringify(content)).digest('hex'));
+    assert.equal(tool?.output_summary, content || null);
+    assert.equal(JSON.parse(projection.traces[0].coverage_json).has_raw_output, true);
+  }
+  const projection = projectTraceQuality(toolResultFixture());
+  const tool = projection.observations[0];
+  assert.equal(tool.status, 'success');
+  assert.equal(tool.output_hash, null);
+  assert.equal(tool.output_summary, null);
+  assert.equal(JSON.parse(projection.traces[0].coverage_json).has_raw_output, false);
+});
+
+test('item tool results take precedence over message results for tool call observations', () => {
+  const input = toolResultFixture({ content: 'Message success', is_error: false });
+  input.sessionItems = [
+    { id: 301, session_id: input.sessionId, turn_id: null, ordinal: 0, source_item_id: 'tool-result-1',
+      kind: 'tool_call', status: 'success', payload_json: '{"tool_name":"Read","input":{}}', created_at: null },
+    { id: 302, session_id: input.sessionId, turn_id: null, ordinal: 1, source_item_id: 'tool-result-1',
+      kind: 'tool_result', status: 'error', payload_json: '{"content":"Item failure","is_error":true}', created_at: null },
+  ];
+  const projection = projectTraceQuality(input);
+  const tool = projection.observations.find(observation => observation.source_id === '301');
+  assert.equal(tool?.status, 'error');
+  assert.equal(tool?.severity, 'error');
+  assert.equal(tool?.output_summary, 'Item failure');
+  assert.equal(tool?.output_hash, createHash('sha256').update(JSON.stringify('Item failure')).digest('hex'));
+});
+
+test('item-backed calls count a message fallback as recorded output coverage', () => {
+  const input = toolResultFixture({ content: 'Message result', is_error: false });
+  input.sessionItems = [{
+    id: 303, session_id: input.sessionId, turn_id: null, ordinal: 0, source_item_id: 'tool-result-1',
+    kind: 'tool_call', status: 'success', payload_json: '{"tool_name":"Read","input":{}}', created_at: null,
+  }];
+  const projection = projectTraceQuality(input);
+  assert.equal(projection.observations[0].output_summary, 'Message result');
+  assert.equal(JSON.parse(projection.traces[0].coverage_json).has_raw_output, true);
+});
+
+test('native Codex tool results in the owning assistant message are projected', () => {
+  const input = toolResultFixture({ content: 'Native result', is_error: true });
+  input.agentType = 'codex';
+  input.messages = input.messages?.map(message => ({ ...message, id: 101, role: 'assistant' }));
+  const tool = projectTraceQuality(input).observations.find(observation => observation.source_kind === 'tool_call');
+  assert.equal(tool?.status, 'error');
+  assert.equal(tool?.output_summary, 'Native result');
+});
+
+test('tool output summaries honor result redaction and do not bypass redacted items', () => {
+  const input = toolResultFixture({ content: 'retained private text', is_error: true, redacted: true });
+  const messageTool = projectTraceQuality(input).observations.find(observation => observation.source_kind === 'tool_call');
+  assert.equal(messageTool?.output_summary, null);
+  assert.equal(messageTool?.payload_policy, 'hash_only');
+
+  input.sessionItems = [
+    { id: 401, session_id: input.sessionId, turn_id: null, ordinal: 0, source_item_id: 'tool-result-1',
+      kind: 'tool_call', status: 'success', payload_json: '{"tool_name":"Read","input":{}}', created_at: null },
+    { id: 402, session_id: input.sessionId, turn_id: null, ordinal: 1, source_item_id: 'tool-result-1',
+      kind: 'tool_result', status: 'error', payload_json: '{"redacted":true,"is_error":true}', created_at: null },
+  ];
+  const itemTool = projectTraceQuality(input).observations.find(observation => observation.source_id === '401');
+  assert.equal(itemTool?.output_summary, null);
+  assert.equal(itemTool?.output_hash, null);
+  assert.equal(itemTool?.payload_policy, 'hash_only');
 });
 
 test('events project into stable generation observations with honest summary-only coverage', () => {
@@ -297,8 +400,6 @@ test('messages and tool calls project into one low-risk browsing-session trace w
         category: 'Read',
         tool_use_id: 'toolu-read-1',
         input_json: JSON.stringify({ file_path: 'src/app.ts' }),
-        result_content: null,
-        result_content_length: null,
         subagent_session_id: null,
       },
     ],
@@ -324,6 +425,7 @@ test('messages and tool calls project into one low-risk browsing-session trace w
 
 test('source readers return ordered database rows for projection without mutating sources', async () => {
   const db = getDb();
+  assert.equal(path.resolve(db.name), path.join(tempDir, 'trace-quality.db'));
   db.exec(`
     DELETE FROM trace_quality_export_state;
     DELETE FROM session_items;
