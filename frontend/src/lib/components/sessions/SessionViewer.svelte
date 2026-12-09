@@ -14,7 +14,7 @@
     type SessionActivity,
     type SessionActivityBucket,
   } from '../../api/client';
-  import { timeAgo, agentHexColor, agentDisplayName } from '../../format';
+  import { timeAgo, agentHexColor, agentDisplayName, formatTimeOfDay } from '../../format';
   import { getMessagePreviewText, sessionTitle } from '../../session-text';
   import { classifyMessageAuthor, type MessageAuthor } from '../../session-roles';
   import { frictionDescription, frictionLabel } from '../../friction-signals';
@@ -25,6 +25,7 @@
   import { latestRequest } from '../../stores/latest-request';
   import ActivityMinimap from './ActivityMinimap.svelte';
   import MessageBlock from './MessageBlock.svelte';
+  import { agentSessionFor, runHolding, transcriptRows } from '../../inter-agent';
   import { Badge, Button, EmptyState, Select } from '../ui';
   import TraceDrillInLink from '../trace-quality/TraceDrillInLink.svelte';
 
@@ -68,6 +69,7 @@
     { value: 'assistant', label: agentDisplayName(session?.agent ?? 'unknown') },
     { value: 'tool', label: 'Tools' },
     { value: 'instructions', label: 'Instructions' },
+    { value: 'agent', label: 'Agents' },
   ]);
   // WHY: Some providers omit thinking text. Filter empty messages so the viewer cannot render a header
   // with no content.
@@ -77,6 +79,9 @@
       ? visibleMessages
       : visibleMessages.filter((message) => classifyMessageAuthor(message) === authorFilter),
   );
+  const rows = $derived(transcriptRows(filteredMessages));
+  let expandedRuns = $state<Record<number, boolean>>({});
+  const agentSession = (handle: string) => (session ? agentSessionFor(handle, session, children) : null);
 
   const PAGE_SIZE = 50;
   const displayTitle = $derived.by(() => {
@@ -201,7 +206,12 @@
     const resolvedOrdinal = findLoadedOrdinal(targetOrdinal);
     if (resolvedOrdinal == null || !transcriptEl) return;
 
-    const targetEl = transcriptEl.querySelector<HTMLElement>(`[data-message-ordinal="${resolvedOrdinal}"]`);
+    const run = runHolding(rows, resolvedOrdinal);
+    if (run !== null && !expandedRuns[run]) {
+      expandedRuns = { ...expandedRuns, [run]: true };
+      await tick();
+    }
+    const targetEl = Array.from(transcriptEl.querySelectorAll<HTMLElement>(`[data-message-ordinal="${resolvedOrdinal}"]`)).at(-1);
     if (!targetEl) return;
 
     markHighlightedOrdinal(resolvedOrdinal);
@@ -522,22 +532,58 @@
                 {#if authorFilter === 'all'}
                   Nothing to show in the loaded window — load more to keep looking.
                 {:else}
-                  No {authorFilter === 'you' ? 'You' : authorFilter === 'tool' ? 'Tool' : agentDisplayName(session?.agent ?? 'unknown')}
+                  No {authorFilter === 'you' ? 'You' : authorFilter === 'tool' ? 'Tool' : authorFilter === 'agent' ? 'inter-agent' : agentDisplayName(session?.agent ?? 'unknown')}
                   turns in the loaded window — load more to keep looking.
                 {/if}
               </div>
             {/if}
 
-            {#each filteredMessages as message (message.id)}
-                <MessageBlock
-                  message={message}
-                  agent={session?.agent ?? 'unknown'}
-                  highlighted={highlightedOrdinal === message.ordinal}
-                  pinned={sessionPinnedOrdinals.includes(message.ordinal)}
-                  pinning={pinMutationOrdinal === message.ordinal}
+            {#snippet messageBlock(message: Message)}
+              <MessageBlock
+                message={message}
+                agent={session?.agent ?? 'unknown'}
+                highlighted={highlightedOrdinal === message.ordinal}
+                pinned={sessionPinnedOrdinals.includes(message.ordinal)}
+                pinning={pinMutationOrdinal === message.ordinal}
                 onpin={() => handlePinMessage(message)}
                 onunpin={() => handleUnpinMessage(message)}
+                selfHandle={session?.agent_handle ?? null}
+                {agentSession}
+                {onselectsession}
               />
+            {/snippet}
+            {#each rows as row (row.kind === 'message' ? row.message.id : `run-${row.messages[0].id}`)}
+              {#if row.kind === 'message'}
+                {@render messageBlock(row.message)}
+              {:else}
+                {@const runId = row.messages[0].id}
+                <div class="rounded-r-sm border-l-2 border-line-strong px-3 py-2" data-message-ordinal={row.messages[0].ordinal}>
+                  <button
+                    type="button"
+                    class="flex w-full flex-wrap items-center gap-x-2 text-left text-meta text-text-muted transition-colors hover:text-text"
+                    aria-expanded={expandedRuns[runId] ?? false}
+                    onclick={() => (expandedRuns = { ...expandedRuns, [runId]: !expandedRuns[runId] })}
+                  >
+                    <span>{expandedRuns[runId] ? '▾' : '▸'}</span>
+                    <span>
+                      {row.messages.length} encrypted {row.messages.length === 1 ? 'message' : 'messages'}
+                      from <span class="font-mono">{row.agents.join(', ')}</span>
+                    </span>
+                    {#if row.from}
+                      <span class="tabular font-mono text-text-faint">
+                        {formatTimeOfDay(row.from)}{row.to && row.to !== row.from ? `–${formatTimeOfDay(row.to)}` : ''}
+                      </span>
+                    {/if}
+                  </button>
+                  {#if expandedRuns[runId]}
+                    <div class="mt-2 space-y-2">
+                      {#each row.messages as message (message.id)}
+                        {@render messageBlock(message)}
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
             {/each}
 
             {#if hasNextMessages}

@@ -1,8 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
-import { createValidatedDatabaseBackupSync } from './backup.js';
+import { writeRollbackCopy } from './backup.js';
 import { forgetPendingCostIndex } from './pending-cost-index.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
@@ -1067,13 +1066,7 @@ function ensureRollbackBackup(db: Database, conversionPending: boolean): void {
   const identityPending = current < 33 && hasCodexIdentityRowsToMigrate(db);
   if (!identityPending && !conversionPending) return;
 
-  const resolvedDbPath = fs.realpathSync(db.name);
-  const backupDir = path.join(path.dirname(resolvedDbPath), 'backups');
-  if (!fs.existsSync(backupDir)) {
-    fs.mkdirSync(backupDir, { mode: 0o700 });
-  }
-  const backupPath = path.join(backupDir, 'rollback.db');
-  const backup = createValidatedDatabaseBackupSync(db, { output: backupPath, replace: true });
+  const backup = writeRollbackCopy(db);
   console.error(
     `[migration] created validated pre-v${conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION : 33} rollback backup at ${backup.output} (${backup.bytes} bytes); `
     + 'remove it after verifying service health and migrated data',

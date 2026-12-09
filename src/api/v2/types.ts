@@ -26,6 +26,8 @@ export interface BrowsingSessionRow {
   user_message_count: number;
   parent_session_id: string | null;
   relationship_type: string | null;
+  /** The name the parent session uses for this subagent, such as a Codex agent path. */
+  agent_handle: string | null;
   live_status: string | null;
   last_item_at: string | null;
   integration_mode: string | null;

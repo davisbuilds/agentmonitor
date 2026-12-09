@@ -25,6 +25,7 @@ import { extractCanonicalCodexSessionId, isCodexUuid } from '../util/codex-sessi
 import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
 import { setSessionMode, type EventRow } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
+import { rollbackCopyPath, writeRollbackCopy, type DatabaseBackupResult } from '../db/backup.js';
 import { hasCurrentCodexContextEvidence } from '../skills/codex-evidence-version.js';
 import { createCodexRolloutInventory, createCodexRolloutInventoryAsync, currentCodexRollout, resolveCodexRolloutHistory, type CodexRolloutInventory } from '../util/codex-rollout-history.js';
 
@@ -262,6 +263,41 @@ export function countPendingWatcherUpgrades(
     }
   }
   return upgrades;
+}
+
+export interface HarnessUpgradeScope {
+  files: readonly string[];
+  parserVersion: number;
+}
+
+export function ensureParserUpgradeRollback(
+  db: Database.Database,
+  scopes: readonly HarnessUpgradeScope[],
+): DatabaseBackupResult | null {
+  if (!db.name || db.name === ':memory:') return null;
+  const lookup = db.prepare("SELECT parser_version FROM watched_files WHERE file_path = ? AND status != 'error'");
+  const states = scopes.map(scope => {
+    let stale = 0;
+    let current = 0;
+    for (const filePath of scope.files) {
+      const row = lookup.get(filePath) as { parser_version: number } | undefined;
+      if (!row) continue;
+      if (row.parser_version === scope.parserVersion) current++;
+      else stale++;
+    }
+    return { stale, current };
+  });
+  if (!states.some(state => state.stale > 0)) return null;
+  // WHY: A sweep interrupted under the new version resumes with some files already rewritten;
+  // replacing rollback.db then would discard the copy its first run made of the original store.
+  const resuming = states.some(state => state.stale > 0 && state.current > 0);
+  if (resuming && fs.existsSync(rollbackCopyPath(db))) return null;
+  const backup = writeRollbackCopy(db);
+  console.error(
+    `[watcher] created validated rollback backup at ${backup.output} (${backup.bytes} bytes) before re-parsing `
+    + 'sessions under a new parser version; remove it after verifying service health and the re-parsed sessions',
+  );
+  return backup;
 }
 
 function updateVerifiedStamp(db: Database.Database, filePath: string, existing: WatchedFileState, stamp: FileStamp): void {

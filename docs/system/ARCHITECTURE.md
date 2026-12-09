@@ -386,6 +386,23 @@ whichever of the two sessions syncs first. A child that names no handle of its
 own takes the one its parent's call gives. Links are maintained after insert,
 so the stored-prefix comparison does not treat them as part of a tool call.
 
+Codex `response_item/agent_message` records become `messages` rows with role
+`agent`. Each holds one `agent_message` block: `author` and `recipient` agent
+paths, a `message_type` (`message`, `final_answer` or `new_task`), and either
+`text` or `encrypted: true`. Codex encrypts most message bodies and every
+`spawn_agent` and `send_message` `message` argument; the parser replaces each
+Fernet token, in tool arguments or quoted in message text, with a size marker.
+The Codex adapter projects these blocks as `inter_agent_message` live items.
+They stay inline: resolver v1 does not resolve an `agent_message` block. A
+subagent's copied parent history is cut before parsing, so it adds none.
+Agent rows count toward a transcript's length and its activity minimap. They
+are not prompts, so user-message counts and daily activity evidence leave them
+out.
+
+A pin names a message by ordinal. When a re-sync rewrites the tail of a
+transcript, `insertParsedSession` moves each pin in that range to its message's
+new ordinal, matched by role, content and timestamp.
+
 Codex 0.154+ writes a `token_usage_record` per API request, with the
 request's usage and the thread's running total. When a rollout's own records
 cover its usage from the resolved ancestor baseline (zero for an original

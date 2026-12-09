@@ -151,6 +151,10 @@ explicit:
   (`response_item` reasoning and legacy `agent_reasoning`, skipping
   encrypted-only records without text) into thinking blocks and live reasoning
   items; `codex-otel` and `codex-summary` stay `summary` fidelity.
+- Codex encrypts the message a parent sends with `spawn_agent` or
+  `send_message`; the call is kept with an `{"encrypted": true, "bytes": N}`
+  marker in place of the ciphertext, which is also replaced wherever message
+  text quotes it.
 - Antigravity conversation files feed an `antigravity-transcript` projection
   when `transcript_full.jsonl` (preferred) or the bounded `transcript.jsonl`
   mirror is present alongside the conversation database (exposing prompts,
@@ -176,7 +180,12 @@ product never substitutes a misleading `0%` for missing evidence.
 - Session browsing provides incremental transcript loading, child-session context,
   tool calls, metadata, and an activity minimap for long sessions. Codex's
   injected developer-role messages are labelled Instructions, with their own
-  entry in the author filter. A session that met friction shows it above the
+  entry in the author filter. Codex messages between agents read as their own
+  turns, filtered as Agents. Each shows who it came from or went to, its type
+  (message, final answer, new task) and a link to that agent's session.
+  Codex encrypts most of them, so a run of encrypted messages folds into one
+  line ("3 encrypted messages from /root/review, /root/tests") that expands,
+  while final answers show in full. A session that met friction shows it above the
   transcript, and each signal jumps to the message where it starts. Beside it,
   the commits the session proved it made and the pull requests it opened, each
   linked to GitHub and marked when merged.

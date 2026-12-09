@@ -140,6 +140,8 @@ export function rowLabel(item: LiveItem): string {
       return payload?.summary === 'Model response' ? 'Model response' : 'Assistant';
     case 'instructions':
       return 'Instructions';
+    case 'inter_agent_message':
+      return typeof payload?.author === 'string' ? `From ${payload.author}` : 'Agent message';
     case 'reasoning':
       return 'Thinking';
     case 'tool_call':
@@ -194,6 +196,12 @@ export function rowBody(row: LiveStreamRow): string | null {
       return findText(payload);
     case 'status_change':
       return null;
+    case 'inter_agent_message': {
+      const type = typeof payload?.message_type === 'string' ? payload.message_type.replaceAll('_', ' ') : 'message';
+      if (payload?.encrypted === true) return `${type} · encrypted`;
+      const text = findText(payload);
+      return text ? `${type}: ${text}` : type;
+    }
     default:
       return findText(payload);
   }

@@ -31,6 +31,8 @@ export function isVisibleBlock(block: ContentBlock): boolean {
       return Boolean(block.name);
     case 'tool_result':
       return true;
+    case 'agent_message':
+      return Boolean(block.text) || block.encrypted === true;
     default:
       return false;
   }

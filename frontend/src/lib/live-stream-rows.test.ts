@@ -118,6 +118,14 @@ describe('rowFailed', () => {
 });
 
 describe('row content', () => {
+  it('labels an inter-agent message by its sender, with its type and text, or that it is encrypted', () => {
+    const [answer] = buildLiveStreamRows([item('inter_agent_message', null, { author: '/root/review', recipient: '/root', message_type: 'final_answer', text: 'Two findings.' })]);
+    expect(rowLabel(answer.item)).toBe('From /root/review');
+    expect(rowBody(answer)).toBe('final answer: Two findings.');
+    const [locked] = buildLiveStreamRows([item('inter_agent_message', null, { author: '/root/review', recipient: '/root', message_type: 'message', encrypted: true })]);
+    expect(rowBody(locked)).toBe('message · encrypted');
+  });
+
   it('shows a Claude tool call as its tool and command, with the result as its body', () => {
     const call = item('tool_call', 'toolu_c', { tool_name: 'Bash', input: { command: 'git status', description: 'Show status' } });
     const result = item('tool_result', 'toolu_c', { content: 'nothing to commit', is_error: false });

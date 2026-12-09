@@ -402,9 +402,10 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       }
     }
     if (probe.id === 'index-audit') {
-      // WHY: A timed-out suite cannot remove its own files.
+      // WHY: A timed-out suite cannot remove its own files, and its dying processes can still write one
+      // while this removes the folder (ENOTEMPTY), so the removal retries.
       try {
-        fs.rmSync(path.join(directory, SUITE_TMP), { recursive: true, force: true });
+        fs.rmSync(path.join(directory, SUITE_TMP), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
         result.cleanup = 'complete';
       } catch (error) {
         result.cleanup = 'failed';

@@ -1,5 +1,5 @@
 import { getDb } from '../db/connection.js';
-import { findMissingSessionProjections, type SyncStats } from './index.js';
+import { ensureParserUpgradeRollback, findMissingSessionProjections, type SyncStats } from './index.js';
 import { syncCoordinator } from './sync-coordinator.js';
 import { broadcaster } from '../sse/emitter.js';
 import { broadcastLiveProjection } from '../api/v2/live-stream.js';
@@ -171,6 +171,10 @@ export async function startWatcher(
 ): Promise<void> {
   if (stopping) await stopping;
   if (sweepController) return activeSweep;
+  ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
+    files: adapter.discoverSessionFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+    parserVersion: adapter.watcherParserVersion,
+  })));
   sweepController = new AbortController();
   const { signal } = sweepController;
   activeOverrides = overrides;

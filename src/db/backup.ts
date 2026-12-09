@@ -188,7 +188,7 @@ export async function createValidatedDatabaseBackup(options: DatabaseBackupOptio
   }
 }
 
-export function createValidatedDatabaseBackupSync(
+function createValidatedDatabaseBackupSync(
   sourceDb: Database.Database,
   options: { output: string; replace: boolean },
 ): DatabaseBackupResult {
@@ -232,4 +232,14 @@ export function createValidatedDatabaseBackupSync(
   } finally {
     fs.rmSync(tempDirectory, { recursive: true, force: true });
   }
+}
+
+export function rollbackCopyPath(sourceDb: Database.Database): string {
+  return path.join(path.dirname(fs.realpathSync(sourceDb.name)), 'backups', 'rollback.db');
+}
+
+export function writeRollbackCopy(sourceDb: Database.Database): DatabaseBackupResult {
+  const output = rollbackCopyPath(sourceDb);
+  if (!fs.existsSync(path.dirname(output))) fs.mkdirSync(path.dirname(output), { mode: 0o700 });
+  return createValidatedDatabaseBackupSync(sourceDb, { output, replace: true });
 }
