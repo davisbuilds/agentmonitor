@@ -1,4 +1,5 @@
 import type { ContentBlock, ParsedChunk, ParsedSession, ParsedMessage, ParsedSubagentLink, ParsedToolCall, ParsedToolReceipt } from './claude-code.js';
+import { markEncryptedArguments, markQuotedCiphertext } from '../util/encrypted-content.js';
 import { config } from '../config.js';
 import { findSubagentBoundary } from './codex-subagent-boundary.js';
 import { codexSubagentTitle, promptTitleFromTexts } from './session-title.js';
@@ -69,7 +70,7 @@ function parseToolInput(payload: CodexLine['payload']): unknown {
 
   if (typeof payload.arguments === 'string' && payload.arguments.length > 0) {
     try {
-      return withEncryptedArgumentsMarked(JSON.parse(payload.arguments));
+      return markEncryptedArguments(JSON.parse(payload.arguments));
     } catch {
       return payload.arguments;
     }
@@ -78,30 +79,9 @@ function parseToolInput(payload: CodexLine['payload']): unknown {
   return null;
 }
 
-const FERNET_TOKEN = /^gAAAAA[A-Za-z0-9_-]{40,}={0,2}$/;
-
-/**
- * Codex encrypts what agents send each other, including the `message`
- * argument of `spawn_agent` and `send_message`. The ciphertext is unreadable
- * here, so a call keeps a marker with its size in place of it.
- */
-function withEncryptedArgumentsMarked(input: unknown): unknown {
-  const record = asRecord(input);
-  if (!record) return input;
-  let marked: Record<string, unknown> | null = null;
-  for (const [key, value] of Object.entries(record)) {
-    if (typeof value !== 'string' || !FERNET_TOKEN.test(value)) continue;
-    marked ??= { ...record };
-    marked[key] = { encrypted: true, bytes: value.length };
-  }
-  return marked ?? input;
-}
-
-const QUOTED_FERNET_TOKEN = /gAAAAA[A-Za-z0-9_-]{40,}={0,2}/g;
-
-/** Text that quotes an encrypted argument, as Codex review prompts do, keeps a marker in its place. */
+/** Text that quotes an encrypted argument keeps a marker in its place. */
 function withQuotedCiphertextMarked(text: string | null): string | null {
-  return text?.replace(QUOTED_FERNET_TOKEN, token => `[encrypted, ${token.length} bytes]`) ?? null;
+  return text === null ? null : markQuotedCiphertext(text);
 }
 
 const INTER_AGENT_HEADER = /^Message Type: (\S+)\n(?:[^\n]*\n)*?Payload:\n?([\s\S]*)$/;
