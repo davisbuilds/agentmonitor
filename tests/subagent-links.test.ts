@@ -279,3 +279,25 @@ test('a child synced after its parent takes the handle the parent\'s call gave i
   assert.equal(child(db, childId)?.agent_handle, childId);
   assert.equal(child(db, childId)?.parent_session_id, 'ag-parent-first');
 });
+
+for (const order of ['child before fork', 'fork before child'] as const) {
+  test(`a fork that copies a spawn result does not take the subagent from its real parent (${order})`, () => {
+    const db = store();
+    const forkUuid = '019d0000-0000-7000-8000-000000000009';
+    const spawnLines = [
+      { timestamp: at(2), type: 'response_item', payload: { type: 'function_call', name: 'spawn_agent', call_id: 'call_old', arguments: JSON.stringify({ message: 'Check it' }) } },
+      { timestamp: at(3), type: 'response_item', payload: { type: 'function_call_output', call_id: 'call_old', output: JSON.stringify({ agent_id: childUuid }) } },
+    ];
+    const childContent = jsonl([
+      { timestamp: at(0), type: 'session_meta', payload: { id: childUuid, cwd: '/work/project', timestamp: at(0), source: { subagent: { thread_spawn: { parent_thread_id: parentUuid, depth: 1 } } } } },
+      { timestamp: at(4), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'On it' }] } },
+    ]);
+    syncCodex(db, parentUuid, jsonl([codexMeta(parentUuid), ...spawnLines]));
+    if (order === 'child before fork') syncCodex(db, childUuid, childContent);
+    syncCodex(db, forkUuid, jsonl([codexMeta(forkUuid), ...spawnLines]));
+    if (order === 'fork before child') syncCodex(db, childUuid, childContent);
+    assert.equal(child(db, childUuid)?.parent_session_id, parentUuid);
+    syncCodex(db, childUuid, childContent + jsonl([{ timestamp: at(5), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] } }]));
+    assert.equal(child(db, childUuid)?.parent_session_id, parentUuid, 'a later child sync keeps its own parent');
+  });
+}

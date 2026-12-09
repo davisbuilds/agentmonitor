@@ -268,14 +268,14 @@ function linkParsedSessionRelationships(
       SET parent_session_id = ?,
           relationship_type = 'subagent',
           title = COALESCE(NULLIF(title, ''), ?)
-      WHERE id = ?
+      WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
     `);
 
     for (const childId of subagentSessionIds) {
       if (childId === sessionId) continue;
       const callRow = selectRoleInput.get(sessionId, childId) as { input_json: string | null } | undefined;
       const roleTitle = extractSubagentRoleTitle(callRow?.input_json ?? null);
-      updateChild.run(sessionId, roleTitle, childId);
+      updateChild.run(sessionId, roleTitle, childId, sessionId);
     }
   }
 
@@ -294,8 +294,8 @@ function linkParsedSessionRelationships(
       SET parent_session_id = ?,
           relationship_type = 'subagent',
           title = COALESCE(NULLIF(title, ''), ?)
-      WHERE id = ?
-    `).run(parent.session_id, roleTitle, sessionId);
+      WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
+    `).run(parent.session_id, roleTitle, sessionId, parent.session_id);
   }
 }
 
