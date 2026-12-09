@@ -5,6 +5,7 @@ import type { ContentBlock, ParsedSession, ParsedMessage } from '../parser/claud
 import {
   applyLivePrivacyPolicy,
   normalizeClaudeBlock,
+  normalizeInterAgentBlock,
   normalizeCodexItem,
   type CanonicalLiveItem,
   type LivePrivacyPolicy,
@@ -503,16 +504,20 @@ export function syncCodexLiveSession(
   for (const message of parsed.messages) {
     if (message.ordinal < startOrdinal) continue;
     const blocks = parseMessageBlocks(message);
-    const items = blocks.map(block => normalizeClaudeBlock(
-      message.role === 'user' ? 'user' : 'assistant',
-      block,
-      block.timestamp ?? message.timestamp ?? undefined,
-    )).filter(item => item !== null);
+    const items = blocks.map(block => block.type === 'agent_message'
+      ? normalizeInterAgentBlock(block, message.timestamp ?? undefined)
+      : normalizeClaudeBlock(
+        message.role === 'user' ? 'user' : 'assistant',
+        block,
+        block.timestamp ?? message.timestamp ?? undefined,
+      )).filter(item => item !== null);
     if (items.length === 0) continue;
 
     const sourceTurnId = `${sourceTurnPrefix}${message.ordinal}`;
     const titleBlock = blocks.find(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim());
-    const title = titleBlock?.text?.trim().slice(0, 120) || `${message.role} message ${message.ordinal + 1}`;
+    const agentBlock = blocks.find(block => block.type === 'agent_message');
+    const title = titleBlock?.text?.trim().slice(0, 120)
+      || (agentBlock ? `${agentBlock.author} → ${agentBlock.recipient}` : `${message.role} message ${message.ordinal + 1}`);
 
     const turnId = insertProjectedTurn(db, sessionId, {
       agent_type: 'codex',

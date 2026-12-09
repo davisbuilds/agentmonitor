@@ -69,13 +69,61 @@ function parseToolInput(payload: CodexLine['payload']): unknown {
 
   if (typeof payload.arguments === 'string' && payload.arguments.length > 0) {
     try {
-      return JSON.parse(payload.arguments);
+      return withEncryptedArgumentsMarked(JSON.parse(payload.arguments));
     } catch {
       return payload.arguments;
     }
   }
 
   return null;
+}
+
+const FERNET_TOKEN = /^gAAAAA[A-Za-z0-9_-]{40,}={0,2}$/;
+
+/**
+ * Codex encrypts what agents send each other, including the `message`
+ * argument of `spawn_agent` and `send_message`. The ciphertext is unreadable
+ * here, so a call keeps a marker with its size in place of it.
+ */
+function withEncryptedArgumentsMarked(input: unknown): unknown {
+  const record = asRecord(input);
+  if (!record) return input;
+  let marked: Record<string, unknown> | null = null;
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value !== 'string' || !FERNET_TOKEN.test(value)) continue;
+    marked ??= { ...record };
+    marked[key] = { encrypted: true, bytes: value.length };
+  }
+  return marked ?? input;
+}
+
+const QUOTED_FERNET_TOKEN = /gAAAAA[A-Za-z0-9_-]{40,}={0,2}/g;
+
+/** Text that quotes an encrypted argument, as Codex review prompts do, keeps a marker in its place. */
+function withQuotedCiphertextMarked(text: string | null): string | null {
+  return text?.replace(QUOTED_FERNET_TOKEN, token => `[encrypted, ${token.length} bytes]`) ?? null;
+}
+
+const INTER_AGENT_HEADER = /^Message Type: (\S+)\n(?:[^\n]*\n)*?Payload:\n?([\s\S]*)$/;
+
+/** A Codex `agent_message`: who sent it to whom, its type, and its text unless Codex encrypted it. */
+function interAgentBlock(payload: Record<string, unknown>): ContentBlock | null {
+  const author = payload['author'];
+  const recipient = payload['recipient'];
+  const content = payload['content'];
+  if (typeof author !== 'string' || typeof recipient !== 'string' || !Array.isArray(content)) return null;
+  const parts = content.map(part => asRecord(part)).filter(part => part !== undefined);
+  const header = parts.find(part => part['type'] === 'input_text' && typeof part['text'] === 'string')?.['text'] as string | undefined;
+  const match = header?.match(INTER_AGENT_HEADER);
+  const text = (match ? match[2] : header ?? '').trim();
+  const encrypted = parts.some(part => part['type'] === 'encrypted_content');
+  return {
+    type: 'agent_message',
+    author,
+    recipient,
+    message_type: (match?.[1] ?? 'message').toLowerCase(),
+    ...(text ? { text } : encrypted ? { encrypted: true } : {}),
+  };
 }
 
 function extractTextBlock(value: unknown): string | null {
@@ -390,6 +438,25 @@ export function parseCodexSessionChunk(
       continue;
     }
 
+    if (line.payload.type === 'agent_message') {
+      const block = interAgentBlock(line.payload as Record<string, unknown>);
+      if (block) {
+        const contentJson = JSON.stringify([block]);
+        lastReasoningText = null;
+        messages.push({
+          session_id: sessionId,
+          ordinal: ordinalBase + messages.length,
+          role: 'agent',
+          content: contentJson,
+          timestamp,
+          has_thinking: 0,
+          has_tool_use: 0,
+          content_length: contentJson.length,
+        });
+      }
+      continue;
+    }
+
     const role = line.payload.role;
     const contentBlocks = line.payload.content;
     const toolName = line.payload.name;
@@ -494,7 +561,7 @@ export function parseCodexSessionChunk(
 
     const blocks: ContentBlock[] = [];
     for (const block of contentBlocks) {
-      const text = extractTextBlock(block);
+      const text = withQuotedCiphertextMarked(extractTextBlock(block));
       if (text) {
         blocks.push({ type: 'text', text });
       }

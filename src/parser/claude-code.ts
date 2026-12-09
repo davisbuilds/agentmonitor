@@ -51,6 +51,13 @@ export interface ContentBlock {
   output_bytes?: number;
   /** `unrecorded`: the producer states no success or failure for this result. */
   outcome?: 'unrecorded';
+  /** An inter-agent message's sender and recipient, as agent paths. */
+  author?: string;
+  recipient?: string;
+  /** An inter-agent message's type, such as `message`, `final_answer` or `new_task`. */
+  message_type?: string;
+  /** The harness encrypted this content, so no text of it is kept. */
+  encrypted?: boolean;
 }
 
 /**
@@ -299,6 +306,49 @@ function linkParsedSessionRelationships(
   }
 }
 
+
+interface MovingPin {
+  id: number;
+  ordinal: number;
+  role: string;
+  content: string;
+  timestamp: string | null;
+}
+
+/**
+ * Pins name a message by its ordinal. When a re-sync rewrites the tail of a
+ * transcript, a turn inserted ahead of a pinned message shifts it, so each pin
+ * in the rewritten range follows its message: the same role, content and
+ * timestamp, or the only message with that role and timestamp. A pin whose
+ * message is gone stays at its ordinal unless a moved pin now holds it.
+ */
+function repointPins(db: Database.Database, sessionId: string, keep: number, pins: MovingPin[]): void {
+  if (pins.length === 0) return;
+  const rewritten = db.prepare('SELECT id, ordinal, role, content, timestamp FROM messages WHERE session_id = ? AND ordinal >= ? ORDER BY ordinal')
+    .all(sessionId, keep) as Array<{ id: number; ordinal: number; role: string; content: string; timestamp: string | null }>;
+  const taken = new Set<number>();
+  const targets = new Map<number, { id: number; ordinal: number }>();
+  for (const pin of pins) {
+    const exact = rewritten.find(row => !taken.has(row.id)
+      && row.role === pin.role && row.content === pin.content && row.timestamp === pin.timestamp);
+    const sameTurn = rewritten.filter(row => !taken.has(row.id) && row.role === pin.role && row.timestamp === pin.timestamp);
+    const target = exact ?? (sameTurn.length === 1 ? sameTurn[0] : undefined);
+    if (!target) continue;
+    taken.add(target.id);
+    targets.set(pin.id, target);
+  }
+  const park = db.prepare('UPDATE pinned_messages SET message_ordinal = ? WHERE id = ?');
+  for (const pin of pins) park.run(-pin.id, pin.id);
+  const place = db.prepare('UPDATE pinned_messages SET message_ordinal = ?, message_id = ? WHERE id = ?');
+  for (const [pinId, target] of targets) place.run(target.ordinal, target.id, pinId);
+  const restore = db.prepare('UPDATE OR IGNORE pinned_messages SET message_ordinal = ? WHERE id = ?');
+  const drop = db.prepare('DELETE FROM pinned_messages WHERE id = ? AND message_ordinal < 0');
+  for (const pin of pins) {
+    if (targets.has(pin.id)) continue;
+    restore.run(pin.ordinal, pin.id);
+    drop.run(pin.id);
+  }
+}
 
 /**
  * Connect spawn calls and the subagent sessions they started. A call names the
@@ -860,6 +910,11 @@ export function insertParsedSession(
       WHERE session_id = ?
         AND message_id NOT IN (SELECT id FROM messages WHERE session_id = ? AND ordinal < ?)
     `).run(metadata.session_id, metadata.session_id, keep);
+    const movingPins = db.prepare(`
+      SELECT p.id, p.message_ordinal AS ordinal, m.role, m.content, m.timestamp
+      FROM pinned_messages p JOIN messages m ON m.session_id = p.session_id AND m.ordinal = p.message_ordinal
+      WHERE p.session_id = ? AND p.message_ordinal >= ?
+    `).all(metadata.session_id, keep) as MovingPin[];
     db.prepare('DELETE FROM messages WHERE session_id = ? AND ordinal >= ?').run(metadata.session_id, keep);
 
     const usedTokens = metadata.context_used_tokens ?? null;
@@ -953,6 +1008,8 @@ export function insertParsedSession(
       );
       messageIds.set(msg.ordinal, Number(result.lastInsertRowid));
     }
+
+    repointPins(db, metadata.session_id, keep, movingPins);
 
     const storedMessage = db.prepare('SELECT id, content FROM messages WHERE session_id = ? AND ordinal = ?');
     const updateContent = db.prepare('UPDATE messages SET content = ?, content_length = ? WHERE id = ?');

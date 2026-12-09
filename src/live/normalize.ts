@@ -2,6 +2,7 @@ export type LiveItemKind =
   | 'user_message'
   | 'assistant_message'
   | 'instructions'
+  | 'inter_agent_message'
   | 'reasoning'
   | 'tool_call'
   | 'tool_result'
@@ -140,6 +141,30 @@ export function applyLivePrivacyPolicy(
   }
 
   return item;
+}
+
+export interface InterAgentLiveBlock {
+  type: string;
+  author?: string;
+  recipient?: string;
+  message_type?: string;
+  text?: string;
+  encrypted?: boolean;
+}
+
+/** A message one agent sent another: who to whom, its type, and its text unless the harness encrypted it. */
+export function normalizeInterAgentBlock(block: InterAgentLiveBlock, createdAt?: string): CanonicalLiveItem | null {
+  if (block.type !== 'agent_message' || typeof block.author !== 'string' || typeof block.recipient !== 'string') return null;
+  return {
+    kind: 'inter_agent_message',
+    created_at: createdAt,
+    payload: {
+      author: block.author,
+      recipient: block.recipient,
+      message_type: block.message_type ?? 'message',
+      ...(typeof block.text === 'string' ? { text: block.text } : block.encrypted ? { encrypted: true } : {}),
+    },
+  };
 }
 
 export function normalizeClaudeBlock(
