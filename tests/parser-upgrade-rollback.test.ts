@@ -51,6 +51,12 @@ test('a sweep that already started under the new version keeps the rollback copy
   assert.equal(fs.readFileSync(rollback, 'utf8'), 'first run');
 });
 
+test('files that reappear after a finished upgrade get a copy when none is left from it', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 4], ['/r/returned.jsonl', 3]]);
+  assert.ok(ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl', '/r/returned.jsonl'])]));
+  assert.ok(fs.existsSync(rollback));
+});
+
 test('no copy when nothing is stale, or stale rows belong to files that are gone or failed to parse', () => {
   const current = store([['/r/a.jsonl', 4], ['/c/x.jsonl', 2]]);
   assert.equal(ensureParserUpgradeRollback(current.db, [codex(['/r/a.jsonl']), claude(['/c/x.jsonl'])]), null);

@@ -1465,8 +1465,9 @@ Pins move with their messages.
 Whenever a start or `amon sync sessions` finds session files recorded under an
 older parser version, it first writes and validates
 `data/backups/rollback.db`, then re-parses. It logs the copy on stderr. A sweep
-that was interrupted and resumes keeps the copy from its first run, and files
-that are gone or failed to parse do not count. After the sweep, check
+that was interrupted and resumes keeps an existing copy from its first run, and
+writes a new one if none is left. Files that are gone or failed to parse do not
+count. After the sweep, check
 `/api/health` and the re-parsed sessions, then delete `rollback.db`.
 
 Schema version 35 converts transcript-backed live items into reference rows
