@@ -16,6 +16,7 @@ import {
   fingerprintCodexCommand,
 } from '../skills/invocation-detection.js';
 import { runDatabaseMaintenance } from './database-maintenance.js';
+import { markCodexOtelCiphertext } from '../util/encrypted-content.js';
 
 const MIN_ROW_ID = -(2n ** 63n);
 const MAX_ROW_ID = 2n ** 63n - 1n;
@@ -66,7 +67,7 @@ interface MetadataChange {
 function candidateRows(db: Database.Database): Database.Statement<[bigint], CandidateRow> {
   return db.prepare<[bigint], CandidateRow>(`
     SELECT id, tool_name, metadata FROM events
-    WHERE id >= ? AND agent_type = 'codex' AND source = 'otel' AND event_type = 'tool_use'
+    WHERE id >= ? AND agent_type = 'codex' AND source = 'otel' AND event_type IN ('tool_use', 'user_prompt', 'response')
     ORDER BY id
   `).safeIntegers();
 }
@@ -138,12 +139,13 @@ function inspectRow(row: CandidateRow): MetadataChange | SkipReason | undefined 
     return 'invalid_metadata';
   }
   if (!metadata) return 'invalid_metadata';
-  if (metadata.otel_event_name !== 'codex.tool_result') return undefined;
 
   const tool = row.tool_name ?? undefined;
-  const slimmed = slimCodexToolResultMetadata(metadata, tool);
+  const toolResult = metadata.otel_event_name === 'codex.tool_result';
+  const unmarked = toolResult ? slimCodexToolResultMetadata(metadata, tool) : metadata;
+  const slimmed = markCodexOtelCiphertext(unmarked);
   if (isDeepStrictEqual(metadata, slimmed)) return undefined;
-  if (!preservesStructuredMetadata(metadata, slimmed, tool)) return 'structured_metadata';
+  if (toolResult && !preservesStructuredMetadata(metadata, unmarked, tool)) return 'structured_metadata';
 
   let after: string;
   try {

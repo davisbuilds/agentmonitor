@@ -272,16 +272,6 @@ so later readers know what still needs checking.
   message `tool_result` block (a content-free summary change) or stop claiming
   the field; then drop the two columns in a schema migration.
 
-#### Codex OTEL events still store encrypted inter-agent messages
-- **What**: Codex OTEL tool events for `spawn_agent` and `send_message` keep
-  the encrypted `message` argument in `events.metadata`. The transcript path
-  stores a size marker instead (2026-12-09), but every OTEL row for these
-  tools still carries the ciphertext.
-- **Why or evidence**: on 2026-12-09 all Codex OTEL rows for the two tools
-  held a Fernet token. It cannot be read here and only takes space.
-- **Next**: mark it at OTEL ingest, then rewrite the stored rows in a migration
-  that keeps a validated rollback copy, since it rewrites `events`.
-
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
   token change. A Codex import row that spans several requests can therefore

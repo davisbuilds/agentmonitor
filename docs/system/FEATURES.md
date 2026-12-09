@@ -154,7 +154,8 @@ explicit:
 - Codex encrypts the message a parent sends with `spawn_agent` or
   `send_message`; the call is kept with an `{"encrypted": true, "bytes": N}`
   marker in place of the ciphertext, which is also replaced wherever message
-  text quotes it.
+  text quotes it. Codex OTEL tool events and prompts get the same markers at
+  ingest, and `amon database scrub-otel-metadata` marks rows stored earlier.
 - Antigravity conversation files feed an `antigravity-transcript` projection
   when `transcript_full.jsonl` (preferred) or the bounded `transcript.jsonl`
   mirror is present alongside the conversation database (exposing prompts,

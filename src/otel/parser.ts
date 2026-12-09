@@ -3,6 +3,7 @@ import type { NormalizedIngestEvent, EventType } from '../contracts/event-contra
 import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { sliceWithoutSplittingSurrogates } from '../util/text.js';
 import { parsePatchMeta, slimCodexToolResultMetadata } from './tool-result-metadata.js';
+import { markCodexOtelCiphertext } from '../util/encrypted-content.js';
 
 export { parsePatchMeta, type PatchMeta } from './tool-result-metadata.js';
 
@@ -867,6 +868,10 @@ function parseLogRecord(
         };
       }
     }
+  }
+
+  if (agentType === 'codex' && typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)) {
+    metadata = markCodexOtelCiphertext(metadata as Record<string, unknown>);
   }
 
   const status = (
