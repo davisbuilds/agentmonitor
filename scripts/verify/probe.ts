@@ -16,6 +16,19 @@ export const SNAPSHOT_FILE = 'agentmonitor.db';
 
 export const probes = [
   {
+    id: 'quota-forecast',
+    target: 'installed',
+    description: 'Quota sample coverage and leakage-free recent-hour versus whole-window pace backtests, with conditional reset/exhaustion projections',
+    limits: [
+      'Read-only sampled quota history; no credentials, provider requests, or database changes',
+      'Groups provider, slot, plan, duration and reset; history has no account identity',
+      'Uses only recorded endpoints at or before each cutoff; held intervals are never interpolated using future observations',
+      'Scores paired eligible windows only, with a final observation within 15 minutes before reset; missing outcomes are not zero usage',
+      'Constant-pace scenarios are not calibrated predictions; usage may change, and exhaustion times are unvalidated',
+    ],
+    deadline_ms: 60_000,
+  },
+  {
     id: 'health',
     target: 'installed',
     description: 'Running server build/staleness, the process listening on its port, and database file sizes',

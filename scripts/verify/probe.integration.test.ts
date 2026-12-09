@@ -75,6 +75,29 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     });
   } finally { await stopSession(session); }
 
+  await t.test('quota forecast reads real sample rows without changing the source database', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-quota-'));
+    try {
+      const source = path.join(dir, 'quota.db');
+      fs.copyFileSync(fixture, source);
+      const writer = new Database(source);
+      assert.equal(fs.realpathSync(writer.name), fs.realpathSync(source));
+      writer.exec('DELETE FROM provider_quota_samples');
+      writer.prepare(`INSERT INTO provider_quota_samples
+        (provider, sampled_at, observed_until, plan_type, primary_used_percent, primary_window_minutes, primary_resets_at)
+        VALUES ('codex', ?, ?, 'fixture', ?, 10080, '2026-12-10T00:00:00Z')`)
+        .run('2026-12-09T14:00:00Z', '2026-12-09T14:00:00Z', 60);
+      writer.close();
+      const before = digest(source);
+      const result = await probe('quota-forecast', { db: source });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      const measurements = result.measurements as { sample_rows: number; series: Array<{ coverage: { rows: number } }> };
+      assert.equal(measurements.sample_rows, 1);
+      assert.equal(measurements.series[0].coverage.rows, 1);
+      assert.equal(digest(source), before);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   await t.test('monitor-stats times the product statements, applies its filter, and leaves the file unchanged', async () => {
     const before = digest(fixture);
     const all = await probe('monitor-stats', { db: fixture });

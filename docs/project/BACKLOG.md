@@ -229,9 +229,19 @@ so later readers know what still needs checking.
 - **Why or evidence**: the Monitor's quota pill shows only the latest reading.
   History collection started 2026-10-30, at most one row per five minutes while
   a reading moves.
-- **Revisit when**: two weeks of samples exist, enough to cover two weekly
-  resets. Then check whether the pace over the last hour or the window so far
-  predicts the reset-time reading better before choosing one.
+- **Next**: run `pnpm --silent verify probe quota-forecast --json` to inspect
+  retained cutoff/outcome coverage and compare recent-hour and whole-window
+  pace on paired observations. The 2026-12-09 investigation found that elapsed
+  collection time alone does not establish independent weekly reset coverage:
+  reset timestamps move, compressed holds lose intermediate observation times,
+  and account/limit identity is absent from history. Keep this as analysis until
+  those ambiguities are resolved; the probe's conditional scenarios are not a
+  validated Monitor forecast.
+- **Revisit when**: quota-cycle identity and historical observation coverage
+  support multiple independent completed cycles at the intended horizons,
+  including idle and active periods. Compare against persistence as well as
+  both pace methods, measure reset-time error and exhaustion timing separately,
+  and expose insufficient-data states before adding a forecast to Monitor.
 
 ### Explicit provenance for unresolved historical timestamps
 

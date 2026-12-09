@@ -1277,6 +1277,7 @@ pnpm build
 pnpm --silent verify probe health --json                     # build/staleness, listener, DB and WAL sizes
 pnpm --silent verify probe ingestion --json                  # import/watcher state of discoverable transcripts
 pnpm --silent verify probe monitor-stats --agent codex --json # per-statement timing and query plan
+pnpm --silent verify probe quota-forecast --json             # quota coverage and conditional pace backtests
 pnpm --silent verify probe snapshot --json                   # disposable copy for probes that write
 pnpm --silent verify probe resync <transcript.jsonl> [--db <snapshot>] --json
 pnpm --silent verify probe plans --db <snapshot> --index-sql 'CREATE INDEX ...' --json  # index impact
@@ -1299,6 +1300,31 @@ transcript of at least two lines, one kept and one appended. It reports whether
 the append continued from the first sync's checkpoint (`end_to_end_parses`)
 and, among the phases, how long parsing only the appended lines takes
 (`resumed_parse_ms`) beside a whole-file parse (`parse_ms`).
+
+`quota-forecast` reads sampled provider quota history without contacting a
+provider. It compares the most recent hour's observed slope (at least 45 minutes
+of retained endpoints) with usage divided by elapsed time in the quota window.
+Both are conditional constant-pace scenarios. Projected values above 100 mean
+usage demand would exceed the allowance; they are not physically available quota.
+Current scenarios require an observation within 15 minutes. A missing rate stays
+null, and no method is automatically selected as a product forecast.
+
+Backtests use only endpoints recorded at or before each cutoff. They report
+paired errors against an observation within 15 minutes before reset, with
+per-horizon exclusion counts for missing observations/rates and decreasing
+usage. This final observation is a proxy, not the exact reset-time total;
+exhaustion timing is not validated. No eligible comparisons means insufficient
+evidence, not a zero forecast error.
+
+Coverage distinguishes exact reset keys from independent quota cycles and
+reports reset timestamp changes, including backwards shifts and their sizes.
+Keys are grouped by provider, slot, plan and duration; moving resets are not
+merged heuristically. History has no account or limit identity. Compressed
+holds retain only their initial and latest observation times, may span collection
+gaps, and lose intermediate cutoff observations. Eligible backtests therefore
+select retained endpoints, often active periods, and cannot establish general
+forecast accuracy. Use the probe to decide what evidence exists before adding a
+forecast to Monitor; it does not change the dashboard or stored telemetry.
 
 `plans` measures an index's effect before it ships. On a snapshot it runs the
 compiled app's startup migrations, creates the `--index-sql` candidate (or uses an
