@@ -399,7 +399,7 @@ export function parseCodexSessionChunk(
     if (isToolResult(line.payload) && callId) {
       const text = toolOutputText(line.payload['output']);
       const spawned = spawnedAgent(text);
-      if (spawned) subagentLinks.push({ tool_use_id: callId, ...spawned, tool_name: 'spawn_agent' });
+      if (spawned) subagentLinks.push({ tool_use_id: callId, ...spawned });
       const receipt: ContentBlock = {
         type: 'tool_result',
         tool_use_id: callId,

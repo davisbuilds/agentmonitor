@@ -18,6 +18,7 @@ import {
 import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-references.js';
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
+import { SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
 import {
   hasCodexIdentityRowsToMigrate,
   migrateCodexRolloutIdentity,
@@ -1340,8 +1341,8 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
 function clearNonSpawnSubagentLinks(db: Database): void {
   db.prepare(`
     UPDATE tool_calls SET subagent_session_id = NULL
-    WHERE subagent_session_id IS NOT NULL AND tool_name NOT IN ('Agent', 'Task', 'spawn_agent', 'invoke_subagent')
-  `).run();
+    WHERE subagent_session_id IS NOT NULL AND tool_name NOT IN (${SUBAGENT_SPAWN_TOOLS.map(() => '?').join(', ')})
+  `).run(...SUBAGENT_SPAWN_TOOLS);
 }
 
 /**

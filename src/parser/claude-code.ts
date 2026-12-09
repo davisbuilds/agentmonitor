@@ -11,6 +11,7 @@ import {
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { promptTitleFromTexts } from './session-title.js';
+import { SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
 
 const CATEGORY_MAP: Record<string, string> = {
   Read: 'Read',
@@ -157,7 +158,6 @@ export interface ParsedSubagentLink {
   tool_use_id: string;
   subagent_handle: string | null;
   subagent_session_id?: string | null;
-  tool_name?: string;
 }
 
 function cleanPreviewText(text: string): string {
@@ -310,19 +310,16 @@ function linkParsedSessionRelationships(
 function linkSubagentHandles(
   db: Database.Database,
   sessionId: string,
-  links: Array<{ tool_use_id: string; subagent_handle: string | null; subagent_session_id?: string | null; tool_name?: string }>,
+  links: ParsedSubagentLink[],
 ): void {
   const applyLink = db.prepare(`
     UPDATE tool_calls
     SET subagent_handle = COALESCE(@handle, subagent_handle),
         subagent_session_id = COALESCE(@child, subagent_session_id)
-    WHERE session_id = @session AND tool_use_id = @call AND (@tool IS NULL OR tool_name = @tool)
+    WHERE session_id = @session AND tool_use_id = @call
   `);
   for (const link of links) {
-    applyLink.run({
-      session: sessionId, call: link.tool_use_id, handle: link.subagent_handle,
-      child: link.subagent_session_id ?? null, tool: link.tool_name ?? null,
-    });
+    applyLink.run({ session: sessionId, call: link.tool_use_id, handle: link.subagent_handle, child: link.subagent_session_id ?? null });
   }
 
   db.prepare(`
@@ -333,6 +330,16 @@ function linkSubagentHandles(
       ORDER BY child.started_at, child.id LIMIT 1
     )
     WHERE session_id = ? AND subagent_handle IS NOT NULL AND subagent_session_id IS NULL
+  `).run(sessionId);
+
+  db.prepare(`
+    UPDATE browsing_sessions
+    SET agent_handle = (
+      SELECT subagent_handle FROM tool_calls
+      WHERE subagent_session_id = browsing_sessions.id AND subagent_handle IS NOT NULL
+      ORDER BY id LIMIT 1
+    )
+    WHERE id = ? AND agent_handle IS NULL
   `).run(sessionId);
 
   const self = db.prepare('SELECT parent_session_id, agent_handle FROM browsing_sessions WHERE id = ?')
@@ -1025,7 +1032,11 @@ export function insertParsedSession(
       }
     }
 
-    for (const link of parsed.subagentLinks ?? []) {
+    const callTool = db.prepare('SELECT tool_name FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').pluck();
+    const spawnLinks = (parsed.subagentLinks ?? []).filter(link => (
+      SUBAGENT_SPAWN_TOOLS.includes(callTool.get(metadata.session_id, link.tool_use_id) as string)
+    ));
+    for (const link of spawnLinks) {
       if (link.subagent_session_id) subagentSessionIds.add(link.subagent_session_id);
     }
     linkParsedSessionRelationships(db, metadata.session_id, [...subagentSessionIds]);
@@ -1036,7 +1047,7 @@ export function insertParsedSession(
       ...toolCalls.flatMap(tc => tc.tool_use_id && (tc.subagent_session_id || tc.subagent_handle)
         ? [{ tool_use_id: tc.tool_use_id, subagent_handle: tc.subagent_handle ?? null, subagent_session_id: tc.subagent_session_id }]
         : []),
-      ...(parsed.subagentLinks ?? []),
+      ...spawnLinks,
     ]);
     return { messagesKept: keep, messagesWritten: metadata.message_count - keep };
   });

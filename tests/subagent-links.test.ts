@@ -246,3 +246,36 @@ test('the upgrade clears a link on a tool that never starts a subagent, even whe
   assert.equal(spawnLink(db, 'claude-gone', 'AskUserQuestion')?.subagent_session_id, null);
   assert.equal(spawnLink(db, 'claude-gone', 'Agent')?.subagent_session_id, 'agent-a00000000000000bb', 'a spawn call keeps its link');
 });
+
+test('a non-spawn tool whose output names a session id neither links nor reparents it', () => {
+  const db = store();
+  syncCodex(db, childUuid, jsonl([codexMeta(childUuid)]));
+  const before = child(db, childUuid);
+  syncCodex(db, parentUuid, jsonl([
+    codexMeta(parentUuid),
+    { timestamp: at(2), type: 'response_item', payload: { type: 'function_call', name: 'list_agents', call_id: 'call_list', arguments: '{}' } },
+    { timestamp: at(3), type: 'response_item', payload: { type: 'function_call_output', call_id: 'call_list', output: JSON.stringify({ agent_id: childUuid }) } },
+  ]));
+  assert.deepEqual(child(db, childUuid), before);
+  assert.deepEqual(spawnLink(db, parentUuid, 'list_agents'), { subagent_session_id: null, subagent_handle: null });
+});
+
+test('a child synced after its parent takes the handle the parent\'s call gave it', () => {
+  const db = store();
+  const childId = 'b56d7a14-87b9-40dc-91d8-67fab55ac805';
+  const session = (id: string, toolCalls: ParsedSession['toolCalls'], relationship: string | null): ParsedSession => ({
+    messages: [{ session_id: id, ordinal: 0, role: 'assistant', content: '[]', timestamp: at(1), has_thinking: 0, has_tool_use: toolCalls.length ? 1 : 0, content_length: 2 }],
+    toolCalls,
+    metadata: {
+      session_id: id, project: 'project', agent: 'antigravity', first_message: null, started_at: at(1), ended_at: at(1),
+      message_count: 1, user_message_count: 0, parent_session_id: null, relationship_type: relationship,
+    },
+  });
+  insertParsedSession(db, session('ag-parent-first', [{
+    session_id: 'ag-parent-first', tool_name: 'invoke_subagent', category: 'agent', tool_use_id: 'call-1', input_json: '{}',
+    subagent_session_id: childId, subagent_handle: childId, message_ordinal: 0,
+  }], null), '/work/ag-parent-first', 1, 'hash-parent');
+  insertParsedSession(db, session(childId, [], 'subagent'), `/work/${childId}`, 1, 'hash-child');
+  assert.equal(child(db, childId)?.agent_handle, childId);
+  assert.equal(child(db, childId)?.parent_session_id, 'ag-parent-first');
+});
