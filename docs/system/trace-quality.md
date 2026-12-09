@@ -64,9 +64,10 @@ Codex receipts on the originating assistant message are supported as well.
 summary under the existing payload policy. A call with no recorded result keeps
 a null output hash and summary and remains `success` for compatibility; that
 status does not establish that the tool succeeded. A recorded tool result counts
-as raw-output coverage, including an empty result. Existing content-free summaries
-refresh through the normal versioned startup backfill so their error counts and
-coverage agree with the corrected projection; no transcript backfill is needed.
+as raw-output coverage, including an empty result, unless its payload is redacted.
+Existing content-free summaries refresh through the normal versioned startup
+backfill so their error counts and coverage agree with the corrected projection;
+no transcript backfill is needed.
 Error rollups continue to count observations: an item-backed failure can have
 both an error call observation and its linked error result observation.
 

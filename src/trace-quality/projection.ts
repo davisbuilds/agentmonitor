@@ -439,6 +439,10 @@ function severityFromStatus(status: string | null | undefined): TraceQualitySeve
   return 'info';
 }
 
+function hasRawToolResult(result: ToolCallResult | null): boolean {
+  return result !== null && !isRedactedPayload(result.payload);
+}
+
 function payloadPolicyForPayload(payload: Record<string, unknown> | undefined): TraceQualityPayloadPolicy {
   return isRedactedPayload(payload) ? 'hash_only' : 'source_ref';
 }
@@ -1121,7 +1125,7 @@ function coverageForItems(
     (item.kind === 'assistant_message' || item.kind === 'tool_result')
     && !isRedactedPayload(payload),
   ) || items.some(item => item.kind === 'tool_call'
-    && lookupResult({ session_id: item.session_id, tool_use_id: item.source_item_id }) !== null);
+    && hasRawToolResult(lookupResult({ session_id: item.session_id, tool_use_id: item.source_item_id })));
   const hasReasoning = parsedPayloads.some(({ item, payload }) =>
     item.kind === 'reasoning' && !isRedactedPayload(payload),
   );
@@ -1194,7 +1198,7 @@ function coverageForMessages(
     has_cost: false,
     has_parent_child_structure: false,
     has_raw_input: messages.some(message => message.role === 'user') || toolCalls.some(toolCall => Boolean(toolCall.input_json)),
-    has_raw_output: messages.some(message => message.role === 'assistant') || toolCalls.some(toolCall => lookupResult(toolCall) !== null),
+    has_raw_output: messages.some(message => message.role === 'assistant') || toolCalls.some(toolCall => hasRawToolResult(lookupResult(toolCall))),
     has_reasoning: messages.some(message => message.has_thinking === 1),
     has_prompt_refs: false,
     usage_coverage: 'unavailable',

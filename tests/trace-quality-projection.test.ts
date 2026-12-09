@@ -118,9 +118,11 @@ test('native Codex tool results in the owning assistant message are projected', 
 
 test('tool output summaries honor result redaction and do not bypass redacted items', () => {
   const input = toolResultFixture({ content: 'retained private text', is_error: true, redacted: true });
-  const messageTool = projectTraceQuality(input).observations.find(observation => observation.source_kind === 'tool_call');
+  const messageProjection = projectTraceQuality(input);
+  const messageTool = messageProjection.observations.find(observation => observation.source_kind === 'tool_call');
   assert.equal(messageTool?.output_summary, null);
   assert.equal(messageTool?.payload_policy, 'hash_only');
+  assert.equal(JSON.parse(messageProjection.traces[0].coverage_json).has_raw_output, false);
 
   input.sessionItems = [
     { id: 401, session_id: input.sessionId, turn_id: null, ordinal: 0, source_item_id: 'tool-result-1',
@@ -128,10 +130,12 @@ test('tool output summaries honor result redaction and do not bypass redacted it
     { id: 402, session_id: input.sessionId, turn_id: null, ordinal: 1, source_item_id: 'tool-result-1',
       kind: 'tool_result', status: 'error', payload_json: '{"redacted":true,"is_error":true}', created_at: null },
   ];
-  const itemTool = projectTraceQuality(input).observations.find(observation => observation.source_id === '401');
+  const itemProjection = projectTraceQuality(input);
+  const itemTool = itemProjection.observations.find(observation => observation.source_id === '401');
   assert.equal(itemTool?.output_summary, null);
   assert.equal(itemTool?.output_hash, null);
   assert.equal(itemTool?.payload_policy, 'hash_only');
+  assert.equal(JSON.parse(itemProjection.traces[0].coverage_json).has_raw_output, false);
 });
 
 test('events project into stable generation observations with honest summary-only coverage', () => {
