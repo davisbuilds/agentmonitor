@@ -222,6 +222,16 @@ so later readers know what still needs checking.
   then: forward the mini's OTEL and hooks to the MacBook (ingestion is
   loopback-only today), or a periodic export from one store into the other.
 
+### Provider quota readings can't be refreshed on demand
+
+A local consumer that gates work on quota can only wait for the next poll, and a
+Claude reading stays stale while the Keychain token is expired, because the poller
+skips silently and never renews it. **Next:** add
+`POST /api/provider-quotas/:provider/refresh` (and an `amon` command) that runs the
+provider's poll now and answers `refreshed` or `skipped` with a reason code
+(`credential-expired`, `credential-missing`, `provider-error`, `timeout`), never
+credential fields.
+
 ### Quota burn rate
 
 - **What**: project when each provider's 5-hour and weekly windows run out at
