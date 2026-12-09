@@ -373,6 +373,19 @@ repair-codex-usage` reports `subagent_boundaries_unresolved` above 0, when a
 new subagent's import/OTEL ratio leaves 0.95-1.02, or on a Codex minor version
 that changes subagent behaviour.
 
+A subagent session records the handle its parent uses to address it in
+`browsing_sessions.agent_handle`. That is Claude Code's agent id (the session
+is `agent-<id>`), Codex's `agent_path` (`/root/<task>`, nested as
+`/root/<task>/<subtask>`), or Antigravity's conversation id. A spawn call
+records the handle its result names in `tool_calls.subagent_handle`: the
+`toolUseResult.agentId` of a Claude `Agent` call, the `task_name` path a Codex
+`spawn_agent` output returns, or the conversation an Antigravity
+`invoke_subagent` result names. `insertParsedSession` links a call to the child
+with the same parent and the same handle in `tool_calls.subagent_session_id`,
+whichever of the two sessions syncs first. A child that names no handle of its
+own takes the one its parent's call gives. Links are maintained after insert,
+so the stored-prefix comparison does not treat them as part of a tool call.
+
 Codex 0.154+ writes a `token_usage_record` per API request, with the
 request's usage and the thread's running total. When a rollout's own records
 cover its usage from the resolved ancestor baseline (zero for an original

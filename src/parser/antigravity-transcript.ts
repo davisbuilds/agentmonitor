@@ -726,7 +726,10 @@ export function parseAntigravityTranscript(
         const childId = extractSubagentConversationId(entry, resultText, sessionId);
         if (childId) {
           const targetCall = toolCalls[matchedCall.toolCallIndex];
-          if (targetCall) targetCall.subagent_session_id = childId;
+          if (targetCall) {
+            targetCall.subagent_session_id = childId;
+            targetCall.subagent_handle = childId;
+          }
         }
       }
       const skillNames = extractAntigravitySkillNamesFromToolCall(matchedCall.name, matchedCall.inputJson, {

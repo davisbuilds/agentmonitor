@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 
-export const DATA_SCHEMA_VERSION = 35;
+export const DATA_SCHEMA_VERSION = 36;
 export const READ_COMPATIBLE_SCHEMA_VERSION = 34;
 export const REFERENCE_ROWS_SCHEMA_VERSION = 35;
 

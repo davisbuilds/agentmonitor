@@ -1,4 +1,4 @@
-import type { ContentBlock, ParsedChunk, ParsedSession, ParsedMessage, ParsedToolCall, ParsedToolReceipt } from './claude-code.js';
+import type { ContentBlock, ParsedChunk, ParsedSession, ParsedMessage, ParsedSubagentLink, ParsedToolCall, ParsedToolReceipt } from './claude-code.js';
 import { config } from '../config.js';
 import { findSubagentBoundary } from './codex-subagent-boundary.js';
 import { codexSubagentTitle, promptTitleFromTexts } from './session-title.js';
@@ -142,6 +142,25 @@ function isToolResult(payload: CodexPayload): boolean {
   return payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output';
 }
 
+/**
+ * The subagent a spawn_agent output reports: its agent path (`task_name`), or,
+ * from Codex versions before agent paths, its thread id (`agent_id`).
+ */
+function spawnedAgent(output: string): { subagent_handle: string | null; subagent_session_id?: string } | null {
+  if (!output.startsWith('{')) return null;
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = asRecord(JSON.parse(output));
+  } catch {
+    return null;
+  }
+  const agentPath = parsed?.['task_name'];
+  if (typeof agentPath === 'string' && agentPath.startsWith('/')) return { subagent_handle: agentPath };
+  const agentId = parsed?.['agent_id'];
+  if (typeof agentId === 'string' && isCodexUuid(agentId)) return { subagent_handle: null, subagent_session_id: agentId.toLowerCase() };
+  return null;
+}
+
 /** A tool output's text: a plain string, or the text of its content parts. */
 function toolOutputText(output: unknown): string {
   if (typeof output === 'string') return output;
@@ -169,6 +188,7 @@ export interface CodexParseState {
   originator?: string;
   parentSessionId: string | null;
   relationshipType: string | null;
+  agentHandle?: string | null;
   harnessVersion: string | null;
   contextUsedTokens?: number;
   contextWindowReported?: number;
@@ -225,6 +245,8 @@ export function parseCodexSessionChunk(
   let originator: string | undefined = state?.originator;
   let parentSessionId: string | null = state?.parentSessionId ?? null;
   let relationshipType: string | null = state?.relationshipType ?? null;
+  let agentHandle: string | null = state?.agentHandle ?? null;
+  const subagentLinks: ParsedSubagentLink[] = [];
   let harnessVersion: string | null = state?.harnessVersion ?? null;
   let contextUsedTokens: number | undefined = state?.contextUsedTokens;
   let contextWindowReported: number | undefined = state?.contextWindowReported;
@@ -301,6 +323,7 @@ export function parseCodexSessionChunk(
           ? (isCodexUuid(parent) ? parent.toLowerCase() : parent)
           : null;
         title = codexSubagentTitle(spawn?.['agent_path']);
+        agentHandle = typeof spawn?.['agent_path'] === 'string' && spawn['agent_path'] ? spawn['agent_path'] : null;
       } else if (typeof subagent === 'string'
         && ['compact', 'memory_consolidation', 'memory_extraction'].includes(subagent)) {
         relationshipType = 'internal';
@@ -375,6 +398,8 @@ export function parseCodexSessionChunk(
 
     if (isToolResult(line.payload) && callId) {
       const text = toolOutputText(line.payload['output']);
+      const spawned = spawnedAgent(text);
+      if (spawned) subagentLinks.push({ tool_use_id: callId, ...spawned });
       const receipt: ContentBlock = {
         type: 'tool_result',
         tool_use_id: callId,
@@ -509,6 +534,7 @@ export function parseCodexSessionChunk(
     messages,
     toolCalls,
     ...(receipts.length > 0 ? { receipts } : {}),
+    ...(subagentLinks.length > 0 ? { subagentLinks } : {}),
     metadata: {
       session_id: sessionId,
       project,
@@ -522,6 +548,7 @@ export function parseCodexSessionChunk(
       user_message_count: userMessageCount,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
+      agent_handle: agentHandle,
       mode: codexInvocationMode(originator),
       context_used_tokens: contextUsedTokens,
       context_window_reported: contextWindowReported,
@@ -560,6 +587,7 @@ export function parseCodexSessionChunk(
       originator,
       parentSessionId,
       relationshipType,
+      agentHandle,
       harnessVersion,
       contextUsedTokens,
       contextWindowReported,

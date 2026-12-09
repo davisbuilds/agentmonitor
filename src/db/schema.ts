@@ -18,6 +18,7 @@ import {
 import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-references.js';
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
+import { SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
 import {
   hasCodexIdentityRowsToMigrate,
   migrateCodexRolloutIdentity,
@@ -712,6 +713,9 @@ function initSchemaLocked(db: Database, target: number): void {
   if (!browsingSessionColumns.has('cwd')) {
     db.exec('ALTER TABLE browsing_sessions ADD COLUMN cwd TEXT');
   }
+  if (!browsingSessionColumns.has('agent_handle')) {
+    db.exec('ALTER TABLE browsing_sessions ADD COLUMN agent_handle TEXT');
+  }
   const gitRepoColumns = new Set((db.prepare('PRAGMA table_info(git_repos)').all() as Array<{ name: string }>).map(col => col.name));
   if (!gitRepoColumns.has('github_repo')) {
     db.exec('ALTER TABLE git_repos ADD COLUMN github_repo TEXT');
@@ -809,6 +813,9 @@ function initSchemaLocked(db: Database, target: number): void {
     CREATE INDEX IF NOT EXISTS idx_tc_category ON tool_calls(category);
     CREATE INDEX IF NOT EXISTS idx_tc_tool_name ON tool_calls(tool_name);
   `);
+  if (!(db.prepare('PRAGMA table_info(tool_calls)').all() as Array<{ name: string }>).some(column => column.name === 'subagent_handle')) {
+    db.exec('ALTER TABLE tool_calls ADD COLUMN subagent_handle TEXT');
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS session_context_observations (
@@ -1211,6 +1218,8 @@ function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): b
     && /\bparser_version\s+INTEGER\b/i.test(stored('import_state') ?? '')
     && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
     && ITEM_REFERENCE_COLUMNS.every(column => new RegExp(`\\b${column}\\s+(INTEGER|TEXT)\\b`, 'i').test(stored('session_items') ?? ''))
+    && /\bagent_handle\s+TEXT\b/i.test(stored('browsing_sessions') ?? '')
+    && /\bsubagent_handle\s+TEXT\b/i.test(stored('tool_calls') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
     && hasIndex('idx_retired_session_aliases_canonical', 'retired_session_aliases')
@@ -1314,9 +1323,26 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
         );
       }
     }
+    if (current < 36 && target >= 36 && db.prepare("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'subagent_session_id'").get()) {
+      clearNonSpawnSubagentLinks(db);
+    }
     db.pragma(`user_version = ${target}`);
   });
   run.immediate();
+}
+
+/**
+ * v36 — Claude's link extraction once took any `agent-…` string in a call's
+ * input for a subagent id, so a question offering an option of that shape was
+ * linked to a session that never existed. Only calls that start a subagent
+ * carry links now. A re-parse corrects sessions whose transcripts remain; this
+ * clears the rest.
+ */
+function clearNonSpawnSubagentLinks(db: Database): void {
+  db.prepare(`
+    UPDATE tool_calls SET subagent_session_id = NULL
+    WHERE subagent_session_id IS NOT NULL AND tool_name NOT IN (${SUBAGENT_SPAWN_TOOLS.map(() => '?').join(', ')})
+  `).run(...SUBAGENT_SPAWN_TOOLS);
 }
 
 /**

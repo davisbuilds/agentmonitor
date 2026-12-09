@@ -283,9 +283,16 @@ so later readers know what still needs checking.
 - **Next**: decided as transcript content with a distinct `agent` role, author
   and recipient agent paths, encrypted-only marker (no ciphertext), distinct
   `inter_agent_message` live kind, subagent inherited-history exclusion, and
-  pin preservation across the ordinal-shifting re-sync. Wave C has shipped
-  (schema v35), so this is unblocked and new inter-agent rows will write as
-  reference rows. Ship it as its own PR; during design,
+  pin preservation across the ordinal-shifting re-sync. Encrypted messages
+  fold into one summary line per run ("6 encrypted messages from 3
+  subagents"); final answers show in full. Messages link to the subagent
+  session through `browsing_sessions.agent_handle` (schema v36). Their items
+  stay inline: resolver v1 is frozen and does not resolve an `agent_message`
+  block, and at about 1,400 mostly sub-100-byte messages a resolver v2 is not
+  worth it. Replace the Fernet ciphertext stored in Codex `send_message` and
+  `spawn_agent` arguments with an `{"encrypted": true, "bytes": N}` marker
+  through the parser, then re-sync the affected sessions, so messages and
+  their reference rows change together. During design,
   decide whether `author`/`recipient` JSON strings should be excluded from
   `messages_search` FTS indexing and how `browsing_sessions.message_count`
   reconciles with activity buckets that exclude `agent` rows.
