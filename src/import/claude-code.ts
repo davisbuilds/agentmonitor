@@ -4,9 +4,11 @@ import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent, EventType } from '../contracts/event-contract.js';
 import { discoverJsonlFilesRecursive } from '../util/file-discovery.js';
-import { decodeClaudeSessionMode } from '../parser/shared-decoders.js';
-import { projectNameFromCwd } from '../util/project-identity.js';
-import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
+import {
+  decodeClaudeChildAgent,
+  decodeClaudeSessionMode,
+  resolveClaudeProject,
+} from '../parser/shared-decoders.js';
 import { claudeLineSourceRef, fileSourceKey } from './source-ref.js';
 
 interface ClaudeCodeUsage {
@@ -114,7 +116,11 @@ export function parseClaudeCodeFile(
   });
   if (options?.diagnostics) options.diagnostics.malformedLines = malformedLines;
   const finalUsage = new Map<string, NonNullable<ClaudeCodeLogLine['usage']>>();
+  let firstCwd: string | undefined;
   for (const line of parsed) {
+    if (firstCwd === undefined && typeof line?.cwd === 'string' && line.cwd.trim()) {
+      firstCwd = line.cwd;
+    }
     const usage = line?.usage ?? line?.message?.usage;
     const messageId = line?.message?.id;
     if (messageId !== undefined && usage) finalUsage.set(messageId, usage);
@@ -165,7 +171,8 @@ export function parseClaudeCodeFile(
       if (ts > options.to) continue;
     }
 
-    const project = projectNameFromCwd(line.cwd) ?? undefined;
+    const effectiveCwd = typeof line.cwd === 'string' && line.cwd.trim() ? line.cwd : firstCwd;
+    const project = resolveClaudeProject(effectiveCwd, filePath) ?? undefined;
     const branch = line.gitBranch;
 
     let status: 'success' | 'error' | 'timeout' = 'success';

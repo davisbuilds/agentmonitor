@@ -6,6 +6,7 @@ import {
 } from '../util/codex-session-id.js';
 import { claudeInvocationMode, type InvocationMode } from '../util/invocation-mode.js';
 import { transcriptBaseName } from '../util/transcript-file.js';
+import { projectNameFromCwd } from '../util/project-identity.js';
 
 export interface CodexTokenUsageFields {
   input_tokens?: number;
@@ -105,6 +106,38 @@ export function decodeCodexSessionId(
   const raw = typeof metaSessionId === 'string' ? metaSessionId.trim() : '';
   if (raw) return normalizeCodexSessionId(raw);
   return extractCanonicalCodexSessionId(transcriptBaseName(filePath));
+}
+
+function claudeProjectFromPath(filePath: string): string | null {
+  const parts = filePath.split('/');
+  const projectsIdx = parts.indexOf('projects');
+  if (projectsIdx >= 0 && projectsIdx + 1 < parts.length) {
+    const encodedDir = parts[projectsIdx + 1];
+    // WHY: A hyphen in a Claude project directory can represent a separator or a literal part of a
+    // name.
+    const match = encodedDir.match(/^-(?:Users|home)-[^-]+-(.+)$/);
+    if (match) {
+      const remainder = match[1];
+      const knownDirs = ['Dev', 'Documents', 'Projects', 'repos', 'code', 'src', 'work', 'projects', 'workspace', 'git'];
+      for (const dir of knownDirs) {
+        const dirIdx = remainder.indexOf(dir + '-');
+        if (dirIdx >= 0) {
+          return remainder.slice(dirIdx + dir.length + 1);
+        }
+      }
+      return remainder;
+    }
+  }
+  return null;
+}
+
+export function resolveClaudeProject(
+  cwd: string | null | undefined,
+  filePath?: string,
+): string | null {
+  const trimmed = typeof cwd === 'string' ? cwd.trim() : '';
+  if (trimmed) return projectNameFromCwd(trimmed);
+  return filePath ? claudeProjectFromPath(filePath) : null;
 }
 
 export interface ClaudeModeState {
