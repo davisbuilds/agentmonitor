@@ -64,7 +64,13 @@ export interface RecordPipelinesDeps {
   clearParseCheckpoints: () => void;
   claudeAdapter: HarnessAdapter;
   codexAdapter: HarnessAdapter;
-  syncWatchedFileNow: (adapter: HarnessAdapter, filePath: string, db?: Database.Database) => SyncSessionOutcome;
+  syncWatchedFileNow: (
+    adapter: HarnessAdapter,
+    filePath: string,
+    db?: Database.Database,
+    options?: { importScheduler?: { stop(): void } | null },
+  ) => SyncSessionOutcome;
+  createImportScheduler?: (now: () => number) => { stop(): void };
   fileSourceKey: (filePath: string) => string;
   readTranscriptFile: (filePath: string) => Buffer;
   transcriptBaseName: (filePath: string) => string;
@@ -789,21 +795,31 @@ export function recordPipelines(options: RecordPipelinesOptions): {
     populateFiles(manifest.codexArchivedFiles, FIXED_FILE_MTIME_SEC);
 
     fakeNow = FIXED_EPOCH_MS;
-    for (const file of activeFiles) {
-      const adapter = file.provider === 'claude' ? deps.claudeAdapter : deps.codexAdapter;
-      const raw = fs.readFileSync(file.srcPath);
-      const { chunks, hasSplitLine } = splitTranscriptIntoChunks(raw, file.compressed);
-      if (hasSplitLine) incrementalSplitLines++;
-      fs.mkdirSync(path.dirname(file.workPath), { recursive: true, mode: 0o700 });
-      for (const [chunkIndex, chunk] of chunks.entries()) {
-        if (chunkIndex === 0) fs.writeFileSync(file.workPath, chunk);
-        else fs.appendFileSync(file.workPath, chunk);
-        const mtimeSec = FIXED_FILE_MTIME_SEC + 10 + chunkIndex;
-        fs.utimesSync(file.workPath, mtimeSec, mtimeSec);
-        fakeNow += CHUNK_CLOCK_STEP_MS;
-        deps.syncWatchedFileNow(adapter, file.workPath, db);
-        incrementalChunks++;
+    const importScheduler = deps.createImportScheduler?.(() => fakeNow);
+    try {
+      for (const file of activeFiles) {
+        const adapter = file.provider === 'claude' ? deps.claudeAdapter : deps.codexAdapter;
+        const raw = fs.readFileSync(file.srcPath);
+        const { chunks, hasSplitLine } = splitTranscriptIntoChunks(raw, file.compressed);
+        if (hasSplitLine) incrementalSplitLines++;
+        fs.mkdirSync(path.dirname(file.workPath), { recursive: true, mode: 0o700 });
+        for (const [chunkIndex, chunk] of chunks.entries()) {
+          if (chunkIndex === 0) fs.writeFileSync(file.workPath, chunk);
+          else fs.appendFileSync(file.workPath, chunk);
+          const mtimeSec = FIXED_FILE_MTIME_SEC + 10 + chunkIndex;
+          fs.utimesSync(file.workPath, mtimeSec, mtimeSec);
+          fakeNow += CHUNK_CLOCK_STEP_MS;
+          deps.syncWatchedFileNow(
+            adapter,
+            file.workPath,
+            db,
+            importScheduler ? { importScheduler } : undefined,
+          );
+          incrementalChunks++;
+        }
       }
+    } finally {
+      importScheduler?.stop();
     }
 
     deps.claudeAdapter.importAll(db, { claudeDir: manifest.claudeDir, excludePatterns: [] });

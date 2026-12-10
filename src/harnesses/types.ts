@@ -38,6 +38,7 @@ export interface HarnessSyncOptions extends HarnessDiscoveryOptions {
   force?: boolean;
   parserVersion?: number;
   importParserVersion?: number;
+  onOutcome?: (filePath: string, outcome: SyncSessionOutcome) => void;
 }
 
 export interface HarnessAsyncSyncOptions extends HarnessSyncOptions {

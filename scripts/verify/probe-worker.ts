@@ -20,6 +20,7 @@ import type * as ClaudeSpawnResults from '../../src/db/claude-spawn-results.js';
 import type * as ClaudeHarness from '../../src/harnesses/claude.js';
 import type * as CodexHarness from '../../src/harnesses/codex.js';
 import type * as WatcherService from '../../src/watcher/service.js';
+import type * as ImportSchedulerModule from '../../src/watcher/import-scheduler.js';
 import type * as SourceRef from '../../src/import/source-ref.js';
 import type * as CodexSessionId from '../../src/util/codex-session-id.js';
 import assert from 'node:assert/strict';
@@ -1002,6 +1003,7 @@ async function pipelines(options: ProbeOptions) {
   const { claudeHarnessAdapter } = await import(built('harnesses/claude.js')) as typeof ClaudeHarness;
   const { codexHarnessAdapter } = await import(built('harnesses/codex.js')) as typeof CodexHarness;
   const { syncWatchedFileNow } = await import(built('watcher/service.js')) as typeof WatcherService;
+  const { ImportScheduler } = await import(built('watcher/import-scheduler.js')) as typeof ImportSchedulerModule;
   const { fileSourceKey } = await import(built('import/source-ref.js')) as typeof SourceRef;
   const { readTranscriptFile, transcriptBaseName } = await import(built('util/transcript-file.js')) as typeof TranscriptFile;
   const { extractCanonicalCodexSessionId, normalizeCodexSessionId } = await import(built('util/codex-session-id.js')) as typeof CodexSessionId;
@@ -1018,7 +1020,19 @@ async function pipelines(options: ProbeOptions) {
       clearParseCheckpoints,
       claudeAdapter: claudeHarnessAdapter,
       codexAdapter: codexHarnessAdapter,
-      syncWatchedFileNow,
+      syncWatchedFileNow: (adapter, filePath, db, syncOptions) => syncWatchedFileNow(
+        adapter,
+        filePath,
+        db,
+        syncOptions
+          ? { importScheduler: syncOptions.importScheduler as ImportSchedulerModule.ImportScheduler | null | undefined }
+          : undefined,
+      ),
+      createImportScheduler: now => new ImportScheduler({
+        enabled: true,
+        windowMs: 30_000,
+        now,
+      }),
       fileSourceKey,
       readTranscriptFile,
       transcriptBaseName,
