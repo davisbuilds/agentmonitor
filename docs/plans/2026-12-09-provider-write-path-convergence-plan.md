@@ -55,8 +55,8 @@ The maintainer chose the staged path, A then B, on 2026-12-09.
   run Playwright and `pnpm verify:skill-context-built`.
 - Merge waits for the maintainer on PRs that bump a parser version, change
   import scheduling, or change CLI behavior (Task 5).
-- Node test discovery is `tests/*.test.ts` (`package.json` `test`). New test
-  files go directly under `tests/`.
+- Node test discovery is `tests/*.test.ts tests/codebase/*.test.ts`
+  (`package.json` `test`). New test files go directly under `tests/`.
 
 ## Map Before You Cut
 
@@ -68,49 +68,59 @@ The maintainer chose the staged path, A then B, on 2026-12-09.
   4. `reconcileClaudeImportFile`.
 
   When lines are malformed or the import is date-scoped, it takes the
-  insert-only `importEvents` path instead (`src/harnesses/claude.ts:139,163-168`).
+  insert-only `importEvents` path instead (`src/harnesses/claude.ts:136,158-163`).
   That path writes no `import_state`, and each row commits on its own
   (`src/import/shared.ts:239-258`).
+  - **Singleton `getDb()` trap:** `reconcileClaudeImportFile` (`src/import/claude-reconcile.ts:364,377`, via `insertEvent` and `applySessionModes`), `reconcileCodexImport` (`src/import/codex-reconcile.ts:223-264`), and `importEvents` (`src/import/shared.ts:220-266`) currently hardcode singleton `getDb()` instead of using the passed `db` handle. Task 2 must thread `db` through so watcher calls and isolated-handle tests/probes never hit the wrong DB or self-deadlock.
 - **Codex import.** `processCodexFile` (`src/harnesses/codex.ts:131`) reads
   through `readCodexRollout`.
   - For a paginated family, it checks a lineage hash on every member
     (`:145-152`). The hash is written as `lineage-v2:<member hash>:<stamp>`
     (`src/import/codex-rollout.ts:63`).
   - Every member's history is resolved from per-file reads
-    (`src/import/codex-session.ts:42-61`).
+    (`src/import/codex-session.ts:42-61`), including abandoned branches and
+    siblings discovered in `archived_sessions/`, without watcher's UUID-only
+    member filter (`src/watcher/index.ts:560-565`).
   - `appendCodexEvents` with `recordState=false` writes no state
-    (`src/harnesses/codex.ts:193-202`).
+    (`src/harnesses/codex.ts:192-201`).
 - **Watcher.**
   - `syncSessionFileDetailed` (`src/watcher/index.ts:388`) and
     `syncCodexSessionFileDetailed` (`:541`) return early on three conditions:
-    a matching stamp (`:402`, `:582`), a matching hash (`:409-412`,
-    `:587-590`), and `message_count === 0` (`:423`, `:604`).
-  - For a paginated family, Codex hashes the resolved history (`:583`) and
+    a matching stamp (`:402`, `:582`), a matching hash (`:411-414`,
+    `:589-592`), and `message_count === 0` (`:423`, `:604`).
+  - For a paginated family, Codex hashes the resolved history (`:584-587`) and
     writes that hash to its siblings' `watched_files` (`:651-654`).
 - **Triggers.**
-  - `handleFileChange` (`src/watcher/service.ts:27-53`) debounces at 500 ms
-    with `debounceMap`. Its timers are cleared in `stopWatcher` (`:314-317`).
+  - `handleFileChange` (`src/watcher/service.ts:27-108`, currently unexported)
+    debounces at 500 ms with `debounceMap`. Its timers are cleared in
+    `stopWatcher` (`:314-317`). Neither import reconcile nor `importEvents`
+    broadcasts SSE today; live Monitor refreshes on import currently rely on
+    `autoImportAll` (`src/runtime.ts:87-94`).
   - `autoImportAll` (`src/runtime.ts:78`) runs at startup plus 5 s and then
     every `autoImportIntervalMinutes` (`src/config.ts:272`; 0 disables).
   - `isFileBusyForImport` is true during a harness sweep or for a pending or
     syncing file (`src/watcher/sync-coordinator.ts:109-110`).
 - **The CLI refusal has a precedent.** `costs repair-antigravity-usage`
-  handles `RuntimeOwnershipError` (`src/cli/commands/maintenance.ts:391-414`).
-  `amon import` calls `runImport` with no ownership check (`:98-109`).
+  handles `RuntimeOwnershipError` (`src/cli/commands/maintenance.ts:391-417`).
+  `amon import` calls `runImport` with no ownership check (`:79-128`) and
+  shares that handler with `amon import --dry-run` (`:97-98`), so ownership
+  acquisition must be gated on `!dryRun` (and `:memory:`-safe).
 - **Consumer closure.** These sites must stay consistent:
   - `isUnchangedOnDisk`, `isUnchanged` and its mtime-only writer
     (`src/import/shared.ts:117-146`);
   - `hasImportParserUpgrade` and the reparse markers (`src/db/schema.ts`
     reparse sites, `src/db/migrations/codex-native-identity.ts`);
-  - `verify probe freshness` (`MAX(imported_at)`, `scripts/verify/probe-worker.ts`);
+  - `verify probe ingestion` (`MAX(imported_at)`, `scripts/verify/probe-worker.ts:140-142`);
   - `scripts/verify-skill-context-built.mjs`;
   - `amon sync sessions` and its `--force` and dry-run counts
-    (`src/cli/commands/maintenance.ts:224-231`);
+    (`src/cli/commands/maintenance.ts:178-302`);
   - `afterManualSync`;
-  - `ensureParserUpgradeRollback`, which is watcher-only (`src/watcher/index.ts:265-293`);
+  - `ensureParserUpgradeRollback`, which is watcher-only (`src/watcher/index.ts:273-301`);
   - `syncFile`, which passes no `importParserVersion` (`src/harnesses/claude.ts:236-241`);
-  - the `--no-import` users: `scripts/verify/host.ts`, `scripts/verify/probe.ts`,
-    the parity runner, and `scripts/verify-skill-context-built.mjs`.
+  - the verification harnesses that disable auto-import via
+    `AGENTMONITOR_AUTO_IMPORT_MINUTES=0`: `scripts/verify/host.ts`,
+    `scripts/verify/probe.ts`, the parity runner, and
+    `scripts/verify-skill-context-built.mjs`.
 - **Research Context.** `scripts/verify/probe.ts` (`readers`) and
   `readers-compare` (`scripts/verify/cli.ts`) already run one probe from two
   checkouts on one snapshot and diff the evidence.
@@ -163,7 +173,9 @@ Add `verify probe pipelines` and `verify pipelines-compare` (SC-03).
 
 - Create: `scripts/verify/pipeline-differential.ts`
 - Modify: `scripts/verify/probe.ts`
-- Modify: `scripts/verify/cli.ts`
+- Modify: `scripts/verify/probe-worker.ts`
+- Modify: `scripts/verify/cli.ts` (reconcile `--corpus` flag currently gated to `index-audit`)
+- Modify: `src/watcher/service.ts` (export a clean file-change test/probe seam)
 - Modify: `docs/system/OPERATIONS.md`
 - Test: `scripts/verify/probe.integration.test.ts`
 
@@ -181,21 +193,34 @@ None
 
 1. Freeze the inputs:
    - copy the corpus (synthetic fixtures plus transcripts copied from the
-     local roots) into the evidence directory;
-   - set a fixed `projectsDir`;
-   - pin the clock (`Date.now`) and the Codex `config.toml`;
-   - turn off git branch resolution.
+     local roots) into a working directory cleaned up on exit and `SIGKILL`
+     (matching `resync` and `readers` cleanup in `probe.ts`), and keep
+     `pipelines-compare` output content-free;
+   - set a fixed empty `AGENTMONITOR_PROJECTS_DIR` (which disables git branch
+     resolution via `resolveGitBranch`);
+   - pin the clock (`Date.now`, well after the corpus's latest timestamps so
+     `isHistoricalImportedEvent` stays consistent) and the Codex `config.toml`;
+   - stamp copied and appended files deterministically with `fs.utimesSync`
+     and use identical relative/canonical paths (or normalize `file_path`,
+     `events.source_ref`, and paginated Codex `dependencyStamp`) so `mtimeNs`
+     and path-derived keys do not cause false diffs.
 2. Clean replay: on a snapshot copy, clear the corpus sessions' owned rows and
    state rows, then sync and import with the build under test.
 3. Incremental replay: append each transcript in chunks, including a split
-   final line, through the file-change handler with a fake clock. End with
-   one import run on both sides, since the baseline has no scheduler.
+   final line, through the exported file-change handler with a fake clock and
+   deterministic `fs.utimesSync`. End with one import run on both sides, since
+   the baseline has no scheduler.
 4. Steady state: after one priming pass, which settles mtimes and source keys
    for the copied paths, run a pass with no change and assert zero writes
    (`total_changes`).
-5. Dump normalized rows of every table in the spec's Contract. Use
-   `event_id` as the key where present, otherwise session plus ordinal plus
-   content digest. Leave out the ignored columns.
+5. Dump normalized rows of every table in the spec's Contract using the
+   per-table natural keys in SC-03, dereferencing autoincrement FK columns
+   (`tool_calls.message_id` and `session_items.ref_message_id` via
+   `messages.ordinal`, `session_items.turn_id` via
+   `session_turns.source_turn_id`), and omitting the SC-03 ignored columns
+   (including SQLite `datetime('now')` columns `sessions.{started_at,
+   last_event_at, ended_at}` and `session_turns.created_at`, `file_mtime`, and
+   `import_state.events_imported`).
 6. `pipelines-compare` reports the differing rows per table and field, and
    fails on any undeclared difference.
 
@@ -228,6 +253,9 @@ for Codex from a per-file read cache, with no change in output.
 **Files**
 
 - Modify: `src/import/claude-code.ts`
+- Modify: `src/import/claude-reconcile.ts`
+- Modify: `src/import/codex-reconcile.ts`
+- Modify: `src/import/shared.ts`
 - Modify: `src/harnesses/claude.ts`
 - Modify: `src/harnesses/codex.ts`
 - Modify: `src/import/codex-session.ts`
@@ -247,13 +275,18 @@ Task 1
 **Implementation Steps**
 
 1. `parseClaudeCodeFile` takes optional `content`.
-2. Split `processClaudeFile` into `importClaudeBytes(db, filePath, {bytes, hash, stamp})`
+2. Thread the explicit `db` handle through `reconcileClaudeImportFile`
+   (`insertEvent`, `applySessionModes`), `reconcileCodexImport`, and
+   `importEvents` so isolated `Database` handles never fall back to singleton
+   `getDb()`.
+3. Split `processClaudeFile` into `importClaudeBytes(db, filePath, {bytes, hash, stamp})`
    and the path wrapper.
-3. `processCodexFile` and the family resolution take an optional
+4. `processCodexFile` and the family resolution take an optional
    `Map<path, CodexRolloutRead>` cache. Each member's lineage hash is still
    computed from its own entry.
-4. Red test: a spy on `fs.readFileSync` shows no second read when bytes or the
-   cache are given. It fails before steps 1 and 3.
+5. Red test: a spy on `fs.readFileSync` shows no second read when bytes or the
+   cache are given, and an isolated `Database` handle test confirms zero writes
+   leak to singleton `getDb()`. Both fail before steps 1-4.
 
 **Verification**
 
@@ -294,22 +327,26 @@ Task 0 (Claude within budget), Task 2
 **Assumptions Verified**
 
 - `src/watcher/index.ts:388-470`: the browse transaction commits with
-  `fileHash` in hand. The early returns sit at `:402`, `:409-412` and `:423`.
-- `src/watcher/service.ts:25-53,314-317`: the 500 ms `debounceMap` and how it
+  `fileHash` in hand. The early returns sit at `:402`, `:411-414` and `:423`.
+- `src/watcher/service.ts:25-108,314-317`: the 500 ms `debounceMap` and how it
   is cleared on stop.
 
 **Implementation Steps**
 
-1. Before each early return, `syncSessionFileDetailed` checks import
-   staleness with `isUnchangedOnDisk` and the import version. A stale result
-   puts `importDue` in the outcome. This also covers the stamp-skip path, so
-   the startup sweep recovers EV-REC-01 on its own.
+1. Before each early return (including `message_count === 0`, so files with
+   only non-message events still import), `syncSessionFileDetailed` checks
+   import staleness with `isUnchangedOnDisk` and the import version. A stale
+   result puts `importDue` in the outcome. This also covers the stamp-skip
+   path, so the startup sweep recovers EV-REC-01 on its own.
 2. Write `import-scheduler.ts`:
    - A per-file record holds `lastAttemptAt`, `failures` and `backoffUntil`,
      in its own map, separate from `debounceMap`.
    - `requestImport(file)` runs now, inside the same `withFileSync`, when the
      window has elapsed and the bytes end in a newline. Otherwise it schedules
      one trailing attempt at the window edge.
+   - When an immediate or trailing import inserts or updates events, emit a
+     `session_update` SSE broadcast (matching `autoImportAll`) so live Monitor
+     views refresh even when the browse side was skipped or the import trailed.
    - A partial final line defers for at most one window. Once the stamp has
      held for a full window, the import runs as today.
    - Outside the runtime (CLI sync), `importDue` is ignored.
@@ -379,17 +416,22 @@ Task 3
 **Assumptions Verified**
 
 - `src/watcher/index.ts:541-700`: the watcher resolves the history with a
-  per-file read and returns early at `:582`, `:587-590` and `:604`.
-- `src/harnesses/codex.ts:145-152`: paginated freshness uses the lineage hash.
+  per-file read and returns early at `:582`, `:589-592` and `:604`.
+- `src/harnesses/codex.ts:141-152`: paginated freshness uses the lineage hash
+  across all family members (without watcher's UUID-only filter).
 
 **Implementation Steps**
 
-1. Add the same staleness check before each early return. For a paginated
-   family it uses the lineage rule across all members.
+1. Add the same staleness check before each early return (including
+   `message_count === 0`). For a paginated family, use the importer's family
+   predicate (`src/import/codex-session.ts:36`, including non-UUID multi-member
+   families and abandoned branches) and lineage rule across all members.
 2. Call `resolveCodexRolloutHistory` with a `readFile` that stats each member
    before reading it, as `src/import/codex-session.ts:45-49` does. Pass the
-   resulting cache, with frozen stamps, to the import. Never write the
-   watcher's history hash to `import_state`.
+   resulting cache, with frozen stamps, to the import (letting the import read
+   any member absent from the active leaf's ancestry once, including siblings
+   under `archived_sessions/`). Never write the watcher's history hash to
+   `import_state`.
 3. Tests:
    - a paginated family imports once per change, with resolved ancestors;
    - a change to a sibling does not double-import;
@@ -434,17 +476,20 @@ Task 4
 
 **Assumptions Verified**
 
-- `src/cli/commands/maintenance.ts:98-109`: `amon import` runs `runImport`
-  with no ownership check.
-- `:391-414`: the `RuntimeOwnershipError` refusal precedent.
+- `src/cli/commands/maintenance.ts:79-128`: `amon import` runs `runImport`
+  with no ownership check, and shares that handler with `--dry-run` (`:97-98`).
+- `:391-417`: the `RuntimeOwnershipError` refusal precedent.
 - `src/import/shared.ts:117-130`: the interval's skip rule keys on
   `import_state` stamps.
 
 **Implementation Steps**
 
-1. `amon import` acquires runtime ownership, or refuses with the existing
-   error shape while a server owns the store. Red test with a held ownership
-   lock.
+1. When `!dryRun` (and for file-backed stores, skipping `:memory:`),
+   `amon import` acquires runtime ownership *before* `initWriteDb()`, or
+   refuses with the existing error shape while a server owns the store.
+   `amon import --dry-run` stays read-only alongside a running server. Red
+   tests cover both the held-lock refusal and `--dry-run` succeeding beside a
+   held lock.
 2. Leave the interval's skip rule keyed on `import_state`, and add no
    `watched_files` shortcut. Measure one interval run's transcript reads on a
    warmed copy; expected: none for current files.
@@ -513,11 +558,12 @@ Task 5
 Deliver SC-08. Ordered by drift risk:
 
 1. The Codex inherited-history boundary.
-2. Codex `token_count` selection.
-3. Claude child-agent identity and handle.
-4. Project source.
-5. Mode.
-6. Codex session-id derivation.
+2. Codex `token_count` envelope decoder (returning `{ total, last, modelContextWindow }` while keeping `total_token_usage` for cumulative billing deltas and `last_token_usage` + `model_context_window` for context occupancy).
+3. Codex paginated-family detection.
+4. Claude child-agent identity and handle.
+5. Project source.
+6. Mode aggregation.
+7. Codex session-id derivation (including fixing the latent `src/import/codex.ts:186-242` ordering bug where the filename fallback runs after `token_usage_record` matching).
 
 **Files**
 
@@ -527,6 +573,8 @@ Deliver SC-08. Ordered by drift risk:
 - Modify: `src/import/codex.ts`
 - Modify: `src/import/codex-session.ts`
 - Modify: `src/parser/codex-sessions.ts`
+- Modify: `src/parser/codex-subagent-boundary.ts`
+- Modify: `src/watcher/index.ts`
 
 **Dependencies**
 
@@ -641,12 +689,12 @@ Task 1. Tasks 3-6 are preferred but not required.
 
 - `import_state` gains a producer, the watcher pass and scheduler. Every
   consumer listed in Map Before You Cut reads the same columns with unchanged
-  meaning. One exception: `verify probe freshness` sees `imported_at` advance
+  meaning. One exception: `verify probe ingestion` sees `imported_at` advance
   within the window instead of within 10 minutes, which is the intended
   change.
-- `amon import` gains a refusal. The verification harnesses that pass
-  `--no-import` to the server are unaffected, and none of them runs
-  `amon import` against a store a server owns.
+- `amon import` (non-`--dry-run`) gains a refusal. The verification harnesses
+  that set `AGENTMONITOR_AUTO_IMPORT_MINUTES=0` on the server are unaffected,
+  and none of them runs `amon import` against a store a server owns.
 
 ### Lifecycle And Compatibility
 

@@ -38,9 +38,13 @@ Measured on a snapshot of one live store (2026-12-09):
   transcript records it. Codex OTEL fills its live tail.
 - **Record interpretation is duplicated within each provider**, and the copies
   already disagree:
-  - Claude: child-agent identity and project source.
-  - Codex: inherited-history trimming, session-id derivation, and
-    `token_count` (total vs last usage).
+  - Claude: child-agent identity and project source (plus first-vs-last
+    aggregation of invocation mode).
+  - Codex: inherited-history trimming, paginated-family detection, session-id
+    derivation, and `token_count` envelope parsing (import reads
+    `total_token_usage` for cumulative billing deltas while watcher reads
+    `last_token_usage` and `model_context_window` for context occupancy —
+    distinct metrics that share only envelope extraction).
 - **No test compares the two pipelines' output.**
 - **A full import parse costs O(file).** The largest local Claude transcript,
   about 140 MB, parses in about 400 ms before any database work. The watcher
@@ -105,13 +109,33 @@ It is verified when:
     file's stamp has held for a full window, it imports as today, through the
     insert-only path when lines are malformed.
   - Watcher-triggered imports are never date-bounded.
+  - When a watcher-triggered or trailing import writes events (including after
+    a browse skip), the runtime emits a `session_update` SSE broadcast so live
+    Monitor views refresh usage within the window.
 - **SC-03 — Output parity.** For every transcript in the frozen corpus, the
   candidate produces the same rows as the baseline in every table listed in
   the Contract.
-  - Comparison key: `event_id` for events. For rows without one, use session
-    plus ordinal plus content digest.
+  - Comparison keys per table: `event_id` for `events`; `id` / `session_id`
+    for `sessions`, `browsing_sessions`, and `session_trace_summary`;
+    `(session_id, ordinal)` for `messages`; `(session_id, source_turn_id)` for
+    `session_turns`; `(session_id, source_turn_id, ordinal)` (or
+    `(session_id, source_item_id)`) for `session_items` (since `ordinal` is
+    per-turn); `(session_id, message_ordinal, tool_use_id, content_digest)` for
+    `tool_calls`; and normalized relative `file_path` for `import_state` and
+    `watched_files`.
+  - Dereferenced FK IDs: compare `tool_calls.message_id` and
+    `session_items.ref_message_id` via `messages.ordinal`, and
+    `session_items.turn_id` via `session_turns.source_turn_id`, rather than
+    raw autoincrement integers.
   - Ignored columns: row ids, `imported_at`, `last_parsed_at`, `updated_at`,
-    and `events.created_at` for imported rows.
+    `events.created_at` for imported rows, SQLite `datetime('now')`-populated
+    columns (`sessions.{started_at, last_event_at, ended_at}`,
+    `session_turns.created_at`), `file_mtime` in `import_state` and
+    `watched_files`, and `import_state.events_imported` (which records only
+    the last import call's delta and differs between chunked incremental
+    imports and a single final import). Both runs use identical corpus paths
+    and deterministic `fs.utimesSync` (or normalize `events.source_ref` and
+    paginated Codex `dependencyStamp`).
   - Stage B changes are allowed only where they are declared per field and
     measured.
 - **SC-04 — Bounded cost.**
@@ -136,16 +160,20 @@ It is verified when:
 - **SC-07 — Fallback and exclusivity.**
   - The interval import still imports files no watcher pass has reached. Its
     skip rule stays keyed on `import_state`, never on `watched_files`.
-  - `amon import` refuses with an error while a server owns the store, using
-    the precedent in `costs repair-antigravity-usage`.
+  - `amon import` (non-`--dry-run`) refuses with an error while a server owns
+    the store, using the precedent in `costs repair-antigravity-usage`.
+    `amon import --dry-run` keeps its read-only behavior alongside a running
+    server.
   - `--no-import` and `AGENTMONITOR_AUTO_IMPORT_MINUTES=0` disable the
     watcher's import as well as the interval.
 - **SC-08 — Stage B drift closure.** Each drift candidate has one function
   used by both parsers, and the pipeline differential stays at zero
   unexplained differences after each extraction. The candidates are:
-  - Claude: child-agent identity and handle, project source, mode;
-  - Codex: inherited-history boundary, session-id derivation, token-count
-    selection.
+  - Claude: child-agent identity and handle, project source, mode aggregation;
+  - Codex: inherited-history boundary, paginated-family detection, session-id
+    derivation, and `token_count` envelope decoding (preserving
+    `total_token_usage` for cumulative billing deltas and `last_token_usage` +
+    `model_context_window` for context occupancy).
 
 ## Evaluation
 
