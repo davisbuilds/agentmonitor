@@ -297,6 +297,45 @@ test('the shared project filter scopes the skill volume chart on Skills', async 
   await expect(page).toHaveURL(/view=skills/);
 });
 
+const csvViews = [
+  { view: 'overview', file: 'analytics', endpoint: '/api/v2/analytics/projects', error: 'Failed to load project breakdown.' },
+  { view: 'skills', file: 'skills', endpoint: '/api/v2/analytics/skills/daily', error: 'Failed to load skill analytics.' },
+  { view: 'usage', file: 'usage', endpoint: '/api/v2/usage/overview', error: 'Failed to load usage data.' },
+];
+
+for (const { view, file, endpoint, error } of csvViews) {
+  test(`${view} CSV waits for the selected range and recovers after a failed load`, async ({ page }) => {
+    await page.goto(`${baseUrl}/app/#analytics?view=${view}`);
+    const exportButton = page.getByRole('button', { name: 'Export CSV' });
+    await expect(exportButton).toBeEnabled();
+
+    const requestedFrom = Promise.withResolvers<string>();
+    const unblock = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === endpoint, async route => {
+      requestedFrom.resolve(new URL(route.request().url()).searchParams.get('date_from')!);
+      await unblock.promise;
+      await route.fulfill({ status: 500, json: { error: 'fixture error' } });
+    }, { times: 1 });
+
+    await page.getByRole('button', { name: '7D', exact: true }).click();
+    const from = await requestedFrom.promise;
+    try {
+      await expect(exportButton).toBeDisabled();
+    } finally {
+      unblock.resolve();
+    }
+    await expect(page.getByText(error, { exact: true }).first()).toBeVisible();
+    await expect(exportButton).toBeDisabled();
+
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(exportButton).toBeEnabled();
+    const [download] = await Promise.all([page.waitForEvent('download'), exportButton.click()]);
+    expect(download.suggestedFilename()).toMatch(new RegExp(`^agentmonitor-${file}-${from}-to-.*\\.csv$`));
+    const csv = await fs.promises.readFile(await download.path(), 'utf8');
+    expect(csv).toContain(`Filters,From,${from}\n`);
+  });
+}
+
 test('Git shows where the spend went, and what that rests on', async ({ page }) => {
   // WHY: Seed spending without stored calls so the chart exercises a meaningful unmatched total.
   const usage = getDb().prepare(`INSERT INTO events (session_id, agent_type, event_type, model, project, tokens_in, cost_usd, client_timestamp, source)

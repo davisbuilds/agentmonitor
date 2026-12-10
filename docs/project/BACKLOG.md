@@ -537,16 +537,13 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 - **What**:
   - **Sessions list:** shows the old filter's rows next to a load error, and its
     Retry reloads from the first page.
-  - **Analytics overview, Skills and Usage CSV exports** can pair retained
-    figures with the current filters while a fetch is in flight or after it fails.
   - **Insights:** one `error` field is shared by load, generate and delete.
   - **SSE connection state:** `sse.ts` and `live-sse.ts` duplicate the
     connection state and the backoff.
   - **Smaller races:** collapsing a subagent row while it loads can re-expand
     it when the request resolves. `pins.loadAll` has no request guard.
-  - **Hand-rolled counters:** the stores with their own latest-request counter
-    (analytics, usage, insights, search, benchmarks, session list) are correct
-    today.
+  - **Hand-rolled counters:** parts of Analytics, Usage facets, Insights, Search,
+    Benchmarks, and the sessions list still use their own latest-request counters.
 - **Next**: tag each slice's data with the query that produced it, as
   `analytics.changeMarkersSlice` does. Move a store's counter to
   `latestRequest()` when the store is next changed for another reason.
