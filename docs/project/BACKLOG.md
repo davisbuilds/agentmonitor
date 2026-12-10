@@ -175,8 +175,9 @@ so later readers know what still needs checking.
   disabled or unavailable. Source files were read without modification but
   could change concurrently.
 - Fresh-process/SQLite caches do not establish cold-disk performance: the OS
-  file cache was uncontrolled and potentially warm. Antigravity and parser
-  upgrades were not measured. No optimization was justified by this sample.
+  file cache was uncontrolled and potentially warm. Antigravity, parser upgrades,
+  and summary-version backfills were not measured. No optimization was justified
+  by this sample.
 - Revisit on a reproducibly slow current-schema store. Preserve its input and
   runtime/cache conditions; measure launch-to-bind, first HTTP 200,
   `startup.ready`, and `startup.watcher_synced` separately, first with collectors
