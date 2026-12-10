@@ -3,10 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { parseClaudeCodeFile } from '../src/import/claude-code.js';
-import { parseSessionChunk, parseSessionMessages } from '../src/parser/claude-code.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-claude-child-decoder-'));
+process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'unused.db');
+
+const { parseClaudeCodeFile } = await import('../src/import/claude-code.js');
+const { parseSessionChunk, parseSessionMessages } = await import('../src/parser/claude-code.js');
+
 after(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
