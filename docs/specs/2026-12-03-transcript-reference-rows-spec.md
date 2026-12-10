@@ -258,8 +258,8 @@ It is verified when:
   remapping, and UI role changes into this storage migration.
 - `tool_calls` storage. Claude and Antigravity `input_json` duplicates message
   blocks, but Codex `input_json` does not, and its readers aggregate it in SQL.
-  The never-written `result_content` and `result_content_length` columns are
-  recorded in the backlog.
+  A later schema migration removes its never-written output columns; results
+  remain owned by messages and live item projections.
 - Storing transcript content outside the database, or relying on harness raw
   files as the archive.
 - Single-parse convergence of event import and transcript sync, Codex archived

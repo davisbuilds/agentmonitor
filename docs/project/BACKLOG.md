@@ -200,6 +200,16 @@ so later readers know what still needs checking.
   Decide whether forked skills should get a synthetic link from their launch
   record.
 
+### Provider quota readings can't be refreshed on demand
+
+A local consumer that gates work on quota can only wait for the next poll, and a
+Claude reading stays stale while the Keychain token is expired, because the poller
+skips silently and never renews it. **Next:** add
+`POST /api/provider-quotas/:provider/refresh` (and an `amon` command) that runs the
+provider's poll now and answers `refreshed` or `skipped` with a reason code
+(`credential-expired`, `credential-missing`, `provider-error`, `timeout`), never
+credential fields.
+
 ### Quota burn rate
 
 - **What**: project when each provider's 5-hour and weekly windows run out at
@@ -239,19 +249,6 @@ so later readers know what still needs checking.
 - **Next** — Recheck current rollouts for structured outcomes before expanding
   transcript-only coverage. Require linkage to `call_id` and keep unknown
   outcomes explicit. The preview can help a human investigate a call.
-
-#### `tool_calls` result columns are never written
-- **What**: `tool_calls.result_content` and `result_content_length` exist since
-  the Phase 1 session-browser schema but no parser writes them. Trace quality
-  still reads `result_content` for a tool call's output hash, output summary,
-  and `has_raw_output`, so those are always empty from tool calls.
-- **Why or evidence**: NULL in every row of one store's snapshot on 2026-12-03;
-  `git log -S result_content` shows no writer ever landed. Tool output is read
-  elsewhere: the skill invocation ledger takes it from the item payload, then
-  the message's `tool_result` block.
-- **Next**: decide whether trace quality should hash tool output from the
-  message `tool_result` block (a content-free summary change) or stop claiming
-  the field; then drop the two columns in a schema migration.
 
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
@@ -347,6 +344,20 @@ so later readers know what still needs checking.
   decision rests on the absolute size of Claude cost.
 
 ### Reliability And Observability
+
+#### A parser re-parse replaces the schema migration's rollback copy
+- **What**: a start that both migrates the schema (v38 link repair, v39 result
+  column removal) and finds files under an older parser version writes
+  `rollback.db` twice. `ensureParserUpgradeRollback` keeps an existing copy only
+  when the sweep is resuming, so the second write replaces the pre-migration
+  copy with one taken after the migration, and a build older than the new
+  schema can no longer be restored from it.
+- **Why or evidence**: noted 2026-12-10 while moving the result column removal
+  onto v39. Read from `src/watcher/index.ts` and `writeRollbackCopy`; not yet
+  reproduced in a test.
+- **Next**: have the parser guard keep a copy the same process wrote during
+  schema migration (or name both upgrades in one copy), with a test that runs a
+  schema upgrade and a parser bump in one start.
 
 #### A failed operational insert fails the request after usage is stored
 - **What**: the OTLP metrics route stores usage events before operational

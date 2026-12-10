@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
 
 import { stripInlineImages } from '../src/util/inline-images.js';
 import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
@@ -72,6 +75,10 @@ test('other long strings are left alone, and stripping is idempotent', () => {
   assert.equal(stripInlineImages(once), once);
 });
 
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-inline-images-'));
+process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'unused.db');
+after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
 const { default: Database } = await import('better-sqlite3');
 const { parseSessionMessages } = await import('../src/parser/claude-code.js');
 const { insertProjectedItem } = await import('../src/live/projector.js');
@@ -124,10 +131,10 @@ test('v16 strips images already stored, and the search index forgets them', () =
       INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
     END;
     CREATE TABLE session_items (id INTEGER PRIMARY KEY, session_id TEXT, payload_json TEXT);
-    CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, session_id TEXT, input_json TEXT, result_content TEXT);
+    CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, session_id TEXT, input_json TEXT);
   `);
-  db.prepare('INSERT INTO tool_calls (session_id, input_json, result_content) VALUES (?, ?, ?)')
-    .run('s', JSON.stringify({ image: imageBlock }), JSON.stringify([imageBlock]));
+  db.prepare('INSERT INTO tool_calls (session_id, input_json) VALUES (?, ?)')
+    .run('s', JSON.stringify({ image: imageBlock }));
   const withImage = JSON.stringify([{ type: 'text', text: 'screenshot attached' }, imageBlock]);
   const plain = JSON.stringify([{ type: 'text', text: 'no base64 here' }]);
   const insert = db.prepare('INSERT INTO messages (session_id, ordinal, role, content, content_length) VALUES (?, ?, ?, ?, ?)');
@@ -147,8 +154,8 @@ test('v16 strips images already stored, and the search index forgets them', () =
   assert.equal(rows[1].content, plain);
   const item = (db.prepare('SELECT payload_json FROM session_items').get() as { payload_json: string }).payload_json;
   assert.ok(!item.includes(data.slice(0, 200)));
-  const call = db.prepare('SELECT input_json, result_content FROM tool_calls').get() as { input_json: string; result_content: string };
-  assert.ok(!call.input_json.includes(data.slice(0, 200)) && !call.result_content.includes(data.slice(0, 200)), 'tool calls keep no image data');
+  const input = db.prepare('SELECT input_json FROM tool_calls').pluck().get();
+  assert.equal(input, stripInlineImages(JSON.stringify({ image: imageBlock })));
   assert.equal(hits(imageToken), 0, 'the index no longer holds the image data');
   assert.equal(hits('screenshot'), 1, 'the message text is still searchable');
   assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);

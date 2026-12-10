@@ -12,7 +12,8 @@ import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
 import { pricingRegistry } from '../pricing/index.js';
 import {
-  assertSchemaVersionSupported, DATA_SCHEMA_VERSION, READ_COMPATIBLE_SCHEMA_VERSION, REFERENCE_ROWS_SCHEMA_VERSION, ReferenceConversionPendingError,
+  assertSchemaVersionSupported, DATA_SCHEMA_VERSION, READ_COMPATIBLE_SCHEMA_VERSION,
+  REFERENCE_ROWS_SCHEMA_VERSION, TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION, ReferenceConversionPendingError,
 } from './schema-version.js';
 import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-references.js';
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
@@ -840,8 +841,6 @@ function initSchemaLocked(db: Database, target: number): void {
       category TEXT,
       tool_use_id TEXT,
       input_json TEXT,
-      result_content TEXT,
-      result_content_length INTEGER,
       subagent_session_id TEXT
     );
 
@@ -1090,23 +1089,39 @@ function referenceConversionPending(db: Database, target: number): boolean {
   `).get(...TRANSCRIPT_TURN_PATTERNS) !== undefined;
 }
 
-function claimReferenceConversion(db: Database): RuntimeOwnershipHandle | null {
+function legacyToolCallResultColumns(db: Database): string[] {
+  return db.prepare<[], string>(`
+    SELECT name FROM pragma_table_info('tool_calls')
+    WHERE name IN ('result_content', 'result_content_length') ORDER BY cid
+  `).pluck().all();
+}
+
+function toolCallResultRemovalPending(db: Database, target: number): boolean {
+  if (target < TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION || !hasFileStore(db)) return false;
+  const current = Number(db.pragma('user_version', { simple: true })) || 0;
+  return current < TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION && legacyToolCallResultColumns(db).length > 0;
+}
+
+function claimMigration(db: Database, pending?: string): RuntimeOwnershipHandle | null {
   const owner = readRuntimeOwner(db.name);
   if (owner?.pid === process.pid) return null;
-  if (owner) throw new ReferenceConversionPendingError(owner.pid);
+  if (owner) throw new ReferenceConversionPendingError(owner.pid, pending);
   return acquireRuntimeOwnership(db.name);
 }
 
-function ensureRollbackBackup(db: Database, conversionPending: boolean, target: number): void {
+function ensureRollbackBackup(db: Database, conversionPending: boolean, resultRemovalPending: boolean, target: number): void {
   const current = Number(db.pragma('user_version', { simple: true })) || 0;
   if (!hasFileStore(db)) return;
   const identityPending = current < 33 && hasCodexIdentityRowsToMigrate(db);
   // WHY: The v38 repair fills links from stored results of transcripts that may be gone, so the
   // rollback copy is the only way back to the pre-repair rows.
   const spawnRepairPending = current < 38 && target >= 38 && hasPendingClaudeSpawnRepair(db);
-  if (!identityPending && !conversionPending && !spawnRepairPending) return;
+  if (!identityPending && !conversionPending && !spawnRepairPending && !resultRemovalPending) return;
 
-  const before = conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION : identityPending ? 33 : 38;
+  const before = conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION
+    : identityPending ? 33
+      : spawnRepairPending ? 38
+        : TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION;
   const backup = writeRollbackCopy(db);
   console.error(
     `[migration] created validated pre-v${before} rollback backup at ${backup.output} (${backup.bytes} bytes); `
@@ -1128,12 +1143,15 @@ export function initSchema(db = getDb(), options: { targetVersion?: number } = {
   // write lock is held.
   ensureTraceQualityExportStateFkFree(db);
   const conversionPending = referenceConversionPending(db, target);
-  // WHY: Only the process that owns the store may convert it, and a refused process must not
+  // WHY: Only the process that owns the store may migrate these rows, and a refused process must not
   // replace rollback.db; claim before the backup.
-  const claim = conversionPending ? claimReferenceConversion(db) : null;
+  const resultRemovalPending = toolCallResultRemovalPending(db, target);
+  const claim = conversionPending || resultRemovalPending
+    ? claimMigration(db, conversionPending ? undefined : 'tool calls are waiting for duplicate result columns to be removed')
+    : null;
   try {
     // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before rows change.
-    ensureRollbackBackup(db, conversionPending, target);
+    ensureRollbackBackup(db, conversionPending, resultRemovalPending, target);
     db.transaction(() => {
       if (!hasCurrentSchema(db, target)) initSchemaLocked(db, target);
     }).immediate();
@@ -1363,6 +1381,9 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
     }
     if (current < 38 && target >= 38 && db.prepare("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'subagent_handle'").get()) {
       repairClaudeSpawnLinks(db);
+    }
+    if (current < TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION && target >= TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION) {
+      for (const column of legacyToolCallResultColumns(db)) db.exec(`ALTER TABLE tool_calls DROP COLUMN ${column}`);
     }
     db.pragma(`user_version = ${target}`);
   });
@@ -1677,14 +1698,13 @@ function stripStoredInlineImages(db: Database): void {
     }
   }
   if (tables.has('tool_calls')) {
-    const update = db.prepare('UPDATE tool_calls SET input_json = ?, result_content = ? WHERE id = ?');
+    const update = db.prepare('UPDATE tool_calls SET input_json = ? WHERE id = ?');
     const rows = db.prepare(
-      "SELECT id, input_json, result_content FROM tool_calls WHERE input_json LIKE '%base64%' OR result_content LIKE '%base64%'",
-    ).all() as Array<{ id: number; input_json: string | null; result_content: string | null }>;
+      "SELECT id, input_json FROM tool_calls WHERE input_json LIKE '%base64%'",
+    ).all() as Array<{ id: number; input_json: string }>;
     for (const row of rows) {
-      const input = row.input_json === null ? null : stripInlineImages(row.input_json);
-      const result = row.result_content === null ? null : stripInlineImages(row.result_content);
-      if (input !== row.input_json || result !== row.result_content) update.run(input, result, row.id);
+      const input = stripInlineImages(row.input_json);
+      if (input !== row.input_json) update.run(input, row.id);
     }
   }
 }

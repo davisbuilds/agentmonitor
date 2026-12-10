@@ -60,6 +60,22 @@ than the current page alone. Missing evidence remains unavailable, not zero;
 measured-zero generations report `usage_coverage = 'observed_zero'` distinctly
 from unavailable usage, and usage-only rows never imply `has_full_transcript`.
 
+Tool-call observations resolve results through the same lookup as the skill
+invocation ledger: a matching hydrated `session_items` result payload takes
+precedence over a message's `tool_result` block linked by `tool_use_id`. Native
+Codex receipts on the originating assistant message are supported as well.
+`is_error: true` makes the call an `error` with error severity; otherwise it is
+`success`. The result text supplies a stable output hash and the usual bounded
+summary under the existing payload policy. A call with no recorded result keeps
+a null output hash and summary and remains `success` for compatibility; that
+status does not establish that the tool succeeded. A recorded tool result counts
+as raw-output coverage, including an empty result, unless its payload is redacted.
+Existing content-free summaries refresh through the normal versioned startup
+backfill so their error counts and coverage agree with the corrected projection;
+no transcript backfill is needed.
+Error rollups continue to count observations: an item-backed failure can have
+both an error call observation and its linked error result observation.
+
 ## Privacy And Payload Policy
 
 Summary rows and aggregate warehouse rows are content-free. Raw prompts, reasoning,

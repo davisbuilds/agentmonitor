@@ -504,6 +504,32 @@ A raw forensic snapshot must keep the database, WAL, and SHM together. Copying a
 live main database alone is incomplete. Tests refuse to open the install database,
 but maintenance commands may mutate an explicitly selected database.
 
+### Tool-call output column removal
+
+Schema version 39 removes the unused tool-call output and output-length columns.
+Before upgrading a file-backed store that still has these columns, startup claims
+runtime ownership, then writes and validates `data/backups/rollback.db` beside
+the database. A store still below v38 gets one copy, taken before the v38 link
+repair, that covers both upgrades. The migration runs
+`ALTER TABLE tool_calls DROP COLUMN result_content` and
+`ALTER TABLE tool_calls DROP COLUMN result_content_length` in the schema
+transaction, after the v36 and v38 data migrations; a failed drop rolls back the
+whole upgrade, including the version marker. Retained tool-call fields and other
+tables are unchanged; result payloads remain in messages and live items. The v2
+TypeScript tool-call row type omits the two removed fields; trace-quality reads
+expose the derived result hash, summary and status instead.
+
+- **CLI commands meanwhile.** A CLI write command that finds the removal pending
+  while a server owns the store refuses with exit status 3 and asks for
+  `amon service restart`, as the v35 conversion does.
+- **Afterwards.** Rehearse on a disposable copy first. After upgrading, verify
+  health, tool-call counts and retained fields, and error/success observations
+  with `amon quality observations <trace-id> --json`, then delete the rollback
+  copy.
+- **Rolling back.** Stop all writers and restore the validated pre-upgrade
+  `rollback.db` before running the previous build. Restoring discards writes
+  made since that backup. A v38 build refuses the upgraded store.
+
 ### Manual Backup Retention
 
 Local copies created with `amon database backup` are short-lived rollback
