@@ -1005,6 +1005,45 @@ async function itemIntegrity(options: ProbeOptions) {
   } finally { db.close(); }
 }
 
+async function outcomeComparison(options: ProbeOptions) {
+  const db = openReadOnly(request.target!.path);
+  try {
+    const { getOutcomeComparison } = await import(built('db/v2-queries.js')) as typeof V2Queries;
+    const report = getOutcomeComparison(
+      {
+        date_from: options.from,
+        date_to: options.to,
+        project: options.project,
+        baseline: options.pair?.[0],
+        comparison: options.pair?.[1],
+        minCellPrs: options.minCellPrs,
+      },
+      db,
+    );
+    return {
+      measurements: {
+        pair: report.pair,
+        min_cell_prs: report.min_cell_prs,
+        total_attributed_merged_prs: report.total_attributed_merged_prs,
+        single_agent_prs: report.single_agent_prs,
+        summary: report.summary,
+        agents: report.agents,
+        mixed_agent: report.mixed_agent,
+        unknown_size: report.unknown_size,
+        comparable_cells: report.comparable_cells,
+        insufficient_cells: report.insufficient_cells,
+        single_agent_cells: report.single_agent_cells,
+      },
+      observations: {
+        filter: report.filter,
+        coverage: report.coverage,
+      },
+    };
+  } finally {
+    db.close();
+  }
+}
+
 async function quotaForecast(options: ProbeOptions) {
   const db = openReadOnly(request.target!.path);
   try { return analyzeQuotaDatabase(db, Date.now(), { assumeSingleAccount: options.assumeSingleAccount }); }
@@ -1068,7 +1107,7 @@ async function pipelines(options: ProbeOptions) {
 }
 
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
+  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, 'outcome-comparison': outcomeComparison, snapshot, resync, plans, hotspots, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);

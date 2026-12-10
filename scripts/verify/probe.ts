@@ -61,6 +61,17 @@ export const probes = [
     deadline_ms: 120_000,
   },
   {
+    id: 'outcome-comparison',
+    target: 'installed',
+    description: 'Controlled cost-per-outcome comparison across agents within (project, size_bucket) cells, reporting mix-weighted vs uncontrolled medians, overlap coverage, mixed-agent PRs, unknown-size PRs, and cells too small to compare',
+    limits: [
+      'Read-only connection; no session IDs, pull request numbers, commit SHAs, or transcript content are recorded',
+      'Uses getAnalyticsOutcomes attribution and SIZE_BUCKETS over merged pull requests; mixed-agent and unknown-size PRs are separated rather than forced into single-agent cells',
+      'Controlled differences cover only (project, size_bucket) cells where both agents meet --min-cell-prs (default 3); non-overlapping cells are reported separately',
+    ],
+    deadline_ms: 120_000,
+  },
+  {
     id: 'subagent-links',
     target: 'installed',
     description: 'Subagent link coverage per agent: subagent sessions a spawn call links to, and why the rest are unlinked (parent session absent, spawn named in stored rows but not linked, or no stored record of the spawn), with spawn-call handle and link rates',
@@ -185,6 +196,11 @@ export interface ProbeOptions {
   url?: string;
   agent?: string;
   since?: string;
+  from?: string;
+  to?: string;
+  project?: string;
+  minCellPrs?: number;
+  pair?: [string, string];
   runs?: number;
   appendLines?: number;
   transcript?: string;

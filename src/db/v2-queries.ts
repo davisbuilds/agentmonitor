@@ -152,6 +152,7 @@ import {
 import { ITEM_REFERENCE_SELECT, resolveItemRows, type ResolvedBlockCache } from './item-references.js';
 import {
   allocate,
+  compareAgentOutcomes,
   OUTCOME_CLASSES,
   poolProjects,
   quantile,
@@ -160,6 +161,9 @@ import {
   type Milestone,
   type MilestoneOutcome,
   type OutcomeClass,
+  type OutcomeComparisonOptions,
+  type OutcomeComparisonResult,
+  type OutcomePullRequestRecord,
 } from '../analytics/outcomes.js';
 
 function mapBrowsingSessionRow(row: BrowsingSessionDbRow): BrowsingSessionRow {
@@ -2914,8 +2918,12 @@ interface GitToolCall extends CommitCall {
  * Reads browser rows directly: it looks calls up by session and counts no
  * sessions.
  */
-function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commits: GitToolCall[]; pullRequests: GitToolCall[] } {
-  const db = getDb();
+function gitToolCalls(
+  fromMs: number,
+  toMs: number,
+  sessionId?: string,
+  db: Database = getDb(),
+): { commits: GitToolCall[]; pullRequests: GitToolCall[] } {
   const from = new Date(fromMs).toISOString();
   const to = new Date(toMs).toISOString();
   const rows = db.prepare(`
@@ -3095,8 +3103,8 @@ function gitToolCalls(fromMs: number, toMs: number, sessionId?: string): { commi
  * written before its commit or the repository an earlier call moved into.
  * Each session is read once per use: a range asks about it for every commit.
  */
-function sessionInputReader(): (sessionId: string, fromMs: number, toMs: number) => string[] {
-  const statement = getDb().prepare(`
+function sessionInputReader(db: Database = getDb()): (sessionId: string, fromMs: number, toMs: number) => string[] {
+  const statement = db.prepare(`
     SELECT m.timestamp, tc.input_json FROM tool_calls tc JOIN messages m ON m.id = tc.message_id
     WHERE tc.session_id = ? AND m.timestamp IS NOT NULL
   `);
@@ -3141,8 +3149,8 @@ interface CommitRow {
  * created in it: an amend keeps its author date, so a session's own commits
  * are found by either.
  */
-function commitRows(fromMs: number, toMs: number, orCommitted = false): CommitRow[] {
-  return getDb().prepare(`
+function commitRows(fromMs: number, toMs: number, orCommitted = false, db: Database = getDb()): CommitRow[] {
+  return db.prepare(`
     SELECT repo_root, sha, subject, authored_at, author_email, committed_at, co_authors_json, landing FROM git_commits
     WHERE is_merge = 0 AND ((authored_at >= @from AND authored_at < @to)${orCommitted ? ' OR (committed_at >= @from AND committed_at < @to)' : ''})
     ORDER BY authored_at, sha
@@ -3167,8 +3175,8 @@ function repositoryProject(root: string): string {
   return projectNameFromCwd(root) ?? root.split('/').filter(Boolean).pop() ?? root;
 }
 
-function attributedCommits(commits: CommitRow[], calls: GitToolCall[]): AttributedCommit[] {
-  const sessionInputsBetween = sessionInputReader();
+function attributedCommits(commits: CommitRow[], calls: GitToolCall[], db: Database = getDb()): AttributedCommit[] {
+  const sessionInputsBetween = sessionInputReader(db);
   return commits.map(row => {
     const project = repositoryProject(row.repo_root);
     const fact = {
@@ -3197,9 +3205,9 @@ function attributedCommits(commits: CommitRow[], calls: GitToolCall[]): Attribut
  * in local repositories with a GitHub remote, which show a merge only once it
  * was pulled. GitHub's own word is read beside it (openedPullRequests).
  */
-function locallyMergedPullRequests(): Map<string, string> {
+function locallyMergedPullRequests(db: Database = getDb()): Map<string, string> {
   const merged = new Map<string, string>();
-  const rows = getDb().prepare(`
+  const rows = db.prepare(`
     SELECT r.github_repo, c.subject, c.is_merge, c.committed_at FROM git_commits c JOIN git_repos r ON r.root = c.repo_root
     WHERE r.github_repo IS NOT NULL AND (c.is_merge = 1 OR c.subject LIKE '%(#%)')
   `).all() as Array<{ github_repo: string; subject: string | null; is_merge: number; committed_at: string }>;
@@ -3221,9 +3229,12 @@ function locallyMergedPullRequests(): Map<string, string> {
  * as listed, not opened; without GitHub's word, the link stands. A pull
  * request is merged on local git's merge commit, or on GitHub's word about it.
  */
-function openedPullRequests(calls: GitToolCall[]): Array<GitPullRequest & { project: string | null }> {
-  const mergedLocally = locallyMergedPullRequests();
-  const onGithub = new Map((getDb().prepare('SELECT repo, number, state, created_at FROM github_pull_requests')
+function openedPullRequests(
+  calls: GitToolCall[],
+  db: Database = getDb(),
+): Array<GitPullRequest & { project: string | null }> {
+  const mergedLocally = locallyMergedPullRequests(db);
+  const onGithub = new Map((db.prepare('SELECT repo, number, state, created_at FROM github_pull_requests')
     .all() as Array<{ repo: string; number: number; state: string | null; created_at: string | null }>)
     .map(row => [`${row.repo}#${row.number}`, { state: row.state, created: row.created_at ? Date.parse(row.created_at) : null }]));
   const opened = new Map<string, GitPullRequest & { project: string | null }>();
@@ -3376,8 +3387,10 @@ const MINUTE_MS = 60_000;
  * browser row has none), and whether a root's sessions have any tool calls
  * stored, without which none of its milestones could be seen.
  */
-function outcomeSessions(): { keyOf: Map<string, string>; rootOf: (key: string) => string | null; observable: (root: string) => boolean } {
-  const rows = getDb().prepare(`
+function outcomeSessions(
+  db: Database = getDb(),
+): { keyOf: Map<string, string>; rootOf: (key: string) => string | null; observable: (root: string) => boolean } {
+  const rows = db.prepare(`
     SELECT b.id, lower(b.id) AS session_key, b.parent_session_id,
       EXISTS (SELECT 1 FROM tool_calls t WHERE t.session_id = b.id) AS tools
     FROM browsing_sessions b
@@ -3435,18 +3448,21 @@ function outcomeCostStats(costs: number[]): OutcomeCostStats {
  * pull request merged in the range costs what was allocated to it, from as far
  * back. The agent and project filters narrow spend and milestones together.
  */
-export function getAnalyticsOutcomes(params: AnalyticsParams = {}): AnalyticsOutcomes {
+function collectOutcomeAttribution(params: AnalyticsParams, db: Database) {
   const parsedFrom = params.date_from ? Date.parse(dateParamLowerBound(params.date_from)) : Number.NaN;
   const fromMs = Number.isNaN(parsedFrom) ? null : parsedFrom;
   const toMs = params.date_to ? Date.parse(dateParamUpperExclusive(params.date_to)) : Date.now() + COMMIT_CALL_WINDOW_MS;
   const wantAgent = params.agent ? browserAgentName(params.agent) : null;
-  const sessions = outcomeSessions();
-  const db = getDb();
+  const sessions = outcomeSessions(db);
 
-  const ranged = getUsageRows(params);
+  const ranged = getUsageRows(params, [], [], db);
   const before = params.date_from && fromMs !== null
-    ? getUsageRows({ ...params, date_from: new Date(fromMs - OUTCOME_REACH_MS).toISOString() },
-      [`datetime(${usageTimestampExpr('e')}) < datetime(?)`], [dateParamLowerBound(params.date_from)])
+    ? getUsageRows(
+      { ...params, date_from: new Date(fromMs - OUTCOME_REACH_MS).toISOString() },
+      [`datetime(${usageTimestampExpr('e')}) < datetime(?)`],
+      [dateParamLowerBound(params.date_from)],
+      db,
+    )
     : [];
   interface Spent { root: string | null; at: number; observable: boolean; usd: number; tokens: number; ranged: boolean }
   const minutes = new Map<string, Spent>();
@@ -3490,16 +3506,16 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}): AnalyticsOut
     kinds.add(row.source);
     sources.set(pull, kinds);
   }
-  const mergedLocally = locallyMergedPullRequests();
+  const mergedLocally = locallyMergedPullRequests(db);
 
   const reachFrom = Math.max(0, (fromMs ?? 0) - OUTCOME_REACH_MS);
   const reachTo = toMs + OUTCOME_REACH_MS;
   // WHY: Amend and rebase can move the committer date while preserving the original author date.
-  const rows = commitRows(reachFrom, reachTo, true);
-  const calls = gitToolCalls(reachFrom - COMMIT_CALL_WINDOW_MS, reachTo + COMMIT_CALL_WINDOW_MS);
+  const rows = commitRows(reachFrom, reachTo, true, db);
+  const calls = gitToolCalls(reachFrom - COMMIT_CALL_WINDOW_MS, reachTo + COMMIT_CALL_WINDOW_MS, undefined, db);
   const commitCallsOf = new Map<string, number[]>();
   for (const call of calls.commits) commitCallsOf.set(call.session_id, [...(commitCallsOf.get(call.session_id) ?? []), call.at]);
-  const opened = openedPullRequests(calls.pullRequests);
+  const opened = openedPullRequests(calls.pullRequests, db);
   const isMerged = (pull: string) => mergedLocally.has(pull) || github.get(pull)?.state === 'MERGED';
   const mergedAt = (pull: string) => github.get(pull)?.merged_at ?? mergedLocally.get(pull) ?? null;
   const pullOf = (sha: string): string | null => {
@@ -3507,12 +3523,22 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}): AnalyticsOut
     return pulls[0]?.pull ?? null;
   };
 
-  interface Reached extends Milestone { pull: string | null; project: string }
+  interface Reached extends Milestone { pull: string | null; project: string; agent: string }
   const milestones: Reached[] = [];
-  attributedCommits(rows, calls.commits).forEach((commit, index) => {
+  const pullMilestoneAgents = new Map<string, Set<string>>();
+  const recordPullAgent = (pull: string | null, outcome: MilestoneOutcome, agent: string) => {
+    if (outcome !== 'merged_pr' || pull === null) return;
+    const normalizedAgent = browserAgentName(agent);
+    let set = pullMilestoneAgents.get(pull);
+    if (!set) pullMilestoneAgents.set(pull, set = new Set());
+    set.add(normalizedAgent);
+  };
+
+  attributedCommits(rows, calls.commits, db).forEach((commit, index) => {
     if (commit.attribution.kind !== 'session') return;
     if (params.project && commit.project !== params.project) return;
-    if (wantAgent && commit.attribution.agent !== wantAgent) return;
+    const normalizedAgent = browserAgentName(commit.attribution.agent);
+    if (wantAgent && normalizedAgent !== wantAgent) return;
     const key = sessions.keyOf.get(commit.attribution.session_id);
     const root = key === undefined ? null : sessions.rootOf(key);
     if (root === null) return;
@@ -3523,17 +3549,33 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}): AnalyticsOut
     const outcome: MilestoneOutcome = pull !== null && isMerged(pull) ? 'merged_pr'
       : landing === 'direct' && pull === null ? 'direct'
         : landing !== null ? 'other_landed' : 'not_landed';
-    milestones.push({ root, at: amended ? committed : Date.parse(commit.authored_at), outcome, pull, project: commit.project });
+    recordPullAgent(pull, outcome, normalizedAgent);
+    milestones.push({
+      root,
+      at: amended ? committed : Date.parse(commit.authored_at),
+      outcome,
+      pull,
+      project: commit.project,
+      agent: normalizedAgent,
+    });
   });
   for (const pull of opened) {
     if (params.project && pull.project !== params.project) continue;
-    if (wantAgent && pull.agent !== wantAgent) continue;
+    const normalizedAgent = browserAgentName(pull.agent);
+    if (wantAgent && normalizedAgent !== wantAgent) continue;
     const key = sessions.keyOf.get(pull.session_id);
     const root = key === undefined ? null : sessions.rootOf(key);
     if (root === null) continue;
+    const pullKey = `${pull.repo}#${pull.number}`;
+    const outcome: MilestoneOutcome = pull.merged ? 'merged_pr' : 'not_landed';
+    recordPullAgent(pullKey, outcome, normalizedAgent);
     milestones.push({
-      root, at: Date.parse(pull.opened_at), outcome: pull.merged ? 'merged_pr' : 'not_landed',
-      pull: `${pull.repo}#${pull.number}`, project: pull.project ?? pull.repo,
+      root,
+      at: Date.parse(pull.opened_at),
+      outcome,
+      pull: pullKey,
+      project: pull.project ?? pull.repo,
+      agent: normalizedAgent,
     });
   }
 
@@ -3541,29 +3583,57 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}): AnalyticsOut
   const allocated = allocate(spent, milestones);
   const byClass = new Map<OutcomeClass, number>(OUTCOME_CLASSES.map(outcome => [outcome, 0]));
   byClass.set('unobservable', undatedUsd);
-  const toPull = new Map<string, { usd: number; tokens: number; projects: Map<string, number> }>();
+  const toPull = new Map<string, { usd: number; tokens: number; projects: Map<string, number>; agents: Set<string> }>();
   spent.forEach((minute, index) => {
     const { outcome, milestone } = allocated[index];
     if (minute.ranged) byClass.set(outcome, (byClass.get(outcome) ?? 0) + minute.usd);
     if (outcome !== 'merged_pr' || !milestone?.pull) return;
     let cost = toPull.get(milestone.pull);
-    if (!cost) toPull.set(milestone.pull, cost = { usd: 0, tokens: 0, projects: new Map() });
+    if (!cost) toPull.set(milestone.pull, cost = { usd: 0, tokens: 0, projects: new Map(), agents: new Set() });
     cost.usd += minute.usd;
     cost.tokens += minute.tokens;
     cost.projects.set(milestone.project, (cost.projects.get(milestone.project) ?? 0) + minute.usd);
+    cost.agents.add(milestone.agent);
   });
 
   const within = (iso: string | null) => {
     const instant = iso ? parseStoredTimestamp(iso)?.getTime() : undefined;
     return instant !== undefined && (fromMs === null || instant >= fromMs) && instant < toMs;
   };
-  const merged = [...toPull].filter(([pull]) => within(mergedAt(pull))).map(([pull, cost]) => ({
-    pull,
-    usd: cost.usd,
-    tokens: cost.tokens,
-    week: localWeekOf(mergedAt(pull) as string),
-    project: [...cost.projects].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0],
-  }));
+  const merged = [...toPull].filter(([pull]) => within(mergedAt(pull))).map(([pull, cost]) => {
+    const milestoneAgents = pullMilestoneAgents.get(pull);
+    const allAgents = new Set<string>(cost.agents);
+    if (milestoneAgents) {
+      for (const agent of milestoneAgents) allAgents.add(agent);
+    }
+    const known = github.get(pull);
+    const lines = known?.additions != null ? known.additions + (known.deletions ?? 0) : null;
+    return {
+      pull,
+      usd: cost.usd,
+      tokens: cost.tokens,
+      week: localWeekOf(mergedAt(pull) as string),
+      project: [...cost.projects].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0],
+      lines,
+      size_bucket: lines !== null ? sizeBucket(lines) : null,
+      agents: [...allAgents].sort(),
+    };
+  });
+
+  return {
+    fromMs,
+    toMs,
+    ranged,
+    github,
+    sources,
+    within,
+    byClass,
+    merged,
+  };
+}
+
+export function getAnalyticsOutcomes(params: AnalyticsParams = {}, db: Database = getDb()): AnalyticsOutcomes {
+  const { fromMs, toMs, ranged, github, sources, within, byClass, merged } = collectOutcomeAttribution(params, db);
   const mergedSet = new Set(merged.map(row => row.pull));
 
   const totalUsd = ranged.reduce((sum, row) => sum + row.cost_usd, 0);
@@ -3589,10 +3659,6 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}): AnalyticsOut
     }
   }
 
-  const sized = merged.map(row => {
-    const known = github.get(row.pull);
-    return { usd: row.usd, lines: known?.additions != null ? known.additions + (known.deletions ?? 0) : null };
-  });
   const byProject = new Map<string, number[]>();
   for (const row of merged) {
     if (row.usd <= 0) continue;
@@ -3622,17 +3688,95 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}): AnalyticsOut
     merged_prs: { ...outcomeCostStats(merged.map(row => row.usd)), all_in_usd: merged.length > 0 ? roundCost(totalUsd / merged.length) : null },
     weeks,
     sizes: SIZE_BUCKETS.map(bucket => {
-      const costs = sized.filter(row => row.lines !== null && sizeBucket(row.lines) === bucket).map(row => row.usd);
+      const costs = merged.filter(row => row.size_bucket === bucket).map(row => row.usd);
       const stats = outcomeCostStats(costs);
       return { bucket, prs: stats.prs, median_usd: stats.median_usd };
     }),
-    unknown_size: sized.filter(row => row.lines === null).length,
+    unknown_size: merged.filter(row => row.size_bucket === null).length,
     projects: poolProjects([...byProject].map(([project, costs]) => ({ project, costs })))
       .map(row => ({ ...row, median_usd: roundCost(row.median_usd), pooled_usd: roundCost(row.pooled_usd) }))
       .sort((a, b) => b.prs - a.prs || a.project.localeCompare(b.project)),
     coverage: {
       observable_share: totalUsd > 0 ? (totalUsd - unobservable) / totalUsd : null,
       lookups,
+      github_merged: githubMerged ? githubMerged.length : null,
+      github_linked: githubMerged ? githubMerged.filter(pull => mergedSet.has(pull)).length : null,
+      truncated_commit_lists: [...mergedSet].filter(pull => {
+        const known = github.get(pull);
+        return known?.commit_count != null && known.commit_count > known.listed;
+      }).length,
+      membership,
+    },
+  };
+}
+
+export interface OutcomeComparisonQueryParams {
+  date_from?: string;
+  date_to?: string;
+  project?: string;
+  baseline?: string;
+  comparison?: string;
+  minCellPrs?: number;
+}
+
+export interface OutcomeComparisonReport extends OutcomeComparisonResult {
+  filter: {
+    date_from: string | null;
+    date_to: string | null;
+    project: string | null;
+  };
+  coverage: {
+    observable_share: number | null;
+    github_merged: number | null;
+    github_linked: number | null;
+    truncated_commit_lists: number;
+    membership: { github: number; local: number; none: number };
+  };
+}
+
+export function getOutcomeComparison(
+  params: OutcomeComparisonQueryParams = {},
+  db: Database = getDb(),
+): OutcomeComparisonReport {
+  const { ranged, github, sources, within, byClass, merged } = collectOutcomeAttribution(
+    { date_from: params.date_from, date_to: params.date_to, project: params.project },
+    db,
+  );
+  const records: OutcomePullRequestRecord[] = merged.map(row => ({
+    project: row.project,
+    size_bucket: row.size_bucket,
+    usd: row.usd,
+    tokens: row.tokens,
+    agents: row.agents,
+  }));
+  const options: OutcomeComparisonOptions = {
+    baseline: params.baseline ? browserAgentName(params.baseline) : 'claude',
+    comparison: params.comparison ? browserAgentName(params.comparison) : 'codex',
+    minCellPrs: params.minCellPrs,
+  };
+  const comparison = compareAgentOutcomes(records, options);
+  const mergedSet = new Set(merged.map(row => row.pull));
+  const totalUsd = ranged.reduce((sum, row) => sum + row.cost_usd, 0);
+  const unobservable = byClass.get('unobservable') ?? 0;
+  const githubMerged = !params.project && github.size > 0
+    ? [...github].filter(([, row]) => row.state === 'MERGED' && row.author_is_bot !== 1 && within(row.merged_at)).map(([pull]) => pull)
+    : null;
+  const membership = { github: 0, local: 0, none: 0 };
+  for (const pull of mergedSet) {
+    const kinds = sources.get(pull);
+    if (kinds?.has('github')) membership.github += 1;
+    else if (kinds?.has('local')) membership.local += 1;
+    else membership.none += 1;
+  }
+  return {
+    ...comparison,
+    filter: {
+      date_from: params.date_from ?? null,
+      date_to: params.date_to ?? null,
+      project: params.project ?? null,
+    },
+    coverage: {
+      observable_share: totalUsd > 0 ? Math.round(((totalUsd - unobservable) / totalUsd) * 10_000) / 10_000 : null,
       github_merged: githubMerged ? githubMerged.length : null,
       github_linked: githubMerged ? githubMerged.filter(pull => mergedSet.has(pull)).length : null,
       truncated_commit_lists: [...mergedSet].filter(pull => {
@@ -4539,9 +4683,14 @@ export function usageRowsStatement(params: UsageParams = {}, extraConditions: st
  * Model, provider and tier filters apply here, after the read; `extraConditions`
  * (binding `extraValues`) narrow the read itself.
  */
-export function getUsageRows(params: UsageParams = {}, extraConditions: string[] = [], extraValues: unknown[] = []): UsageRow[] {
+export function getUsageRows(
+  params: UsageParams = {},
+  extraConditions: string[] = [],
+  extraValues: unknown[] = [],
+  db: Database = getDb(),
+): UsageRow[] {
   const statement = usageRowsStatement(params, extraConditions, extraValues);
-  const rows = getDb().prepare(statement.sql).all(...statement.values) as UsageDbRow[];
+  const rows = db.prepare(statement.sql).all(...statement.values) as UsageDbRow[];
 
   const selected: UsageRow[] = [];
   for (const row of rows) {

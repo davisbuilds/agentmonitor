@@ -1351,6 +1351,7 @@ pnpm build
 pnpm --silent verify probe health --json                     # build/staleness, listener, DB and WAL sizes
 pnpm --silent verify probe ingestion --json                  # import/watcher state of discoverable conversations
 pnpm --silent verify probe monitor-stats --agent codex --json # per-statement timing and query plan
+pnpm --silent verify probe outcome-comparison --json          # controlled (project, size) cost-per-outcome comparison
 pnpm --silent verify probe quota-forecast --json             # quota coverage and conditional pace backtests
 pnpm --silent verify probe snapshot --json                   # disposable copy for probes that write
 pnpm --silent verify probe resync <transcript.jsonl> [--db <snapshot>] --json
@@ -1625,6 +1626,21 @@ rather than raw `coverage`, which also counts spawns the store never received.
 
 ```bash
 pnpm --silent verify probe subagent-links --db <snapshot-file> --json
+```
+
+`outcome-comparison` runs a read-only controlled cost-per-outcome comparison
+over merged pull requests using the same session-timeline attribution and
+`SIZE_BUCKETS` (`<200`, `200-499`, `500-999`, `1000+`) as
+`getAnalyticsOutcomes`. It groups single-agent merged pull requests into
+`(project, size_bucket)` cells, separates mixed-agent and unknown-size pull
+requests, and computes both combined-count and overlap-weighted controlled
+differences exclusively across cells where both agents meet `--min-cell-prs`
+(default `3`). Non-overlapping and under-powered cells are reported separately
+so thin overlap is never mistaken for a controlled result.
+
+```bash
+pnpm --silent verify probe outcome-comparison --json
+pnpm --silent verify probe outcome-comparison --from 2026-09-01 --to 2026-12-01 --min-cell-prs 3 --pair claude,codex --json
 ```
 
 Schema version 36 adds `browsing_sessions.agent_handle` and

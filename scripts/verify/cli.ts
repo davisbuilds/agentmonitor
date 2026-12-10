@@ -8,6 +8,7 @@ import { runScenario } from './run.js';
 import { probes, runProbe } from './probe.js';
 import { compareReaders } from './reader-differential.js';
 import { comparePipelines } from './pipeline-differential.js';
+import { browserAgentName } from '../../src/util/agent-identity.js';
 
 const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify list [--json]
@@ -17,8 +18,9 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify inspect <session-or-evidence-DIR> [--json]
   pnpm --silent verify advance <session-DIR> [--json]
   pnpm --silent verify stop <session-DIR> [--json]
-  pnpm --silent verify probe <health|ingestion|monitor-stats|quota-forecast|snapshot|reclaim|subagent-links> [--db PATH] [--json]
+  pnpm --silent verify probe <health|ingestion|monitor-stats|outcome-comparison|quota-forecast|snapshot|reclaim|subagent-links> [--db PATH] [--json]
        [--agent A] [--since ISO] [--runs N] [--url URL] [--timeout-ms N]
+       [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--project NAME] [--min-cell-prs N] [--pair A,B] (outcome-comparison only)
        [--assume-single-account claude|codex|antigravity ...] (quota-forecast only; repeatable)
   Ingestion scope: [--claude-dir DIR] [--codex-home DIR] [--antigravity-dir DIR] [--exclude PATTERN ...]
   pnpm --silent verify probe resync <transcript.jsonl> [--db SNAPSHOT] [--append-lines N] [--retain-transcripts] [--json]
@@ -80,6 +82,7 @@ try {
     'claude-dir': { type: 'string' }, 'codex-home': { type: 'string' }, 'antigravity-dir': { type: 'string' },
     exclude: { type: 'string', multiple: true },
     db: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, since: { type: 'string' },
+    from: { type: 'string' }, to: { type: 'string' }, project: { type: 'string' }, 'min-cell-prs': { type: 'string' }, pair: { type: 'string' },
     runs: { type: 'string' }, 'append-lines': { type: 'string' }, 'timeout-ms': { type: 'string' },
     index: { type: 'string' }, 'index-sql': { type: 'string' }, 'convert-copy': { type: 'string' },
     corpus: { type: 'string', multiple: true }, table: { type: 'string', multiple: true },
@@ -94,8 +97,12 @@ try {
     if (positionals.length !== expected) throw new Error(`Invalid arguments for ${command}; use --help`);
     if (command !== 'run' && (values.session || values['max-api-ms'] || values['max-ui-ms'])) throw new Error('Run options require run');
     const discoveryOptions = ['claude-dir', 'codex-home', 'antigravity-dir', 'exclude'] as const;
-    const probeOptions = ['assume-single-account', 'retain-transcripts', ...discoveryOptions, 'db', 'url', 'agent', 'since', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
+    const probeOptions = ['assume-single-account', 'retain-transcripts', ...discoveryOptions, 'db', 'url', 'agent', 'since', 'from', 'to', 'project', 'min-cell-prs', 'pair', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
     if (command !== 'probe' && probeOptions.some(name => values[name] !== undefined)) throw new Error('Probe options require probe');
+    if ((values.from !== undefined || values.to !== undefined || values.project !== undefined || values['min-cell-prs'] !== undefined || values.pair !== undefined)
+      && (command !== 'probe' || target !== 'outcome-comparison')) {
+      throw new Error('--from, --to, --project, --min-cell-prs, and --pair require probe outcome-comparison');
+    }
     if (values['assume-single-account'] !== undefined && (command !== 'probe' || target !== 'quota-forecast')) throw new Error('--assume-single-account requires probe quota-forecast');
     if (values['assume-single-account']?.some(provider => !['claude', 'codex', 'antigravity'].includes(provider))) throw new Error('--assume-single-account requires claude, codex, or antigravity');
     if (values['retain-transcripts'] && (command !== 'probe' || target !== 'resync')) throw new Error('--retain-transcripts requires probe resync');
@@ -120,6 +127,30 @@ try {
       if (!values.db) throw new Error('probe pipelines requires --db SNAPSHOT');
       if (!values.corpus || values.corpus.length !== 1) throw new Error('probe pipelines requires exactly one --corpus DIR');
     }
+    const calendarDay = (value: string | undefined, name: string) => {
+      if (value === undefined) return undefined;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error(`${name} must be YYYY-MM-DD`);
+      const parsed = new Date(`${value}T00:00:00Z`);
+      if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+        throw new Error(`${name} must be a valid calendar date`);
+      }
+      return value;
+    };
+    const agentPair = (value: string | undefined): [string, string] | undefined => {
+      if (value === undefined) return undefined;
+      const parts = value.split(',').map(part => part.trim()).filter(Boolean);
+      if (parts.length !== 2) {
+        throw new Error('--pair must name two distinct agents as baseline,comparison');
+      }
+      const normalized: [string, string] = [browserAgentName(parts[0]), browserAgentName(parts[1])];
+      if (normalized[0] === normalized[1]) {
+        throw new Error('--pair must name two distinct agents as baseline,comparison');
+      }
+      return normalized;
+    };
+    const fromDay = calendarDay(values.from, '--from');
+    const toDay = calendarDay(values.to, '--to');
+    if (fromDay && toDay && fromDay > toDay) throw new Error('--from must not be after --to');
     const count = (value: string | undefined, name: string) => {
       if (value === undefined) return undefined;
       if (!/^\d+$/.test(value) || Number(value) < 1) throw new Error(`${name} must be a positive integer`);
@@ -139,6 +170,9 @@ try {
           assumeSingleAccount: values['assume-single-account'] as ProviderName[] | undefined, retainTranscripts: values['retain-transcripts'],
           claudeDir: values['claude-dir'], codexHome: values['codex-home'], antigravityDir: values['antigravity-dir'], excludePatterns: values.exclude,
           db: values.db, url: values.url, agent: values.agent, since: values.since,
+          from: fromDay, to: toDay, project: values.project,
+          minCellPrs: count(values['min-cell-prs'], '--min-cell-prs'),
+          pair: agentPair(values.pair),
           runs: count(values.runs, '--runs'), appendLines: count(values['append-lines'], '--append-lines'),
           timeoutMs: count(values['timeout-ms'], '--timeout-ms'), transcript: positionals[2], signal: abort.signal,
           index: values.index, indexSql: values['index-sql'], corpus: values.corpus,
