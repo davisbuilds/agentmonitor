@@ -14,6 +14,11 @@ import type { Database } from 'better-sqlite3';
 
 import { getDb } from '../db/connection.js';
 import {
+  overlappingOtelUsageCondition,
+  usageMetricPresenceCondition,
+  usageTimestampExpression,
+} from '../db/usage-reconciliation.js';
+import {
   applyEventToToolOutcomeAccumulator,
   classifyEventTimestampCoverage,
   classifyEventToolOutcomeAccumulator,
@@ -45,7 +50,7 @@ import type {
  * changes; the startup guard re-backfills every row whose stored version
  * differs, so derivation changes propagate without a manual reset.
  */
-const SESSION_TRACE_SUMMARY_VERSION = 'sts:v6';
+const SESSION_TRACE_SUMMARY_VERSION = 'sts:v7';
 
 /**
  * Stable, deterministic trace id for a session. The lean view presents one trace
@@ -217,7 +222,7 @@ type EventRollupSource = Pick<
   EventProjectionSource,
   | 'tokens_in' | 'tokens_out' | 'cache_read_tokens' | 'cache_write_tokens' | 'cost_usd' | 'cost_source'
   | 'duration_ms' | 'status' | 'model' | 'event_type' | 'tool_name' | 'client_timestamp' | 'created_at' | 'metadata'
->;
+> & { usage_overlapped?: number };
 
 type EventSummarySource = EventRollupSource & Pick<EventProjectionSource, 'id' | 'event_id' | 'agent_type' | 'source'>;
 
@@ -258,11 +263,13 @@ function rollupFromEvents(events: readonly EventRollupSource[]): MeasureRollup {
   };
   const modelCounts = new Map<string, number>();
   for (const event of events) {
-    rollup.tokensIn += event.tokens_in;
-    rollup.tokensOut += event.tokens_out;
-    rollup.cacheRead += event.cache_read_tokens;
-    rollup.cacheWrite += event.cache_write_tokens;
-    rollup.cost += event.cost_usd ?? 0;
+    if (!event.usage_overlapped) {
+      rollup.tokensIn += event.tokens_in;
+      rollup.tokensOut += event.tokens_out;
+      rollup.cacheRead += event.cache_read_tokens;
+      rollup.cacheWrite += event.cache_write_tokens;
+      rollup.cost += event.cost_usd ?? 0;
+    }
     rollup.latency += event.duration_ms ?? 0;
     if (event.status === 'error') rollup.errorCount += 1;
     if (event.model) modelCounts.set(event.model, (modelCounts.get(event.model) ?? 0) + 1);
@@ -396,8 +403,9 @@ function readSessionItemToolOutcomeCoverage(
 export function deriveSessionTraceSummary(sessionId: string, db: Database = getDb()): SessionTraceSummary {
   const events = db.prepare(`
     SELECT id, event_id, agent_type, source, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, cost_source, duration_ms,
-           status, model, event_type, tool_name, client_timestamp, created_at, metadata
-    FROM events WHERE session_id = ?
+           status, model, event_type, tool_name, client_timestamp, created_at, metadata,
+           CASE WHEN ${overlappingOtelUsageCondition('e')} THEN 1 ELSE 0 END AS usage_overlapped
+    FROM events e WHERE session_id = ?
   `).all(sessionId) as EventSummarySource[];
   let rollup: MeasureRollup;
   let metadata: SessionMetadata;
@@ -448,6 +456,8 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
 interface EventRowForSummary {
   session_id: string;
   agent_type: string | null;
+  source: string | null;
+  usage_overlapped: number;
   project: string | null;
   model: string | null;
   tokens_in: number;
@@ -539,16 +549,69 @@ function readOtelEventName(metadata: string | null): string | null {
   }
 }
 
+interface UsageDelta {
+  tokens_in: number;
+  tokens_out: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number;
+}
+
+function countedUsageDelta(db: Database, eventId: number, event: EventRowForSummary): UsageDelta {
+  if (event.usage_overlapped) {
+    return { tokens_in: 0, tokens_out: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0 };
+  }
+  const own: UsageDelta = {
+    tokens_in: event.tokens_in,
+    tokens_out: event.tokens_out,
+    cache_read_tokens: event.cache_read_tokens,
+    cache_write_tokens: event.cache_write_tokens,
+    cost_usd: event.cost_usd ?? 0,
+  };
+  if (event.source !== 'import') return own;
+  const covered = db.prepare(`
+    SELECT COALESCE(SUM(o.tokens_in), 0) AS tokens_in, COALESCE(SUM(o.tokens_out), 0) AS tokens_out,
+           COALESCE(SUM(o.cache_read_tokens), 0) AS cache_read_tokens,
+           COALESCE(SUM(o.cache_write_tokens), 0) AS cache_write_tokens,
+           COALESCE(SUM(o.cost_usd), 0) AS cost_usd
+    FROM events e
+    JOIN events o ON o.session_id = e.session_id AND o.agent_type = e.agent_type
+    WHERE e.id = @id
+      AND ${usageMetricPresenceCondition('e')}
+      AND o.source = 'otel'
+      AND ${usageMetricPresenceCondition('o')}
+      AND ${usageTimestampExpression('o')} <= ${usageTimestampExpression('e')}
+      AND NOT EXISTS (
+        SELECT 1 FROM events i
+        WHERE i.session_id = o.session_id
+          AND i.agent_type = o.agent_type
+          AND i.source = 'import'
+          AND i.id != @id
+          AND ${usageMetricPresenceCondition('i')}
+          AND ${usageTimestampExpression('i')} >= ${usageTimestampExpression('o')}
+      )
+  `).get({ id: eventId }) as UsageDelta;
+  return {
+    tokens_in: own.tokens_in - covered.tokens_in,
+    tokens_out: own.tokens_out - covered.tokens_out,
+    cache_read_tokens: own.cache_read_tokens - covered.cache_read_tokens,
+    cache_write_tokens: own.cache_write_tokens - covered.cache_write_tokens,
+    cost_usd: own.cost_usd - covered.cost_usd,
+  };
+}
+
 export function bumpSessionTraceSummaryForEvent(eventId: number): void {
   const db = getDb();
   const event = db.prepare(`
-    SELECT session_id, agent_type, project, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
+    SELECT session_id, agent_type, source, project, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
            cost_usd, cost_source, duration_ms, status, event_type, tool_name,
            client_timestamp, created_at, metadata,
-           COALESCE(client_timestamp, created_at) AS ts
-    FROM events WHERE id = ?
+           COALESCE(client_timestamp, created_at) AS ts,
+           CASE WHEN ${overlappingOtelUsageCondition('e')} THEN 1 ELSE 0 END AS usage_overlapped
+    FROM events e WHERE id = ?
   `).get(eventId) as EventRowForSummary | undefined;
   if (!event) return;
+  const usage = countedUsageDelta(db, eventId, event);
 
   const eventInput: EventCoverageInput = {
     tokens_in: event.tokens_in,
@@ -606,11 +669,7 @@ export function bumpSessionTraceSummaryForEvent(eventId: number): void {
     model: event.model,
     ts: effectiveTs,
     is_err: isErr,
-    tokens_in: event.tokens_in,
-    tokens_out: event.tokens_out,
-    cache_read_tokens: event.cache_read_tokens,
-    cache_write_tokens: event.cache_write_tokens,
-    cost_usd: event.cost_usd ?? 0,
+    ...usage,
     duration: event.duration_ms ?? 0,
     coverage_json: JSON.stringify(eventCov),
     projection_version: SESSION_TRACE_SUMMARY_VERSION,
