@@ -641,7 +641,7 @@ function checkCodexImportDue(
   const checkOptions = { parserVersion: importParserVersion };
   if (isCodexImportPaginated(active, members)) {
     let depStamp: string | undefined;
-    let fresh = false;
+    let fresh: boolean;
     try {
       depStamp = codexRolloutDependencyStamp(members, inventory);
       fresh = members.length > 0 && members.every(member => {
