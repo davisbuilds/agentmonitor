@@ -569,28 +569,33 @@ function countedUsageDelta(db: Database, eventId: number, event: EventRowForSumm
     cost_usd: event.cost_usd ?? 0,
   };
   if (event.source !== 'import') return own;
+  const window = db.prepare(`
+    SELECT ${usageTimestampExpression('e')} AS upper,
+           (SELECT ${usageTimestampExpression('i')} FROM events i
+            WHERE i.session_id = e.session_id
+              AND i.agent_type = e.agent_type
+              AND i.source = 'import'
+              AND ${usageMetricPresenceCondition('i')}
+              AND i.id != e.id
+            ORDER BY ${usageTimestampExpression('i')} DESC
+            LIMIT 1) AS lower
+    FROM events e
+    WHERE e.id = ? AND ${usageMetricPresenceCondition('e')}
+  `).get(eventId) as { upper: string | null; lower: string | null } | undefined;
+  if (!window?.upper || (window.lower !== null && window.lower >= window.upper)) return own;
   const covered = db.prepare(`
     SELECT COALESCE(SUM(o.tokens_in), 0) AS tokens_in, COALESCE(SUM(o.tokens_out), 0) AS tokens_out,
            COALESCE(SUM(o.cache_read_tokens), 0) AS cache_read_tokens,
            COALESCE(SUM(o.cache_write_tokens), 0) AS cache_write_tokens,
            COALESCE(SUM(o.cost_usd), 0) AS cost_usd
-    FROM events e
-    JOIN events o ON o.session_id = e.session_id AND o.agent_type = e.agent_type
-    WHERE e.id = @id
-      AND ${usageMetricPresenceCondition('e')}
+    FROM events o
+    WHERE o.session_id = @session_id
+      AND ${usageTimestampExpression('o')} <= @upper
+      AND ${usageTimestampExpression('o')} > @lower
       AND o.source = 'otel'
+      AND o.agent_type = @agent_type
       AND ${usageMetricPresenceCondition('o')}
-      AND ${usageTimestampExpression('o')} <= ${usageTimestampExpression('e')}
-      AND NOT EXISTS (
-        SELECT 1 FROM events i
-        WHERE i.session_id = o.session_id
-          AND i.agent_type = o.agent_type
-          AND i.source = 'import'
-          AND i.id != @id
-          AND ${usageMetricPresenceCondition('i')}
-          AND ${usageTimestampExpression('i')} >= ${usageTimestampExpression('o')}
-      )
-  `).get({ id: eventId }) as UsageDelta;
+  `).get({ session_id: event.session_id, agent_type: event.agent_type, upper: window.upper, lower: window.lower ?? '' }) as UsageDelta;
   return {
     tokens_in: own.tokens_in - covered.tokens_in,
     tokens_out: own.tokens_out - covered.tokens_out,

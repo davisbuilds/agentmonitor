@@ -289,3 +289,20 @@ test('an imported row removes the OTEL usage it newly covers from the incrementa
   assert.equal(stored.tokens_in, derived.tokens_in);
   assert.equal(Math.round(stored.cost_usd * 1e6), Math.round(derived.cost_usd * 1e6));
 });
+
+test('an imported row leaves out OTEL usage an earlier import already covered', () => {
+  insertUsageEvent(2030, 's-ov-boundary', 'otel', '2026-05-04T13:00:00Z', 700, 0.7);
+  bumpSessionTraceSummaryForEvent(2030);
+  insertUsageEvent(2031, 's-ov-boundary', 'import', '2026-05-04T13:05:00Z', 60, 0.3);
+  bumpSessionTraceSummaryForEvent(2031);
+  insertUsageEvent(2032, 's-ov-boundary', 'otel', '2026-05-04T13:10:00Z', 40, 0.2);
+  bumpSessionTraceSummaryForEvent(2032);
+  insertUsageEvent(2033, 's-ov-boundary', 'import', '2026-05-04T13:15:00Z', 50, 0.25);
+  bumpSessionTraceSummaryForEvent(2033);
+
+  const stored = storedSummary('s-ov-boundary');
+  const derived = deriveSessionTraceSummary('s-ov-boundary');
+  assert.equal(derived.tokens_in, 110);
+  assert.equal(stored.tokens_in, derived.tokens_in);
+  assert.equal(Math.round(stored.cost_usd * 1e6), Math.round(derived.cost_usd * 1e6));
+});
