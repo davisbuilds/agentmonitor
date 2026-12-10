@@ -1,4 +1,4 @@
-import type { QuotaMonitorData, QuotaMonitorWindow } from './api/client';
+import type { QuotaMonitorBucket, QuotaMonitorData, QuotaMonitorWindow } from './api/client';
 
 export interface QuotaPillEntry {
   provider: QuotaMonitorData['provider'];
@@ -20,8 +20,19 @@ export function quotaProviderLabel(row: QuotaMonitorData): string {
   return PROVIDER_LABELS[row.provider];
 }
 
+export function quotaBuckets(row: QuotaMonitorData): QuotaMonitorBucket[] {
+  if (row.buckets !== undefined) return row.buckets;
+  return [row.primary, row.secondary].flatMap((window, index) => window ? [{
+    ...window, id: String(index), label: null, remaining_amount: null, disabled: false,
+    observed_at: row.windows_observed_at ?? row.updated_at ?? '',
+  }] : []);
+}
+
 export function quotaWindows(row: QuotaMonitorData): QuotaMonitorWindow[] {
-  return [row.primary, row.secondary].filter(Boolean) as QuotaMonitorWindow[];
+  return quotaBuckets(row).flatMap(bucket => !bucket.disabled && bucket.used_percent !== null && bucket.remaining_percent !== null
+    ? [{ used_percent: bucket.used_percent, remaining_percent: bucket.remaining_percent,
+        resets_at: bucket.resets_at, window_minutes: bucket.window_minutes }]
+    : []);
 }
 
 /**
@@ -30,7 +41,7 @@ export function quotaWindows(row: QuotaMonitorData): QuotaMonitorWindow[] {
  */
 export function quotaShowsWindows(row: QuotaMonitorData): boolean {
   return (row.status === 'available' || (row.status === 'error' && row.stale === true))
-    && quotaWindows(row).length > 0;
+    && quotaBuckets(row).length > 0;
 }
 
 /**
@@ -42,6 +53,7 @@ export function quotaPillEntries(rows: QuotaMonitorData[]): QuotaPillEntry[] {
   for (const row of rows) {
     if (!quotaShowsWindows(row)) continue;
     const windows = quotaWindows(row);
+    if (!windows.length) continue;
     const worst = windows.reduce((a, b) => (b.used_percent > a.used_percent ? b : a));
     entries.push({
       provider: row.provider,

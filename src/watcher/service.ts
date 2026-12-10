@@ -1,6 +1,13 @@
+import type Database from 'better-sqlite3';
 import { getDb } from '../db/connection.js';
-import { findMissingSessionProjections, type SyncStats } from './index.js';
+import {
+  ensureParserUpgradeRollback,
+  findMissingSessionProjections,
+  type SyncSessionOutcome,
+  type SyncStats,
+} from './index.js';
 import { syncCoordinator } from './sync-coordinator.js';
+import { ImportScheduler } from './import-scheduler.js';
 import { broadcaster } from '../sse/emitter.js';
 import { broadcastLiveProjection } from '../api/v2/live-stream.js';
 import { config } from '../config.js';
@@ -19,10 +26,131 @@ let activeOverrides: HarnessRootOverrides | undefined;
 let resyncTimer: ReturnType<typeof setInterval> | undefined;
 let sweepController: AbortController | undefined;
 let activeSweep: Promise<void> | undefined;
+let activeImportScheduler: ImportScheduler | undefined;
 let stopping: Promise<void> | undefined;
 
 const debounceMap = new Map<string, ReturnType<typeof setTimeout>>();
 const DEBOUNCE_MS = 500;
+
+export interface SyncWatchedFileOptions {
+  importScheduler?: ImportScheduler | null;
+  excludePatterns?: string[];
+}
+
+export interface StartWatcherOptions {
+  noImport?: boolean;
+  importScheduler?: ImportScheduler;
+}
+
+function sweepImportOptions(adapter: HarnessAdapter, db: Database.Database) {
+  const scheduler = activeImportScheduler;
+  if (!scheduler?.isEnabledFor(adapter.id)) return {};
+  return {
+    importParserVersion: adapter.importParserVersion,
+    onOutcome: (_filePath: string, outcome: SyncSessionOutcome) => {
+      if (!outcome.importDue) return;
+      scheduler.enqueueSweepImport({
+        harnessId: adapter.id,
+        filePath: outcome.importDue.filePath,
+        db,
+        stamp: outcome.importDue.stamp,
+        familyStamp: outcome.importDue.familyStamp,
+        codexInventory: outcome.importDue.codexInventory,
+        excludePatterns: config.sync.excludePatterns,
+        importParserVersion: adapter.importParserVersion,
+      });
+    },
+  };
+}
+
+export function syncWatchedFileNow(
+  adapter: HarnessAdapter,
+  filePath: string,
+  db: Database.Database = getDb(),
+  options?: SyncWatchedFileOptions,
+): SyncSessionOutcome {
+  const scheduler = options?.importScheduler !== undefined ? options.importScheduler : activeImportScheduler;
+  const useScheduler = Boolean(scheduler?.isEnabledFor(adapter.id));
+  const excludePatterns = options?.excludePatterns ?? config.sync.excludePatterns;
+  const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => {
+    const synced = adapter.syncFile(
+      db,
+      filePath,
+      useScheduler
+        ? { importParserVersion: adapter.importParserVersion, excludePatterns }
+        : { excludePatterns },
+    );
+    if (synced.importDue && useScheduler && scheduler) {
+      scheduler.requestImport({
+        harnessId: adapter.id,
+        filePath: synced.importDue.filePath,
+        db,
+        stamp: synced.importDue.stamp,
+        familyStamp: synced.importDue.familyStamp,
+        importParserVersion: adapter.importParserVersion,
+        preRead: synced.importDue.preRead,
+        codexReadCache: synced.importDue.codexReadCache,
+        codexInventory: synced.importDue.codexInventory,
+        excludePatterns,
+        inFileSync: true,
+      });
+    }
+    return synced;
+  });
+
+  if (outcome.result === 'parsed') {
+    const sessionId = outcome.session_id ?? adapter.sessionIdFromFilePath(filePath);
+    const integrationMode = outcome.integration_mode ?? adapter.defaultIntegrationMode;
+    const fidelity = outcome.fidelity ?? adapter.defaultFidelity;
+    console.log(`[watcher] Parsed ${adapter.id} session: ${sessionId}`);
+    if (outcome.live) {
+      broadcastLiveProjection({
+        session_id: sessionId,
+        live_status: outcome.live.live_status,
+        integration_mode: integrationMode,
+        fidelity,
+        last_item_at: outcome.live.last_item_at,
+        inserted_turns: outcome.live.inserted_turns,
+        inserted_items: outcome.live.inserted_items,
+        reset: outcome.live.reset,
+      });
+    }
+
+    if (broadcaster.clientCount > 0) {
+      if (outcome.sessionStatus === 'active' && outcome.ingestedEvents?.length) {
+        for (const eventRow of outcome.ingestedEvents) {
+          broadcaster.broadcast('event', eventRow as unknown as Record<string, unknown>);
+        }
+      }
+      broadcaster.broadcast('session_update', {
+        type: 'session_parsed',
+        session_id: sessionId,
+      });
+      if (outcome.live) {
+        broadcaster.broadcast('session_update', {
+          type: 'session_presence',
+          session_id: sessionId,
+          live_status: outcome.live.live_status,
+          integration_mode: integrationMode,
+          fidelity,
+        });
+        broadcaster.broadcast('session_update', {
+          type: 'turn_update',
+          session_id: sessionId,
+          inserted_turns: outcome.live.inserted_turns,
+          reset: outcome.live.reset,
+        });
+        broadcaster.broadcast('session_update', {
+          type: 'item_delta',
+          session_id: sessionId,
+          inserted_items: outcome.live.inserted_items,
+          last_item_at: outcome.live.last_item_at,
+        });
+      }
+    }
+  }
+  return outcome;
+}
 
 function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
   const signal = sweepController?.signal;
@@ -49,60 +177,7 @@ function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
       return;
     }
 
-    const db = getDb();
-    const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => adapter.syncFile(db, filePath));
-
-    if (outcome.result === 'parsed') {
-      const sessionId = outcome.session_id ?? adapter.sessionIdFromFilePath(filePath);
-      const integrationMode = outcome.integration_mode ?? adapter.defaultIntegrationMode;
-      const fidelity = outcome.fidelity ?? adapter.defaultFidelity;
-      console.log(`[watcher] Parsed ${adapter.id} session: ${sessionId}`);
-      if (outcome.live) {
-        broadcastLiveProjection({
-          session_id: sessionId,
-          live_status: outcome.live.live_status,
-          integration_mode: integrationMode,
-          fidelity,
-          last_item_at: outcome.live.last_item_at,
-          inserted_turns: outcome.live.inserted_turns,
-          inserted_items: outcome.live.inserted_items,
-          reset: outcome.live.reset,
-        });
-      }
-
-      if (broadcaster.clientCount > 0) {
-        if (outcome.sessionStatus === 'active' && outcome.ingestedEvents?.length) {
-          for (const eventRow of outcome.ingestedEvents) {
-            broadcaster.broadcast('event', eventRow as unknown as Record<string, unknown>);
-          }
-        }
-        broadcaster.broadcast('session_update', {
-          type: 'session_parsed',
-          session_id: sessionId,
-        });
-        if (outcome.live) {
-          broadcaster.broadcast('session_update', {
-            type: 'session_presence',
-            session_id: sessionId,
-            live_status: outcome.live.live_status,
-            integration_mode: integrationMode,
-            fidelity,
-          });
-          broadcaster.broadcast('session_update', {
-            type: 'turn_update',
-            session_id: sessionId,
-            inserted_turns: outcome.live.inserted_turns,
-            reset: outcome.live.reset,
-          });
-          broadcaster.broadcast('session_update', {
-            type: 'item_delta',
-            session_id: sessionId,
-            inserted_items: outcome.live.inserted_items,
-            last_item_at: outcome.live.last_item_at,
-          });
-        }
-      }
-    }
+    syncWatchedFileNow(adapter, filePath);
   };
   debounceMap.set(debounceKey, setTimeout(sync, DEBOUNCE_MS));
 }
@@ -123,18 +198,21 @@ function trackSweep(sweep: Promise<void>): Promise<void> {
 
 async function syncHarnessOnReady(adapter: HarnessAdapter, signal: AbortSignal): Promise<void> {
   const releaseSweep = syncCoordinator.beginHarnessSweep(adapter.id);
+  const db = getDb();
   try {
-    const synced = await adapter.syncAllAsync(getDb(), {
+    const synced = await adapter.syncAllAsync(db, {
       ...activeOverrides,
       excludePatterns: config.sync.excludePatterns,
       runtimeConfig: config,
       signal,
+      ...sweepImportOptions(adapter, db),
     });
     if (!signal.aborted && synced.parsed > 0 && broadcaster.clientCount > 0) {
       broadcaster.broadcast('session_update', { type: 'resync', parsed: synced.parsed });
     }
   } finally {
     releaseSweep();
+    activeImportScheduler?.notifySweepComplete(adapter.id);
   }
 }
 
@@ -168,12 +246,32 @@ export function notifyHarnessActivity(id: HarnessId): boolean {
 
 export async function startWatcher(
   overrides?: { claudeDir?: string; codexHome?: string; antigravityDir?: string },
+  options?: StartWatcherOptions,
 ): Promise<void> {
   if (stopping) await stopping;
   if (sweepController) return activeSweep;
+  const schedulerEnabled = !options?.noImport && config.autoImportIntervalMinutes > 0;
+  ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
+    files: adapter.discoverSessionFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+    parserVersion: adapter.watcherParserVersion,
+    watchUpgradeActive: true,
+    importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+    importParserVersion: adapter.importParserVersion,
+    importUpgradeActive: schedulerEnabled,
+  })));
   sweepController = new AbortController();
   const { signal } = sweepController;
   activeOverrides = overrides;
+  activeImportScheduler = options?.importScheduler ?? (
+    schedulerEnabled
+      ? new ImportScheduler({
+          windowMs: config.importThrottleSeconds * 1000,
+          enabled: true,
+          excludePatterns: config.sync.excludePatterns,
+          signal,
+        })
+      : undefined
+  );
   const db = getDb();
   const syncExecutions = () => {
     const result = syncExecutionReceipts(db, config.executionSpoolDir);
@@ -227,9 +325,13 @@ export async function startWatcher(
       const releaseSweep = syncCoordinator.beginHarnessSweep(adapter.id);
       let stats: SyncStats;
       try {
-        stats = await adapter.syncAllAsync(db, syncOptions);
+        stats = await adapter.syncAllAsync(db, {
+          ...syncOptions,
+          ...sweepImportOptions(adapter, db),
+        });
       } finally {
         releaseSweep();
+        activeImportScheduler?.notifySweepComplete(adapter.id);
       }
       if (signal.aborted) return;
       statsById.set(adapter.id, stats);
@@ -298,6 +400,8 @@ export async function startWatcher(
 export function stopWatcher(): Promise<void> {
   if (stopping) return stopping;
   sweepController?.abort();
+  activeImportScheduler?.stop();
+  activeImportScheduler = undefined;
   const drain = activeSweep;
   const handles = [...watcherHandles.values()];
   watcherHandles.clear();

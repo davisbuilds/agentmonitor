@@ -132,7 +132,7 @@ test('Claude OAuth usage writes both plan windows and a history sample', async (
   assert.equal(claude().source, 'claude-statusline');
 });
 
-test('expired, missing and non-plan credentials skip HTTP and leave the last reading intact', async () => {
+test('expired, missing and non-plan credentials mark a gap and retain last-good windows', async () => {
   await postStatusline();
   const reading = claude();
 
@@ -144,8 +144,11 @@ test('expired, missing and non-plan credentials skip HTTP and leave the last rea
   await poll();
 
   assert.equal(requests.length, 0);
-  assert.deepEqual(claude(), reading);
-  assert.deepEqual(sampleCount(), { count: 1 });
+  assert.equal(claude().status, 'error');
+  assert.equal(claude().stale, true);
+  assert.equal(claude().source, 'claude-oauth-usage');
+  assert.deepEqual(claude().primary, reading.primary);
+  assert.equal(claude().windows_observed_at, reading.windows_observed_at);
 });
 
 for (const status of [200, 401, 500]) {
@@ -166,14 +169,18 @@ for (const status of [200, 401, 500]) {
   });
 }
 
-test('an HTTP body timeout preserves the previous successful poll', async () => {
+test('an HTTP body timeout marks a gap while preserving the previous successful windows', async () => {
   await poll();
   assert.equal(claude().source, 'claude-oauth-usage');
   const reading = claude();
   respond = (_, res) => res.writeHead(200).flushHeaders();
   await poll(250);
   assert.equal(requests.length, 2);
-  assert.deepEqual(claude(), reading);
+  assert.equal(claude().status, 'error');
+  assert.equal(claude().stale, true);
+  assert.deepEqual(claude().primary, reading.primary);
+  assert.deepEqual(claude().secondary, reading.secondary);
+  assert.equal(claude().windows_observed_at, reading.windows_observed_at);
 });
 
 test('the bearer token is absent from process output and every SQLite file', async (t) => {
@@ -196,7 +203,9 @@ test('the bearer token is absent from process output and every SQLite file', asy
   await poll();
 
   assert.equal(reading.source, 'claude-oauth-usage');
-  assert.deepEqual(claude(), reading);
+  assert.equal(claude().status, 'error');
+  assert.deepEqual(claude().primary, reading.primary);
+  assert.equal(claude().windows_observed_at, reading.windows_observed_at);
   assert.equal(requests.length, 2);
   const files = fs.readdirSync(tempDir).filter(name => name.startsWith(path.basename(dbPath)));
   assert.ok(files.includes(path.basename(dbPath)));

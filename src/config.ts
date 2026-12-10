@@ -43,6 +43,9 @@ interface QuotaConfig {
   codexPollIntervalMs: number;
   claudePollIntervalMs: number;
   claudePollEnabled: boolean;
+  antigravityPollIntervalMs: number;
+  antigravityPollEnabled: boolean;
+  antigravityCommand: string;
 }
 
 interface GitConfig {
@@ -136,6 +139,9 @@ function parseQuotaConfig(env: EnvMap): QuotaConfig {
     codexPollIntervalMs: parseEnvInt(env.AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS, 60_000, 1_000),
     claudePollIntervalMs: parseEnvInt(env.AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS, 300_000, 1_000, 2_147_483_647),
     claudePollEnabled: parseEnvBool(env.AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED, true),
+    antigravityPollIntervalMs: parseEnvInt(env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS, 300_000, 1_000, 2_147_483_647),
+    antigravityPollEnabled: parseEnvBool(env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED, true),
+    antigravityCommand: env.AGENTMONITOR_ANTIGRAVITY_COMMAND?.trim() || 'agy',
   };
 }
 
@@ -264,6 +270,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     maxSseClients: parseEnvInt(env.AGENTMONITOR_MAX_SSE_CLIENTS, 50, 1),
     sseHeartbeatMs: parseEnvInt(env.AGENTMONITOR_SSE_HEARTBEAT_MS, 30000, 1000),
     autoImportIntervalMinutes: parseEnvInt(env.AGENTMONITOR_AUTO_IMPORT_MINUTES, 10, 0),
+    importThrottleSeconds: parseEnvInt(env.AGENTMONITOR_IMPORT_THROTTLE_SECONDS, 30, 1),
     projectsDir: resolveProjectsDir(env, cwd),
     claudeDir: resolveClaudeDir(env, cwd),
     hookSpoolDir: env.AGENTMONITOR_HOOK_SPOOL_DIR

@@ -183,10 +183,10 @@ test('Codex resume-parse checkpoints keep identical reasoning deduplication and 
   assert.equal(chunk2.parsed.metadata.message_count, whole.metadata.message_count);
 });
 
-test('codex-jsonl promotes to full fidelity, projects reasoning to live items, and auto-upgrades parser_version 1 -> 2', () => {
+test('codex-jsonl promotes to full fidelity, projects reasoning to live items, and auto-upgrades parser_version 1 to the current version', () => {
   const db = getDb();
   assert.equal(codexHarnessAdapter.defaultFidelity, 'full');
-  assert.equal(codexHarnessAdapter.watcherParserVersion, 2);
+  assert.ok(codexHarnessAdapter.watcherParserVersion >= 2);
 
   const codexHome = path.join(tempDir, 'codex-upgrade');
   const sessionId = '33333333-2222-4333-8444-555555555555';
@@ -244,7 +244,7 @@ test('codex-jsonl promotes to full fidelity, projects reasoning to live items, a
   });
 
   const watchedVersion = db.prepare('SELECT parser_version FROM watched_files WHERE file_path = ?').pluck().get(path.resolve(filePath));
-  assert.equal(watchedVersion, 2);
+  assert.equal(watchedVersion, codexHarnessAdapter.watcherParserVersion);
 
   const reasoningItems = db.prepare(`
     SELECT payload_json FROM session_items WHERE session_id = ? AND kind = 'reasoning'

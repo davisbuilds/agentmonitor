@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import type { ProviderName } from '../../src/db/queries.js';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { provenance, repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
+import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -15,6 +17,19 @@ export const SUITE_TMP = 'suite-tmp';
 export const SNAPSHOT_FILE = 'agentmonitor.db';
 
 export const probes = [
+  {
+    id: 'quota-forecast',
+    target: 'installed',
+    description: 'Per-pool quota coverage and continuity-aware persistence versus pace backtests, with explicit forecast blockers',
+    limits: [
+      'Read-only per-pool history; legacy samples provide separate coverage only, with no credentials, provider requests, or database changes',
+      'Never joins across collection breaks, context changes or reset changes; unknown source blocks models, and unknown accounts require explicit selected-provider assumptions without conflicting observed identities',
+      'Uses only recorded endpoints at or before each cutoff; held intervals are never interpolated using future observations',
+      'Scores persistence, recent-hour and whole-window pace on the same eligible segments; a near-reset observation is a proxy outcome, not an independent completed cycle',
+      'Constant-pace scenarios are not calibrated predictions; usage may change, and exhaustion times are unvalidated',
+    ],
+    deadline_ms: 60_000,
+  },
   {
     id: 'health',
     target: 'installed',
@@ -43,6 +58,17 @@ export const probes = [
       'Row counts only; result values are not recorded',
     ],
     deadline_ms: 120_000,
+  },
+  {
+    id: 'subagent-links',
+    target: 'installed',
+    description: 'Subagent link coverage per agent: subagent sessions a spawn call links to, and why the rest are unlinked (parent session absent, spawn named in stored rows but not linked, or no stored record of the spawn), with spawn-call handle and link rates',
+    limits: [
+      'Counts from a read-only connection; no session ids, handles or content',
+      'Store only: a spawn the store never received (a deleted or truncated parent transcript, a slash-command fork) counts as unnamed, not as a linking defect',
+      'Claude spawns are named by a stored spawn call\'s handle or an `agentId:` line in a stored result of the parent or a sibling; other agents by a stored spawn call\'s handle',
+    ],
+    deadline_ms: 300_000,
   },
   {
     id: 'snapshot',
@@ -96,6 +122,17 @@ export const probes = [
     deadline_ms: 3_600_000,
   },
   {
+    id: 'pipelines',
+    target: 'snapshot',
+    description: 'Pipeline differential: copy a read-only snapshot (--db) and frozen transcript corpus (--corpus), run clean, incremental (chunked with split lines), and steady-state replays of this checkout\'s Claude and Codex watcher + import pipelines with a pinned clock, and dump content-free row/field digests across all 10 Contract tables. Compare two runs with `verify pipelines-compare`',
+    limits: [
+      'Never writes the --db file or --corpus directory: both are copied into the working directory and deleted when the probe ends, even on SIGKILL',
+      'Records content-free field digests and natural keys, not raw transcript content; pins Date.now, file mtimes, empty projects dir, and Codex config.toml',
+      'Runs this checkout\'s dist/; to compare builds, run the probe from each build\'s checkout on the same --db and --corpus',
+    ],
+    deadline_ms: 3_600_000,
+  },
+  {
     id: 'item-integrity',
     target: 'installed',
     description: 'Reference-row integrity: on a read-only connection, count the transcript-backed live items resolver v1 would turn into references (and why the rest stay inline), the payload and table bytes that would free, and the state of existing references (dangling, mismatched, unknown resolver). With --convert-copy DIR, first copy --db into DIR, upgrade the copy with this checkout, convert its items, and analyze the copy',
@@ -142,6 +179,7 @@ export function probeById(id: string) {
 }
 
 export interface ProbeOptions {
+  assumeSingleAccount?: ProviderName[];
   db?: string;
   url?: string;
   agent?: string;
@@ -223,6 +261,18 @@ export function resolveTarget(probe: ReturnType<typeof probeById>, options: Prob
     }
     return { kind: isSnapshot(options.db) ? 'snapshot' : 'explicit', path: fs.realpathSync(options.db), resolved_by: '--db (read-only source, copied)' };
   }
+  if (probe.id === 'pipelines') {
+    if (!options.db || !fs.existsSync(options.db) || !fs.statSync(options.db).isFile()) {
+      throw new Error('pipelines needs --db naming a snapshot file to copy');
+    }
+    if ((fs.statSync(options.db + '-wal', { throwIfNoEntry: false })?.size ?? 0) > 0) {
+      throw new Error(`${options.db} has an uncheckpointed WAL; copy a snapshot made by \`verify probe snapshot\``);
+    }
+    if (!options.corpus || options.corpus.length !== 1 || !fs.existsSync(options.corpus[0]) || !fs.statSync(options.corpus[0]).isDirectory()) {
+      throw new Error('pipelines needs exactly one --corpus naming an existing directory');
+    }
+    return { kind: isSnapshot(options.db) ? 'snapshot' : 'explicit', path: fs.realpathSync(options.db), resolved_by: '--db (read-only source, copied)' };
+  }
   if (probe.id === 'resync' || drivesApp(probe.id)) {
     if (!options.db && probe.id === 'resync') return { kind: 'scratch', path: path.join(evidence, 'scratch.db'), resolved_by: 'fresh scratch database' };
     if (!options.db || !fs.existsSync(options.db) || !isSnapshot(options.db)) {
@@ -260,7 +310,7 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
   // WHY: Worker processes start in the repo; relative input paths belong to the caller.
   const absolute = (value: string) => path.resolve(value === '~' ? os.homedir()
     : value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value);
-  if (probe.id === 'index-audit' && options.corpus) options = { ...options, corpus: options.corpus.map(absolute) };
+  if ((probe.id === 'index-audit' || probe.id === 'pipelines') && options.corpus) options = { ...options, corpus: options.corpus.map(absolute) };
   if (probe.id === 'ingestion') options = {
     ...options,
     claudeDir: absolute(options.claudeDir ?? (process.env.AGENTMONITOR_CLAUDE_DIR?.trim() || path.join(os.homedir(), '.claude'))),
@@ -282,7 +332,7 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     limits: [...probe.limits] as string[],
     errors: [] as string[],
     content_artifacts: [] as string[],
-    cleanup: ['resync', 'reclaim', 'snapshot', 'index-audit', 'readers'].includes(probe.id) ? 'pending' : 'not_applicable',
+    cleanup: ['resync', 'reclaim', 'snapshot', 'index-audit', 'readers', 'pipelines'].includes(probe.id) ? 'pending' : 'not_applicable',
   };
   const persist = () => writeJson(path.join(directory, 'result.json'), result);
   persist();
@@ -290,6 +340,7 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
   // copy.
   let snapshotDir: string | null = null;
   const readersCopy = path.join(directory, READERS_COPY);
+  const pipelinesCopy = path.join(directory, PIPELINES_COPY);
   let sourceStamp: string | null = null;
   const stampOf = (file: string) => {
     const stat = fs.statSync(file, { bigint: true });
@@ -311,6 +362,12 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       fs.copyFileSync(target.path, readersCopy);
       fs.chmodSync(readersCopy, 0o600);
     }
+    if (probe.id === 'pipelines' && target) {
+      sourceStamp = stampOf(target.path);
+      fs.mkdirSync(path.dirname(pipelinesCopy), { mode: 0o700 });
+      fs.copyFileSync(target.path, pipelinesCopy);
+      fs.chmodSync(pipelinesCopy, 0o600);
+    }
     const request = path.join(directory, 'request.json');
     writeJson(request, { probe: probe.id, target, options: result.request, evidence: directory, snapshot_dir: snapshotDir });
     const env: NodeJS.ProcessEnv = {};
@@ -320,6 +377,12 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     }
     if ((probe.id === 'resync' || drivesApp(probe.id)) && target) env.AGENTMONITOR_DB_PATH = target.path;
     if (probe.id === 'readers') env.AGENTMONITOR_DB_PATH = readersCopy;
+    if (probe.id === 'pipelines') {
+      const realCopyDir = fs.realpathSync(path.dirname(pipelinesCopy));
+      env.AGENTMONITOR_DB_PATH = path.join(realCopyDir, path.basename(pipelinesCopy));
+      env.AGENTMONITOR_CLAUDE_DIR = path.join(realCopyDir, 'corpus', 'claude');
+      env.CODEX_HOME = path.join(realCopyDir, 'corpus', 'codex');
+    }
     if (probe.id === 'item-integrity' && options.convertCopy) {
       const copyDir = path.resolve(options.convertCopy);
       fs.mkdirSync(copyDir, { recursive: true, mode: 0o700 });
@@ -327,11 +390,15 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       result.request.convertCopy = copyDir;
       writeJson(request, { probe: probe.id, target, options: result.request, evidence: directory, snapshot_dir: snapshotDir });
     }
-    if (drivesApp(probe.id) || probe.id === 'readers') {
+    if (drivesApp(probe.id) || probe.id === 'readers' || probe.id === 'pipelines') {
       // WHY: The compiled app reads these paths at startup; the probe must not open live catalogs.
       const empty = path.join(directory, 'empty');
       fs.mkdirSync(empty);
-      Object.assign(env, { AGENTMONITOR_AUTO_IMPORT_MINUTES: '0', AGENTMONITOR_SKILL_CATALOG_DIRS: empty });
+      Object.assign(env, {
+        AGENTMONITOR_AUTO_IMPORT_MINUTES: '0',
+        AGENTMONITOR_SKILL_CATALOG_DIRS: empty,
+        ...(probe.id === 'pipelines' ? { AGENTMONITOR_PROJECTS_DIR: empty } : {}),
+      });
     }
     const log = fs.openSync(path.join(directory, 'worker.log'), 'a', 0o600);
     // WHY: The worker can start another test suite, so a deadline must cover its entire process
@@ -402,9 +469,10 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       }
     }
     if (probe.id === 'index-audit') {
-      // WHY: A timed-out suite cannot remove its own files.
+      // WHY: A timed-out suite cannot remove its own files, and its dying processes can still write one
+      // while this removes the folder (ENOTEMPTY), so the removal retries.
       try {
-        fs.rmSync(path.join(directory, SUITE_TMP), { recursive: true, force: true });
+        fs.rmSync(path.join(directory, SUITE_TMP), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
         result.cleanup = 'complete';
       } catch (error) {
         result.cleanup = 'failed';
@@ -419,6 +487,21 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       try {
         // WHY: Startup migrations on the copy can write a rollback backup beside it; the whole folder holds database content.
         fs.rmSync(path.join(directory, READERS_COPY_DIR), { recursive: true, force: true });
+        result.cleanup = 'complete';
+      } catch (error) {
+        result.cleanup = 'failed';
+        result.status = 'blocked';
+        result.errors.push(`Copy cleanup failed in ${directory}: ${String(error)}`);
+      }
+      if (sourceStamp && result.target && stampOf(result.target.path) !== sourceStamp) {
+        result.status = 'blocked';
+        result.errors.push(`The source ${result.target.path} changed while the probe ran`);
+      }
+    }
+    if (probe.id === 'pipelines') {
+      try {
+        // WHY: Both working DB copies and copied corpus transcripts live inside PIPELINES_COPY_DIR so SIGKILL cleanup removes all content.
+        fs.rmSync(path.join(directory, PIPELINES_COPY_DIR), { recursive: true, force: true });
         result.cleanup = 'complete';
       } catch (error) {
         result.cleanup = 'failed';

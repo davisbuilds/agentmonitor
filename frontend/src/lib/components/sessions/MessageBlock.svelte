@@ -4,6 +4,7 @@
   import { parseSessionText } from '../../session-text';
   import { classifyMessageAuthor } from '../../session-roles';
   import { hasThinkingText, parseMessageBlocks, thinkingText } from '../../transcript-blocks';
+  import { interAgentBlock, interAgentView } from '../../inter-agent';
   import { Badge } from '../ui';
 
   interface Props {
@@ -14,6 +15,11 @@
     pinning?: boolean;
     onpin?: (() => void) | undefined;
     onunpin?: (() => void) | undefined;
+    /** This session's own agent handle; a root session has none. */
+    selfHandle?: string | null;
+    /** The session an agent handle names, when it is stored. */
+    agentSession?: ((handle: string) => string | null) | undefined;
+    onselectsession?: ((id: string) => void) | undefined;
   }
   let {
     message,
@@ -23,6 +29,9 @@
     pinning = false,
     onpin,
     onunpin,
+    selfHandle = null,
+    agentSession,
+    onselectsession,
   }: Props = $props();
 
   let blocks = $derived<ContentBlock[]>(parseMessageBlocks(message.content));
@@ -38,15 +47,19 @@
   // WHY: Share the author classifier so a message cannot be labeled differently from the filter that
   // includes it.
   const author = $derived(classifyMessageAuthor(message));
+  const agentBlock = $derived(author === 'agent' ? interAgentBlock(message) : null);
+  const agentView = $derived(agentBlock ? interAgentView(agentBlock, selfHandle) : null);
+  const linkedSession = $derived(agentView ? agentSession?.(agentView.agent) ?? null : null);
   const roleLabel = $derived(
-    author === 'tool' ? 'Tool' : author === 'you' ? 'You' : author === 'instructions' ? 'Instructions' : agentDisplayName(agent),
+    agentView ? `${agentView.direction === 'from' ? '← from' : '→ to'} ${agentView.agent}`
+      : author === 'tool' ? 'Tool' : author === 'you' ? 'You' : author === 'instructions' ? 'Instructions' : agentDisplayName(agent),
   );
   const quiet = $derived(author === 'tool' || author === 'instructions');
   const roleColor = $derived(
-    quiet ? 'text-text-muted' : author === 'you' ? 'text-accent' : 'text-ok',
+    quiet || author === 'agent' ? 'text-text-muted' : author === 'you' ? 'text-accent' : 'text-ok',
   );
   const borderColor = $derived(
-    quiet ? 'border-line' : author === 'you' ? 'border-accent/30' : 'border-ok/30',
+    author === 'agent' ? 'border-line-strong' : quiet ? 'border-line' : author === 'you' ? 'border-accent/30' : 'border-ok/30',
   );
 
   function togglePin() {
@@ -68,7 +81,17 @@
   data-message-ordinal={message.ordinal}
 >
   <div class="mb-1 flex items-center gap-2">
-    <span class="text-meta font-medium {roleColor}">{roleLabel}</span>
+    <span class="text-meta font-medium {roleColor} {agentView ? 'font-mono' : ''}">{roleLabel}</span>
+    {#if agentView}
+      <Badge tone="neutral">{agentView.type}</Badge>
+      {#if linkedSession && onselectsession}
+        <button
+          type="button"
+          class="text-meta text-text-faint underline-offset-2 transition-colors hover:text-text hover:underline"
+          onclick={() => onselectsession(linkedSession)}
+        >open session</button>
+      {/if}
+    {/if}
     {#if message.timestamp}
       <span class="tabular font-mono text-meta text-text-faint">{formatTimeOfDay(message.timestamp)}</span>
     {/if}
@@ -159,6 +182,13 @@
           <pre class="mt-1 max-h-48 overflow-x-auto overflow-y-auto text-meta text-text-muted">{JSON.stringify(block.input, null, 2)}</pre>
         {/if}
       </div>
+
+    {:else if block.type === 'agent_message'}
+      {#if block.text}
+        <div class="whitespace-pre-wrap break-words text-body leading-relaxed text-text">{block.text}</div>
+      {:else if block.encrypted}
+        <div class="text-meta text-text-faint">Codex encrypts this message; its content is not recorded.</div>
+      {/if}
 
     {:else if block.type === 'tool_result'}
       <div class="my-1 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-sm bg-surface-2 p-2 text-meta {block.is_error ? 'text-danger' : 'text-text-muted'}">

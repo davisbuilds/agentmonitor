@@ -1,8 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
-import { createValidatedDatabaseBackupSync } from './backup.js';
+import { writeRollbackCopy } from './backup.js';
 import { forgetPendingCostIndex } from './pending-cost-index.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
@@ -19,6 +18,8 @@ import {
 import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-references.js';
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
+import { SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
+import { hasPendingClaudeSpawnRepair, repairClaudeSpawnLinks } from './claude-spawn-results.js';
 import {
   hasCodexIdentityRowsToMigrate,
   migrateCodexRolloutIdentity,
@@ -211,9 +212,6 @@ function initSchemaLocked(db: Database, target: number): void {
 
     CREATE INDEX IF NOT EXISTS idx_provider_quotas_updated_at ON provider_quotas(updated_at DESC);
 
-    -- How each provider's quota moved, for burn rate. provider_quotas keeps
-    -- only the latest reading. A row is one reading, held from sampled_at to
-    -- observed_until; see recordProviderQuotaSample for when rows are written.
     CREATE TABLE IF NOT EXISTS provider_quota_samples (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       provider TEXT NOT NULL,
@@ -230,6 +228,45 @@ function initSchemaLocked(db: Database, target: number): void {
 
     CREATE INDEX IF NOT EXISTS idx_provider_quota_samples_provider_time
       ON provider_quota_samples(provider, sampled_at);
+
+    CREATE TABLE IF NOT EXISTS provider_quota_bucket_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider TEXT NOT NULL,
+      bucket_id TEXT NOT NULL,
+      label TEXT,
+      source TEXT,
+      source_version TEXT,
+      account_key TEXT,
+      plan_type TEXT,
+      used_percent REAL,
+      remaining_amount REAL,
+      resets_at TEXT,
+      reset_raw TEXT NOT NULL CHECK (json_valid(reset_raw)),
+      window_minutes REAL,
+      disabled INTEGER NOT NULL CHECK (disabled IN (0, 1)),
+      sampled_at TEXT NOT NULL,
+      observed_until TEXT NOT NULL,
+      observation_count INTEGER NOT NULL DEFAULT 1,
+      max_gap_ms INTEGER NOT NULL DEFAULT 0,
+      start_reason TEXT NOT NULL CHECK (start_reason IN ('initial', 'changed', 'gap', 'failure', 'unavailable', 'context_changed', 'bucket_missing')),
+      end_reason TEXT CHECK (end_reason IN ('changed', 'gap', 'failure', 'unavailable', 'context_changed', 'bucket_missing'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_quota_bucket_history_provider_time
+      ON provider_quota_bucket_history(provider, bucket_id, sampled_at);
+    CREATE INDEX IF NOT EXISTS idx_quota_bucket_history_open
+      ON provider_quota_bucket_history(provider, bucket_id) WHERE end_reason IS NULL;
+
+    CREATE TABLE IF NOT EXISTS provider_quota_collection_state (
+      provider TEXT PRIMARY KEY REFERENCES provider_quotas(provider) ON DELETE CASCADE,
+      observed_at TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('available', 'unavailable', 'error')),
+      source TEXT,
+      source_version TEXT,
+      account_key TEXT,
+      plan_type TEXT,
+      buckets_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(buckets_json)),
+      legacy_sample_id INTEGER
+    );
 
     -- Commits in the repositories sessions ran in, read from local git: the
     -- evidence agent git activity is attributed from. Metadata and changed
@@ -713,6 +750,9 @@ function initSchemaLocked(db: Database, target: number): void {
   if (!browsingSessionColumns.has('cwd')) {
     db.exec('ALTER TABLE browsing_sessions ADD COLUMN cwd TEXT');
   }
+  if (!browsingSessionColumns.has('agent_handle')) {
+    db.exec('ALTER TABLE browsing_sessions ADD COLUMN agent_handle TEXT');
+  }
   const gitRepoColumns = new Set((db.prepare('PRAGMA table_info(git_repos)').all() as Array<{ name: string }>).map(col => col.name));
   if (!gitRepoColumns.has('github_repo')) {
     db.exec('ALTER TABLE git_repos ADD COLUMN github_repo TEXT');
@@ -808,6 +848,9 @@ function initSchemaLocked(db: Database, target: number): void {
     CREATE INDEX IF NOT EXISTS idx_tc_category ON tool_calls(category);
     CREATE INDEX IF NOT EXISTS idx_tc_tool_name ON tool_calls(tool_name);
   `);
+  if (!(db.prepare('PRAGMA table_info(tool_calls)').all() as Array<{ name: string }>).some(column => column.name === 'subagent_handle')) {
+    db.exec('ALTER TABLE tool_calls ADD COLUMN subagent_handle TEXT');
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS session_context_observations (
@@ -1066,28 +1109,22 @@ function claimMigration(db: Database, pending?: string): RuntimeOwnershipHandle 
   return acquireRuntimeOwnership(db.name);
 }
 
-function rollbackBackupVersion(db: Database, target: number): number | undefined {
-  if (!hasFileStore(db)) return undefined;
-  if (referenceConversionPending(db, target)) return REFERENCE_ROWS_SCHEMA_VERSION;
+function ensureRollbackBackup(db: Database, conversionPending: boolean, resultRemovalPending: boolean, target: number): void {
   const current = Number(db.pragma('user_version', { simple: true })) || 0;
-  if (current < 33 && hasCodexIdentityRowsToMigrate(db)) return 33;
-  if (toolCallResultRemovalPending(db, target)) return TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION;
-  return undefined;
-}
+  if (!hasFileStore(db)) return;
+  const identityPending = current < 33 && hasCodexIdentityRowsToMigrate(db);
+  // WHY: The v38 repair fills links from stored results of transcripts that may be gone, so the
+  // rollback copy is the only way back to the pre-repair rows.
+  const spawnRepairPending = current < 38 && target >= 38 && hasPendingClaudeSpawnRepair(db);
+  if (!identityPending && !conversionPending && !spawnRepairPending && !resultRemovalPending) return;
 
-function ensureRollbackBackup(db: Database, target: number): void {
-  const version = rollbackBackupVersion(db, target);
-  if (!version) return;
-
-  const resolvedDbPath = fs.realpathSync(db.name);
-  const backupDir = path.join(path.dirname(resolvedDbPath), 'backups');
-  if (!fs.existsSync(backupDir)) {
-    fs.mkdirSync(backupDir, { mode: 0o700 });
-  }
-  const backupPath = path.join(backupDir, 'rollback.db');
-  const backup = createValidatedDatabaseBackupSync(db, { output: backupPath, replace: true });
+  const before = conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION
+    : identityPending ? 33
+      : spawnRepairPending ? 38
+        : TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION;
+  const backup = writeRollbackCopy(db);
   console.error(
-    `[migration] created validated pre-v${version} rollback backup at ${backup.output} (${backup.bytes} bytes); `
+    `[migration] created validated pre-v${before} rollback backup at ${backup.output} (${backup.bytes} bytes); `
     + 'remove it after verifying service health and migrated data',
   );
 }
@@ -1114,7 +1151,7 @@ export function initSchema(db = getDb(), options: { targetVersion?: number } = {
     : null;
   try {
     // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before rows change.
-    ensureRollbackBackup(db, target);
+    ensureRollbackBackup(db, conversionPending, resultRemovalPending, target);
     db.transaction(() => {
       if (!hasCurrentSchema(db, target)) initSchemaLocked(db, target);
     }).immediate();
@@ -1201,7 +1238,8 @@ function messageSearchIsCurrent(stored: (name: string) => string | undefined): b
 
 const REQUIRED_SCHEMA_TABLES = [
   'execution_receipts', 'agents', 'sessions', 'events', 'import_state',
-  'provider_quotas', 'provider_quota_samples', 'git_repos', 'git_commits',
+  'provider_quotas', 'provider_quota_samples', 'provider_quota_bucket_history',
+  'provider_quota_collection_state', 'git_repos', 'git_commits',
   'github_pull_requests', 'github_pull_request_commits', 'github_pull_request_search',
   'claude_session_accounting', 'otel_metrics', 'browsing_sessions', 'messages',
   'pinned_messages', 'insights', 'tool_calls', 'session_context_observations',
@@ -1233,6 +1271,8 @@ function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): b
     && /\bparser_version\s+INTEGER\b/i.test(stored('import_state') ?? '')
     && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
     && ITEM_REFERENCE_COLUMNS.every(column => new RegExp(`\\b${column}\\s+(INTEGER|TEXT)\\b`, 'i').test(stored('session_items') ?? ''))
+    && /\bagent_handle\s+TEXT\b/i.test(stored('browsing_sessions') ?? '')
+    && /\bsubagent_handle\s+TEXT\b/i.test(stored('tool_calls') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
     && hasIndex('idx_retired_session_aliases_canonical', 'retired_session_aliases')
@@ -1336,12 +1376,32 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
         );
       }
     }
+    if (current < 36 && target >= 36 && db.prepare("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'subagent_session_id'").get()) {
+      clearNonSpawnSubagentLinks(db);
+    }
+    if (current < 38 && target >= 38 && db.prepare("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'subagent_handle'").get()) {
+      repairClaudeSpawnLinks(db);
+    }
     if (current < TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION && target >= TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION) {
       for (const column of legacyToolCallResultColumns(db)) db.exec(`ALTER TABLE tool_calls DROP COLUMN ${column}`);
     }
     db.pragma(`user_version = ${target}`);
   });
   run.immediate();
+}
+
+/**
+ * v36 — Claude's link extraction once took any `agent-…` string in a call's
+ * input for a subagent id, so a question offering an option of that shape was
+ * linked to a session that never existed. Only calls that start a subagent
+ * carry links now. A re-parse corrects sessions whose transcripts remain; this
+ * clears the rest.
+ */
+function clearNonSpawnSubagentLinks(db: Database): void {
+  db.prepare(`
+    UPDATE tool_calls SET subagent_session_id = NULL
+    WHERE subagent_session_id IS NOT NULL AND tool_name NOT IN (${SUBAGENT_SPAWN_TOOLS.map(() => '?').join(', ')})
+  `).run(...SUBAGENT_SPAWN_TOOLS);
 }
 
 /**

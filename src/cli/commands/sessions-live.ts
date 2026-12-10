@@ -218,6 +218,7 @@ export function registerSessionLiveCommands(): void {
           user_message_count: 0,
           parent_session_id: null,
           relationship_type: null,
+          agent_handle: null,
           live_status: null,
           last_item_at: null,
           integration_mode: null,

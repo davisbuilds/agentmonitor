@@ -211,13 +211,13 @@ export function recordImportState(
   }
 }
 
-export function applySessionModes(events: ParsedImportEvent[]): void {
+export function applySessionModes(events: ParsedImportEvent[], db: Database = getDb()): void {
   const sessionModes = new Map<string, 'interactive' | 'headless'>();
   for (const event of events) {
     if (event.mode) sessionModes.set(event.session_id, event.mode);
   }
   for (const [sessionId, mode] of sessionModes) {
-    setSessionMode(sessionId, mode);
+    setSessionMode(sessionId, mode, db);
   }
 }
 
@@ -226,6 +226,7 @@ export function importEvents(
   dryRun: boolean,
   bridgeLegacyIds = false,
   refreshUsage = false,
+  db: Database = getDb(),
 ): { imported: number; duplicates: number; refreshed: number } {
   let imported = 0;
   let duplicates = 0;
@@ -237,18 +238,20 @@ export function importEvents(
   }
 
   for (const event of events) {
-    if (bridgeLegacyIds && event.legacy_event_id && eventIdExists(event.legacy_event_id)) {
+    if (bridgeLegacyIds && event.legacy_event_id && eventIdExists(event.legacy_event_id, db)) {
       duplicates++;
       continue;
     }
     const gitBranch = event.branch ? null : resolveEventGitBranch(event);
-    const row = insertEvent(event, { gitBranch });
+    const row = insertEvent(event, { gitBranch, db });
     if (row) {
       imported++;
-      safelyMaintainTraceSummaryForEvent(row.id, 'historical import');
+      safelyMaintainTraceSummaryForEvent(row.id, 'historical import', db);
       continue;
     }
-    const refreshedId = refreshUsage && event.event_id ? refreshImportedUsage({ ...event, event_id: event.event_id }) : null;
+    const refreshedId = refreshUsage && event.event_id
+      ? refreshImportedUsage({ ...event, event_id: event.event_id }, db)
+      : null;
     if (refreshedId !== null) {
       refreshed++;
       refreshedSessions.add(event.session_id);
@@ -259,8 +262,8 @@ export function importEvents(
 
   // WHY: The summary already includes the earlier row, so adding its final usage would count the
   // turn twice.
-  for (const sessionId of refreshedSessions) safelyMaintainTraceSummaryForSession(sessionId, 'import refresh');
+  for (const sessionId of refreshedSessions) safelyMaintainTraceSummaryForSession(sessionId, 'import refresh', db);
 
-  applySessionModes(events);
+  applySessionModes(events, db);
   return { imported, duplicates, refreshed };
 }

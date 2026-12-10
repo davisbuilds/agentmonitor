@@ -3,8 +3,15 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
 import { readTranscriptFile } from '../util/transcript-file.js';
-import { codexRolloutDependencyStamp, createCodexRolloutInventory, resolveCodexRolloutHistory, type CodexRolloutInventory } from '../util/codex-rollout-history.js';
+import {
+  codexRolloutDependencyStamp,
+  createCodexRolloutInventory,
+  resolveCodexRolloutHistory,
+  type CodexRolloutEntry,
+  type CodexRolloutInventory,
+} from '../util/codex-rollout-history.js';
 import { discoverCodexLogs, hashContent, parseCodexFile } from './codex.js';
+import { decodeCodexTokenCount, isCodexPaginatedFamily } from '../parser/shared-decoders.js';
 import type { CodexRolloutRead } from './index.js';
 import type { ParsedImportEvent } from './claude-code.js';
 
@@ -17,37 +24,88 @@ export interface CodexSessionParse {
   dependencyStamp?: string;
 }
 
-/** One immutable read per participating physical file, shared by parsing and hash commits. */
-export function parseCodexSessionRollouts(
+export function isCodexImportPaginated(
+  entry: CodexRolloutEntry | undefined,
+  members: readonly CodexRolloutEntry[],
+): boolean {
+  return isCodexPaginatedFamily(entry, members);
+}
+
+export function codexInventoryForImport(
   filePath: string,
-  options: { codexDir?: string; inventory?: CodexRolloutInventory; read?: CodexRolloutRead; usageInstrument?: 'counter'; from?: Date; to?: Date } = {},
-): CodexSessionParse {
-  filePath = path.resolve(filePath);
-  let root = path.dirname(filePath);
+  options: {
+    codexDir?: string;
+    excludePatterns?: string[];
+    inventory?: CodexRolloutInventory;
+    readCache?: ReadonlyMap<string, CodexRolloutRead>;
+  } = {},
+): CodexRolloutInventory {
+  if (options.inventory) return options.inventory;
+  const resolved = path.resolve(filePath);
+  let root = path.dirname(resolved);
   for (let directory = root; path.dirname(directory) !== directory; directory = path.dirname(directory)) {
     if (path.basename(directory) === 'sessions') { root = directory; break; }
   }
-  const inventory = options.inventory ?? createCodexRolloutInventory([
-    ...discoverCodexRolloutFilesRecursive(root),
-    ...(options.codexDir ? discoverCodexLogs(options.codexDir) : []),
-  ]);
-  const entry = inventory.entries.find(entry => entry.filePath === filePath);
+  const readForInventory = options.readCache
+    ? (file: string): Buffer => options.readCache!.get(path.resolve(file))?.bytes ?? readTranscriptFile(file)
+    : undefined;
+  const cachedSnapshot = options.readCache
+    ? (file: string) => {
+        const cached = options.readCache!.get(path.resolve(file));
+        return cached ? { bytes: cached.bytes, size: cached.size, mtime: cached.mtime } : undefined;
+      }
+    : undefined;
+  const discoveryOptions = options.excludePatterns ? { excludePatterns: options.excludePatterns } : undefined;
+  return createCodexRolloutInventory([
+    ...discoverCodexRolloutFilesRecursive(root, discoveryOptions),
+    ...(options.codexDir ? discoverCodexLogs(options.codexDir, discoveryOptions) : []),
+  ], readForInventory, cachedSnapshot);
+}
+
+/** One immutable read per participating physical file, shared by parsing and hash commits. */
+export function parseCodexSessionRollouts(
+  filePath: string,
+  options: {
+    codexDir?: string;
+    excludePatterns?: string[];
+    inventory?: CodexRolloutInventory;
+    read?: CodexRolloutRead;
+    readCache?: ReadonlyMap<string, CodexRolloutRead>;
+    usageInstrument?: 'counter';
+    from?: Date;
+    to?: Date;
+  } = {},
+): CodexSessionParse {
+  filePath = path.resolve(filePath);
+  const reads = new Map<string, CodexRolloutRead>();
+  if (options.readCache) {
+    for (const [cachedPath, cachedRead] of options.readCache) {
+      reads.set(path.resolve(cachedPath), cachedRead);
+    }
+  }
+  if (options.read) reads.set(filePath, options.read);
+  const inventory = codexInventoryForImport(filePath, {
+    codexDir: options.codexDir,
+    excludePatterns: options.excludePatterns,
+    inventory: options.inventory,
+    readCache: reads.size > 0 ? reads : undefined,
+  });
+  const entry = inventory.byFilePath.get(filePath);
   const members = entry ? inventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
-  const paginated = members.length > 1 || !!entry?.historyBase || (entry !== undefined && entry.rolloutId !== entry.sessionId);
+  const paginated = isCodexImportPaginated(entry, members);
   if (entry?.historyError) throw entry.historyError;
   for (const [file, error] of inventory.errors) {
     if (entry && file.includes(`${entry.sessionId}_`)) throw error;
   }
   const ownedFiles = new Set(members.length ? members.map(member => member.filePath) : [filePath]);
-  const reads = new Map<string, CodexRolloutRead>();
-  if (options.read) reads.set(filePath, options.read);
   const readFile = (file: string): Buffer => {
-    let read = reads.get(file);
+    const resolved = path.resolve(file);
+    let read = reads.get(resolved);
     if (!read) {
-      const stat = fs.statSync(file, { bigint: true });
-      const bytes = readTranscriptFile(file);
+      const stat = fs.statSync(resolved, { bigint: true });
+      const bytes = readTranscriptFile(resolved);
       read = { bytes, hash: hashContent(bytes), mtime: stat.mtimeNs.toString(), size: Number(stat.size) };
-      reads.set(file, read);
+      reads.set(resolved, read);
     }
     return read.bytes;
   };
@@ -117,10 +175,9 @@ export function parseCodexSessionRollouts(
       for (const record of history.records) {
         if (inherited && !record.inherited) continue;
         const payload = record.value.payload as Record<string, unknown> | undefined;
-        const info = payload?.info as Record<string, unknown> | undefined;
         const usage = useThread
           ? record.value.type === 'token_usage_record' && payload?.thread_id === history.sessionId ? payload.thread_token_usage : undefined
-          : record.value.type === 'event_msg' && payload?.type === 'token_count' ? info?.total_token_usage : undefined;
+          : decodeCodexTokenCount(record.value)?.total;
         if (usage && typeof usage === 'object') {
           const value = usage as Record<string, unknown>;
           if (typeof value.input_tokens === 'number' && typeof value.output_tokens === 'number') last = { input: value.input_tokens, output: value.output_tokens };

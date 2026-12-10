@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
+import { getDb } from '../db/connection.js';
 import { readTranscriptFile } from '../util/transcript-file.js';
 import type { CodexRolloutInventory } from '../util/codex-rollout-history.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -33,11 +34,28 @@ export function readCodexRollout(filePath: string): CodexRolloutRead {
  */
 export function reconcileCodexRollout(
   filePath: string,
-  options: { apply: boolean; codexDir?: string; inventory?: CodexRolloutInventory; previewDb?: Database; parserVersion?: number },
-  read: CodexRolloutRead = readCodexRollout(filePath),
+  options: {
+    apply: boolean;
+    codexDir?: string;
+    excludePatterns?: string[];
+    inventory?: CodexRolloutInventory;
+    previewDb?: Database;
+    db?: Database;
+    parserVersion?: number;
+    readCache?: ReadonlyMap<string, CodexRolloutRead>;
+  },
+  read?: CodexRolloutRead,
 ): { events: ParsedImportEvent[]; counts: CodexReconcileCounts; malformedLines: number } {
   filePath = path.resolve(filePath);
-  const parsed = parseCodexSessionRollouts(filePath, { ...options, read });
+  const normalizedCache = options.readCache
+    ? new Map(Array.from(options.readCache, ([key, value]) => [path.resolve(key), value]))
+    : undefined;
+  const resolvedRead = read ?? normalizedCache?.get(filePath) ?? readCodexRollout(filePath);
+  const parsed = parseCodexSessionRollouts(filePath, {
+    ...options,
+    read: resolvedRead,
+    readCache: normalizedCache,
+  });
   const { events } = parsed;
   // WHY: A partially written line makes the remainder of the file unreliable as evidence for
   // deletion.
@@ -54,8 +72,10 @@ export function reconcileCodexRollout(
   const counts = reconcileCodexImport(events, {
     apply: options.apply,
     previewDb: options.previewDb,
+    db: options.db,
     onCommit: committed => {
-      applySessionModes(events);
+      const commitDb = options.db ?? getDb();
+      applySessionModes(events, commitDb);
       for (const [file, snapshot] of parsed.reads) {
         if (!parsed.ownedFiles.has(file)) continue;
         setImportState(
@@ -65,7 +85,7 @@ export function reconcileCodexRollout(
           snapshot.mtime,
           'codex',
           committed.inserted,
-          undefined,
+          commitDb,
           parserVersion,
         );
       }

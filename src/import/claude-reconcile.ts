@@ -10,6 +10,7 @@ import {
 import type { CostSource } from '../pricing/cost-provenance.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
+import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { sameCost } from './codex-reconcile.js';
 import { applySessionModes, getImportState, setImportState } from './shared.js';
@@ -119,8 +120,9 @@ export function reconcileClaudeImportFile(
   const sourcePrefix = claudeFileSourcePrefix(filePath);
   const sourceLike = `${sourcePrefix}%`;
   const fileBasename = path.basename(filePath, '.jsonl');
+  const isChildAgent = decodeClaudeChildAgent(fileBasename) !== null;
   const ownsLegacyIdentity = options.ownsLegacyIdentity
-    ?? (events.length > 0 && !fileBasename.startsWith('agent-') && fileBasename === events[0].session_id);
+    ?? (events.length > 0 && !isChildAgent && fileBasename === events[0].session_id);
 
   const uniqueEvents: ParsedImportEvent[] = [];
   const seenEventIds = new Set<string>();
@@ -133,7 +135,7 @@ export function reconcileClaudeImportFile(
     uniqueEvents.push(event);
     sessionIds.add(event.session_id);
   }
-  if (sessionIds.size === 0 && !fileBasename.startsWith('agent-')) {
+  if (sessionIds.size === 0 && !isChildAgent) {
     sessionIds.add(fileBasename);
   }
 
@@ -361,7 +363,7 @@ export function reconcileClaudeImportFile(
       }
       const branchKey = event.project ? `${event.project}\0${event.client_timestamp ?? ''}` : '';
       const gitBranch = event.branch ? null : (branchByKey.get(branchKey) ?? null);
-      const inserted = insertEvent(event, { gitBranch });
+      const inserted = insertEvent(event, { gitBranch, db });
       if (inserted) {
         imported++;
         touchedSessions.add(event.session_id);
@@ -374,7 +376,7 @@ export function reconcileClaudeImportFile(
       for (const sessionId of touchedSessions) {
         maintainSessionTraceSummary(sessionId, db);
       }
-      applySessionModes(uniqueEvents);
+      applySessionModes(uniqueEvents, db);
       setImportState(
         filePath,
         options.fileHash,

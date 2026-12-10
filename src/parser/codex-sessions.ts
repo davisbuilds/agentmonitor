@@ -1,6 +1,8 @@
-import type { ContentBlock, ParsedChunk, ParsedSession, ParsedMessage, ParsedToolCall, ParsedToolReceipt } from './claude-code.js';
+import type { ContentBlock, ParsedChunk, ParsedSession, ParsedMessage, ParsedSubagentLink, ParsedToolCall, ParsedToolReceipt } from './claude-code.js';
+import { markEncryptedArguments, markQuotedCiphertext } from '../util/encrypted-content.js';
 import { config } from '../config.js';
 import { findSubagentBoundary } from './codex-subagent-boundary.js';
+import { decodeCodexTokenCount } from './shared-decoders.js';
 import { codexSubagentTitle, promptTitleFromTexts } from './session-title.js';
 import { codexInvocationMode } from '../util/invocation-mode.js';
 import { projectIdentityFromCwd } from '../skills/context-observations.js';
@@ -69,13 +71,39 @@ function parseToolInput(payload: CodexLine['payload']): unknown {
 
   if (typeof payload.arguments === 'string' && payload.arguments.length > 0) {
     try {
-      return JSON.parse(payload.arguments);
+      return markEncryptedArguments(JSON.parse(payload.arguments));
     } catch {
       return payload.arguments;
     }
   }
 
   return null;
+}
+
+function withQuotedCiphertextMarked(text: string | null): string | null {
+  return text === null ? null : markQuotedCiphertext(text);
+}
+
+const INTER_AGENT_HEADER = /^Message Type: (\S+)\n(?:[^\n]*\n)*?Payload:\n?([\s\S]*)$/;
+
+/** A Codex `agent_message`: who sent it to whom, its type, and its text unless Codex encrypted it. */
+function interAgentBlock(payload: Record<string, unknown>): ContentBlock | null {
+  const author = payload['author'];
+  const recipient = payload['recipient'];
+  const content = payload['content'];
+  if (typeof author !== 'string' || typeof recipient !== 'string' || !Array.isArray(content)) return null;
+  const parts = content.map(part => asRecord(part)).filter(part => part !== undefined);
+  const header = parts.find(part => part['type'] === 'input_text' && typeof part['text'] === 'string')?.['text'] as string | undefined;
+  const match = header?.match(INTER_AGENT_HEADER);
+  const text = withQuotedCiphertextMarked((match ? match[2] : header ?? '').trim());
+  const encrypted = parts.some(part => part['type'] === 'encrypted_content');
+  return {
+    type: 'agent_message',
+    author,
+    recipient,
+    message_type: (match?.[1] ?? 'message').toLowerCase(),
+    ...(text ? { text } : encrypted ? { encrypted: true } : {}),
+  };
 }
 
 function extractTextBlock(value: unknown): string | null {
@@ -142,6 +170,25 @@ function isToolResult(payload: CodexPayload): boolean {
   return payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output';
 }
 
+/**
+ * The subagent a spawn_agent output reports: its agent path (`task_name`), or,
+ * from Codex versions before agent paths, its thread id (`agent_id`).
+ */
+function spawnedAgent(output: string): { subagent_handle: string | null; subagent_session_id?: string } | null {
+  if (!output.startsWith('{')) return null;
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = asRecord(JSON.parse(output));
+  } catch {
+    return null;
+  }
+  const agentPath = parsed?.['task_name'];
+  if (typeof agentPath === 'string' && agentPath.startsWith('/')) return { subagent_handle: agentPath };
+  const agentId = parsed?.['agent_id'];
+  if (typeof agentId === 'string' && isCodexUuid(agentId)) return { subagent_handle: null, subagent_session_id: agentId.toLowerCase() };
+  return null;
+}
+
 /** A tool output's text: a plain string, or the text of its content parts. */
 function toolOutputText(output: unknown): string {
   if (typeof output === 'string') return output;
@@ -169,6 +216,7 @@ export interface CodexParseState {
   originator?: string;
   parentSessionId: string | null;
   relationshipType: string | null;
+  agentHandle?: string | null;
   harnessVersion: string | null;
   contextUsedTokens?: number;
   contextWindowReported?: number;
@@ -225,6 +273,8 @@ export function parseCodexSessionChunk(
   let originator: string | undefined = state?.originator;
   let parentSessionId: string | null = state?.parentSessionId ?? null;
   let relationshipType: string | null = state?.relationshipType ?? null;
+  let agentHandle: string | null = state?.agentHandle ?? null;
+  const subagentLinks: ParsedSubagentLink[] = [];
   let harnessVersion: string | null = state?.harnessVersion ?? null;
   let contextUsedTokens: number | undefined = state?.contextUsedTokens;
   let contextWindowReported: number | undefined = state?.contextWindowReported;
@@ -273,14 +323,8 @@ export function parseCodexSessionChunk(
   if (!state) {
     const boundary = findSubagentBoundary(lines.map(entry => entry.line));
     if (boundary.kind === 'unresolved') resumable = false;
-    if (boundary.kind === 'resolved') {
-      const preBoundary = lines.slice(0, boundary.line);
-      const copyStart = preBoundary.findIndex(entry =>
-        entry.line.type === 'turn_context' || entry.line.type === 'compacted');
-      const inherited = copyStart >= 0 && preBoundary.slice(copyStart).some(entry =>
-        entry.line.type === 'turn_context'
-        || (entry.line.type === 'event_msg' && entry.line.payload?.type === 'token_count'));
-      if (inherited) lines.splice(copyStart, boundary.line - copyStart);
+    if (boundary.inheritedSpan) {
+      lines.splice(boundary.inheritedSpan.start, boundary.inheritedSpan.end - boundary.inheritedSpan.start);
     }
     if (!lines.some(({ line }) => line.type === 'session_meta' && line.payload)) resumable = false;
   }
@@ -301,6 +345,7 @@ export function parseCodexSessionChunk(
           ? (isCodexUuid(parent) ? parent.toLowerCase() : parent)
           : null;
         title = codexSubagentTitle(spawn?.['agent_path']);
+        agentHandle = typeof spawn?.['agent_path'] === 'string' && spawn['agent_path'] ? spawn['agent_path'] : null;
       } else if (typeof subagent === 'string'
         && ['compact', 'memory_consolidation', 'memory_extraction'].includes(subagent)) {
         relationshipType = 'internal';
@@ -336,14 +381,13 @@ export function parseCodexSessionChunk(
       if (!endedAt || timestamp > endedAt) endedAt = timestamp;
     }
 
-    if (line.type === 'event_msg' && line.payload?.type === 'token_count') {
-      const info = line.payload.info;
-      const lastUsage = info?.last_token_usage;
-      if (lastUsage && typeof lastUsage.input_tokens === 'number') {
-        contextUsedTokens = lastUsage.input_tokens;
+    const tokenCount = decodeCodexTokenCount(line);
+    if (tokenCount) {
+      if (tokenCount.last?.input_tokens !== undefined) {
+        contextUsedTokens = tokenCount.last.input_tokens;
       }
-      if (typeof info?.model_context_window === 'number') {
-        contextWindowReported = info.model_context_window;
+      if (tokenCount.modelContextWindow !== undefined) {
+        contextWindowReported = tokenCount.modelContextWindow;
       }
       continue;
     }
@@ -367,6 +411,25 @@ export function parseCodexSessionChunk(
       continue;
     }
 
+    if (line.payload.type === 'agent_message') {
+      const block = interAgentBlock(line.payload as Record<string, unknown>);
+      if (block) {
+        const contentJson = JSON.stringify([block]);
+        lastReasoningText = null;
+        messages.push({
+          session_id: sessionId,
+          ordinal: ordinalBase + messages.length,
+          role: 'agent',
+          content: contentJson,
+          timestamp,
+          has_thinking: 0,
+          has_tool_use: 0,
+          content_length: contentJson.length,
+        });
+      }
+      continue;
+    }
+
     const role = line.payload.role;
     const contentBlocks = line.payload.content;
     const toolName = line.payload.name;
@@ -375,6 +438,8 @@ export function parseCodexSessionChunk(
 
     if (isToolResult(line.payload) && callId) {
       const text = toolOutputText(line.payload['output']);
+      const spawned = spawnedAgent(text);
+      if (spawned) subagentLinks.push({ tool_use_id: callId, ...spawned });
       const receipt: ContentBlock = {
         type: 'tool_result',
         tool_use_id: callId,
@@ -469,7 +534,7 @@ export function parseCodexSessionChunk(
 
     const blocks: ContentBlock[] = [];
     for (const block of contentBlocks) {
-      const text = extractTextBlock(block);
+      const text = withQuotedCiphertextMarked(extractTextBlock(block));
       if (text) {
         blocks.push({ type: 'text', text });
       }
@@ -509,6 +574,7 @@ export function parseCodexSessionChunk(
     messages,
     toolCalls,
     ...(receipts.length > 0 ? { receipts } : {}),
+    ...(subagentLinks.length > 0 ? { subagentLinks } : {}),
     metadata: {
       session_id: sessionId,
       project,
@@ -522,6 +588,7 @@ export function parseCodexSessionChunk(
       user_message_count: userMessageCount,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
+      agent_handle: agentHandle,
       mode: codexInvocationMode(originator),
       context_used_tokens: contextUsedTokens,
       context_window_reported: contextWindowReported,
@@ -560,6 +627,7 @@ export function parseCodexSessionChunk(
       originator,
       parentSessionId,
       relationshipType,
+      agentHandle,
       harnessVersion,
       contextUsedTokens,
       contextWindowReported,

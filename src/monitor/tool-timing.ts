@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
 import type { AntigravityChatToolCall } from '../import/antigravity/proto.js';
 import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
+import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import {
   codexPhysicalRolloutId, createCodexRolloutInventory, currentCodexRollout, discoverCodexRolloutSiblings,
   resolveCodexRolloutHistory, type CodexRolloutEntry, type CodexRolloutInventory,
@@ -266,8 +267,12 @@ function ownCodexRecords(
     payload: asRecord(row.payload),
   })), meta.thread_source === 'subagent');
   if (boundary.kind !== 'resolved') throw new Error('Unresolved Codex subagent boundary');
-  coverage.copiedRecords += boundary.line - 1;
-  return records.slice(boundary.line);
+  const span = boundary.inheritedSpan;
+  if (span) {
+    coverage.copiedRecords += span.end - span.start;
+    return [...records.slice(1, span.start), ...records.slice(span.end)];
+  }
+  return records.slice(1);
 }
 
 function* readCodexEvents(
@@ -314,7 +319,7 @@ function* readCodexEvents(
 function* readClaudeEvents(
   sessionId: string, paths: string[], readFile: (filePath: string) => Buffer, coverage: ToolTimingCoverage,
 ): Generator<TimingEvent> {
-  const isSubagent = sessionId.startsWith('agent-');
+  const isSubagent = decodeClaudeChildAgent(sessionId) !== null;
   for (const file of paths) {
     if (transcriptBaseName(file) !== sessionId) { coverage.unresolvedFiles++; continue; }
     try {

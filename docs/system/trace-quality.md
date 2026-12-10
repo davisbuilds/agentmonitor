@@ -25,6 +25,11 @@ for reconsidering scope.
   sessions, messages, turns, items, and tool calls. They are never persisted as a
   second content store.
 
+Summary tokens and cost count usage once, by the rule Monitor and Usage apply: an
+OTEL usage row stays an observation but adds no tokens or cost when the session's
+import already holds usage at or after its time. The OTEL row then only fills the
+live tail the import has not reached.
+
 The summary updates on ingest and session synchronization. Startup self-heals stale
 summary versions or rows missing stable trace identity. The old trace, observation,
 score, prompt, and projection tables are no longer created; operators may reclaim

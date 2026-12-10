@@ -116,14 +116,17 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   session that made it, and allocating spend to what it produced (cost per
   outcome), happen at read time; neither is stored.
 - **Operational state:** content-free OTEL metrics and provider-native quota
-  snapshots, with a sampled quota history (`provider_quota_samples`): a row per
-  changed reading at most every five minutes, each held until `observed_until`,
-  so an idle stretch reads as flat. Codex records failed polls as errors and
-  keeps the last good windows with their read time (`windows_observed_at`).
-  On macOS, Claude's poller uses the read-only Claude Code Keychain credential
-  for Anthropic's usage endpoint and stores only the mapped quota windows.
-  Claude keeps the latest observation from polling or the statusline bridge.
-  A failed or skipped poll leaves that observation in place. Quota reads
+  snapshots. `provider_quota_bucket_history` stores absolute readings per pool;
+  continuous equal observations extend `observed_until`, while changes, failures,
+  gaps, and collection-context changes split intervals. Bounded
+  `provider_quota_collection_state` holds the latest context and public buckets.
+  Legacy `provider_quota_samples` remains supported without historical rewrites.
+  Codex, Claude, and Antigravity record failed polls as errors and retain the
+  last good values with their original read time (`windows_observed_at`). On
+  macOS, Claude reads its existing Keychain credential for Anthropic's usage
+  endpoint. Antigravity invokes the bounded native `agy usage --json` command,
+  preserving separate model pools without persisting the broad response wrapper.
+  Polling and statusline bridges share timestamp ordering. Quota reads
   compute `stale` from refresh status, reported window resets and observation
   age. Operational metrics never enter usage or event-count aggregates.
   Each OTLP point carries the same retry key as usage points, so an exporter
@@ -277,13 +280,23 @@ size, nanosecond mtime, and `parser_version` match the recorded state is skipped
 without a read; a cleared hash or a `parser_version` mismatch forces a full
 re-parse (bypassing in-memory watcher checkpoints and forcing live
 `session_turns`/`session_items` rebuilds even when `messages.content` is
-unchanged). Scheduled runtime auto-import runs via `runImportAsync({ coordinateWithWatcher: true })`,
-yielding between files with `setImmediate`, honoring `AbortSignal`, and
-coordinating through `src/watcher/sync-coordinator.ts` so active/pending watcher
-files and active harness sweeps are skipped and watched Antigravity snapshots
-are not double-read, while `amon import`, `amon import --dry-run`, and
-`amon sync sessions --dry-run` run uncoordinated and preview pending
-`parser_upgrades` on a read-only SQLite handle.
+unchanged). During runtime, the Claude and Codex watcher passes check
+`import_state` staleness on every file pass and trigger a throttled per-file
+event import via `src/watcher/import-scheduler.ts` (`AGENTMONITOR_IMPORT_THROTTLE_SECONDS`,
+default 30s), reusing the bytes or per-member read cache already read by the
+watcher while keeping `watched_files` and `import_state` transactions and
+parser versions independent. Scheduled periodic auto-import stays as a fallback
+via `runImportAsync({ coordinateWithWatcher: true })`, keyed strictly on
+`import_state` (with no `watched_files` shortcut so current files perform zero
+transcript reads while stale files still recover), yielding between files with
+`setImmediate`, honoring `AbortSignal`, and coordinating through
+`src/watcher/sync-coordinator.ts` so active/pending watcher files and active
+harness sweeps are skipped and watched Antigravity snapshots are not
+double-read. `amon import` acquires runtime ownership before opening the write
+database and refuses while a server owns the store (since the server already
+imports transcripts); `amon import --dry-run` and `amon sync sessions --dry-run`
+run read-only alongside a running server and preview pending `parser_upgrades`
+on a read-only SQLite handle, while `amon sync sessions` remains browse-only.
 
 Imported events carry compact, opaque `source_ref` provenance
 (`src/import/source-ref.ts`: `cc:<12hex>:u:<uuid>` or `cc:<12hex>:L<line>` for
@@ -372,6 +385,40 @@ back to billing the whole rollout. Re-measure when `amon costs
 repair-codex-usage` reports `subagent_boundaries_unresolved` above 0, when a
 new subagent's import/OTEL ratio leaves 0.95-1.02, or on a Codex minor version
 that changes subagent behaviour.
+
+A subagent session records the handle its parent uses to address it in
+`browsing_sessions.agent_handle`. That is Claude Code's agent id (the session
+is `agent-<id>`), Codex's `agent_path` (`/root/<task>`, nested as
+`/root/<task>/<subtask>`), or Antigravity's conversation id. A spawn call
+records the handle its result names in `tool_calls.subagent_handle`: the
+`toolUseResult.agentId` of a Claude `Agent` call, the `task_name` path a Codex
+`spawn_agent` output returns, or the conversation an Antigravity
+`invoke_subagent` result names. A Claude subagent's own transcript omits
+`toolUseResult`, so there the handle comes from the `agentId:` line that ends
+the result text. `insertParsedSession` links a call to the child with the same
+parent and the same handle in `tool_calls.subagent_session_id`, whichever of the
+two sessions syncs first. A Claude call names its child session (`agent-<id>`)
+directly, because Claude records every subagent, nested ones included, under the
+root session. A child that names no handle of its own takes the one its parent's
+call gives. Links are maintained after insert, so the stored-prefix comparison
+does not treat them as part of a tool call.
+
+Codex `response_item/agent_message` records become `messages` rows with role
+`agent`. Each holds one `agent_message` block: `author` and `recipient` agent
+paths, a `message_type` (`message`, `final_answer` or `new_task`), and either
+`text` or `encrypted: true`. Codex encrypts most message bodies and every
+`spawn_agent` and `send_message` `message` argument; the parser replaces each
+Fernet token, in tool arguments or quoted in message text, with a size marker.
+The Codex adapter projects these blocks as `inter_agent_message` live items.
+They stay inline: resolver v1 does not resolve an `agent_message` block. A
+subagent's copied parent history is cut before parsing, so it adds none.
+Agent rows count toward a transcript's length and its activity minimap. They
+are not prompts, so user-message counts and daily activity evidence leave them
+out.
+
+A pin names a message by ordinal. When a re-sync rewrites the tail of a
+transcript, `insertParsedSession` moves each pin in that range to its message's
+new ordinal, matched by role, content and timestamp.
 
 Codex 0.154+ writes a `token_usage_record` per API request, with the
 request's usage and the thread's running total. When a rollout's own records
@@ -634,11 +681,11 @@ heartbeats, disconnect cleanup, and backpressure behavior; neither replaces stor
 state. Exact stream routes and payload wiring live in their route and emitter
 modules.
 
-A periodic auto-import that changes anything sends a `session_update` of
-`{ type: 'auto_import', imported, refreshed, removed }`. Those fields count the rows
-it inserted, rewrote, and removed because their Codex rollout no longer produces
-them. The app's Monitor store treats it as a refresh signal, not as a delta to
-apply.
+A watcher-triggered or periodic auto-import that changes anything sends a
+`session_update` of `{ type: 'auto_import', imported, refreshed, removed }`.
+Those fields count the rows it inserted, rewrote, and removed because their
+transcript no longer produces them. The app's Monitor store treats it as a
+refresh signal, not as a delta to apply.
 
 The server owns the Monitor's session lifecycle (`sessions.status`: `active`,
 `idle`, `ended`; vocabulary in `src/contracts/session-lifecycle.ts`). The idle

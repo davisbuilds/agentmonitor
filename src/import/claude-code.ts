@@ -4,8 +4,11 @@ import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent, EventType } from '../contracts/event-contract.js';
 import { discoverJsonlFilesRecursive } from '../util/file-discovery.js';
-import { claudeInvocationMode } from '../util/invocation-mode.js';
-import { projectNameFromCwd } from '../util/project-identity.js';
+import {
+  decodeClaudeChildAgent,
+  decodeClaudeSessionMode,
+  resolveClaudeProject,
+} from '../parser/shared-decoders.js';
 import { claudeLineSourceRef, fileSourceKey } from './source-ref.js';
 
 interface ClaudeCodeUsage {
@@ -81,10 +84,14 @@ export type ParsedImportEvent = NormalizedIngestEvent & { legacy_event_id?: stri
 
 export function parseClaudeCodeFile(
   filePath: string,
-  options?: { from?: Date; to?: Date; diagnostics?: { malformedLines: number } },
+  options?: { from?: Date; to?: Date; diagnostics?: { malformedLines: number }; content?: string | Buffer },
 ): ParsedImportEvent[] {
   const events: ParsedImportEvent[] = [];
-  const content = fs.readFileSync(filePath, 'utf-8');
+  const content = options?.content === undefined
+    ? fs.readFileSync(filePath, 'utf-8')
+    : typeof options.content === 'string'
+      ? options.content
+      : options.content.toString('utf-8');
   const lines = content.split('\n').filter(l => l.trim());
 
   const fileBasename = path.basename(filePath, '.jsonl');
@@ -92,7 +99,7 @@ export function parseClaudeCodeFile(
 
   // WHY: Child-agent files report their parent's session ID; the filename identifies the physical
   // child.
-  const childAgentTranscript = fileBasename.startsWith('agent-');
+  const childAgentTranscript = decodeClaudeChildAgent(fileBasename) !== null;
 
   let prevCostUSD = 0;
 
@@ -109,12 +116,17 @@ export function parseClaudeCodeFile(
   });
   if (options?.diagnostics) options.diagnostics.malformedLines = malformedLines;
   const finalUsage = new Map<string, NonNullable<ClaudeCodeLogLine['usage']>>();
+  let firstCwd: string | undefined;
   for (const line of parsed) {
+    if (firstCwd === undefined && typeof line?.cwd === 'string' && line.cwd.trim()) {
+      firstCwd = line.cwd;
+    }
     const usage = line?.usage ?? line?.message?.usage;
     const messageId = line?.message?.id;
     if (messageId !== undefined && usage) finalUsage.set(messageId, usage);
   }
   const billedMessageIds = new Set<string>();
+  const sessionMode = decodeClaudeSessionMode(parsed);
 
   for (let i = 0; i < lines.length; i++) {
     const line = parsed[i];
@@ -159,7 +171,8 @@ export function parseClaudeCodeFile(
       if (ts > options.to) continue;
     }
 
-    const project = projectNameFromCwd(line.cwd) ?? undefined;
+    const effectiveCwd = typeof line.cwd === 'string' && line.cwd.trim() ? line.cwd : firstCwd;
+    const project = resolveClaudeProject(effectiveCwd, filePath) ?? undefined;
     const branch = line.gitBranch;
 
     let status: 'success' | 'error' | 'timeout' = 'success';
@@ -203,9 +216,10 @@ export function parseClaudeCodeFile(
     ) {
       metadataObj.usage_observed = true;
     }
-    if (childAgentTranscript) {
-      metadataObj.agent_id = line.agentId ?? fileBasename.slice('agent-'.length);
-      metadataObj.agent_transcript = fileBasename;
+    const childAgent = decodeClaudeChildAgent(fileBasename, line.agentId);
+    if (childAgent) {
+      metadataObj.agent_id = childAgent.handle;
+      metadataObj.agent_transcript = childAgent.transcriptName;
     }
     if (typeof line.error === 'string') metadataObj.error = line.error;
     else if (line.error?.message) metadataObj.error = line.error.message;
@@ -276,7 +290,7 @@ export function parseClaudeCodeFile(
       metadata: Object.keys(metadataObj).length > 0 ? metadataObj : {},
       source: 'import',
       source_ref: claudeLineSourceRef(fileKey, i, line.uuid),
-      mode: claudeInvocationMode(line.entrypoint, line.promptSource),
+      mode: sessionMode,
     };
 
     events.push(event);
@@ -286,7 +300,10 @@ export function parseClaudeCodeFile(
 }
 
 
-export function hashFile(filePath: string): string {
-  const content = fs.readFileSync(filePath);
+export function hashContent(content: Buffer | string): string {
   return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+export function hashFile(filePath: string): string {
+  return hashContent(fs.readFileSync(filePath));
 }

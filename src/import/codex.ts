@@ -3,12 +3,13 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent } from '../contracts/event-contract.js';
-import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
+import { findSubagentBoundary, isInheritedSubagentLine } from '../parser/codex-subagent-boundary.js';
+import { decodeCodexSessionId, decodeCodexTokenCount, type CodexTokenUsageFields } from '../parser/shared-decoders.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { parsePatchMeta } from '../otel/parser.js';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
-import { extractCanonicalCodexSessionId, normalizeCodexSessionId } from '../util/codex-session-id.js';
-import { readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
+import { readTranscriptFile } from '../util/transcript-file.js';
 import { codexInvocationMode } from '../util/invocation-mode.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import {
@@ -152,12 +153,14 @@ export function parseCodexFile(
   }
   // WHY: Before the fork boundary, copied lines advance the counter but still belong to the parent.
   const boundary = findSubagentBoundary(parsedLines);
-  const ownFrom = Math.max(boundary.kind === 'resolved' ? boundary.line : 0, options?.history?.ownFromLine ?? 0);
+  const paginatedOwnFrom = options?.history?.ownFromLine ?? 0;
+  const isInheritedLine = (lineIndex: number): boolean => isInheritedSubagentLine(boundary, lineIndex, paginatedOwnFrom);
   let inheritedCountersSkipped = 0;
   // WHY: A falling cumulative counter marks a reset; later growth is new usage.
   let counterResets = 0;
 
-  let sessionId: string | undefined;
+  let metaSessionId: string | undefined;
+  let sawSessionMeta = false;
   let cwd: string | undefined;
   let sessionTimestamp: string | undefined;
   let originator: string | undefined;
@@ -166,20 +169,22 @@ export function parseCodexFile(
   for (const [lineIndex, line] of parsedLines.entries()) {
     if (!line) continue;
 
-    if (line.type === 'session_meta' && !sessionId) {
-      sessionId = line.payload.id ? normalizeCodexSessionId(line.payload.id) : undefined;
+    if (line.type === 'session_meta' && !sawSessionMeta) {
+      sawSessionMeta = true;
+      metaSessionId = line.payload.id;
       cwd = line.payload.cwd;
       sessionTimestamp = line.payload.timestamp ?? line.timestamp;
       originator = line.payload.originator;
     }
     if (
-      line.type === 'turn_context' && !firstTurnModel && lineIndex >= ownFrom
+      line.type === 'turn_context' && !firstTurnModel && !isInheritedLine(lineIndex)
       && typeof line.payload.model === 'string'
     ) {
       firstTurnModel = line.payload.model;
     }
   }
 
+  const sessionId = decodeCodexSessionId(filePath, metaSessionId);
   const mode = codexInvocationMode(originator);
 
   // WHY: Native per-request usage records include compactions that the cumulative counter can omit.
@@ -202,20 +207,21 @@ export function parseCodexFile(
   const counterGrowth = { input: 0, output: 0 };
   for (const [lineIndex, line] of parsedLines.entries()) {
     if (options?.usageInstrument === 'counter') break;
+    const inherited = isInheritedLine(lineIndex);
     if (!line) {
-      if (lineIndex >= ownFrom && lineIndex < parsedLines.length - 1) unreadable = true;
+      if (!inherited && lineIndex < parsedLines.length - 1) unreadable = true;
       continue;
     }
-    const counted = line.type === 'event_msg' && line.payload?.type === 'token_count' ? line.payload.info?.total_token_usage : undefined;
+    const counted = decodeCodexTokenCount(line)?.total;
     if (counted) {
       const current = { input: counted.input_tokens ?? 0, output: counted.output_tokens ?? 0 };
-      if (lineIndex >= ownFrom) {
+      if (!inherited) {
         counterGrowth.input += Math.max(0, current.input - lastCounter.input);
         counterGrowth.output += Math.max(0, current.output - lastCounter.output);
       }
       lastCounter = current;
     }
-    if (lineIndex < ownFrom) {
+    if (inherited) {
       const record = line.type === 'token_usage_record' ? asUsageRecord(line) : null;
       if (record && normalizeCodexSessionId(record.thread_id) === sessionId) inheritedThread = record.thread;
       continue;
@@ -235,10 +241,6 @@ export function parseCodexFile(
     const ownTotal = subtractUsage(lastRecord.thread, inheritedThread);
     const covered = counterGrowth.input <= ownTotal.input && counterGrowth.output <= ownTotal.output;
     if (sameUsage(sum, ownTotal) && covered) instrument = 'request';
-  }
-
-  if (!sessionId) {
-    sessionId = extractCanonicalCodexSessionId(transcriptBaseName(filePath));
   }
 
   const project = projectNameFromCwd(cwd) ?? undefined;
@@ -329,7 +331,7 @@ export function parseCodexFile(
 
   for (const [lineIndex, line] of parsedLines.entries()) {
     if (!line) continue;
-    const inherited = lineIndex < ownFrom;
+    const inherited = isInheritedLine(lineIndex);
 
     if (line.type === 'session_meta') {
       const eventId = crypto
@@ -395,8 +397,9 @@ export function parseCodexFile(
       continue;
     }
 
-    if (line.type === 'event_msg' && line.payload?.type === 'token_count') {
-      const usage = line.payload.info?.total_token_usage;
+    const tokenCount = decodeCodexTokenCount(line);
+    if (tokenCount) {
+      const usage: CodexTokenUsageFields | undefined = tokenCount.total;
       if (!usage) continue;
 
       const totalIn = (usage.input_tokens ?? 0);

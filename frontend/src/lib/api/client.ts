@@ -46,6 +46,18 @@ export interface QuotaMonitorWindow {
   window_minutes: number | null;
 }
 
+export interface QuotaMonitorBucket {
+  id: string;
+  label: string | null;
+  used_percent: number | null;
+  remaining_percent: number | null;
+  remaining_amount: number | null;
+  resets_at: string | null;
+  window_minutes: number | null;
+  disabled: boolean;
+  observed_at: string;
+}
+
 export interface QuotaMonitorCredits {
   has_credits: boolean;
   unlimited: boolean;
@@ -63,6 +75,7 @@ export interface QuotaMonitorData {
   limit_id: string | null;
   limit_name: string | null;
   error_message: string | null;
+  buckets?: QuotaMonitorBucket[];
   primary: QuotaMonitorWindow | null;
   secondary: QuotaMonitorWindow | null;
   credits: QuotaMonitorCredits | null;
@@ -164,6 +177,8 @@ export interface BrowsingSession {
   user_message_count: number;
   parent_session_id: string | null;
   relationship_type: string | null;
+  /** The name the parent session uses for this subagent, such as a Codex agent path. */
+  agent_handle?: string | null;
   capabilities: SessionCapabilities | null;
   integration_mode: string | null;
   fidelity: string | null;
@@ -277,6 +292,12 @@ export interface ContentBlock {
   content?: string;
   is_error?: boolean;
   tool_use_id?: string;
+  /** An inter-agent message's sender and recipient, as agent paths. */
+  author?: string;
+  recipient?: string;
+  message_type?: string;
+  /** The harness encrypted this message, so no text of it is kept. */
+  encrypted?: boolean;
 }
 
 export interface SearchResult {

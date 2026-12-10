@@ -16,6 +16,13 @@ import type * as Storage from '../../src/db/storage.js';
 import type * as TraceSummary from '../../src/trace-quality/summary.js';
 import type * as LiveBloat from '../../src/db/prune-live-bloat.js';
 import type * as ItemReferences from '../../src/db/item-references.js';
+import type * as ClaudeSpawnResults from '../../src/db/claude-spawn-results.js';
+import type * as ClaudeHarness from '../../src/harnesses/claude.js';
+import type * as CodexHarness from '../../src/harnesses/codex.js';
+import type * as WatcherService from '../../src/watcher/service.js';
+import type * as ImportSchedulerModule from '../../src/watcher/import-scheduler.js';
+import type * as SourceRef from '../../src/import/source-ref.js';
+import type * as CodexSessionId from '../../src/util/codex-session-id.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,12 +33,14 @@ import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import Database from 'better-sqlite3';
 import { openReadOnly } from './readonly.js';
+import { analyzeQuotaDatabase } from './quota-analysis.js';
 import { createCandidateIndex } from './candidate-index.js';
 import { planFlags } from './plan-flags.js';
 import { auditIndexes, explain, replicateSchema, type AuditStatement, type StatementOrigin } from './index-audit.js';
 import { reviveParams, serializeParams } from './record-sql.js';
 import { repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_DIR, recordReaders } from './reader-differential.js';
+import { PIPELINES_COPY, PIPELINES_COPY_DIR, PIPELINES_DIR, recordPipelines } from './pipeline-differential.js';
 import { RECLAIM_COPY, SNAPSHOT_FILE, SUITE_TMP, type DatabaseTarget, type ProbeId, type ProbeOptions } from './probe.js';
 
 const request = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')) as {
@@ -172,6 +181,89 @@ async function monitorStats(options: ProbeOptions) {
     limits: [runs === 1 ? 'One sample per statement, no warmup' : `${runs} samples per statement, no separate warmup`,
       'The sum of statement medians is not an endpoint latency measurement; unfiltered requests also use a product cache'],
   };
+}
+
+async function subagentLinks() {
+  const { claudeSpawnResultNames } = await import(built('db/claude-spawn-results.js')) as typeof ClaudeSpawnResults;
+  const db = openReadOnly(request.target!.path);
+  try {
+    const share = (part: number, whole: number) => whole > 0 ? Math.round((part / whole) * 10_000) / 10_000 : null;
+    const children = db.prepare(`
+      SELECT c.id, c.agent, c.parent_session_id, c.agent_handle, substr(c.started_at, 1, 7) AS month,
+        EXISTS (SELECT 1 FROM tool_calls t WHERE t.subagent_session_id = c.id) AS linked,
+        EXISTS (SELECT 1 FROM browsing_sessions p WHERE p.id = c.parent_session_id) AS parent_present
+      FROM browsing_sessions c WHERE c.relationship_type = 'subagent'
+    `).all() as Array<{ id: string; agent: string; parent_session_id: string | null; agent_handle: string | null; month: string | null; linked: number; parent_present: number }>;
+    const namedByCall = db.prepare(`
+      SELECT 1 FROM tool_calls t
+      WHERE t.subagent_handle = @handle
+        AND t.session_id IN (SELECT @parent UNION ALL SELECT id FROM browsing_sessions WHERE parent_session_id = @parent)
+      LIMIT 1
+    `);
+    const familySpawnCalls = db.prepare(`
+      SELECT session_id, tool_use_id FROM tool_calls
+      WHERE tool_name IN ('Agent', 'Task') AND tool_use_id IS NOT NULL
+        AND session_id IN (SELECT @parent UNION ALL SELECT id FROM browsing_sessions WHERE parent_session_id = @parent)
+    `);
+    const claudeResultHandles = new Map<string, Set<string>>();
+    const namedByClaudeResult = (parent: string, handle: string): boolean => {
+      let handles = claudeResultHandles.get(parent);
+      if (!handles) {
+        const bySession = new Map<string, Set<string>>();
+        for (const call of familySpawnCalls.all({ parent }) as Array<{ session_id: string; tool_use_id: string }>) {
+          const ids = bySession.get(call.session_id) ?? new Set<string>();
+          ids.add(call.tool_use_id);
+          bySession.set(call.session_id, ids);
+        }
+        handles = new Set<string>();
+        for (const [sessionId, ids] of bySession) {
+          for (const agentId of claudeSpawnResultNames(db, sessionId, ids).values()) handles.add(agentId);
+        }
+        claudeResultHandles.set(parent, handles);
+      }
+      return handles.has(handle);
+    };
+    const agents: Record<string, Record<string, unknown>> = {};
+    for (const agent of [...new Set(children.map(row => row.agent))].sort()) {
+      const rows = children.filter(row => row.agent === agent);
+      const counts = { subagent_sessions: rows.length, linked: 0, unlinked_parent_absent: 0, unlinked_named_in_store: 0, unlinked_unnamed: 0 };
+      const unlinkedByMonth: Record<string, Record<string, number>> = {};
+      for (const row of rows) {
+        if (row.linked) { counts.linked++; continue; }
+        let bucket: 'unlinked_parent_absent' | 'unlinked_named_in_store' | 'unlinked_unnamed';
+        const handle = row.agent_handle ?? (agent === 'claude' && row.id.startsWith('agent-') ? row.id.slice('agent-'.length) : null);
+        if (!row.parent_present || !row.parent_session_id) bucket = 'unlinked_parent_absent';
+        else if (handle && (namedByCall.get({ handle, parent: row.parent_session_id })
+          || (agent === 'claude' && namedByClaudeResult(row.parent_session_id, handle)))) bucket = 'unlinked_named_in_store';
+        else bucket = 'unlinked_unnamed';
+        counts[bucket]++;
+        const month = row.month ?? 'unknown';
+        unlinkedByMonth[month] ??= {};
+        unlinkedByMonth[month][bucket] = (unlinkedByMonth[month][bucket] ?? 0) + 1;
+      }
+      const calls = db.prepare(`
+        SELECT COUNT(*) AS spawn_calls,
+          SUM(t.subagent_handle IS NOT NULL OR t.subagent_session_id IS NOT NULL) AS named,
+          SUM(EXISTS (SELECT 1 FROM browsing_sessions c WHERE c.id = t.subagent_session_id)) AS linked_to_stored_child
+        FROM tool_calls t JOIN browsing_sessions s ON s.id = t.session_id
+        WHERE s.agent = ? AND t.tool_name IN ('Agent', 'Task', 'spawn_agent', 'invoke_subagent')
+      `).get(agent) as { spawn_calls: number; named: number | null; linked_to_stored_child: number | null };
+      agents[agent] = {
+        ...counts,
+        coverage: share(counts.linked, counts.subagent_sessions),
+        linkable_coverage: share(counts.linked, counts.linked + counts.unlinked_named_in_store),
+        spawn_calls: calls.spawn_calls,
+        spawn_calls_named_share: share(calls.named ?? 0, calls.spawn_calls),
+        spawn_calls_linked_to_stored_child_share: share(calls.linked_to_stored_child ?? 0, calls.spawn_calls),
+        unlinked_by_month: unlinkedByMonth,
+      };
+    }
+    return {
+      measurements: { agents },
+      observations: { schema_version: db.pragma('user_version', { simple: true }) },
+      limits: ['linkable_coverage is linked / (linked + unlinked_named_in_store): the share of subagents whose spawn the store records that a call links to'],
+    };
+  } finally { db.close(); }
 }
 
 async function snapshot() {
@@ -896,8 +988,70 @@ async function itemIntegrity(options: ProbeOptions) {
   } finally { db.close(); }
 }
 
+async function quotaForecast(options: ProbeOptions) {
+  const db = openReadOnly(request.target!.path);
+  try { return analyzeQuotaDatabase(db, Date.now(), { assumeSingleAccount: options.assumeSingleAccount }); }
+  finally { db.close(); }
+}
+
+async function pipelines(options: ProbeOptions) {
+  const corpusDir = options.corpus?.[0];
+  if (!corpusDir) throw new Error('pipelines needs --corpus DIR');
+  const { initSchema } = await import(built('db/schema.js')) as typeof Schema;
+  const { getDb, closeDb } = await import(built('db/connection.js')) as typeof Connection;
+  const { clearParseCheckpoints } = await import(built('watcher/index.js')) as typeof WatcherIndex;
+  const { claudeHarnessAdapter } = await import(built('harnesses/claude.js')) as typeof ClaudeHarness;
+  const { codexHarnessAdapter } = await import(built('harnesses/codex.js')) as typeof CodexHarness;
+  const { syncWatchedFileNow } = await import(built('watcher/service.js')) as typeof WatcherService;
+  const { ImportScheduler } = await import(built('watcher/import-scheduler.js')) as typeof ImportSchedulerModule;
+  const { fileSourceKey } = await import(built('import/source-ref.js')) as typeof SourceRef;
+  const { readTranscriptFile, transcriptBaseName } = await import(built('util/transcript-file.js')) as typeof TranscriptFile;
+  const { extractCanonicalCodexSessionId, normalizeCodexSessionId } = await import(built('util/codex-session-id.js')) as typeof CodexSessionId;
+
+  const recorded = recordPipelines({
+    snapshotCopyPath: path.join(request.evidence, PIPELINES_COPY),
+    copyDir: path.join(request.evidence, PIPELINES_COPY_DIR),
+    corpusDir,
+    outputDir: path.join(request.evidence, PIPELINES_DIR),
+    deps: {
+      initSchema,
+      getDb,
+      closeDb,
+      clearParseCheckpoints,
+      claudeAdapter: claudeHarnessAdapter,
+      codexAdapter: codexHarnessAdapter,
+      syncWatchedFileNow: (adapter, filePath, db, syncOptions) => syncWatchedFileNow(
+        adapter,
+        filePath,
+        db,
+        syncOptions
+          ? { importScheduler: syncOptions.importScheduler as ImportSchedulerModule.ImportScheduler | null | undefined }
+          : undefined,
+      ),
+      createImportScheduler: now => new ImportScheduler({
+        enabled: true,
+        windowMs: 30_000,
+        now,
+      }),
+      fileSourceKey,
+      readTranscriptFile,
+      transcriptBaseName,
+      extractCanonicalCodexSessionId,
+      normalizeCodexSessionId,
+    },
+  });
+  return {
+    measurements: recorded.measurements,
+    observations: recorded.observations,
+    limits: [
+      'Compares normalized digests of all 10 Contract tables scoped to corpus sessions and corpus file paths',
+      'Ignores autoincrement ids, wall-clock timestamps, file_mtime, and import_state.events_imported per SC-03',
+    ],
+  };
+}
+
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit,
+  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);

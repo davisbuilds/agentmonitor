@@ -175,6 +175,7 @@ function mapBrowsingSessionRow(row: BrowsingSessionDbRow): BrowsingSessionRow {
     user_message_count: row.user_message_count,
     parent_session_id: row.parent_session_id,
     relationship_type: row.relationship_type,
+    agent_handle: row.agent_handle ?? null,
     live_status: effectiveLiveStatus(row.live_status, row.last_item_at ?? row.ended_at),
     last_item_at: row.last_item_at,
     integration_mode: row.integration_mode,

@@ -73,11 +73,16 @@ read-only snapshot reader (`src/import/antigravity/snapshot.ts`) to update brows
 tables and `events`/`sessions` in one pass. Conversations active within
 `AGENTMONITOR_SESSION_TIMEOUT` become `active` and older imports stay `ended`.
 
-With auto-import enabled, the first event import is scheduled 5 seconds after
-warmup attempts finish, with periodic runs every `AGENTMONITOR_AUTO_IMPORT_MINUTES`
-(default 10).
-`--no-import` or an interval of `0` disables these runs. Event import runs
-synchronously and a large import can delay requests.
+With auto-import enabled, Claude and Codex watcher passes check `import_state`
+staleness on every file pass and trigger a throttled per-file event import
+(default `AGENTMONITOR_IMPORT_THROTTLE_SECONDS=30`) reusing the transcript
+bytes already read by the watcher. As a fallback, a periodic sweep runs 5
+seconds after warmup attempts finish and every
+`AGENTMONITOR_AUTO_IMPORT_MINUTES` (default 10), keyed strictly on
+`import_state` stamps so current files are skipped without reading disk.
+`--no-import` or an interval of `0` disables both the watcher-triggered import
+scheduler and the periodic fallback. Event import runs synchronously per file
+and a very large transcript can briefly delay requests.
 
 ### Provider Quota Polling
 
@@ -90,14 +95,50 @@ Keychain item. It sends a valid Claude plan access token as bearer
 authentication to `GET https://api.anthropic.com/api/oauth/usage`. The request
 consumes no inference quota. AgentMonitor reads the credential without modifying
 the Keychain, refreshing the token, or storing or logging credential fields.
-It skips polling if the credential is missing, expired, or lacks a supported
-plan (Pro, Max, Team, or Enterprise).
+It records a sanitized failure if the credential is missing, expired, or lacks a
+supported plan (Pro, Max, Team, or Enterprise).
 
 Set `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` to opt out, or set
 `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` to change the interval. Polling is
 off on other platforms. The [Claude statusline bridge](../../hooks/claude-code/README.md#claude-statusline-quota-bridge)
-can supply readings on any platform. A skipped or failed poll leaves the last
-reading in place and the usual staleness rules apply.
+can supply readings on any platform. A failed poll retains the last good reading
+as stale and interrupts its history interval. A slow poll cannot replace a newer
+pushed reading.
+
+Antigravity polling runs every five minutes by default. It checks `agy --version`
+before invoking `agy usage --json`, which requires CLI 1.5.22 or later. The reader
+preserves all reported Gemini and Claude/GPT pools, including count quotas and
+missing reset times, without running inference. Each child receives
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`; monitoring never requests a binary upgrade.
+Both commands share a ten-second deadline and bounded output. Sign-in must work
+in the server's execution context; a terminal and a login service can differ.
+Failures preserve stale readings and carry sanitized diagnostics.
+
+Set `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED=false` to opt out,
+`AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS` to change the interval, or
+`AGENTMONITOR_ANTIGRAVITY_COMMAND` to select a binary (default `agy` on `PATH`).
+The [statusline bridge](../../hooks/antigravity/README.md) remains supported.
+
+#### Quota history
+
+Schema 37 adds `provider_quota_bucket_history` for absolute per-pool readings and
+`provider_quota_collection_state` for the latest collection context. Healthy,
+identical readings extend one row's `observed_until`, observation count, and
+maximum observed gap. Every changed reading is retained, including changes
+within five minutes. A failed poll, missing pool, source/version/account/plan
+change, or gap exceeding three native poll intervals starts a separate interval;
+push sources use a 15-minute continuity limit. Missing observations are not
+treated as evidence of zero consumption. Source-reported reset changes are
+retained, without inferring that each change is a new quota cycle.
+
+Account identifiers are hashed in history; unavailable identities and source
+versions remain unknown. The native AGY response currently supplies no account
+or plan identity, so account changes cannot be established from that source alone.
+No credentials or broad native response envelopes are stored. Legacy
+`provider_quotas` windows and `provider_quota_samples` remain supported; future
+legacy samples also preserve all changes and collection gaps. Existing history
+is neither rewritten nor backfilled with inferred continuity. New history will
+need coverage and forecast evaluation before supporting a depletion estimate.
 
 ### Login Service (macOS)
 
@@ -256,6 +297,7 @@ instead. Common controls include:
 | Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
 | Provider quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS`, `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED` (default true on macOS) |
+| Antigravity quotas | `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED` (default true), `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_ANTIGRAVITY_COMMAND` (default `agy`) |
 | Hook spool | `AGENTMONITOR_HOOK_SPOOL_DIR` (default `~/.local/state/agentmonitor/hook-spool`; set it for the hooks and the server alike) |
 | Git activity | `AGENTMONITOR_GIT_POLL_INTERVAL_MS` (default 10 minutes; `0` turns it off), `AGENTMONITOR_GITHUB_LOOKUPS` (default off; `1` asks GitHub, through `gh`, whether sessions' pull requests merged, and for the size and commits of the pull requests you merged), `AGENTMONITOR_GIT_AUTHOR_EMAILS` (comma-separated author emails for My work), `AGENTMONITOR_GIT_EXCLUDE_DIRS` (path list of local Git repository exclusions) |
 | Skill catalogs | `AGENTMONITOR_SKILL_CATALOG_DIRS` |
@@ -312,10 +354,15 @@ reasoning, or diff fidelity.
 Use `amon import --help`, `amon import benchmark --help`, and
 `amon sync sessions --help` for the current flags. The important distinction is:
 
-- `amon import` reconstructs event history and cost-bearing rows.
+- `amon import` reconstructs event history and cost-bearing rows. When writing
+  to a file-backed database, it acquires runtime ownership before opening the
+  store and refuses if an AgentMonitor server already owns it (the running
+  server already imports transcripts); stop the server first or pass `--dry-run`
+  to preview read-only alongside a running server.
 - `amon sync sessions` reconstructs browsing sessions, messages, turns, items, tool
   calls, and transcript-derived analytics across `--source claude|codex|antigravity|all`
-  (with optional `--claude-dir`, `--codex-home`, and `--antigravity-dir`).
+  (with optional `--claude-dir`, `--codex-home`, and `--antigravity-dir`). It stays
+  browse-only and does not write `events` or `import_state`.
 
 `import_state` and `watched_files` protect those paths independently. If browser
 tables are restored, cleared, or fall behind while watcher hashes survive, normal
@@ -545,8 +592,9 @@ requires a matching rollout with equivalent coverage and zero native user or
 transcript references. The preview reports excluded twins.
 
 `scrub-otel-metadata` applies the same normalization as new Codex OTEL tool
-results. It keeps the event, call outcome, edit statistics, usage, and cost
-fields. The report includes skip counts when a row cannot be parsed or the
+results. It also replaces Codex ciphertext with size markers in the arguments of
+any tool event and in prompt and response text, as ingest now does. It keeps the
+event, call outcome, edit statistics, usage, and cost fields. The report includes skip counts when a row cannot be parsed or the
 preview limits would discard skill or structured evidence.
 
 Review the preview on the target database. To apply, stop the server and pass
@@ -1296,6 +1344,7 @@ pnpm build
 pnpm --silent verify probe health --json                     # build/staleness, listener, DB and WAL sizes
 pnpm --silent verify probe ingestion --json                  # import/watcher state of discoverable transcripts
 pnpm --silent verify probe monitor-stats --agent codex --json # per-statement timing and query plan
+pnpm --silent verify probe quota-forecast --json             # quota coverage and conditional pace backtests
 pnpm --silent verify probe snapshot --json                   # disposable copy for probes that write
 pnpm --silent verify probe resync <transcript.jsonl> [--db <snapshot>] --json
 pnpm --silent verify probe plans --db <snapshot> --index-sql 'CREATE INDEX ...' --json  # index impact
@@ -1303,7 +1352,10 @@ pnpm --silent verify probe hotspots --db <snapshot> --json   # slowest reads beh
 pnpm --silent verify probe reclaim --json                    # what database compact would free
 pnpm --silent verify probe index-audit --json                # which events indexes statements still need
 pnpm --silent verify probe readers --db <snapshot-file> --json  # digests of what every payload reader serves
+pnpm --silent verify probe pipelines --db <snapshot-file> --corpus <corpus-dir> --json  # content-free digests across 10 Contract tables in clean, incremental, steady modes
+pnpm --silent verify probe subagent-links --json             # subagent link coverage and why the rest are unlinked
 pnpm --silent verify readers-compare <evidence-a> <evidence-b> --json  # exit 0 when two readers runs match
+pnpm --silent verify pipelines-compare <evidence-a> <evidence-b> --json  # exit 0 when two pipelines runs match with zero steady writes
 ```
 
 Read probes open the database `readonly` with `query_only` in a child process
@@ -1318,6 +1370,66 @@ transcript of at least two lines, one kept and one appended. It reports whether
 the append continued from the first sync's checkpoint (`end_to_end_parses`)
 and, among the phases, how long parsing only the appended lines takes
 (`resumed_parse_ms`) beside a whole-file parse (`parse_ms`).
+
+`quota-forecast` reads `provider_quota_bucket_history` without contacting a
+provider. Its `measurements.bucket_history` summarizes the new collection;
+`measurements.series` reports each provider and bucket separately, including
+count-only and disabled pools. `measurements.legacy` describes retained
+`provider_quota_samples` as coverage only. Legacy rows never become fallback
+forecasts and are not added to per-pool observation counts. All reads share one
+read transaction; the probe does not migrate or alter its target.
+
+Each pool is divided into chronological segments. Collection failures, gaps,
+missing buckets, changed source/version/account/plan, shifted reset timestamps,
+and changed quota kind interrupt comparability. Returning to an earlier account
+or reset value does not reconnect earlier observations. Account identities are
+used for separation without emitting stored account keys. Missing account or
+source identity blocks models by default; unknown plan/version metadata remains
+explicit. For a provider known to use one account throughout the retained history,
+opt in with `--assume-single-account claude`; repeat the flag for another provider,
+for example `--assume-single-account antigravity`. Supported names are `claude`,
+`codex`, and `antigravity`. Assumptions apply only to selected providers and only
+in this read-only analysis. `observations.account_scope` records the selections
+and observed identity counts; affected segments and current scenarios warn
+`assumed_single_account_per_provider` while their account remains null. If a
+provider has multiple observed identities anywhere in retained bucket history,
+its unknown-account segments stay blocked with an explicit conflict reason;
+known-account segments keep their ordinary eligibility. Existing identity, reset,
+source, and collection boundaries are never joined, and history is never rewritten.
+Unobserved account switches cannot be detected. The collector retains one current
+snapshot per provider; concurrent login profiles are not collected separately.
+Count-only and disabled pools retain coverage but receive no percentage forecast.
+
+Conditional scenarios compare persistence (hold the last usage percentage), the
+most recent hour's slope (at least 45 minutes between retained endpoints), and
+usage divided by elapsed time in the quota window. Current scenarios require a
+reading within the probe's 15-minute tolerance from the latest still-open segment.
+This is an analysis tolerance, not a collector-liveness check or each provider's
+source-specific dashboard freshness limit. An older eligible segment is
+never substituted after a failure, disabled pool, or other ineligible latest
+reading. A missing rate stays null. Values above 100 mean projected demand would
+exceed the allowance, not that more allowance is available.
+
+Backtests use only actual endpoints at or before each cutoff and keep cutoff
+and outcome in the same segment. They compare all three methods on identical
+eligible pairs, with an outcome observed within 15 minutes before reset, and
+report exclusions. This outcome is a proxy for the reset-time total; exhaustion
+timing is not validated. A later failure can close a segment without invalidating
+an earlier prediction whose inputs and outcome were inside that segment.
+
+Compressed holds retain first/last timestamps, observation counts and maximum
+poll gaps, but not every polling time. A future interval endpoint cannot be
+clipped to a historical cutoff to invent an observation. Final counts and gaps
+are coverage diagnostics, not proof that exact intermediate observations were
+available at that cutoff. Exact reset changes remain distinct, without claiming
+independent quota cycles. Backtests consequently select retained endpoints and
+do not establish general forecast accuracy.
+
+A successful probe (`status: observed`) means the evidence was read, not that
+forecasting is ready. Blockers, missing rates, and zero eligible comparisons are
+explicit; zero comparisons does not mean zero error. No method is automatically
+selected or presented as a calibrated Monitor forecast. The probe changes
+neither the dashboard nor stored telemetry.
 
 `plans` measures an index's effect before it ships. On a snapshot it runs the
 compiled app's startup migrations, creates the `--index-sql` candidate (or uses an
@@ -1441,6 +1553,35 @@ storage change is expected to move them. On a store of a few hundred thousand
 items a run takes between a quarter of an hour and three quarters, depending on
 machine load, most of it the per-session Git route.
 
+`pipelines` checks that changes to the Claude or Codex watcher and import
+write paths preserve stored rows across all ten Contract tables (`events`,
+`sessions`, `import_state`, `browsing_sessions`, `messages`, `tool_calls`,
+`session_turns`, `session_items`, `watched_files`, and
+`session_trace_summary`). It copies both the read-only `--db` snapshot and the
+frozen `--corpus` directory (`claude/projects/.../*.jsonl` or `claude/*.jsonl`,
+`codex/sessions/.../*.jsonl[.zst]`, optional `codex/archived_sessions/...`, and
+optional `codex/config.toml`) into `pipelines-copy/` inside the evidence
+directory, never writing either source, and removes `pipelines-copy/` on exit
+or `SIGKILL`. It pins `Date.now`, deterministic file mtimes, an empty
+`AGENTMONITOR_PROJECTS_DIR`, and a pinned `config.toml`, then runs three
+modes:
+
+- **clean**: clears only the corpus sessions' owned rows and state rows from a
+  snapshot copy, runs Claude and Codex watcher sync plus import, and dumps
+  content-free per-field digests;
+- **steady**: runs one watcher sync and import pass directly on the primed
+  clean-replay store with no file changes and asserts zero SQLite writes
+  (`steady_writes === 0`);
+- **incremental**: replays each corpus transcript chunk-by-chunk (including a
+  mid-line split) through the watcher file-change seam with deterministic
+  mtimes and fake clock steps, finishes with one import pass, and dumps digests.
+
+Run `pipelines` from two checkouts on the same snapshot and corpus, then pass
+both evidence directories to `pipelines-compare`. It exits 0 only when both
+runs are `observed` with `steady_writes === 0`, non-empty corpus coverage, and
+zero mismatched rows across every `(mode, table)` pair, reporting exact
+differing table, key, and field names on any mismatch.
+
 `item-integrity` checks reference rows on a read-only connection. For every
 transcript-backed live item it reports:
 
@@ -1459,6 +1600,67 @@ on that copy against a plain copy shows whether every reader is unchanged.
 pnpm --silent verify probe item-integrity --db <snapshot-file> --json
 pnpm --silent verify probe item-integrity --db <snapshot-file> --convert-copy <new-dir> --json
 ```
+
+`subagent-links` measures how many subagent sessions a spawn call links to, per
+agent, on a read-only connection. It sorts every unlinked subagent into one of
+three causes:
+
+- `unlinked_parent_absent`: the store has no parent session.
+- `unlinked_named_in_store`: a stored spawn call's handle, or for Claude an
+  `agentId:` line in a stored result of the parent or a sibling, names the
+  subagent, yet no call links to it. This is a linking defect.
+- `unlinked_unnamed`: the store holds no record of the spawn. Typical causes are
+  a parent transcript that was deleted before it recorded the spawn, or that never
+  recorded it, and a skill forked by a slash command.
+
+`linkable_coverage` is linked / (linked + `unlinked_named_in_store`). Track it
+rather than raw `coverage`, which also counts spawns the store never received.
+
+```bash
+pnpm --silent verify probe subagent-links --db <snapshot-file> --json
+```
+
+Schema version 36 adds `browsing_sessions.agent_handle` and
+`tool_calls.subagent_handle`, which link spawn calls to the subagent sessions
+they started. It also clears links on tools that never start a subagent. The
+same release raises the Claude, Codex and Antigravity watcher parser versions,
+so the first start re-parses every session file in its startup sweep to fill
+the links.
+
+- **During the sweep** the server answers, and `/api/health` reports
+  `startup.watcher_synced: false` until it finishes. On a store of about 3 GB
+  with 1,242 session files, a full re-parse took about two minutes.
+- **No rollback copy is needed.** The columns are additive, and the links the
+  upgrade clears pointed at sessions that never existed.
+- **To hand the store back to a v35 build,** set `PRAGMA user_version = 35`
+  while no server runs. A v35 build ignores the two columns.
+
+The release that adds Codex inter-agent messages raises the Codex watcher
+parser version again. The first start re-parses every Codex rollout in the
+startup sweep (about a minute and a half on a store of about 3 GB). This adds
+the `agent` turns and replaces stored ciphertext in tool arguments with markers.
+Pins move with their messages.
+
+Schema version 38 links Claude spawn calls from the result text the store
+already holds. A Claude subagent's own transcript records its Agent results
+without `toolUseResult`. Sessions whose transcripts were deleted before v36 were
+never re-parsed for handles. In both cases the stored result keeps the
+`agentId:` line Claude Code appends, and the upgrade links the call from it. It
+also gives every Claude `agent-` session the handle its id carries. The upgrade
+fills only empty link columns and needs no re-parse. When it has links to fill,
+it first writes and validates `data/backups/rollback.db` (logged on stderr),
+because the transcripts those links come from may be gone. Check `/api/health`
+and a few linked subagents, then delete the copy. To hand the store back to a
+v37 build, restore that copy, or set `PRAGMA user_version = 37` while no server
+runs; the filled links then stay, and a v37 build reads them like any other link.
+
+Whenever a start or `amon sync sessions` finds session files recorded under an
+older parser version, it first writes and validates
+`data/backups/rollback.db`, then re-parses. It logs the copy on stderr. A sweep
+that was interrupted and resumes keeps an existing copy from its first run, and
+writes a new one if none is left. Files that are gone or failed to parse do not
+count. After the sweep, check
+`/api/health` and the re-parsed sessions, then delete `rollback.db`.
 
 Schema version 35 converts transcript-backed live items into reference rows
 the first time the server starts with that build.
@@ -1556,7 +1758,9 @@ just that check after building with
 The full verification suite temporarily
 modifies a local `dist` file and restores it; run it serially without concurrent
 builds or other verification against that checkout. Its probe tests run against
-fixture databases from the disposable host, never the installed one. The normal
+fixture databases from the disposable host, never the installed one. The deadline
+test observes the SQL recorder in its own worker's process group and checks that
+no living group members remain. Other recorders can run alongside it. The normal
 tests do not require Chromium or a built app; they cover the probes' read-only
 opener and target guards. CI runs it in its own `Verification scenarios` job,
 which the `E2E (Playwright)` check requires; locally, run it in a worktree, never

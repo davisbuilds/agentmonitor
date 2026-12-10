@@ -5,11 +5,13 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { startSession, stopSession } from './session.js';
 import { zstdCompressSync } from 'node:zlib';
-import { runProbe, snapshotPrefix } from './probe.js';
+import { runProbe, snapshotPrefix, SUITE_TMP } from './probe.js';
 import { compareReaders } from './reader-differential.js';
+import { comparePipelines, PIPELINES_COPY_DIR, PIPELINES_DIR, PIPELINES_MODES, PIPELINES_TABLES } from './pipeline-differential.js';
 
 const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -75,6 +77,49 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     });
   } finally { await stopSession(session); }
 
+  await t.test('quota forecast separates per-pool history from legacy evidence without changing its source', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-quota-'));
+    try {
+      const source = path.join(dir, 'quota.db');
+      fs.copyFileSync(fixture, source);
+      const writer = new Database(source);
+      assert.equal(fs.realpathSync(writer.name), fs.realpathSync(source));
+      writer.exec('DELETE FROM provider_quota_samples; DELETE FROM provider_quota_bucket_history;');
+      writer.prepare(`INSERT INTO provider_quota_samples
+        (provider, sampled_at, observed_until, plan_type, primary_used_percent, primary_window_minutes, primary_resets_at)
+        VALUES ('codex', ?, ?, 'fixture', ?, 10080, '2026-12-10T00:00:00Z')`)
+        .run('2026-12-09T14:00:00Z', '2026-12-09T14:00:00Z', 60);
+      const insert = writer.prepare(`INSERT INTO provider_quota_bucket_history
+        (provider, bucket_id, source, source_version, account_key, used_percent, remaining_amount,
+         resets_at, reset_raw, window_minutes, disabled, sampled_at, observed_until,
+         observation_count, max_gap_ms, start_reason, end_reason)
+        VALUES ('antigravity', ?, 'antigravity-cli-usage', '1.5.27', ?, ?, ?,
+          '2026-12-09T19:00:00Z', '"2026-12-09T19:00:00Z"', 300, 0, ?, ?, ?, ?, ?, ?)`);
+      const account = 'f'.repeat(64);
+      insert.run('gemini-5h', account, 10, null, '2026-12-09T14:00:00Z', '2026-12-09T14:50:00Z', 11, 300_000, 'initial', 'changed');
+      insert.run('gemini-5h', account, 20, null, '2026-12-09T14:55:00Z', '2026-12-09T14:55:00Z', 1, 0, 'changed', 'failure');
+      insert.run('gemini-5h', account, 20, null, '2026-12-09T15:00:00Z', '2026-12-09T15:05:00Z', 2, 300_000, 'failure', null);
+      insert.run('requests', account, null, 42, '2026-12-09T15:05:00Z', '2026-12-09T15:05:00Z', 1, 0, 'initial', null);
+      writer.close();
+      const before = digest(source);
+      const result = await probe('quota-forecast', { db: source });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      const measurements = result.measurements as {
+        legacy: { rows: number };
+        bucket_history: { rows: number; observation_count: number };
+        series: Array<{ provider: string; bucket_id: string; coverage: { segments: number } }>;
+      };
+      assert.deepEqual(measurements.series.map(series => series.provider), ['antigravity', 'antigravity']);
+      assert.deepEqual(measurements.series.map(series => series.bucket_id), ['gemini-5h', 'requests']);
+      assert.equal(measurements.legacy.rows, 1);
+      assert.equal(measurements.bucket_history.rows, 4);
+      assert.equal(measurements.bucket_history.observation_count, 15);
+      assert.equal(measurements.series[0].coverage.segments, 2);
+      assert.ok(!JSON.stringify(result.measurements).includes(account));
+      assert.equal(digest(source), before);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   await t.test('monitor-stats times the product statements, applies its filter, and leaves the file unchanged', async () => {
     const before = digest(fixture);
     const all = await probe('monitor-stats', { db: fixture });
@@ -103,21 +148,44 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
 
   await t.test('the deadline also kills what the worker started', async () => {
     // WHY: Killing only the worker would leave its child test suite running.
-    const recorder = /^\S*node\s.*--import \.\/scripts\/verify\/record-sql\.ts/;
-    const running = () => execFileSync('ps', ['-A', '-o', 'args='], { encoding: 'utf8' }).split('\n').filter(line => recorder.test(line.trim()));
-    assert.deepEqual(running(), [], 'no recorder run before the test');
-    const started = (async () => {
-      for (let i = 0; i < 200 && !running().length; i++) await new Promise(resolve => setTimeout(resolve, 50));
-      return running().length > 0;
-    })();
-    const result = await probe('index-audit', { db: fixture, timeoutMs: 6_000 });
-    assert.equal(await started, true, 'the suite must have started before the deadline');
+    const recorderImport = ' --import ./scripts/verify/record-sql.ts ';
+    const running = () => {
+      const output = execFileSync('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'args='], { encoding: 'utf8' });
+      return Array.from(output.matchAll(/^ *([0-9]+) +([0-9]+) +([0-9]+) +(\S+) *(.*)$/gm),
+        ([, pid, parent, group, status, args]) => ({ pid: Number(pid), parent: Number(parent), group: Number(group), status, args }))
+        .filter(({ status }) => !status.startsWith('Z'));
+    };
+    let worker: ReturnType<typeof running>[number] | undefined;
+    let sawRecorder = false;
+    let finished = false;
+    const pending = probe('index-audit', { db: fixture, timeoutMs: 6_000 }).finally(() => { finished = true; });
+    let result: Awaited<typeof pending>;
+    try {
+      while (!finished) {
+        const processes = running();
+        worker ??= processes.find(({ parent, args }) => parent === process.pid && args.includes('/scripts/verify/probe-worker.ts '));
+        sawRecorder = processes.some(({ group, args }) => group === worker?.group && args.includes(recorderImport));
+        if (sawRecorder) break;
+        await delay(50);
+      }
+    } finally { result = await pending; }
+
+    assert.ok(worker, 'the probe started a worker');
+    assert.ok(worker.args.endsWith(' ' + path.join(result.directory, 'request.json')), 'the observed worker belongs to this probe');
+    assert.equal(worker.group, worker.pid, 'the worker is its group leader');
+    assert.equal(sawRecorder, true, 'the recorder must start in the worker group before the deadline');
     assert.equal(result.status, 'blocked');
     assert.match(result.errors.join(' '), /deadline/);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    assert.deepEqual(running(), [], 'the test suite died with the worker');
+    const workerGroup = worker.group;
+    const members = () => running().filter(({ group }) => group === workerGroup);
+    let remaining = members();
+    for (let i = 0; remaining.length && i < 10; i++) {
+      await delay(50);
+      remaining = members();
+    }
+    assert.deepEqual(remaining.map(({ pid }) => pid), [], 'the worker group has no living processes after the deadline');
     assert.equal(result.cleanup, 'complete');
-    assert.equal(fs.existsSync(path.join(result.directory, 'suite-tmp')), false, 'the killed suite leaves no temp files');
+    assert.equal(fs.existsSync(path.join(result.directory, SUITE_TMP)), false, 'the killed suite leaves no temp files');
   });
 
   await t.test('ingestion classifies each transcript against import and watcher state', async () => {
@@ -570,6 +638,44 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  await t.test('subagent-links separates linked, named-but-unlinked, unnamed and orphaned subagents without writing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-subagent-links-test-'));
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const seed = new Database(source);
+      const session = seed.prepare("INSERT INTO browsing_sessions (id, agent, project, started_at, parent_session_id, relationship_type, agent_handle) VALUES (?, 'claude', 'probe', '2026-11-20T10:00:00Z', ?, ?, ?)");
+      session.run('links-root', null, null, null);
+      session.run('agent-alinked', 'links-root', 'subagent', 'alinked');
+      session.run('agent-anamed', 'links-root', 'subagent', 'anamed');
+      session.run('agent-aunnamed', 'links-root', 'subagent', 'aunnamed');
+      session.run('agent-aorphan', 'links-gone', 'subagent', 'aorphan');
+      session.run('agent-apre', 'links-root', 'subagent', 'apre');
+      const message = seed.prepare("INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES ('links-root', ?, ?, ?, '2026-11-20T10:00:00Z')");
+      const spawn = (ordinal: number, id: string) => message.run(ordinal, 'assistant', JSON.stringify([{ type: 'tool_use', id, name: 'Agent', input: {} }])).lastInsertRowid;
+      const linkedCall = spawn(0, 'toolu_linked');
+      const namedCall = spawn(1, 'toolu_named');
+      message.run(2, 'user', JSON.stringify([{ type: 'tool_result', tool_use_id: 'toolu_named', content: [{ type: 'text', text: 'Launched.\nagentId: anamed (internal ID)' }] }]));
+      message.run(3, 'user', JSON.stringify([{ type: 'text', text: 'Earlier you said "tool_result" with\nagentId: aunnamed and agentId: apremium' }]));
+      const call = seed.prepare("INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, subagent_session_id, subagent_handle) VALUES (?, 'links-root', 'Agent', 'agent', ?, ?, ?)");
+      call.run(linkedCall, 'toolu_linked', 'agent-alinked', 'alinked');
+      call.run(namedCall, 'toolu_named', null, null);
+      seed.pragma('wal_checkpoint(TRUNCATE)');
+      seed.close();
+      const before = digest(source);
+      const result = await probe('subagent-links', { db: source });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      const claude = (result.measurements as { agents: Record<string, Record<string, unknown>> }).agents.claude;
+      assert.deepEqual(
+        [claude.subagent_sessions, claude.linked, claude.unlinked_named_in_store, claude.unlinked_unnamed, claude.unlinked_parent_absent],
+        [5, 1, 1, 2, 1],
+      );
+      assert.equal(claude.linkable_coverage, 0.5);
+      assert.equal(claude.spawn_calls_named_share, 0.5);
+      assert.equal(digest(source), before, 'a read probe must not modify the database');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   await t.test('readers digests every item from a copy, matches itself, and names a one-byte change', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-readers-test-'));
     try {
@@ -716,6 +822,196 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(digest(store), before);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+
+  await t.test('pipelines replays clean, incremental (split-line), and steady modes, compares equal, catches a token edit, and stays content-free', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-pipelines-test-'));
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const before = digest(source);
+
+      const claudeCanary = 'CANARY_PROMPT_CLAUDE_NEVER_IN_EVIDENCE';
+      const codexCanary = 'CANARY_PROMPT_CODEX_NEVER_IN_EVIDENCE';
+      const codexUuid = '019c0000-0000-7000-8000-000000000777';
+
+      const writeCorpus = (root: string, claudeInputTokens: number) => {
+        const claudeFile = path.join(root, 'claude', 'projects', 'probe-project', 'claude-pipe-01.jsonl');
+        fs.mkdirSync(path.dirname(claudeFile), { recursive: true });
+        fs.writeFileSync(claudeFile, [
+          {
+            type: 'user',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-u1',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:00Z',
+            message: { role: 'user', content: [{ type: 'text', text: claudeCanary }] },
+          },
+          {
+            type: 'assistant',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-a1',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:02Z',
+            message: {
+              id: 'msg_pipe_1',
+              role: 'assistant',
+              model: 'claude-sonnet-4-5-20250929',
+              usage: { input_tokens: claudeInputTokens, output_tokens: 300, cache_read_input_tokens: 50, cache_creation_input_tokens: 0 },
+              content: [{ type: 'tool_use', id: 'toolu_pipe_1', name: 'Bash', input: { command: 'echo ok' } }],
+            },
+          },
+          {
+            type: 'user',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-u2',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:03Z',
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_pipe_1', content: [{ type: 'text', text: 'ok' }] }] },
+          },
+          {
+            type: 'assistant',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-a2',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:05Z',
+            message: {
+              id: 'msg_pipe_2',
+              role: 'assistant',
+              model: 'claude-sonnet-4-5-20250929',
+              usage: { input_tokens: 1500, output_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+              content: [{ type: 'text', text: 'All checks passed.' }],
+            },
+          },
+        ].map(line => JSON.stringify(line)).join('\n') + '\n');
+
+        const codexFile = path.join(root, 'codex', 'sessions', '2026', '10', '01', `rollout-2026-10-01T12-00-00-${codexUuid}.jsonl`);
+        fs.mkdirSync(path.dirname(codexFile), { recursive: true });
+        fs.writeFileSync(codexFile, [
+          { timestamp: '2026-10-01T12:00:00Z', type: 'session_meta', payload: { id: codexUuid, cwd: '/probe-codex', originator: 'codex_cli_rs', timestamp: '2026-10-01T12:00:00Z' } },
+          { timestamp: '2026-10-01T12:00:01Z', type: 'turn_context', payload: { model: 'gpt-5', cwd: '/probe-codex' } },
+          { timestamp: '2026-10-01T12:00:02Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: codexCanary }] } },
+          { timestamp: '2026-10-01T12:00:03Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'call_pipe_1', arguments: '{"cmd":"echo hi"}' } },
+          { timestamp: '2026-10-01T12:00:04Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'call_pipe_1', output: 'hi' } },
+          {
+            timestamp: '2026-10-01T12:00:05Z',
+            type: 'event_msg',
+            payload: {
+              type: 'token_count',
+              info: {
+                total_token_usage: { input_tokens: 800, cached_input_tokens: 100, output_tokens: 150, total_tokens: 950 },
+                last_token_usage: { input_tokens: 800, cached_input_tokens: 100, output_tokens: 150, total_tokens: 950 },
+                model_context_window: 256000,
+              },
+            },
+          },
+          { timestamp: '2026-10-01T12:00:06Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done checking.' }] } },
+        ].map(line => JSON.stringify(line)).join('\n') + '\n');
+      };
+
+      const corpusA = path.join(dir, 'corpus-a');
+      const corpusEdited = path.join(dir, 'corpus-edited');
+      writeCorpus(corpusA, 1200);
+      writeCorpus(corpusEdited, 1201);
+
+      const first = await probe('pipelines', { db: source, corpus: [corpusA] });
+      assert.equal(first.status, 'observed', first.errors.join(' '));
+      assert.equal(first.cleanup, 'complete');
+      assert.equal(fs.existsSync(path.join(first.directory, PIPELINES_COPY_DIR)), false, 'working copy dir and transcripts must be deleted');
+      assert.equal(digest(source), before, 'source snapshot is never written');
+
+      const firstMeas = first.measurements as { steady_writes: number; rows: Record<string, Record<string, number>> };
+      const firstObs = first.observations as { coverage: { claude_files: number; codex_files: number; incremental_split_lines: number; steady_writes: number } };
+      assert.equal(firstMeas.steady_writes, 0);
+      assert.equal(firstObs.coverage.steady_writes, 0);
+      assert.equal(firstObs.coverage.claude_files, 1);
+      assert.equal(firstObs.coverage.codex_files, 1);
+      assert.ok(firstObs.coverage.incremental_split_lines >= 2, 'both transcripts exercised mid-line split replay');
+      for (const mode of PIPELINES_MODES) {
+        for (const table of PIPELINES_TABLES) {
+          assert.ok(firstMeas.rows[mode][table] > 0, `expected non-zero rows for ${mode}/${table}`);
+          const dumpPath = path.join(first.directory, PIPELINES_DIR, mode, `${table}.jsonl`);
+          const dumpText = fs.readFileSync(dumpPath, 'utf8');
+          assert.equal(dumpText.includes(claudeCanary), false, `${mode}/${table} must not leak raw Claude prompt`);
+          assert.equal(dumpText.includes(codexCanary), false, `${mode}/${table} must not leak raw Codex prompt`);
+        }
+      }
+
+      const second = await probe('pipelines', { db: source, corpus: [corpusA] });
+      assert.equal(second.status, 'observed', second.errors.join(' '));
+      const same = comparePipelines(first.directory, second.directory);
+      assert.equal(same.equal, true, JSON.stringify({ incomplete: same.incomplete, mismatches: same.mismatches }));
+      assert.equal(same.mismatched, 0);
+      assert.deepEqual(same.incomplete, []);
+
+      const edited = await probe('pipelines', { db: source, corpus: [corpusEdited] });
+      assert.equal(edited.status, 'observed', edited.errors.join(' '));
+      const diff = comparePipelines(first.directory, edited.directory);
+      assert.equal(diff.equal, false);
+      assert.ok(diff.mismatched > 0);
+      for (const mode of PIPELINES_MODES) {
+        const eventDiff = diff.mismatches.find(entry => entry.mode === mode && entry.table === 'events');
+        assert.ok(eventDiff, `expected events mismatch in ${mode}: ${JSON.stringify(diff.mismatches)}`);
+        assert.ok(eventDiff.fields.includes('tokens_in'), `expected tokens_in in ${JSON.stringify(eventDiff.fields)}`);
+        assert.ok(eventDiff.fields.includes('cost_usd'), `expected cost_usd in ${JSON.stringify(eventDiff.fields)}`);
+        const summaryDiff = diff.mismatches.find(entry => entry.mode === mode && entry.table === 'session_trace_summary');
+        assert.ok(summaryDiff, `expected session_trace_summary mismatch in ${mode}`);
+        assert.ok(summaryDiff.fields.includes('tokens_in'), `expected tokens_in in ${JSON.stringify(summaryDiff.fields)}`);
+      }
+
+      const nonZeroSteady = path.join(dir, 'non-zero-steady');
+      fs.cpSync(second.directory, nonZeroSteady, { recursive: true });
+      const mutated = JSON.parse(fs.readFileSync(path.join(nonZeroSteady, 'result.json'), 'utf8')) as {
+        measurements: { steady_writes: number };
+      };
+      mutated.measurements.steady_writes = 2;
+      fs.writeFileSync(path.join(nonZeroSteady, 'result.json'), JSON.stringify(mutated));
+      const steadyFail = comparePipelines(first.directory, nonZeroSteady);
+      assert.equal(steadyFail.equal, false);
+      assert.match(steadyFail.incomplete.join(' '), /steady_writes is 2/);
+
+      const missingA = path.join(dir, 'missing-dump-a');
+      const missingB = path.join(dir, 'missing-dump-b');
+      fs.cpSync(first.directory, missingA, { recursive: true });
+      fs.cpSync(second.directory, missingB, { recursive: true });
+      fs.rmSync(path.join(missingA, PIPELINES_DIR, 'clean', 'events.jsonl'));
+      fs.rmSync(path.join(missingB, PIPELINES_DIR, 'clean', 'events.jsonl'));
+      const missingDumpFail = comparePipelines(missingA, missingB);
+      assert.equal(missingDumpFail.equal, false);
+      assert.match(missingDumpFail.incomplete.join(' '), /a: missing table dump clean\/events\.jsonl/);
+      assert.match(missingDumpFail.incomplete.join(' '), /b: missing table dump clean\/events\.jsonl/);
+
+      const runCli = (args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args], { encoding: 'utf8' });
+      assert.equal(runCli(['pipelines-compare', first.directory, second.directory, '--json']).status, 0);
+      assert.equal(runCli(['pipelines-compare', first.directory, edited.directory, '--json']).status, 1);
+      assert.equal(runCli(['probe', 'pipelines', '--db', source, '--json']).status, 2, 'missing --corpus exits 2');
+      assert.equal(runCli(['probe', 'pipelines', '--corpus', corpusA, '--json']).status, 2, 'missing --db exits 2');
+      assert.equal(runCli(['probe', 'pipelines', '--db', source, '--corpus', corpusA, '--corpus', corpusEdited, '--json']).status, 2, 'multiple --corpus exits 2');
+
+      const seeded = path.join(dir, 'seeded.db');
+      fs.copyFileSync(source, seeded);
+      const seedWriter = new Database(seeded);
+      seedWriter.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, source, tokens_in, created_at)
+        VALUES ('stale-import-row', 'claude-pipe-01', 'claude_code', 'llm_response', 'import', 999999, '2026-10-01 12:00:00')`).run();
+      seedWriter.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, source, tokens_in, created_at)
+        VALUES ('keep-otel-row', 'claude-pipe-01', 'claude_code', 'llm_response', 'otel', 42, '2026-10-01 12:00:01')`).run();
+      seedWriter.pragma('wal_checkpoint(TRUNCATE)');
+      seedWriter.close();
+
+      const fromSeeded = await probe('pipelines', { db: seeded, corpus: [corpusA] });
+      assert.equal(fromSeeded.status, 'observed', fromSeeded.errors.join(' '));
+      const seededEventKeys = fs.readFileSync(path.join(fromSeeded.directory, PIPELINES_DIR, 'clean', 'events.jsonl'), 'utf8')
+        .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
+      assert.equal(seededEventKeys.includes('stale-import-row'), false, 'clean replay must clear pre-existing corpus import rows');
+      assert.equal(seededEventKeys.includes('keep-otel-row'), true, 'clean replay must preserve non-import rows');
+
+      const walCopy = path.join(dir, 'wal-source.db');
+      fs.copyFileSync(source, walCopy);
+      fs.writeFileSync(walCopy + '-wal', 'pending');
+      const refusedWal = await probe('pipelines', { db: walCopy, corpus: [corpusA] });
+      assert.equal(refusedWal.status, 'blocked');
+      assert.match(refusedWal.errors.join(' '), /uncheckpointed WAL/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 });
 
 test('index-audit accepts several tables and checks a shared corpus without writes', () => {
@@ -759,4 +1055,61 @@ test('index-audit accepts several tables and checks a shared corpus without writ
       assert.deepEqual(fs.readFileSync(store), before);
     } finally { fs.rmSync(result.directory, { recursive: true, force: true }); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('quota forecast CLI scopes explicit assumptions and leaves its database unchanged', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-quota-scope-'));
+  const evidence: string[] = [];
+  try {
+    const source = path.join(dir, 'quota.db');
+    const db = new Database(source);
+    db.exec(`CREATE TABLE provider_quota_bucket_history (
+      id INTEGER PRIMARY KEY, provider TEXT, bucket_id TEXT, source TEXT, source_version TEXT, account_key TEXT,
+      plan_type TEXT, used_percent REAL, remaining_amount REAL, resets_at TEXT, reset_raw TEXT, window_minutes REAL,
+      disabled INTEGER, sampled_at TEXT, observed_until TEXT, observation_count INTEGER, max_gap_ms INTEGER,
+      start_reason TEXT, end_reason TEXT)`);
+    const reset = new Date(Date.now() + 3_600_000).toISOString();
+    const now = new Date().toISOString();
+    for (const provider of ['claude', 'antigravity', 'codex']) {
+      db.prepare(`INSERT INTO provider_quota_bucket_history
+        (provider, bucket_id, source, used_percent, resets_at, reset_raw, window_minutes, disabled,
+        sampled_at, observed_until, observation_count, max_gap_ms, start_reason)
+        VALUES (?, 'primary', 'fixture', 40, ?, ?, 300, 0, ?, ?, 1, 0, 'initial')`)
+        .run(provider, reset, JSON.stringify(reset), now, now);
+    }
+    db.close();
+    const before = digest(source);
+    const invoke = (...args: string[]) => {
+      const child = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args, '--json'], { encoding: 'utf8' });
+      const output = JSON.parse(child.stdout);
+      if (output.directory) evidence.push(output.directory);
+      return { exit: child.status, output };
+    };
+    const strict = invoke('probe', 'quota-forecast', '--db', source);
+    assert.equal(strict.exit, 0, JSON.stringify(strict.output.errors));
+    assert.ok(strict.output.measurements.series.every((series: { current: { blockers: string[] } }) => series.current.blockers.includes('unknown_account')));
+    const assumed = invoke('probe', 'quota-forecast', '--db', source,
+      '--assume-single-account', 'claude', '--assume-single-account', 'antigravity');
+    assert.equal(assumed.exit, 0, JSON.stringify(assumed.output.errors));
+    assert.deepEqual(assumed.output.observations.account_scope.assumed_providers, ['claude', 'antigravity']);
+    for (const series of assumed.output.measurements.series) {
+      assert.equal(series.current.models.persistence !== null, series.provider !== 'codex');
+      assert.equal(series.segments[0].account, null);
+    }
+    for (const args of [
+      ['probe', 'quota-forecast', '--assume-single-account', 'invalid'],
+      ['probe', 'health', '--assume-single-account', 'claude'],
+      ['list', '--assume-single-account', 'claude'],
+      ['probe', 'quota-forecast', '--assume-single-account'],
+    ]) {
+      const rejected = invoke(...args);
+      assert.equal(rejected.exit, 2);
+      assert.equal(rejected.output.status, 'blocked');
+    }
+    assert.equal(digest(source), before);
+  } finally {
+    for (const directory of evidence) fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

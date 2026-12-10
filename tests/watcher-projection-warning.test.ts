@@ -13,6 +13,8 @@ const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
 const { hashAntigravityDb } = await import('../src/watcher/index.js');
 const { startWatcher, stopWatcher } = await import('../src/watcher/service.js');
+const { claudeHarnessAdapter } = await import('../src/harnesses/claude.js');
+const { antigravityHarnessAdapter } = await import('../src/harnesses/antigravity.js');
 initSchema();
 
 beforeEach(() => {
@@ -48,12 +50,13 @@ test('startup warns when a cached parsed Claude transcript has no browsing proje
   fs.writeFileSync(filePath, content);
 
   getDb().prepare(`
-    INSERT INTO watched_files (file_path, file_hash, file_mtime, status)
-    VALUES (?, ?, ?, 'parsed')
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, status, parser_version)
+    VALUES (?, ?, ?, 'parsed', ?)
   `).run(
     filePath,
     crypto.createHash('sha256').update(content).digest('hex'),
     new Date().toISOString(),
+    claudeHarnessAdapter.watcherParserVersion,
   );
 
   const warnings: string[] = [];
@@ -85,12 +88,13 @@ test('startup warns when a cached parsed Antigravity conversation has no browsin
   fs.writeFileSync(filePath, '');
 
   getDb().prepare(`
-    INSERT INTO watched_files (file_path, file_hash, file_mtime, status)
-    VALUES (?, ?, ?, 'parsed')
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, status, parser_version)
+    VALUES (?, ?, ?, 'parsed', ?)
   `).run(
     filePath,
     hashAntigravityDb(filePath),
     new Date().toISOString(),
+    antigravityHarnessAdapter.watcherParserVersion,
   );
 
   const warnings: string[] = [];
@@ -106,4 +110,51 @@ test('startup warns when a cached parsed Antigravity conversation has no browsin
     console.warn = originalWarn;
     await stopWatcher();
   }
+});
+
+test('startup writes a rollback copy before re-parsing sessions recorded under an older parser version', async () => {
+  const caseDir = path.join(root, 'upgrade-case');
+  const claudeDir = path.join(caseDir, 'claude');
+  const codexHome = path.join(caseDir, 'codex');
+  const antigravityDir = path.join(caseDir, 'antigravity');
+  const projectDir = path.join(claudeDir, 'projects', '-proj');
+  const filePath = path.join(projectDir, 'older-parser.jsonl');
+  const content = `${JSON.stringify({
+    type: 'user', sessionId: 'older-parser', cwd: '/tmp/proj',
+    message: { role: 'user', content: 'hello' }, timestamp: '2026-07-14T10:00:00Z',
+  })}\n`;
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.mkdirSync(path.join(codexHome, 'sessions'), { recursive: true });
+  fs.mkdirSync(antigravityDir, { recursive: true });
+  fs.writeFileSync(filePath, content);
+  getDb().prepare(`
+    INSERT INTO watched_files (file_path, file_hash, file_mtime, status, parser_version)
+    VALUES (?, 'older', ?, 'parsed', ?)
+  `).run(filePath, new Date().toISOString(), claudeHarnessAdapter.watcherParserVersion - 1);
+
+  const rollback = path.join(root, 'backups', 'rollback.db');
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await startWatcher({ claudeDir, codexHome, antigravityDir });
+  } finally {
+    console.error = originalError;
+    await stopWatcher();
+  }
+  assert.ok(fs.existsSync(rollback), 'rollback.db is written before the sweep');
+  const { default: Database } = await import('better-sqlite3');
+  const copy = new Database(rollback, { readonly: true });
+  try {
+    assert.equal(
+      copy.prepare('SELECT parser_version FROM watched_files WHERE file_path = ?').pluck().get(filePath),
+      claudeHarnessAdapter.watcherParserVersion - 1,
+      'the copy holds the store as it was before the re-parse',
+    );
+  } finally {
+    copy.close();
+  }
+  assert.equal(
+    getDb().prepare('SELECT parser_version FROM watched_files WHERE file_path = ?').pluck().get(filePath),
+    claudeHarnessAdapter.watcherParserVersion,
+  );
 });

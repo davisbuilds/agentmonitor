@@ -243,3 +243,83 @@ test('startup refreshes pre-tool-result summaries from retained result blocks', 
   const row = db.prepare("SELECT error_count FROM session_trace_summary WHERE session_id = 's-tool-result'").get() as { error_count: number };
   assert.equal(row.error_count, 1);
 });
+
+function insertUsageEvent(
+  id: number,
+  sessionId: string,
+  source: 'import' | 'otel',
+  createdAt: string,
+  tokensIn: number,
+  cost: number,
+): void {
+  getDb().prepare(
+    `INSERT INTO events (id, event_id, session_id, agent_type, event_type, status, model, source,
+       tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, created_at)
+     VALUES (?, ?, ?, 'codex', 'llm_response', 'success', 'gpt-5', ?, ?, 1, 0, 0, ?, 100, ?)`,
+  ).run(id, `ov-${id}`, sessionId, source, tokensIn, cost, createdAt);
+}
+
+function storedSummary(sessionId: string): { observation_count: number; tokens_in: number; cost_usd: number; latency_ms_total: number } {
+  return getDb().prepare(
+    'SELECT observation_count, tokens_in, cost_usd, latency_ms_total FROM session_trace_summary WHERE session_id = ?',
+  ).get(sessionId) as { observation_count: number; tokens_in: number; cost_usd: number; latency_ms_total: number };
+}
+
+test('summary usage leaves out OTEL usage that the import already covers, as Monitor does', () => {
+  insertUsageEvent(2000, 's-ov-derive', 'otel', '2026-05-04T10:00:00Z', 700, 0.7);
+  insertUsageEvent(2001, 's-ov-derive', 'import', '2026-05-04T10:05:00Z', 60, 0.3);
+  insertUsageEvent(2002, 's-ov-derive', 'otel', '2026-05-04T10:10:00Z', 40, 0.2);
+
+  const summary = deriveSessionTraceSummary('s-ov-derive');
+  assert.equal(summary.observation_count, 3);
+  assert.equal(summary.latency_ms_total, 300);
+  assert.equal(summary.tokens_in, 100);
+  assert.equal(Math.round(summary.cost_usd * 1e6), 500_000);
+});
+
+test('a late OTEL row the import already covers adds no usage to the incremental summary', () => {
+  insertUsageEvent(2010, 's-ov-late', 'import', '2026-05-04T11:05:00Z', 60, 0.3);
+  maintainSessionTraceSummary('s-ov-late');
+  insertUsageEvent(2011, 's-ov-late', 'otel', '2026-05-04T11:00:00Z', 700, 0.7);
+  bumpSessionTraceSummaryForEvent(2011);
+
+  const stored = storedSummary('s-ov-late');
+  assert.equal(stored.observation_count, 2);
+  assert.equal(stored.latency_ms_total, 200);
+  assert.equal(stored.tokens_in, 60);
+  assert.equal(Math.round(stored.cost_usd * 1e6), 300_000);
+});
+
+test('an imported row removes the OTEL usage it newly covers from the incremental summary', () => {
+  insertUsageEvent(2020, 's-ov-cover', 'otel', '2026-05-04T12:00:00Z', 700, 0.7);
+  bumpSessionTraceSummaryForEvent(2020);
+  insertUsageEvent(2021, 's-ov-cover', 'otel', '2026-05-04T12:20:00Z', 40, 0.2);
+  bumpSessionTraceSummaryForEvent(2021);
+  insertUsageEvent(2022, 's-ov-cover', 'import', '2026-05-04T12:10:00Z', 60, 0.3);
+  bumpSessionTraceSummaryForEvent(2022);
+
+  const stored = storedSummary('s-ov-cover');
+  assert.equal(stored.observation_count, 3);
+  assert.equal(stored.tokens_in, 100);
+  assert.equal(Math.round(stored.cost_usd * 1e6), 500_000);
+  const derived = deriveSessionTraceSummary('s-ov-cover');
+  assert.equal(stored.tokens_in, derived.tokens_in);
+  assert.equal(Math.round(stored.cost_usd * 1e6), Math.round(derived.cost_usd * 1e6));
+});
+
+test('an imported row leaves out OTEL usage an earlier import already covered', () => {
+  insertUsageEvent(2030, 's-ov-boundary', 'otel', '2026-05-04T13:00:00Z', 700, 0.7);
+  bumpSessionTraceSummaryForEvent(2030);
+  insertUsageEvent(2031, 's-ov-boundary', 'import', '2026-05-04T13:05:00Z', 60, 0.3);
+  bumpSessionTraceSummaryForEvent(2031);
+  insertUsageEvent(2032, 's-ov-boundary', 'otel', '2026-05-04T13:10:00Z', 40, 0.2);
+  bumpSessionTraceSummaryForEvent(2032);
+  insertUsageEvent(2033, 's-ov-boundary', 'import', '2026-05-04T13:15:00Z', 50, 0.25);
+  bumpSessionTraceSummaryForEvent(2033);
+
+  const stored = storedSummary('s-ov-boundary');
+  const derived = deriveSessionTraceSummary('s-ov-boundary');
+  assert.equal(derived.tokens_in, 110);
+  assert.equal(stored.tokens_in, derived.tokens_in);
+  assert.equal(Math.round(stored.cost_usd * 1e6), Math.round(derived.cost_usd * 1e6));
+});

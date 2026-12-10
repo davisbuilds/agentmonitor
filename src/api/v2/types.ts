@@ -26,6 +26,8 @@ export interface BrowsingSessionRow {
   user_message_count: number;
   parent_session_id: string | null;
   relationship_type: string | null;
+  /** The name the parent session uses for this subagent, such as a Codex agent path. */
+  agent_handle: string | null;
   live_status: string | null;
   last_item_at: string | null;
   integration_mode: string | null;
@@ -555,6 +557,18 @@ export interface MonitorQuotaWindow {
   window_minutes: number | null;
 }
 
+export interface MonitorQuotaBucket {
+  id: string;
+  label: string | null;
+  used_percent: number | null;
+  remaining_percent: number | null;
+  remaining_amount: number | null;
+  resets_at: string | null;
+  window_minutes: number | null;
+  disabled: boolean;
+  observed_at: string;
+}
+
 export interface MonitorQuotaCredits {
   has_credits: boolean;
   unlimited: boolean;
@@ -572,6 +586,7 @@ export interface MonitorQuotaSnapshot {
   limit_id: string | null;
   limit_name: string | null;
   error_message: string | null;
+  buckets?: MonitorQuotaBucket[];
   primary: MonitorQuotaWindow | null;
   secondary: MonitorQuotaWindow | null;
   credits: MonitorQuotaCredits | null;

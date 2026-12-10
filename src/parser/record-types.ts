@@ -60,9 +60,9 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'response_item/custom_tool_call': 'session browser tool calls, import file changes',
     'response_item/function_call_output': 'session browser tool-result receipts',
     'response_item/custom_tool_call_output': 'session browser tool-result receipts',
+    'response_item/agent_message': 'session browser inter-agent messages',
   },
   knownUnused: {
-    'response_item/agent_message': 'inter-agent messages; not projected',
     'response_item/additional_tools': 'tool catalog presentation',
     inter_agent_communication_metadata: 'inter-agent routing metadata',
     'event_msg/item_completed': 'structured items; their ids do not link to call ids',

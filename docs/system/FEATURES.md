@@ -53,8 +53,12 @@ source's freshness limit. The popover shows when the reading was taken and
 includes the refresh error when one occurred.
 Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
 default using Claude Code's existing sign-in. The statusline bridge supplies
-quota readings as a fallback on every platform. Antigravity uses its statusline
-bridge. A provider without a reading shows quota as unavailable.
+quota readings as a fallback on every platform. Antigravity polls native
+`agy usage --json` on CLI 1.5.22 or later and also accepts its statusline bridge.
+Its Gemini and Claude/GPT pools remain separate in the popover. Count quotas show
+their remaining amount; disabled pools do not affect the header percentage.
+A provider without a reading shows quota as unavailable. Repeated equal readings
+extend compressed history intervals; collection failures and gaps break continuity.
 See [Operations](OPERATIONS.md#provider-quota-polling) for polling settings.
 
 Model IDs read one way everywhere: as the vendor names the model, without a
@@ -151,6 +155,11 @@ explicit:
   (`response_item` reasoning and legacy `agent_reasoning`, skipping
   encrypted-only records without text) into thinking blocks and live reasoning
   items; `codex-otel` and `codex-summary` stay `summary` fidelity.
+- Codex encrypts the message a parent sends with `spawn_agent` or
+  `send_message`; the call is kept with an `{"encrypted": true, "bytes": N}`
+  marker in place of the ciphertext, which is also replaced wherever message
+  text quotes it. Codex OTEL tool events and prompts get the same markers at
+  ingest, and `amon database scrub-otel-metadata` marks rows stored earlier.
 - Antigravity conversation files feed an `antigravity-transcript` projection
   when `transcript_full.jsonl` (preferred) or the bounded `transcript.jsonl`
   mirror is present alongside the conversation database (exposing prompts,
@@ -176,7 +185,12 @@ product never substitutes a misleading `0%` for missing evidence.
 - Session browsing provides incremental transcript loading, child-session context,
   tool calls, metadata, and an activity minimap for long sessions. Codex's
   injected developer-role messages are labelled Instructions, with their own
-  entry in the author filter. A session that met friction shows it above the
+  entry in the author filter. Codex messages between agents read as their own
+  turns, filtered as Agents. Each shows who it came from or went to, its type
+  (message, final answer, new task) and a link to that agent's session.
+  Codex encrypts most of them, so a run of encrypted messages folds into one
+  line ("3 encrypted messages from /root/review, /root/tests") that expands,
+  while final answers show in full. A session that met friction shows it above the
   transcript, and each signal jumps to the message where it starts. Beside it,
   the commits the session proved it made and the pull requests it opened, each
   linked to GitHub and marked when merged.
@@ -286,6 +300,8 @@ Codex app job or approval review, is not a session of its own, but its messages 
 count toward the range. Top sessions appear once, in
 Usage, ranked by cost; all skill evidence lives in Skills, which shows daily
 skill invocation volume above the consultation explorer and exports both as CSV.
+Overview, Usage, and Skills enable CSV export after the data included in the file
+has loaded successfully for the selected filters.
 The shared date, project, and agent filters scope both Skills panels; the
 explorer's harness, name, signal, and sort controls narrow only the explorer.
 A project is the git repository a session's

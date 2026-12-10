@@ -69,7 +69,8 @@ export async function fetchCodexQuotaSnapshot(
       resolve(snapshot);
     };
 
-    const successIfReady = (): void => {
+    const successIfReady = (allowMissingAccount = false): void => {
+      if (settled || (!allowMissingAccount && !responses.has(2))) return;
       const rateLimitsResponse = responses.get(3)?.result as {
         rateLimits?: unknown;
         rateLimitsByLimitId?: Record<string, unknown> | null;
@@ -120,6 +121,8 @@ export async function fetchCodexQuotaSnapshot(
     };
 
     const timer = setTimeout(() => {
+      successIfReady(true);
+      if (settled) return;
       finish({
         provider: 'codex',
         agent_type: 'codex',
@@ -154,6 +157,7 @@ export async function fetchCodexQuotaSnapshot(
     });
 
     child.on('exit', () => {
+      successIfReady(true);
       if (settled) return;
       // WHY: Some Codex CLI versions exit with empty stderr on stdin EOF, so nullish fallback alone
       // can hide the error.

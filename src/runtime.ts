@@ -22,6 +22,8 @@ import { startProviderQuotaPolling, stopProviderQuotaPolling } from './provider-
 import { startGitActivityPolling, stopGitActivityPolling } from './git/service.js';
 import { acquireRuntimeOwnership } from './runtime-ownership.js';
 import { startServerBuildWatch } from './build-fingerprint.js';
+import { HARNESS_ADAPTERS } from './harnesses/registry.js';
+import { ensureParserUpgradeRollback } from './watcher/index.js';
 import { startWatcher, stopWatcher } from './watcher/service.js';
 import {
   ensureSessionTraceSummaryBackfillChunked,
@@ -152,13 +154,21 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     await attemptWarmupPhase('Hook spool drain', startHookSpoolDrain);
     if (!options.noWatch) {
       await attemptWarmupPhase('Watcher sync', async () => {
-        await startWatcher();
+        await startWatcher(undefined, { noImport: options.noImport });
         if (!closing) updateStartupStatus({ watcher_synced: true });
       });
     }
 
     await attemptWarmupPhase('Auto-import scheduling', () => {
       if (options.noImport || config.autoImportIntervalMinutes <= 0) return;
+      ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
+        files: adapter.discoverSessionFiles({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+        parserVersion: adapter.watcherParserVersion,
+        watchUpgradeActive: false,
+        importFiles: adapter.discoverImportFiles({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+        importParserVersion: adapter.importParserVersion,
+        importUpgradeActive: true,
+      })));
       const intervalMs = config.autoImportIntervalMinutes * 60_000;
       autoImportDelay = setTimeout(autoImportAll, 5_000);
       autoImportTimer = setInterval(autoImportAll, intervalMs);

@@ -1,6 +1,5 @@
 import type Database from 'better-sqlite3';
 import { stripInlineImages } from '../util/inline-images.js';
-import { claudeInvocationMode } from '../util/invocation-mode.js';
 import { config } from '../config.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import {
@@ -9,8 +8,15 @@ import {
   type SessionContextObservation,
 } from '../skills/context-observations.js';
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
-import { projectNameFromCwd } from '../util/project-identity.js';
 import { promptTitleFromTexts } from './session-title.js';
+import {
+  decodeClaudeChildAgent,
+  observeClaudeModeLine,
+  resolveClaudeMode,
+  resolveClaudeProject,
+  type ClaudeModeState,
+} from './shared-decoders.js';
+import { claudeSpawnedAgentId, SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
 
 const CATEGORY_MAP: Record<string, string> = {
   Read: 'Read',
@@ -50,6 +56,13 @@ export interface ContentBlock {
   output_bytes?: number;
   /** `unrecorded`: the producer states no success or failure for this result. */
   outcome?: 'unrecorded';
+  /** An inter-agent message's sender and recipient, as agent paths. */
+  author?: string;
+  recipient?: string;
+  /** An inter-agent message's type, such as `message`, `final_answer` or `new_task`. */
+  message_type?: string;
+  /** The harness encrypted this content, so no text of it is kept. */
+  encrypted?: boolean;
 }
 
 /**
@@ -65,12 +78,14 @@ interface ClaudeCodeLine {
   type?: string;
   parentUuid?: string | null;
   sessionId?: string;
+  agentId?: string;
   aiTitle?: string;
   customTitle?: string;
   isSidechain?: boolean;
   isMeta?: boolean;
   cwd?: string;
   timestamp?: string;
+  toolUseResult?: unknown;
   message?: {
     role?: string;
     content?: unknown;
@@ -107,6 +122,7 @@ export interface ParsedToolCall {
   tool_use_id: string | null;
   input_json: string | null;
   subagent_session_id: string | null;
+  subagent_handle?: string | null;
   message_ordinal: number;
 }
 
@@ -124,6 +140,7 @@ export interface ParsedSessionMetadata {
   user_message_count: number;
   parent_session_id: string | null;
   relationship_type: string | null;
+  agent_handle?: string | null;
   /** Undefined when the producer emits no invocation-mode signal. */
   mode?: 'interactive' | 'headless';
   /** Latest prompt occupancy, including cache reads and cache creation. */
@@ -142,6 +159,18 @@ export interface ParsedSession {
   skillContext?: ParsedSkillContext;
   /** Results for calls stored before this continued parse (Codex only). */
   receipts?: ParsedToolReceipt[];
+  /** Subagents named by tool results, applied to their calls after the calls are stored. */
+  subagentLinks?: ParsedSubagentLink[];
+}
+
+/**
+ * A tool result naming the subagent its call started: the handle the parent
+ * uses for it and, when the result says, the child's session id.
+ */
+export interface ParsedSubagentLink {
+  tool_use_id: string;
+  subagent_handle: string | null;
+  subagent_session_id?: string | null;
 }
 
 function cleanPreviewText(text: string): string {
@@ -157,34 +186,12 @@ function previewTextFromBlocks(blocks: ContentBlock[], isMeta: boolean): string 
 }
 
 
-function projectFromPath(filePath: string): string | null {
-  const parts = filePath.split('/');
-  const projectsIdx = parts.indexOf('projects');
-  if (projectsIdx >= 0 && projectsIdx + 1 < parts.length) {
-    const encodedDir = parts[projectsIdx + 1];
-    // WHY: A hyphen in a Claude project directory can represent a separator or a literal part of a
-    // name.
-
-    const match = encodedDir.match(/^-(?:Users|home)-[^-]+-(.+)$/);
-    if (match) {
-      const remainder = match[1];
-      const knownDirs = ['Dev', 'Documents', 'Projects', 'repos', 'code', 'src', 'work', 'projects', 'workspace', 'git'];
-      for (const dir of knownDirs) {
-        const dirIdx = remainder.indexOf(dir + '-');
-        if (dirIdx >= 0) {
-          return remainder.slice(dirIdx + dir.length + 1);
-        }
-      }
-      return remainder;
-    }
-  }
-  return null;
-}
-
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;
 }
+
+const CLAUDE_SPAWN_TOOLS = new Set(['Agent', 'Task']);
 
 function extractSubagentSessionId(input: unknown): string | null {
   const visited = new Set<unknown>();
@@ -193,13 +200,6 @@ function extractSubagentSessionId(input: unknown): string | null {
   while (queue.length > 0) {
     const current = queue.shift();
     if (current == null) continue;
-    if (typeof current === 'string') {
-      const trimmed = current.trim();
-      if (/^agent-[A-Za-z0-9._-]+$/.test(trimmed)) {
-        return trimmed;
-      }
-      continue;
-    }
     if (typeof current !== 'object') continue;
     if (visited.has(current)) continue;
     visited.add(current);
@@ -257,14 +257,14 @@ function linkParsedSessionRelationships(
       SET parent_session_id = ?,
           relationship_type = 'subagent',
           title = COALESCE(NULLIF(title, ''), ?)
-      WHERE id = ?
+      WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
     `);
 
     for (const childId of subagentSessionIds) {
       if (childId === sessionId) continue;
       const callRow = selectRoleInput.get(sessionId, childId) as { input_json: string | null } | undefined;
       const roleTitle = extractSubagentRoleTitle(callRow?.input_json ?? null);
-      updateChild.run(sessionId, roleTitle, childId);
+      updateChild.run(sessionId, roleTitle, childId, sessionId);
     }
   }
 
@@ -283,9 +283,117 @@ function linkParsedSessionRelationships(
       SET parent_session_id = ?,
           relationship_type = 'subagent',
           title = COALESCE(NULLIF(title, ''), ?)
-      WHERE id = ?
-    `).run(parent.session_id, roleTitle, sessionId);
+      WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
+    `).run(parent.session_id, roleTitle, sessionId, parent.session_id);
   }
+}
+
+
+interface MovingPin {
+  id: number;
+  ordinal: number;
+  role: string;
+  content: string;
+  timestamp: string | null;
+}
+
+/**
+ * Pins name a message by its ordinal. When a re-sync rewrites the tail of a
+ * transcript, a turn inserted ahead of a pinned message shifts it, so each pin
+ * in the rewritten range follows its message: the same role, content and
+ * timestamp, or the only message with that role and timestamp. A pin whose
+ * message is gone stays at its ordinal unless a moved pin now holds it.
+ */
+function repointPins(db: Database.Database, sessionId: string, keep: number, pins: MovingPin[]): void {
+  if (pins.length === 0) return;
+  const rewritten = db.prepare('SELECT id, ordinal, role, content, timestamp FROM messages WHERE session_id = ? AND ordinal >= ? ORDER BY ordinal')
+    .all(sessionId, keep) as Array<{ id: number; ordinal: number; role: string; content: string; timestamp: string | null }>;
+  const taken = new Set<number>();
+  const targets = new Map<number, { id: number; ordinal: number }>();
+  for (const pin of pins) {
+    const exact = rewritten.find(row => !taken.has(row.id)
+      && row.role === pin.role && row.content === pin.content && row.timestamp === pin.timestamp);
+    const sameTurn = rewritten.filter(row => !taken.has(row.id) && row.role === pin.role && row.timestamp === pin.timestamp);
+    const target = exact ?? (sameTurn.length === 1 ? sameTurn[0] : undefined);
+    if (!target) continue;
+    taken.add(target.id);
+    targets.set(pin.id, target);
+  }
+  const park = db.prepare('UPDATE pinned_messages SET message_ordinal = ? WHERE id = ?');
+  for (const pin of pins) park.run(-pin.id, pin.id);
+  const place = db.prepare('UPDATE pinned_messages SET message_ordinal = ?, message_id = ? WHERE id = ?');
+  for (const [pinId, target] of targets) place.run(target.ordinal, target.id, pinId);
+  const restore = db.prepare('UPDATE OR IGNORE pinned_messages SET message_ordinal = ? WHERE id = ?');
+  const drop = db.prepare('DELETE FROM pinned_messages WHERE id = ? AND message_ordinal < 0');
+  for (const pin of pins) {
+    if (targets.has(pin.id)) continue;
+    restore.run(pin.ordinal, pin.id);
+    drop.run(pin.id);
+  }
+}
+
+/**
+ * Connect spawn calls and the subagent sessions they started. A call names the
+ * child by the handle its parent uses for it (Claude's agent id, Codex's agent
+ * path, Antigravity's conversation id); the child records the same handle. A
+ * call links to the child of the same parent with the same handle, whichever
+ * of the two sessions is synced first.
+ */
+function linkSubagentHandles(
+  db: Database.Database,
+  sessionId: string,
+  links: ParsedSubagentLink[],
+): void {
+  const applyLink = db.prepare(`
+    UPDATE tool_calls
+    SET subagent_handle = COALESCE(@handle, subagent_handle),
+        subagent_session_id = COALESCE(@child, subagent_session_id)
+    WHERE session_id = @session AND tool_use_id = @call
+  `);
+  for (const link of links) {
+    applyLink.run({ session: sessionId, call: link.tool_use_id, handle: link.subagent_handle, child: link.subagent_session_id ?? null });
+  }
+
+  db.prepare(`
+    UPDATE tool_calls
+    SET subagent_session_id = (
+      SELECT child.id FROM browsing_sessions child
+      WHERE child.parent_session_id = tool_calls.session_id AND child.agent_handle = tool_calls.subagent_handle
+      ORDER BY child.started_at, child.id LIMIT 1
+    )
+    WHERE session_id = ? AND subagent_handle IS NOT NULL AND subagent_session_id IS NULL
+  `).run(sessionId);
+
+  db.prepare(`
+    UPDATE browsing_sessions
+    SET agent_handle = (
+      SELECT subagent_handle FROM tool_calls
+      WHERE subagent_session_id = browsing_sessions.id AND subagent_handle IS NOT NULL
+      ORDER BY id LIMIT 1
+    )
+    WHERE id = ? AND agent_handle IS NULL
+  `).run(sessionId);
+
+  const self = db.prepare('SELECT parent_session_id, agent_handle FROM browsing_sessions WHERE id = ?')
+    .get(sessionId) as { parent_session_id: string | null; agent_handle: string | null } | undefined;
+  if (self?.parent_session_id && self.agent_handle) {
+    db.prepare(`
+      UPDATE tool_calls SET subagent_session_id = ?
+      WHERE session_id = ? AND subagent_handle = ? AND subagent_session_id IS NULL
+    `).run(sessionId, self.parent_session_id, self.agent_handle);
+  }
+
+  db.prepare(`
+    UPDATE browsing_sessions
+    SET agent_handle = (
+      SELECT tc.subagent_handle FROM tool_calls tc
+      WHERE tc.session_id = ? AND tc.subagent_session_id = browsing_sessions.id AND tc.subagent_handle IS NOT NULL
+      ORDER BY tc.id LIMIT 1
+    )
+    WHERE agent_handle IS NULL AND id IN (
+      SELECT subagent_session_id FROM tool_calls WHERE session_id = ? AND subagent_handle IS NOT NULL
+    )
+  `).run(sessionId, sessionId);
 }
 
 
@@ -299,6 +407,7 @@ export interface ClaudeParseState {
   title: string | null;
   customTitle?: string;
   parentSessionId: string | null;
+  explicitAgentHandle?: string;
   startedAt: string | null;
   endedAt: string | null;
   userMessageCount: number;
@@ -343,6 +452,7 @@ export function parseSessionChunk(
 ): ParsedChunk<ClaudeParseState> {
   const messages: ParsedMessage[] = [];
   const toolCalls: ParsedToolCall[] = [];
+  const subagentLinks: ParsedSubagentLink[] = [];
   const ordinalBase = state?.messageCount ?? 0;
   let firstUserMessage: string | null = state?.firstUserMessage ?? null;
   let title: string | null = state?.title ?? null;
@@ -352,12 +462,15 @@ export function parseSessionChunk(
   let userMessageCount = state?.userMessageCount ?? 0;
   // WHY: Subagent files report their parent's session ID; a different ID on one line is insufficient
   // to identify a child.
-  const isSubagentFile = sessionId.startsWith('agent-');
+  const isSubagentFile = decodeClaudeChildAgent(sessionId) !== null;
   let parentSessionId: string | null = state?.parentSessionId ?? null;
+  let explicitAgentHandle: string | undefined = state?.explicitAgentHandle;
   let relationshipType: string | null = null;
   let sawSidechain = state?.sawSidechain ?? false;
-  let entrypoint: string | undefined = state?.entrypoint;
-  let promptSource: string | undefined = state?.promptSource;
+  const modeState: ClaudeModeState = {
+    entrypoint: state?.entrypoint,
+    promptSource: state?.promptSource,
+  };
   let contextUsedTokens: number | undefined = state?.contextUsedTokens;
   let latestModel: string | undefined = state?.latestModel;
   // WHY: Child-agent transcripts can consist entirely of sidechain turns, while a mixed file also
@@ -411,6 +524,9 @@ export function parseSessionChunk(
       && typeof line.sessionId === 'string' && line.sessionId && line.sessionId !== sessionId) {
       parentSessionId = line.sessionId;
     }
+    if (isSubagentFile && explicitAgentHandle === undefined && typeof line.agentId === 'string' && line.agentId.trim()) {
+      explicitAgentHandle = line.agentId.trim();
+    }
 
     if (lineType === 'ai-title') {
       const aiTitle = typeof line.aiTitle === 'string' ? cleanPreviewText(line.aiTitle) : '';
@@ -429,8 +545,7 @@ export function parseSessionChunk(
       sawSidechain = true;
     }
 
-    if (entrypoint === undefined && typeof line.entrypoint === 'string') entrypoint = line.entrypoint;
-    if (promptSource === undefined && typeof line.promptSource === 'string') promptSource = line.promptSource;
+    observeClaudeModeLine(modeState, line);
 
     if (lineType !== 'user' && lineType !== 'assistant') continue;
 
@@ -496,7 +611,7 @@ export function parseSessionChunk(
               category: categorizeToolName(block.name),
               tool_use_id: block.id ?? null,
               input_json: block.input != null ? stripInlineImages(JSON.stringify(block.input)) : null,
-              subagent_session_id: extractSubagentSessionId(block.input),
+              subagent_session_id: CLAUDE_SPAWN_TOOLS.has(block.name) ? extractSubagentSessionId(block.input) : null,
               message_ordinal: ordinalBase + messages.length,
             });
           }
@@ -514,6 +629,14 @@ export function parseSessionChunk(
           // render it.
           normalizedBlocks.push(block);
           break;
+      }
+    }
+
+    for (const block of normalizedBlocks) {
+      if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+      const spawnedAgentId = claudeSpawnedAgentId(line.toolUseResult, block.content);
+      if (spawnedAgentId) {
+        subagentLinks.push({ tool_use_id: block.tool_use_id, subagent_handle: spawnedAgentId, subagent_session_id: `agent-${spawnedAgentId}` });
       }
     }
 
@@ -564,8 +687,9 @@ export function parseSessionChunk(
 
   // WHY: The recorded cwd distinguishes hyphens inside a directory name from path separators in its
   // encoded name.
-  const project = firstCwd ? projectNameFromCwd(firstCwd) : (filePath ? projectFromPath(filePath) : null);
-  if (sessionId.startsWith('agent-')) {
+  const project = resolveClaudeProject(firstCwd, filePath);
+  const childAgent = decodeClaudeChildAgent(sessionId, explicitAgentHandle);
+  if (childAgent) {
     relationshipType = 'subagent';
   } else if (sawSidechain) {
     relationshipType = 'sidechain';
@@ -574,6 +698,7 @@ export function parseSessionChunk(
   const parsed: ParsedSession = {
     messages,
     toolCalls,
+    ...(subagentLinks.length > 0 ? { subagentLinks } : {}),
     metadata: {
       session_id: sessionId,
       project,
@@ -587,7 +712,8 @@ export function parseSessionChunk(
       user_message_count: userMessageCount,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
-      mode: claudeInvocationMode(entrypoint, promptSource),
+      agent_handle: childAgent?.handle ?? null,
+      mode: resolveClaudeMode(modeState),
       context_used_tokens: contextUsedTokens ?? sidechainContextUsedTokens,
       model: latestModel ?? sidechainLatestModel,
     },
@@ -621,12 +747,13 @@ export function parseSessionChunk(
       title,
       customTitle,
       parentSessionId,
+      explicitAgentHandle,
       startedAt,
       endedAt,
       userMessageCount,
       sawSidechain,
-      entrypoint,
-      promptSource,
+      entrypoint: modeState.entrypoint,
+      promptSource: modeState.promptSource,
       contextUsedTokens,
       latestModel,
       sidechainContextUsedTokens,
@@ -657,7 +784,6 @@ interface StoredToolCallRow {
   category: string | null;
   tool_use_id: string | null;
   input_json: string | null;
-  subagent_session_id: string | null;
 }
 
 function sameMessage(stored: StoredMessageRow, parsed: ParsedMessage): boolean {
@@ -674,8 +800,7 @@ function sameToolCall(stored: StoredToolCallRow, parsed: ParsedToolCall): boolea
     && stored.tool_name === parsed.tool_name
     && stored.category === parsed.category
     && stored.tool_use_id === parsed.tool_use_id
-    && stored.input_json === parsed.input_json
-    && stored.subagent_session_id === parsed.subagent_session_id;
+    && stored.input_json === parsed.input_json;
 }
 
 /**
@@ -704,7 +829,7 @@ function storedPrefixLength(
   if (keep === 0) return { keep: 0, storedIds: [] };
 
   const storedTools = db.prepare(`
-    SELECT m.ordinal, tc.tool_name, tc.category, tc.tool_use_id, tc.input_json, tc.subagent_session_id
+    SELECT m.ordinal, tc.tool_name, tc.category, tc.tool_use_id, tc.input_json
     FROM tool_calls tc
     LEFT JOIN messages m ON m.id = tc.message_id AND m.session_id = tc.session_id
     WHERE tc.session_id = ?
@@ -775,6 +900,11 @@ export function insertParsedSession(
       WHERE session_id = ?
         AND message_id NOT IN (SELECT id FROM messages WHERE session_id = ? AND ordinal < ?)
     `).run(metadata.session_id, metadata.session_id, keep);
+    const movingPins = db.prepare(`
+      SELECT p.id, p.message_ordinal AS ordinal, m.role, m.content, m.timestamp
+      FROM pinned_messages p JOIN messages m ON m.session_id = p.session_id AND m.ordinal = p.message_ordinal
+      WHERE p.session_id = ? AND p.message_ordinal >= ?
+    `).all(metadata.session_id, keep) as MovingPin[];
     db.prepare('DELETE FROM messages WHERE session_id = ? AND ordinal >= ?').run(metadata.session_id, keep);
 
     const usedTokens = metadata.context_used_tokens ?? null;
@@ -797,9 +927,9 @@ export function insertParsedSession(
         id, project, agent, first_message, title, cwd, started_at, ended_at, message_count,
         user_message_count, parent_session_id, relationship_type, file_path,
         file_size, file_hash, context_used_tokens, context_window_tokens,
-        project_identity, skill_context_capabilities_json
+        project_identity, skill_context_capabilities_json, agent_handle
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         project = ${preserveOrReplace('project')},
         agent = COALESCE(excluded.agent, browsing_sessions.agent),
@@ -823,7 +953,8 @@ export function insertParsedSession(
         context_used_tokens = ${preserveOrReplace('context_used_tokens')},
         context_window_tokens = ${preserveOrReplace('context_window_tokens')},
         project_identity = ${preserveOrReplace('project_identity')},
-        skill_context_capabilities_json = ${preserveOrReplace('skill_context_capabilities_json')}
+        skill_context_capabilities_json = ${preserveOrReplace('skill_context_capabilities_json')},
+        agent_handle = COALESCE(excluded.agent_handle, browsing_sessions.agent_handle)
     `).run(
       metadata.session_id,
       metadata.project,
@@ -844,6 +975,7 @@ export function insertParsedSession(
       contextWindow,
       skillContext?.projectIdentity ?? null,
       skillContext ? JSON.stringify(skillContext.capabilities) : null,
+      metadata.agent_handle ?? null,
     );
 
     const insertMsg = db.prepare(`
@@ -867,6 +999,8 @@ export function insertParsedSession(
       messageIds.set(msg.ordinal, Number(result.lastInsertRowid));
     }
 
+    repointPins(db, metadata.session_id, keep, movingPins);
+
     const storedMessage = db.prepare('SELECT id, content FROM messages WHERE session_id = ? AND ordinal = ?');
     const updateContent = db.prepare('UPDATE messages SET content = ?, content_length = ? WHERE id = ?');
     for (const receipt of parsed.receipts ?? []) {
@@ -883,8 +1017,8 @@ export function insertParsedSession(
     }
 
     const insertTc = db.prepare(`
-      INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, input_json, subagent_session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, input_json, subagent_session_id, subagent_handle)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const subagentSessionIds = new Set<string>();
@@ -901,6 +1035,7 @@ export function insertParsedSession(
           tc.tool_use_id,
           tc.input_json,
           tc.subagent_session_id,
+          tc.subagent_handle ?? null,
         );
       }
     }
@@ -944,7 +1079,23 @@ export function insertParsedSession(
       }
     }
 
+    const callTool = db.prepare('SELECT tool_name FROM tool_calls WHERE session_id = ? AND tool_use_id = ?').pluck();
+    const spawnLinks = (parsed.subagentLinks ?? []).filter(link => (
+      SUBAGENT_SPAWN_TOOLS.includes(callTool.get(metadata.session_id, link.tool_use_id) as string)
+    ));
+    for (const link of spawnLinks) {
+      if (link.subagent_session_id) subagentSessionIds.add(link.subagent_session_id);
+    }
     linkParsedSessionRelationships(db, metadata.session_id, [...subagentSessionIds]);
+    if (!appending) {
+      db.prepare('UPDATE tool_calls SET subagent_session_id = NULL, subagent_handle = NULL WHERE session_id = ?').run(metadata.session_id);
+    }
+    linkSubagentHandles(db, metadata.session_id, [
+      ...toolCalls.flatMap(tc => tc.tool_use_id && (tc.subagent_session_id || tc.subagent_handle)
+        ? [{ tool_use_id: tc.tool_use_id, subagent_handle: tc.subagent_handle ?? null, subagent_session_id: tc.subagent_session_id }]
+        : []),
+      ...spawnLinks,
+    ]);
     return { messagesKept: keep, messagesWritten: metadata.message_count - keep };
   });
 
