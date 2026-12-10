@@ -34,10 +34,16 @@ export function codexInventoryForImport(
   const readForInventory = options.readCache
     ? (file: string): Buffer => options.readCache!.get(path.resolve(file))?.bytes ?? readTranscriptFile(file)
     : undefined;
+  const cachedSnapshot = options.readCache
+    ? (file: string) => {
+        const cached = options.readCache!.get(path.resolve(file));
+        return cached ? { bytes: cached.bytes, size: cached.size, mtime: cached.mtime } : undefined;
+      }
+    : undefined;
   return createCodexRolloutInventory([
     ...discoverCodexRolloutFilesRecursive(root),
     ...(options.codexDir ? discoverCodexLogs(options.codexDir) : []),
-  ], readForInventory);
+  ], readForInventory, cachedSnapshot);
 }
 
 /** One immutable read per participating physical file, shared by parsing and hash commits. */

@@ -399,6 +399,44 @@ test('single-file Codex readCache performs zero extra fs.readFileSync calls and 
   assert.deepEqual(normalizedSnapshot(processNoInvDb), normalizedSnapshot(baselineDb));
 });
 
+test('cold-cache Codex readCache without inventory uses cached plain-file bytes with zero openSync/readSync/readFileSync calls', () => {
+  const codexDir = path.join(tempDir, 'codex-cold-plain-cache');
+  const sessionId = '01a35000-0000-7000-8000-000000000001';
+  const filePath = path.resolve(writeSingleCodexFixture(codexDir, sessionId));
+  const cachedRead = readCodexRollout(filePath);
+  const readCache = new Map([[filePath, cachedRead]]);
+  const targetDb = openTempDb('codex-cold-plain');
+
+  fs.writeFileSync(filePath, 'not valid json header\n');
+
+  const openedPaths: string[] = [];
+  const originalOpenSync = fs.openSync;
+  mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+    openedPaths.push(path.resolve(String(args[0])));
+    return originalOpenSync.apply(fs, args);
+  });
+  const readPaths: string[] = [];
+  const originalReadFileSync = fs.readFileSync;
+  mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    readPaths.push(path.resolve(String(args[0])));
+    return originalReadFileSync.apply(fs, args);
+  });
+
+  const processed = processCodexFile(
+    filePath,
+    { codexDir },
+    targetDb,
+    codexHarnessAdapter.importParserVersion,
+    undefined,
+    readCache,
+  );
+
+  assert.equal(processed.skippedUnchanged, false);
+  assert.ok(processed.eventsImported > 0);
+  assert.deepEqual(openedPaths.filter(file => file === filePath), []);
+  assert.deepEqual(readPaths.filter(file => path.basename(file) !== 'config.toml'), []);
+});
+
 test('paginated Codex family readCache skips cached members, reads uncached sibling once, and preserves lineage-v2 hashes', () => {
   const codexDir = path.join(tempDir, 'codex-paginated-cache');
   const sessionId = '01a40000-0000-7000-8000-000000000001';
