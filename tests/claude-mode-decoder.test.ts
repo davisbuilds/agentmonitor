@@ -7,10 +7,16 @@ import test, { after } from 'node:test';
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-claude-mode-decoder-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'unused.db');
 
+const { default: Database } = await import('better-sqlite3');
+const { initSchema } = await import('../src/db/schema.js');
+const { claudeHarnessAdapter } = await import('../src/harnesses/claude.js');
+const { runImport } = await import('../src/import/index.js');
 const { parseClaudeCodeFile } = await import('../src/import/claude-code.js');
 const { parseSessionChunk, parseSessionMessages } = await import('../src/parser/claude-code.js');
 
+const handles: InstanceType<typeof Database>[] = [];
 after(() => {
+  for (const db of handles) if (db.open) db.close();
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
@@ -97,4 +103,45 @@ test('importer propagates transcript mode to lines without entrypoint/promptSour
   assert.equal(watched.metadata.mode, 'interactive');
   assert.equal(imported.length, 3);
   assert.deepEqual(imported.map(event => event.mode), ['interactive', 'interactive', 'interactive']);
+});
+
+test('bumped Claude importParserVersion re-imports v1 child sessions and backfills session mode without --force', () => {
+  const db = new Database(path.join(tempDir, 'mode-upgrade.db'));
+  handles.push(db);
+  initSchema(db);
+  const claudeDir = path.join(tempDir, 'claude-upgrade');
+  const projDir = path.join(claudeDir, 'projects', '-tmp-mode-upgrade');
+  fs.mkdirSync(projDir, { recursive: true });
+  const filePath = path.join(projDir, 'agent-mode-upgrade.jsonl');
+  fs.writeFileSync(
+    filePath,
+    [
+      { type: 'fork-context-ref', timestamp: '2026-11-01T10:00:00.000Z' },
+      {
+        type: 'assistant',
+        timestamp: '2026-11-01T10:00:01.000Z',
+        sessionId: 'parent-mode-upgrade',
+        entrypoint: 'cli',
+        uuid: 'u-mu-1',
+        message: {
+          id: 'msg-mu-1',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5-20250929',
+          content: [{ type: 'text', text: 'ok' }],
+          usage: { input_tokens: 100, output_tokens: 20 },
+        },
+      },
+    ].map(l => JSON.stringify(l)).join('\n') + '\n',
+  );
+
+  const initial = runImport({ source: 'claude-code', claudeDir, parserVersion: 1 }, db);
+  assert.equal(initial.totalEventsImported, 2);
+  db.prepare("UPDATE sessions SET metadata = NULL WHERE id = 'agent-mode-upgrade'").run();
+
+  assert.ok(claudeHarnessAdapter.importParserVersion >= 2);
+  const upgraded = runImport({ source: 'claude-code', claudeDir }, db);
+  assert.equal(upgraded.skippedFiles, 0);
+  assert.equal(upgraded.parserUpgrades, 1);
+  const meta = db.prepare("SELECT metadata FROM sessions WHERE id = 'agent-mode-upgrade'").pluck().get() as string | null;
+  assert.equal(JSON.parse(meta ?? '{}').mode, 'interactive');
 });
