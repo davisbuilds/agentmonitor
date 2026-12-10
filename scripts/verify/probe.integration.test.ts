@@ -613,6 +613,44 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  await t.test('subagent-links separates linked, named-but-unlinked, unnamed and orphaned subagents without writing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-subagent-links-test-'));
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const seed = new Database(source);
+      const session = seed.prepare("INSERT INTO browsing_sessions (id, agent, project, started_at, parent_session_id, relationship_type, agent_handle) VALUES (?, 'claude', 'probe', '2026-11-20T10:00:00Z', ?, ?, ?)");
+      session.run('links-root', null, null, null);
+      session.run('agent-alinked', 'links-root', 'subagent', 'alinked');
+      session.run('agent-anamed', 'links-root', 'subagent', 'anamed');
+      session.run('agent-aunnamed', 'links-root', 'subagent', 'aunnamed');
+      session.run('agent-aorphan', 'links-gone', 'subagent', 'aorphan');
+      session.run('agent-apre', 'links-root', 'subagent', 'apre');
+      const message = seed.prepare("INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES ('links-root', ?, ?, ?, '2026-11-20T10:00:00Z')");
+      const spawn = (ordinal: number, id: string) => message.run(ordinal, 'assistant', JSON.stringify([{ type: 'tool_use', id, name: 'Agent', input: {} }])).lastInsertRowid;
+      const linkedCall = spawn(0, 'toolu_linked');
+      const namedCall = spawn(1, 'toolu_named');
+      message.run(2, 'user', JSON.stringify([{ type: 'tool_result', tool_use_id: 'toolu_named', content: [{ type: 'text', text: 'Launched.\nagentId: anamed (internal ID)' }] }]));
+      message.run(3, 'user', JSON.stringify([{ type: 'text', text: 'Earlier you said "tool_result" with\nagentId: aunnamed and agentId: apremium' }]));
+      const call = seed.prepare("INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, subagent_session_id, subagent_handle) VALUES (?, 'links-root', 'Agent', 'agent', ?, ?, ?)");
+      call.run(linkedCall, 'toolu_linked', 'agent-alinked', 'alinked');
+      call.run(namedCall, 'toolu_named', null, null);
+      seed.pragma('wal_checkpoint(TRUNCATE)');
+      seed.close();
+      const before = digest(source);
+      const result = await probe('subagent-links', { db: source });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      const claude = (result.measurements as { agents: Record<string, Record<string, unknown>> }).agents.claude;
+      assert.deepEqual(
+        [claude.subagent_sessions, claude.linked, claude.unlinked_named_in_store, claude.unlinked_unnamed, claude.unlinked_parent_absent],
+        [5, 1, 1, 2, 1],
+      );
+      assert.equal(claude.linkable_coverage, 0.5);
+      assert.equal(claude.spawn_calls_named_share, 0.5);
+      assert.equal(digest(source), before, 'a read probe must not modify the database');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   await t.test('readers digests every item from a copy, matches itself, and names a one-byte change', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-readers-test-'));
     try {

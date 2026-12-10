@@ -83,6 +83,44 @@ for (const order of ['parent first', 'child first'] as const) {
   });
 }
 
+const launchedTrailer = (agentId: string) => `Async agent launched successfully.\nagentId: ${agentId} (internal ID - do not mention to user. Use SendMessage with to: '${agentId}' to continue this agent.)\nThe agent is working in the background.`;
+
+function claudeSpawningSubagent(rootId: string, spawnerId: string, resultText: string): string {
+  return jsonl([
+    { type: 'user', sessionId: rootId, agentId: spawnerId, isSidechain: true, cwd: '/work/project', timestamp: at(1), message: { role: 'user', content: 'Review the diff' } },
+    { type: 'assistant', sessionId: rootId, agentId: spawnerId, isSidechain: true, cwd: '/work/project', timestamp: at(2), message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'toolu_nested', name: 'Agent', input: { description: 'Trace callers', subagent_type: 'general-purpose', prompt: 'Look at it' } },
+    ] } },
+    { type: 'user', sessionId: rootId, agentId: spawnerId, isSidechain: true, cwd: '/work/project', timestamp: at(3),
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_nested', content: [{ type: 'text', text: resultText }] }] } },
+  ]);
+}
+
+for (const order of ['spawner first', 'child first'] as const) {
+  test(`a Claude subagent's Agent call links to the agent its result text names (${order})`, () => {
+    const db = store();
+    const spawner = 'agent-a1111111111111111';
+    const agentId = 'a2222222222222222';
+    if (order === 'spawner first') syncClaude(db, spawner, claudeSpawningSubagent('claude-root', 'a1111111111111111', launchedTrailer(agentId)));
+    syncClaude(db, `agent-${agentId}`, claudeChild('claude-root', agentId));
+    if (order === 'child first') syncClaude(db, spawner, claudeSpawningSubagent('claude-root', 'a1111111111111111', launchedTrailer(agentId)));
+    assert.deepEqual(spawnLink(db, spawner, 'Agent'), { subagent_session_id: `agent-${agentId}`, subagent_handle: agentId });
+    assert.deepEqual(child(db, `agent-${agentId}`), { parent_session_id: 'claude-root', relationship_type: 'subagent', agent_handle: agentId });
+  });
+}
+
+test('an Agent result links the agent named on its last trailer line, not one its output mentions', () => {
+  const db = store();
+  const spawner = 'agent-a3333333333333333';
+  syncClaude(db, spawner, claudeSpawningSubagent('claude-root', 'a3333333333333333',
+    'The earlier run reported agentId: a9999999999999999 as stale.\nagentId: a8888888888888888 quoted in a line\nDone.\nagentId: a4444444444444444 (use SendMessage with to: \'a4444444444444444\' to continue this agent)'));
+  assert.deepEqual(spawnLink(db, spawner, 'Agent'), { subagent_session_id: 'agent-a4444444444444444', subagent_handle: 'a4444444444444444' });
+
+  const unnamed = 'agent-a5555555555555555';
+  syncClaude(db, unnamed, claudeSpawningSubagent('claude-root', 'a5555555555555555', 'The earlier run reported agentId: a9999999999999999 as stale.'));
+  assert.deepEqual(spawnLink(db, unnamed, 'Agent'), { subagent_session_id: null, subagent_handle: null });
+});
+
 test('an answer that merely looks like an agent id links nothing', () => {
   const db = store();
   syncClaude(db, 'claude-asker', jsonl([
@@ -205,6 +243,41 @@ test('existing stores gain the links: the new columns on upgrade, and a parser-v
   assert.deepEqual(spawnLink(db, 'claude-upgrading', 'Agent'), { subagent_session_id: `agent-${agentId}`, subagent_handle: agentId });
 });
 
+test('the upgrade links Claude spawn calls from their stored results when the transcripts are gone', () => {
+  const db = store();
+  const root = 'claude-root-gone';
+  const spawner = 'agent-a6666666666666666';
+  const nested = 'a7777777777777777';
+  const topLevel = 'a6666666666666666';
+  syncClaude(db, root, jsonl([
+    { type: 'assistant', sessionId: root, cwd: '/work/project', timestamp: at(1), message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'toolu_top', name: 'Agent', input: { description: 'Review', subagent_type: 'general-purpose', prompt: 'Review the diff' } },
+    ] } },
+    { type: 'user', sessionId: root, cwd: '/work/project', timestamp: at(2),
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_top', content: [{ type: 'text', text: launchedTrailer(topLevel) }] }] } },
+  ]));
+  syncClaude(db, spawner, claudeSpawningSubagent(root, topLevel, launchedTrailer(nested)));
+  syncClaude(db, `agent-${nested}`, claudeChild(root, nested));
+  db.exec(`
+    UPDATE tool_calls SET subagent_session_id = NULL, subagent_handle = NULL;
+    UPDATE browsing_sessions SET agent_handle = NULL;
+    PRAGMA user_version = 37;
+  `);
+  const rollback = path.join(tempDir, 'backups', 'rollback.db');
+  fs.rmSync(path.join(tempDir, 'backups'), { recursive: true, force: true });
+  initSchema(db);
+  const copy = new Database(rollback, { readonly: true, fileMustExist: true });
+  try {
+    assert.equal(copy.pragma('user_version', { simple: true }), 37);
+    assert.equal(copy.prepare("SELECT COUNT(*) FROM tool_calls WHERE subagent_handle IS NOT NULL").pluck().get(), 0);
+  } finally { copy.close(); }
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+  assert.deepEqual(spawnLink(db, root, 'Agent'), { subagent_session_id: spawner, subagent_handle: topLevel });
+  assert.deepEqual(spawnLink(db, spawner, 'Agent'), { subagent_session_id: `agent-${nested}`, subagent_handle: nested });
+  assert.equal(child(db, spawner)?.agent_handle, topLevel);
+  assert.equal(child(db, `agent-${nested}`)?.agent_handle, nested);
+});
+
 test('a full re-sync drops a link the parse no longer makes, even on unchanged rows', () => {
   const db = store();
   const content = jsonl([
@@ -301,3 +374,14 @@ for (const order of ['child before fork', 'fork before child'] as const) {
     assert.equal(child(db, childUuid)?.parent_session_id, parentUuid, 'a later child sync keeps its own parent');
   });
 }
+
+test('a v38 upgrade with nothing to repair writes no rollback copy', () => {
+  const dir = fs.mkdtempSync(path.join(tempDir, 'v38-clean-'));
+  const db = new Database(path.join(dir, 'store.db'));
+  handles.push(db);
+  initSchema(db);
+  db.pragma('user_version = 37');
+  initSchema(db);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+  assert.equal(fs.existsSync(path.join(dir, 'backups', 'rollback.db')), false);
+});
