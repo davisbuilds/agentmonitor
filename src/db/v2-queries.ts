@@ -162,7 +162,7 @@ import {
   type MilestoneOutcome,
   type OutcomeClass,
   type OutcomeComparisonOptions,
-  type OutcomeComparisonResult,
+  type OutcomeComparisonReport,
   type OutcomePullRequestRecord,
 } from '../analytics/outcomes.js';
 
@@ -3717,21 +3717,6 @@ export interface OutcomeComparisonQueryParams {
   baseline?: string;
   comparison?: string;
   minCellPrs?: number;
-}
-
-export interface OutcomeComparisonReport extends OutcomeComparisonResult {
-  filter: {
-    date_from: string | null;
-    date_to: string | null;
-    project: string | null;
-  };
-  coverage: {
-    observable_share: number | null;
-    github_merged: number | null;
-    github_linked: number | null;
-    truncated_commit_lists: number;
-    membership: { github: number; local: number; none: number };
-  };
 }
 
 export function getOutcomeComparison(

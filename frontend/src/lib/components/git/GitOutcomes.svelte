@@ -4,6 +4,7 @@
   import { formatCost, formatNumber } from '../../format';
   import { coverageNotes, landedShare, OUTCOME_STYLE, outcomeParts, spendSegments, weekSeries } from '../../outcome-chart';
   import OutcomeTrend from './OutcomeTrend.svelte';
+  import OutcomeComparison from './OutcomeComparison.svelte';
 
   const PROJECT_ROWS = 8;
 
@@ -181,6 +182,10 @@
           </table>
         </div>
       </div>
+    {/if}
+
+    {#if !analytics.agent}
+      <OutcomeComparison />
     {/if}
 
     {#if notes.length > 0}
