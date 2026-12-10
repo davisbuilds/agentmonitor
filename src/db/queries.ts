@@ -1353,14 +1353,17 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
       resets_at: row.secondary_resets_at,
       window_minutes: row.secondary_window_minutes,
     });
-    const buckets = readProviderQuotaBuckets(db, provider);
+    const storedBuckets = readProviderQuotaBuckets(db, provider);
+    const buckets = storedBuckets.length > 0 ? storedBuckets
+      : normalizeQuotaBuckets({ provider, primary, secondary }, row.windows_observed_at ?? row.updated_at ?? '')
+        .map(({ reset_raw: _resetRaw, ...bucket }) => bucket);
     const hasWindows = primary !== null || secondary !== null || buckets.length > 0;
     const freshnessMs = POLLED_QUOTA_FRESHNESS_MS.get(row.source ?? '') ?? PUSH_QUOTA_FRESHNESS_MS;
     const stale = hasWindows && (
       row.status !== 'available'
       || Date.parse(primary?.resets_at ?? '') < now
       || Date.parse(secondary?.resets_at ?? '') < now
-      || buckets.some(bucket => Date.parse(bucket.resets_at ?? '') < now || Date.parse(bucket.observed_at) < now - freshnessMs)
+      || buckets.some(bucket => !bucket.observed_at || Date.parse(bucket.resets_at ?? '') < now || Date.parse(bucket.observed_at) < now - freshnessMs)
       || Date.parse(row.windows_observed_at ?? '') < now - freshnessMs
     );
     return {
@@ -1385,7 +1388,7 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
             balance: row.credits_balance,
           },
       stale,
-      windows_observed_at: hasWindows ? row.windows_observed_at ?? buckets[0]?.observed_at ?? null : null,
+      windows_observed_at: hasWindows ? row.windows_observed_at ?? (buckets[0]?.observed_at || null) : null,
     };
   });
 }

@@ -206,3 +206,47 @@ test('legacy windows keep their bounded normalization without fabricating empty 
   assert.equal(quota().status, 'unavailable');
   assert.deepEqual(quota().buckets, []);
 });
+
+test('upgraded legacy windows remain visible as buckets before a successful new collection', () => {
+  db.exec('DROP TABLE provider_quota_collection_state; DROP TABLE provider_quota_bucket_history; PRAGMA user_version = 36');
+  db.prepare(`INSERT INTO provider_quotas (provider, agent_type, status, source, updated_at, windows_observed_at,
+    primary_used_percent, primary_window_minutes, primary_resets_at,
+    secondary_used_percent, secondary_window_minutes, secondary_resets_at)
+    VALUES ('codex', 'codex', 'available', 'codex-app-server', ?, ?, 40, 300, ?, 70, 10080, ?)`)
+    .run(at(0), at(0), reset, reset);
+  initSchema();
+  const expected = [
+    { id: 'primary', label: null, used_percent: 40, remaining_percent: 60, remaining_amount: null,
+      resets_at: reset, window_minutes: 300, disabled: false, observed_at: at(0) },
+    { id: 'secondary', label: null, used_percent: 70, remaining_percent: 30, remaining_amount: null,
+      resets_at: reset, window_minutes: 10080, disabled: false, observed_at: at(0) },
+  ];
+  assert.deepEqual(quota().buckets, expected);
+  assert.equal(db.prepare('SELECT count(*) FROM provider_quota_collection_state').pluck().get(), 0);
+  assert.deepEqual(history(), []);
+
+  write(1, { status: 'error', buckets: undefined });
+  assert.deepEqual(quota().buckets, expected);
+  assert.equal(quota().windows_observed_at, at(0));
+  assert.equal(quota().stale, true);
+  assert.deepEqual(history(), []);
+});
+
+test('legacy bucket display uses the saved update timestamp when window observation time is absent', () => {
+  db.prepare(`INSERT INTO provider_quotas (provider, agent_type, status, updated_at, primary_used_percent)
+    VALUES ('codex', 'codex', 'available', ?, 40)`).run(at(0));
+  assert.equal(quota().buckets[0]?.observed_at, at(0));
+  assert.equal(db.prepare('SELECT count(*) FROM provider_quota_collection_state').pluck().get(), 0);
+  assert.deepEqual(history(), []);
+});
+
+
+test('undated legacy windows remain visible without fabricating a fresh observation', () => {
+  db.exec(`INSERT INTO provider_quotas (provider, agent_type, status, primary_used_percent)
+    VALUES ('codex', 'codex', 'available', 40)`);
+  assert.equal(quota().buckets[0]?.used_percent, 40);
+  assert.equal(quota().buckets[0]?.observed_at, '');
+  assert.equal(quota().windows_observed_at, null);
+  assert.equal(quota().stale, true);
+  assert.deepEqual(history(), []);
+});
