@@ -118,35 +118,6 @@ so later readers know what still needs checking.
   nested transcripts over duplicate audit records. Do not claim full desktop
   coverage from local coding samples alone.
 
-### Share Stage B transcript record decoders between watcher and import
-
-- **What** — Extract one shared implementation for each of the seven duplicated
-  Claude and Codex record interpretations left after Stage A converged the
-  transcript-read trigger (`SC-08`):
-  1. Codex inherited-history boundary (`src/parser/codex-subagent-boundary.ts`,
-     `src/import/codex.ts`, `src/parser/codex-sessions.ts`);
-  2. Codex `token_count` envelope decoder (shared `{ total, last,
-     modelContextWindow }` decoding while preserving cumulative billing deltas
-     vs single-turn context occupancy);
-  3. Codex paginated-family detection across watcher and import;
-  4. Claude child-agent identity and handle;
-  5. Claude project source derivation;
-  6. Claude mode aggregation (first-vs-last `entrypoint`/`promptSource`);
-  7. Codex session-id derivation (including fixing the latent filename-fallback
-     ordering bug in `src/import/codex.ts`).
-- **Why or evidence** — Stage A converged live reads onto the watcher pass with
-  throttled per-file imports, `import_state`-keyed interval fallback, and
-  exclusive CLI `amon import` ownership, leaving output identical to baseline.
-  Duplicated decoders remain a drift surface between `events`/`sessions` and
-  `browsing_sessions`/`session_items`; see the
-  [convergence spec](../specs/2026-12-09-provider-write-path-convergence-spec.md)
-  and [implementation plan](../plans/2026-12-09-provider-write-path-convergence-plan.md).
-- **Next** — Execute Task 7 of the plan one PR per decoder, proven by
-  `verify pipelines-compare` with declared ratios and extending
-  `ensureParserUpgradeRollback` to cover `import_state.parser_version` in the
-  first PR that bumps an import parser version. A single unified parser needs a
-  separate decision.
-
 ### Guard emptied or truncated transcripts against deleting imported events
 
 - **What** — An emptied (0-byte) or truncated transcript still reconciles to
@@ -432,9 +403,9 @@ so later readers know what still needs checking.
 - **Next** — Exercise the remaining write paths with a child writer. Establish
   whether each command should wait for a writer or require exclusive ownership.
   Verify that writes and summary updates use the caller's database handle and
-  roll back together on failure. Claude and Codex import coordination already
-  has acceptance criteria in the
-  [convergence spec](../specs/2026-12-09-provider-write-path-convergence-spec.md).
+  roll back together on failure. Claude and Codex import coordination shipped
+  in Stage A (`amon import` acquires exclusive runtime ownership and refuses
+  while a server owns the store).
 
 ### Cost per outcome
 
