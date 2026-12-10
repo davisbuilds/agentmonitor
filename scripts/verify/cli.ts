@@ -16,7 +16,7 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify inspect <session-or-evidence-DIR> [--json]
   pnpm --silent verify advance <session-DIR> [--json]
   pnpm --silent verify stop <session-DIR> [--json]
-  pnpm --silent verify probe <health|ingestion|monitor-stats|quota-forecast|snapshot|reclaim> [--db PATH] [--json]
+  pnpm --silent verify probe <health|ingestion|monitor-stats|quota-forecast|snapshot|reclaim|subagent-links> [--db PATH] [--json]
        [--agent A] [--since ISO] [--runs N] [--url URL] [--timeout-ms N]
        [--assume-single-account claude|codex|antigravity ...] (quota-forecast only; repeatable)
   Ingestion scope: [--claude-dir DIR] [--codex-home DIR] [--exclude PATTERN ...]

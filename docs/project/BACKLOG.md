@@ -226,6 +226,30 @@ so later readers know what still needs checking.
   `buildAnalyticsSkillsHealth` assesses only `explicit_skill_tool`
   occurrences, so Codex reads stay misfire-ineligible.
 
+### Claude subagent links the transcripts cannot supply
+
+- **What:** after schema v38, every Claude subagent whose spawn the store records
+  is linked (`verify probe subagent-links`: `linkable_coverage` 1.0 on both
+  hosts, 2026-12-09). Raw coverage stays lower because of spawns no transcript
+  records:
+  - Remote-synced parent transcripts (records without `version`, with
+    `derived-from` and `data-flow-incomplete` records) that do not contain the
+    Agent calls their subagents name: up to 29% of a host's Claude
+    subagents.
+  - Transcripts deleted before v36 from Claude Code builds that did not yet append
+    the `agentId:` line: up to 9%.
+  - Skills forked by a slash command. The launch is a `system/local_command`
+    record (`<forked-skill-launch>`), not a tool call: up to 2%.
+  - Parents absent from the store: up to 4%.
+- **Why:** these children still attach to their parent through
+  `parent_session_id`. Only the call-level link is missing.
+- **Next:** read the subagent's `agent-<id>.meta.json` sidecar, which carries
+  `toolUseId` and, for a nested agent, `parentAgentId`. That would link the
+  spawns whose result errored. It would also let a nested Claude subagent name
+  its spawning agent as its parent, as Codex does, instead of the root session.
+  Decide whether forked skills should get a synthetic link from their launch
+  record.
+
 ### Mini and MacBook activity live in separate stores
 
 - **What**: since 2026-11-11 the mini runs its own amon login service, so its
