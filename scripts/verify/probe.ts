@@ -40,11 +40,12 @@ export const probes = [
   {
     id: 'ingestion',
     target: 'installed',
-    description: 'Import and watcher state against the transcripts discoverable now: unstamped, pending, unwatched, missing browser projections, and record types the parsers do not know',
+    description: 'Import state, watcher state, and missing browser projections for discoverable Claude and Codex transcripts and Antigravity SQLite conversations',
     limits: [
       'Counts and resolved discovery scope only; no transcript content or individual file paths',
-      'Claude and Codex transcripts; Antigravity is not inspected',
-      'Record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
+      'Claude and Codex record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
+      'Antigravity compares the importer fingerprint, including WAL, SHM, and related summary and transcript data; live inputs can change during the scan',
+      'Missing browser projections count files the watcher marked parsed; Antigravity can parse a conversation with no browsable messages',
     ],
     deadline_ms: 60_000,
   },
@@ -211,6 +212,7 @@ export interface ProbeOptions {
   retainTranscripts?: boolean;
   claudeDir?: string;
   codexHome?: string;
+  antigravityDir?: string;
   excludePatterns?: string[];
   convertCopy?: string;
   signal?: AbortSignal;
@@ -331,6 +333,7 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     ...options,
     claudeDir: absolute(options.claudeDir ?? (process.env.AGENTMONITOR_CLAUDE_DIR?.trim() || path.join(os.homedir(), '.claude'))),
     codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
+    antigravityDir: absolute(options.antigravityDir ?? (process.env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim() || path.join(os.homedir(), '.gemini', 'antigravity-cli'))),
   };
   const result = {
     schema_version: 1,

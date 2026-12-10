@@ -372,20 +372,6 @@ so later readers know what still needs checking.
 - **Next** — Build Codex operational observability into the console using the
   existing metrics read (name×attrs → occurrences/last-seen). Noted 2026-09-04.
 
-#### Add Antigravity to the installed-store ingestion probe
-
-- **What** — `verify probe ingestion` reports discovery, import state, watcher
-  state and missing browser projections for Claude and Codex only. Antigravity
-  import, watcher and session sync already exist.
-- **Why or evidence** — As of 2026-12-09, `scripts/verify/probe-worker.ts` builds
-  those diagnostics from two hard-coded filesystem inventories. An operator
-  investigating missing Antigravity sessions has no equivalent report to tell
-  undiscovered databases, unstamped imports and missing projections apart.
-- **Next** — Use the Antigravity adapter's SQLite discovery and snapshot metadata
-  to report the same coverage states. Exercise an imported database, a discovered
-  database with no projection and an excluded path in a disposable fixture. Keep
-  provider-specific record diagnostics explicit.
-
 #### CLI repairs that read before they write can fail as locked beside the server
 - **What**: a deferred transaction that has read cannot wait for another
   writer: SQLite fails its first write as "database is locked" at once,

@@ -1323,7 +1323,7 @@ probes may read it and the rules they follow.
 ```bash
 pnpm build
 pnpm --silent verify probe health --json                     # build/staleness, listener, DB and WAL sizes
-pnpm --silent verify probe ingestion --json                  # import/watcher state of discoverable transcripts
+pnpm --silent verify probe ingestion --json                  # import/watcher state of discoverable conversations
 pnpm --silent verify probe monitor-stats --agent codex --json # per-statement timing and query plan
 pnpm --silent verify probe outcome-comparison --json          # controlled (project, size) cost-per-outcome comparison
 pnpm --silent verify probe quota-forecast --json             # quota coverage and conditional pace backtests
@@ -1706,16 +1706,26 @@ Health reports `database_size_matches` as a size comparison only;
 `target_matches_running_server` stays `unknown`. Equal sizes do not identify the
 server's database.
 
-Ingestion resolves `--claude-dir` and `--codex-home` first, then the caller's
-`AGENTMONITOR_CLAUDE_DIR` / `CODEX_HOME`, then home-directory defaults. Repeat
-`--exclude PATTERN` to override `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS`; `--exclude
-""` clears exclusions. Relative roots resolve against the invocation directory.
-The result records the resolved roots and exclusions in `observations.discovery`.
-These are the probe's settings, not verified settings of the running server;
-provide the service's scope when investigating its ingestion state.
+Ingestion resolves `--claude-dir`, `--codex-home`, and `--antigravity-dir` first,
+then the caller's `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, and
+`AGENTMONITOR_ANTIGRAVITY_DIR`, then home-directory defaults. Repeat
+`--exclude PATTERN` to override `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS`. Use
+`--exclude ""` to clear exclusions. Relative roots resolve against the
+invocation directory. `observations.discovery` records the probe's resolved
+settings with the running service's scope marked `unknown`.
 
-Each source's `record_types` tallies the lines of every discovered transcript
-against `src/parser/record-types.ts`, in three buckets:
+`observations.antigravity` counts conversation databases using the Antigravity
+watcher's discovery scope. It compares each imported database's stored importer
+fingerprint with the current fingerprint, which includes WAL, SHM, and related
+summary and transcript data. Antigravity stores a null import mtime by design.
+`fingerprint_unavailable` counts databases whose fingerprint read failed. These
+are observations of live files that can change during the scan. For all three
+providers, `missing_browser_projection` counts files marked parsed by the
+watcher that lack a browsing session. An Antigravity database can be parsed
+successfully with zero browsable messages.
+
+For Claude and Codex, `record_types` tallies the lines of each discovered transcript
+against `src/parser/record-types.ts` in three buckets:
 - `read`: types a parser or check consumes;
 - `known_unused`: types skipped on purpose, each with a stated reason;
 - `unknown`: types that are neither.
@@ -1746,7 +1756,12 @@ out of public issues and commits.
 
 `pnpm test:verify` type-checks the driver and exercises lifecycle isolation,
 interruption, real browser workflows, missing prerequisites, explicit timing
-failure, and a wrong-but-plausible compiled aggregation mutation. It also replays
+failure, and a wrong-but-plausible compiled aggregation mutation. The ingestion
+probe fixture syncs disposable Antigravity databases with the built CLI and
+checks current, WAL-only changed, unseen and excluded databases, and a missing
+browser projection. Run it after building with `node --import tsx --test
+--test-name-pattern='ingestion reports Antigravity' scripts/verify/probe.integration.test.ts`.
+The suite also replays
 the same four synthetic Codex requests as a single rollout and as a resumed session
 with reverted work and a copied prefix. The compiled importer runs against a fresh
 fixture database for each layout. The usage API must report the native totals and
