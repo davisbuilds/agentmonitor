@@ -14,6 +14,7 @@ import {
 } from '../api/client';
 import { navigateToSession } from './router.svelte';
 import { analyticsFilters } from './analytics-filters.svelte';
+import { latestRequest } from './latest-request';
 import {
   buildUsageCsv,
   downloadUsageCsv,
@@ -40,29 +41,12 @@ type FiltersSnapshot = {
 };
 
 class UsageStore {
-  private readonly versions: Record<PanelKey, number> = {
-    summary: 0,
-    daily: 0,
-    projects: 0,
-    models: 0,
-    modelsDaily: 0,
-    tiers: 0,
-    agents: 0,
-    topSessions: 0,
-  };
+  private readonly overviewRequests = latestRequest();
+  private overviewController: AbortController | null = null;
+  private overviewSlice = $state<string | null>(null);
   private initialized = false;
   private unsubscribe: (() => void) | null = null;
   private filterOptionsVersion = 0;
-  private readonly controllers: Record<PanelKey, AbortController | null> = {
-    summary: null,
-    daily: null,
-    projects: null,
-    models: null,
-    modelsDaily: null,
-    tiers: null,
-    agents: null,
-    topSessions: null,
-  };
   private filterOptionsController: AbortController | null = null;
 
   get from(): string { return analyticsFilters.from; }
@@ -180,7 +164,8 @@ class UsageStore {
       this.unsubscribe();
       this.unsubscribe = null;
     }
-    this.abortAll();
+    this.overviewController?.abort();
+    this.filterOptionsController?.abort();
   }
 
   /**
@@ -193,22 +178,20 @@ class UsageStore {
     const keys: PanelKey[] = [
       'summary', 'daily', 'projects', 'models', 'modelsDaily', 'tiers', 'agents', 'topSessions',
     ];
-    const versions = new Map(keys.map(key => [key, ++this.versions[key]]));
-    const stale = (): boolean => keys.some(key => versions.get(key) !== this.versions[key]);
+    const isCurrent = this.overviewRequests.begin();
+    const params = this.queryParams;
 
-    // WHY: Register the batch controller under every panel so an individual refresh can supersede the
-    // bundled request.
+    this.overviewController?.abort();
     const controller = new AbortController();
+    this.overviewController = controller;
     for (const key of keys) {
-      this.controllers[key]?.abort();
-      this.controllers[key] = controller;
       this.loading[key] = true;
       this.errors[key] = null;
     }
 
     try {
-      const overview = await fetchUsageOverview(this.queryParams, { signal: controller.signal });
-      if (stale()) return;
+      const overview = await fetchUsageOverview(params, { signal: controller.signal });
+      if (!isCurrent() || controller.signal.aborted) return;
 
       this.summary = overview.summary;
       this.daily = overview.daily;
@@ -220,12 +203,14 @@ class UsageStore {
       this.topSessions = overview.top_sessions;
       this.priorCosts = overview.prior_costs;
       this.coverage = overview.coverage;
+      this.overviewSlice = JSON.stringify(params);
     } catch (err) {
-      if (isAbortError(err) || stale()) return;
+      if (!isCurrent() || isAbortError(err)) return;
       console.error('Failed to load usage overview:', err);
       for (const key of keys) this.errors[key] = 'Failed to load usage data.';
     } finally {
-      if (!stale()) {
+      if (isCurrent()) {
+        this.overviewController = null;
         for (const key of keys) this.loading[key] = false;
       }
     }
@@ -281,7 +266,12 @@ class UsageStore {
     navigateToSession(sessionId);
   }
 
+  get canExport(): boolean {
+    return this.overviewSlice === JSON.stringify(this.queryParams) && !this.loading.summary && !this.errors.summary;
+  }
+
   exportCsv(): void {
+    if (!this.canExport) return;
     const csv = buildUsageCsv({
       generatedAt: new Date().toISOString(),
       filters: this.filters,
@@ -330,22 +320,6 @@ class UsageStore {
     }
   }
 
-
-  private nextSignal(key: PanelKey): AbortSignal {
-    this.controllers[key]?.abort();
-    const controller = new AbortController();
-    this.controllers[key] = controller;
-    return controller.signal;
-  }
-
-  private abortAll(): void {
-    for (const key of Object.keys(this.controllers) as PanelKey[]) {
-      this.controllers[key]?.abort();
-      this.controllers[key] = null;
-    }
-    this.filterOptionsController?.abort();
-    this.filterOptionsController = null;
-  }
 
 }
 

@@ -51,7 +51,12 @@
   const rangeLabel = $derived(formatDateRange(f.from, f.to));
   const usageFacetCount = $derived([usage.provider, usage.tier, usage.model].filter(Boolean).length);
 
-  const canExport = $derived(f.view === 'overview' || f.view === 'usage' || f.view === 'skills');
+  const showsExport = $derived(f.view === 'overview' || f.view === 'usage' || f.view === 'skills');
+  const canExport = $derived(
+    (f.view === 'overview' && analytics.canExportOverview)
+    || (f.view === 'usage' && usage.canExport)
+    || (f.view === 'skills' && analytics.canExportSkills),
+  );
 
   function refreshActive(): void {
     if (f.view === 'overview') void analytics.fetchAll();
@@ -177,8 +182,14 @@
         <Button variant="ghost" size="sm" onclick={() => f.clearSharedFilters()}>Clear</Button>
       {/if}
       <Button variant="neutral" size="sm" onclick={refreshActive}>Refresh</Button>
-      {#if canExport}
-        <Button variant="neutral" size="sm" onclick={exportActive}>Export CSV</Button>
+      {#if showsExport}
+        <Button
+          variant="neutral"
+          size="sm"
+          disabled={!canExport}
+          title={!canExport ? 'Export is available after the data for these filters loads successfully.' : undefined}
+          onclick={exportActive}
+        >Export CSV</Button>
       {/if}
     {/snippet}
   </FilterBar>
