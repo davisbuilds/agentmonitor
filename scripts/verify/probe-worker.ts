@@ -19,6 +19,7 @@ import type * as ItemReferences from '../../src/db/item-references.js';
 import type * as ClaudeSpawnResults from '../../src/db/claude-spawn-results.js';
 import type * as ClaudeHarness from '../../src/harnesses/claude.js';
 import type * as CodexHarness from '../../src/harnesses/codex.js';
+import type * as AntigravityHarness from '../../src/harnesses/antigravity.js';
 import type * as WatcherService from '../../src/watcher/service.js';
 import type * as ImportSchedulerModule from '../../src/watcher/import-scheduler.js';
 import type * as SourceRef from '../../src/import/source-ref.js';
@@ -92,7 +93,8 @@ async function health(options: ProbeOptions) {
 async function ingestion(probeOptions: ProbeOptions) {
   const db = openReadOnly(request.target!.path);
   const { createConfig } = await import(built('config.js')) as typeof Config;
-  const { discoverSessionFiles, discoverCodexSessionFiles, findMissingSessionProjections } = await import(built('watcher/index.js')) as typeof WatcherIndex;
+  const { discoverSessionFiles, discoverCodexSessionFiles, findMissingSessionProjections, hashAntigravityDb } = await import(built('watcher/index.js')) as typeof WatcherIndex;
+  const { antigravityHarnessAdapter } = await import(built('harnesses/antigravity.js')) as typeof AntigravityHarness;
   const config = createConfig(process.env);
   const { normalizeExcludePatterns } = await import(built('util/path-excludes.js')) as typeof PathExcludes;
   const recordTypes = await import(built('parser/record-types.js')) as typeof RecordTypes;
@@ -104,6 +106,7 @@ async function ingestion(probeOptions: ProbeOptions) {
   const options = { excludePatterns: normalizeExcludePatterns(probeOptions.excludePatterns ?? config.sync.excludePatterns) };
   const claudeDir = probeOptions.claudeDir!;
   const codexHome = probeOptions.codexHome!;
+  const antigravityDir = probeOptions.antigravityDir!;
   const files = {
     claude: discoverSessionFiles(claudeDir, options),
     codex: discoverCodexSessionFiles(codexHome, options),
@@ -114,12 +117,19 @@ async function ingestion(probeOptions: ProbeOptions) {
   const watched = new Map((db.prepare('SELECT file_path, status FROM watched_files').all() as Array<{
     file_path: string; status: string;
   }>).map(row => [row.file_path, row]));
-  const summary: Record<string, unknown> = {};
-  for (const [source, list] of Object.entries(files)) {
-    const imports: Record<string, number> = { unchanged: 0, changed_since_import: 0, unstamped: 0, invalidated: 0, never_imported: 0 };
+  const coverage = (list: string[]) => {
     // WHY: The watcher retains no mtime for a file skipped by hash, so later modification cannot be
     // inferred.
     const watcher: Record<string, number> = { parsed: 0, skipped: 0, error: 0, unwatched: 0 };
+    for (const file of list) {
+      const status = watched.get(file)?.status ?? 'unwatched';
+      watcher[status] = (watcher[status] ?? 0) + 1;
+    }
+    return { discovered: list.length, watcher, missing_browser_projection: findMissingSessionProjections(db, list).length };
+  };
+  const summary: Record<string, unknown> = {};
+  for (const [source, list] of Object.entries(files)) {
+    const imports = { unchanged: 0, changed_since_import: 0, unstamped: 0, invalidated: 0, never_imported: 0 };
     for (const file of list) {
       const stat = fs.statSync(file, { bigint: true });
       const state = importState.get(file);
@@ -128,30 +138,37 @@ async function ingestion(probeOptions: ProbeOptions) {
       else if (state.file_mtime === null) imports.unstamped++;
       else if (state.file_mtime !== stat.mtimeNs.toString() || state.file_size !== Number(stat.size)) imports.changed_since_import++;
       else imports.unchanged++;
-      const seen = watched.get(file);
-      if (!seen) watcher.unwatched++;
-      else watcher[seen.status] = (watcher[seen.status] ?? 0) + 1;
     }
     // WHY: An unknown record type can indicate upstream format drift. Counts expose it without
     // recording content.
     const { catalog, kindOf } = catalogs[source as keyof typeof catalogs];
     const record_types = recordTypes.emptyRecordTypeTally();
     for (const file of list) recordTypes.tallyRecordTypes(readTranscriptFile(file).toString('utf8'), kindOf, catalog, record_types);
-    summary[source] = {
-      discovered: list.length,
-      import_state: imports,
-      watcher,
-      missing_browser_projection: findMissingSessionProjections(db, list).length,
-      record_types,
-    };
+    summary[source] = { ...coverage(list), import_state: imports, record_types };
   }
+  const antigravityFiles = antigravityHarnessAdapter.discoverSessionFiles({ ...options, antigravityDir });
+  const antigravityImports = { unchanged: 0, changed_since_import: 0, invalidated: 0, never_imported: 0, fingerprint_unavailable: 0 };
+  for (const file of antigravityFiles) {
+    const state = importState.get(file);
+    if (!state) antigravityImports.never_imported++;
+    else if (state.file_hash === '') antigravityImports.invalidated++;
+    else {
+      try {
+        if (state.file_hash === hashAntigravityDb(file)) antigravityImports.unchanged++;
+        else antigravityImports.changed_since_import++;
+      } catch {
+        antigravityImports.fingerprint_unavailable++;
+      }
+    }
+  }
+  const antigravity = { ...coverage(antigravityFiles), import_state: antigravityImports };
   const recency = db.prepare(`
     SELECT MAX(imported_at) AS last_import, (SELECT MAX(last_parsed_at) FROM watched_files) AS last_parse FROM import_state
   `).get();
   db.close();
   return { measurements: {}, observations: {
-    discovery: { claude_dir: claudeDir, codex_home: codexHome, exclude_patterns: options.excludePatterns, matches_running_service: 'unknown' },
-    ...summary, ...(recency as object),
+    discovery: { claude_dir: claudeDir, codex_home: codexHome, antigravity_dir: antigravityDir, exclude_patterns: options.excludePatterns, matches_running_service: 'unknown' },
+    ...summary, antigravity, ...(recency as object),
   } };
 }
 

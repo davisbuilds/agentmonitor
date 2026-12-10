@@ -5,7 +5,7 @@ topic: storage-startup-health
 stage: plan
 status: implemented
 source: conversation
-spec: docs/specs/2026-11-28-storage-startup-health-spec.md
+spec: docs/archive/specs/2026-11-28-storage-startup-health-spec.md
 risk_profile: high
 readiness: ready
 ---
@@ -17,7 +17,7 @@ readiness: ready
 Deliver the Wave A storage, indexing, startup-health, read-only CLI preview,
 `amon service start`, write-time bloat prevention, and digest-gated database
 maintenance contract defined in
-[docs/specs/2026-11-28-storage-startup-health-spec.md](../specs/2026-11-28-storage-startup-health-spec.md).
+`docs/archive/specs/2026-11-28-storage-startup-health-spec.md`.
 Every `Done When` below traces to one or more `SC-NN` criteria and `EV-*-NN`
 scenarios in that specification.
 

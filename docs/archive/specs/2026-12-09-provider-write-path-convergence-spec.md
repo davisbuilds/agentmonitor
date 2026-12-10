@@ -3,7 +3,7 @@ date: 2026-12-09
 author: Claude
 topic: provider-write-path-convergence
 stage: spec
-status: draft
+status: implemented
 source: conversation
 risk_profile: high
 readiness: ready

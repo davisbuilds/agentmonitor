@@ -52,6 +52,99 @@ function keep<T extends { directory?: string; session?: string | null }>(result:
 const removeCreated = () => { for (const dir of created) fs.rmSync(dir, { recursive: true, force: true }); };
 const probe = (...args: Parameters<typeof runProbe>) => runProbe(...args).then(keep);
 
+test('ingestion reports Antigravity SQLite coverage and detects a WAL-only change', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-antigravity-ingestion-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const antigravityDir = path.join(home, 'antigravity');
+  const conversations = path.join(antigravityDir, 'conversations');
+  const target = path.join(home, 'agentmonitor.db');
+  const sessionIds = ['11111111', '22222222', '33333333', '44444444'].map(prefix => `${prefix}-0000-0000-0000-000000000000`);
+  const [currentId, missingId, unseenId, excludedId] = sessionIds;
+  const prompt = 'Synthetic Antigravity probe message';
+  fs.mkdirSync(conversations, { recursive: true });
+  const createConversation = (id: string, directory = conversations) => {
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, `${id}.db`);
+    const db = new Database(file);
+    db.exec('CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB)');
+    db.prepare('INSERT INTO steps VALUES (0, 14, 3, ?, NULL)').run(Buffer.from('080e20032a0208019a01020801', 'hex'));
+    db.close();
+    const logs = path.join(antigravityDir, 'brain', id, '.system_generated', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, 'transcript_full.jsonl'), JSON.stringify({
+      step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE',
+      created_at: '2026-11-26T04:00:00Z', content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>`,
+    }) + '\n');
+    return file;
+  };
+  const currentFile = createConversation(currentId);
+  createConversation(missingId);
+  const source = new Database(currentFile);
+  try {
+    source.pragma('journal_mode = WAL');
+    source.pragma('wal_autocheckpoint = 0');
+    assert.equal(source.prepare('SELECT count(*) FROM steps').pluck().get(), 1);
+    const env = { PATH: process.env.PATH, HOME: home, AGENTMONITOR_DB_PATH: target };
+    execFileSync(process.execPath, [
+      'dist/cli.js', '--db-path', target, 'sync', 'sessions', '--source', 'antigravity', '--antigravity-dir', antigravityDir, '--json',
+    ], { env, encoding: 'utf8' });
+    const db = new Database(target, { fileMustExist: true });
+    try {
+      assert.equal(db.prepare('SELECT count(*) FROM import_state WHERE source = ? AND file_mtime IS NULL').pluck().get('antigravity'), 2);
+      assert.equal(db.prepare('SELECT count(*) FROM browsing_sessions WHERE agent = ?').pluck().get('antigravity'), 2);
+      assert.equal(db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(missingId).changes, 1);
+    } finally { db.close(); }
+    createConversation(unseenId);
+    createConversation(excludedId, path.join(conversations, 'excluded'));
+
+    const claudeDir = path.join(home, 'claude');
+    const codexHome = path.join(home, 'codex');
+    const before = digest(target);
+    const invoke = (args: string[], root: string) => {
+      const run = spawnSync(process.execPath, [
+        '--import', 'tsx', 'scripts/verify/cli.ts', 'probe', 'ingestion', '--db', target,
+        '--claude-dir', claudeDir, '--codex-home', codexHome, ...args, '--json',
+      ], { encoding: 'utf8', env: { ...env, AGENTMONITOR_ANTIGRAVITY_DIR: root, AGENTMONITOR_SYNC_EXCLUDE_PATTERNS: 'excluded' } });
+      assert.ifError(run.error);
+      const result = JSON.parse(run.stdout) as Awaited<ReturnType<typeof runProbe>>;
+      if (result.directory) t.after(() => fs.rmSync(result.directory, { recursive: true, force: true }));
+      assert.equal(run.status, 0, result.errors?.join(' ') ?? run.stderr);
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      for (const privateValue of [...sessionIds, prompt]) assert.ok(!run.stdout.includes(privateValue));
+      return result.observations;
+    };
+    const current = invoke([], antigravityDir);
+    assert.deepEqual(current.antigravity, {
+      discovered: 3,
+      import_state: { unchanged: 2, changed_since_import: 0, invalidated: 0, never_imported: 1, fingerprint_unavailable: 0 },
+      watcher: { parsed: 2, skipped: 0, error: 0, unwatched: 1 },
+      missing_browser_projection: 1,
+    });
+    assert.deepEqual(current.discovery, {
+      claude_dir: claudeDir, codex_home: codexHome, antigravity_dir: antigravityDir,
+      exclude_patterns: ['excluded'], matches_running_service: 'unknown',
+    });
+
+    const stamp = fs.statSync(currentFile, { bigint: true });
+    source.exec('INSERT INTO steps SELECT 1, step_type, status, step_payload, metadata FROM steps WHERE idx = 0');
+    const changedStamp = fs.statSync(currentFile, { bigint: true });
+    assert.equal(changedStamp.mtimeNs, stamp.mtimeNs);
+    assert.equal(changedStamp.size, stamp.size);
+    const wal = `${currentFile}-wal`;
+    assert.ok(fs.statSync(wal).size > 0);
+    const walBefore = digest(wal);
+    const changed = invoke(['--antigravity-dir', path.relative(process.cwd(), antigravityDir), '--exclude', ''], path.join(home, 'empty'));
+    assert.deepEqual(changed.antigravity, {
+      discovered: 4,
+      import_state: { unchanged: 1, changed_since_import: 1, invalidated: 0, never_imported: 2, fingerprint_unavailable: 0 },
+      watcher: { parsed: 2, skipped: 0, error: 0, unwatched: 2 },
+      missing_browser_projection: 1,
+    });
+    assert.equal(digest(wal), walBefore);
+    assert.equal(digest(target), before);
+  } finally { source.close(); }
+});
+
 test('probes report observations a wrong answer would contradict', { timeout: 240_000 }, async t => {
   t.after(removeCreated);
   const session = keep(await startSession());
@@ -191,7 +284,9 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
   await t.test('ingestion classifies each transcript against import and watcher state', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-probe-home-'));
     const previous = process.env.AGENTMONITOR_CLAUDE_DIR;
+    const previousAntigravity = process.env.AGENTMONITOR_ANTIGRAVITY_DIR;
     const previousExcludes = process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS;
+    const antigravityDir = path.join(home, 'antigravity');
     try {
       const projects = path.join(home, '.claude', 'projects', 'proj');
       fs.mkdirSync(projects, { recursive: true });
@@ -220,6 +315,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       db.close();
 
       process.env.AGENTMONITOR_CLAUDE_DIR = path.join(home, '.claude');
+      process.env.AGENTMONITOR_ANTIGRAVITY_DIR = antigravityDir;
       process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS = 'excluded';
       fs.mkdirSync(path.join(projects, 'excluded'));
       fs.writeFileSync(path.join(projects, 'excluded', 'hidden.jsonl'), '{}\n');
@@ -236,7 +332,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.deepEqual(types(result.observations.codex).read, { session_meta: 2 });
       assert.deepEqual(result.observations.discovery, {
         claude_dir: path.join(home, '.claude'), codex_home: path.join(home, '.codex'),
-        exclude_patterns: ['excluded'], matches_running_service: 'unknown',
+        antigravity_dir: antigravityDir, exclude_patterns: ['excluded'], matches_running_service: 'unknown',
       });
       const override = await probe('ingestion', {
         db: copy, claudeDir: path.join(home, '.claude'), codexHome: path.join(home, '.codex'), excludePatterns: [],
@@ -259,6 +355,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
 
     } finally {
       if (previous === undefined) delete process.env.AGENTMONITOR_CLAUDE_DIR; else process.env.AGENTMONITOR_CLAUDE_DIR = previous;
+      if (previousAntigravity === undefined) delete process.env.AGENTMONITOR_ANTIGRAVITY_DIR; else process.env.AGENTMONITOR_ANTIGRAVITY_DIR = previousAntigravity;
       if (previousExcludes === undefined) delete process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS; else process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS = previousExcludes;
       fs.rmSync(home, { recursive: true, force: true });
     }
