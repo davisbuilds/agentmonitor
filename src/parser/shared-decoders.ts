@@ -1,0 +1,61 @@
+export interface CodexTokenUsageFields {
+  input_tokens?: number;
+  cached_input_tokens?: number;
+  output_tokens?: number;
+  reasoning_output_tokens?: number;
+  total_tokens?: number;
+}
+
+export interface DecodedCodexTokenCount {
+  total?: CodexTokenUsageFields;
+  last?: CodexTokenUsageFields;
+  modelContextWindow?: number;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+const USAGE_FIELDS = [
+  'input_tokens',
+  'cached_input_tokens',
+  'output_tokens',
+  'reasoning_output_tokens',
+  'total_tokens',
+] as const;
+
+function decodeCodexTokenUsage(value: unknown): CodexTokenUsageFields | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const decoded: CodexTokenUsageFields = {};
+  let hasField = false;
+  for (const field of USAGE_FIELDS) {
+    const raw = value[field];
+    if (raw === undefined) continue;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+    decoded[field] = raw;
+    hasField = true;
+  }
+  return hasField ? decoded : undefined;
+}
+
+export function decodeCodexTokenCount(
+  line: { type?: unknown; payload?: unknown } | null | undefined,
+): DecodedCodexTokenCount | null {
+  if (line?.type !== 'event_msg' || !isPlainRecord(line.payload) || line.payload['type'] !== 'token_count') {
+    return null;
+  }
+  const info = isPlainRecord(line.payload['info']) ? line.payload['info'] : undefined;
+  if (!info) return {};
+  const total = decodeCodexTokenUsage(info['total_token_usage']);
+  const last = decodeCodexTokenUsage(info['last_token_usage']);
+  const modelContextWindow = finiteNumber(info['model_context_window']);
+  return {
+    ...(total !== undefined ? { total } : {}),
+    ...(last !== undefined ? { last } : {}),
+    ...(modelContextWindow !== undefined ? { modelContextWindow } : {}),
+  };
+}

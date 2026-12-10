@@ -2,6 +2,7 @@ import type { ContentBlock, ParsedChunk, ParsedSession, ParsedMessage, ParsedSub
 import { markEncryptedArguments, markQuotedCiphertext } from '../util/encrypted-content.js';
 import { config } from '../config.js';
 import { findSubagentBoundary } from './codex-subagent-boundary.js';
+import { decodeCodexTokenCount } from './shared-decoders.js';
 import { codexSubagentTitle, promptTitleFromTexts } from './session-title.js';
 import { codexInvocationMode } from '../util/invocation-mode.js';
 import { projectIdentityFromCwd } from '../skills/context-observations.js';
@@ -386,14 +387,13 @@ export function parseCodexSessionChunk(
       if (!endedAt || timestamp > endedAt) endedAt = timestamp;
     }
 
-    if (line.type === 'event_msg' && line.payload?.type === 'token_count') {
-      const info = line.payload.info;
-      const lastUsage = info?.last_token_usage;
-      if (lastUsage && typeof lastUsage.input_tokens === 'number') {
-        contextUsedTokens = lastUsage.input_tokens;
+    const tokenCount = decodeCodexTokenCount(line);
+    if (tokenCount) {
+      if (tokenCount.last?.input_tokens !== undefined) {
+        contextUsedTokens = tokenCount.last.input_tokens;
       }
-      if (typeof info?.model_context_window === 'number') {
-        contextWindowReported = info.model_context_window;
+      if (tokenCount.modelContextWindow !== undefined) {
+        contextWindowReported = tokenCount.modelContextWindow;
       }
       continue;
     }
