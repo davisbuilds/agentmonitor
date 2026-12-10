@@ -172,7 +172,8 @@ so later readers know what still needs checking.
   1,143 skipped, no errors). The Codex sweep took 2.33–2.71 s; health polls
   stayed successful, with a worst observed latency of 681 ms. Each run used
   an isolated database, HOME and spools, with native provider collection
-  disabled or unavailable; sources were read-only but could change concurrently.
+  disabled or unavailable. Source files were read without modification but
+  could change concurrently.
 - Fresh-process/SQLite caches do not establish cold-disk performance: the OS
   file cache was uncontrolled and potentially warm. Antigravity and parser
   upgrades were not measured. No optimization was justified by this sample.
