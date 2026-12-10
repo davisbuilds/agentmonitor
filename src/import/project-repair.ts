@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
-import { extractCanonicalCodexSessionId, isCodexUuid } from '../util/codex-session-id.js';
+import { readTranscriptFile } from '../util/transcript-file.js';
+import { decodeCodexSessionId } from '../parser/shared-decoders.js';
 
 import type { Database } from 'better-sqlite3';
 
@@ -101,11 +101,7 @@ function readCodexRollout(filePath: string): TranscriptProjects | null {
     if (record.type !== 'session_meta') continue;
     const cwd = record.payload?.cwd;
     if (typeof cwd !== 'string' || !cwd.trim()) return null;
-    const rolloutId = transcriptBaseName(filePath);
-    const rawId = typeof record.payload?.id === 'string' && record.payload.id ? record.payload.id : undefined;
-    const uuid = rawId
-      ? (isCodexUuid(rawId) ? rawId.toLowerCase() : rawId)
-      : extractCanonicalCodexSessionId(rolloutId);
+    const uuid = decodeCodexSessionId(filePath, record.payload?.id);
     return {
       eventSessionIds: [uuid],
       browserIds: [uuid],

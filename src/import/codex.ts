@@ -4,12 +4,12 @@ import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent } from '../contracts/event-contract.js';
 import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
-import { decodeCodexTokenCount, type CodexTokenUsageFields } from '../parser/shared-decoders.js';
+import { decodeCodexSessionId, decodeCodexTokenCount, type CodexTokenUsageFields } from '../parser/shared-decoders.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { parsePatchMeta } from '../otel/parser.js';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
-import { extractCanonicalCodexSessionId, normalizeCodexSessionId } from '../util/codex-session-id.js';
-import { readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
+import { normalizeCodexSessionId } from '../util/codex-session-id.js';
+import { readTranscriptFile } from '../util/transcript-file.js';
 import { codexInvocationMode } from '../util/invocation-mode.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import {
@@ -158,7 +158,8 @@ export function parseCodexFile(
   // WHY: A falling cumulative counter marks a reset; later growth is new usage.
   let counterResets = 0;
 
-  let sessionId: string | undefined;
+  let metaSessionId: string | undefined;
+  let sawSessionMeta = false;
   let cwd: string | undefined;
   let sessionTimestamp: string | undefined;
   let originator: string | undefined;
@@ -167,8 +168,9 @@ export function parseCodexFile(
   for (const [lineIndex, line] of parsedLines.entries()) {
     if (!line) continue;
 
-    if (line.type === 'session_meta' && !sessionId) {
-      sessionId = line.payload.id ? normalizeCodexSessionId(line.payload.id) : undefined;
+    if (line.type === 'session_meta' && !sawSessionMeta) {
+      sawSessionMeta = true;
+      metaSessionId = line.payload.id;
       cwd = line.payload.cwd;
       sessionTimestamp = line.payload.timestamp ?? line.timestamp;
       originator = line.payload.originator;
@@ -181,6 +183,7 @@ export function parseCodexFile(
     }
   }
 
+  const sessionId = decodeCodexSessionId(filePath, metaSessionId);
   const mode = codexInvocationMode(originator);
 
   // WHY: Native per-request usage records include compactions that the cumulative counter can omit.
@@ -236,10 +239,6 @@ export function parseCodexFile(
     const ownTotal = subtractUsage(lastRecord.thread, inheritedThread);
     const covered = counterGrowth.input <= ownTotal.input && counterGrowth.output <= ownTotal.output;
     if (sameUsage(sum, ownTotal) && covered) instrument = 'request';
-  }
-
-  if (!sessionId) {
-    sessionId = extractCanonicalCodexSessionId(transcriptBaseName(filePath));
   }
 
   const project = projectNameFromCwd(cwd) ?? undefined;

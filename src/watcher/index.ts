@@ -27,10 +27,9 @@ import {
   type DiskStamp,
 } from '../import/shared.js';
 import { CODEX_LINEAGE_VERSION, type CodexRolloutRead } from '../import/codex-rollout.js';
-import { isCodexPaginatedFamily } from '../parser/shared-decoders.js';
+import { decodeCodexSessionId, isCodexPaginatedFamily } from '../parser/shared-decoders.js';
 import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
-import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
-import { extractCanonicalCodexSessionId, isCodexUuid } from '../util/codex-session-id.js';
+import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile } from '../util/transcript-file.js';
 import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
 import { setSessionMode, type EventRow } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
@@ -730,9 +729,7 @@ export function syncCodexSessionFileDetailed(
     const currentStamp = cachedLeaf ? { mtime: cachedLeaf.mtime, size: cachedLeaf.size } : readFileStamp(filePath);
     stamp = currentStamp;
     const rawSessionId = active?.sessionId ?? history?.sessionId;
-    const sessionId = rawSessionId
-      ? (isCodexUuid(rawSessionId) ? rawSessionId.toLowerCase() : rawSessionId)
-      : extractCanonicalCodexSessionId(transcriptBaseName(filePath));
+    const sessionId = decodeCodexSessionId(filePath, rawSessionId);
     existing = getWatchedFileState(db, filePath);
     const storedCapabilities = existing?.status === 'parsed' ? db.prepare(`
       SELECT skill_context_capabilities_json FROM browsing_sessions WHERE id = ?

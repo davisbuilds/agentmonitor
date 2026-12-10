@@ -1,5 +1,10 @@
 import type { CodexRolloutEntry } from '../util/codex-rollout-history.js';
-import { isCodexUuid } from '../util/codex-session-id.js';
+import {
+  extractCanonicalCodexSessionId,
+  isCodexUuid,
+  normalizeCodexSessionId,
+} from '../util/codex-session-id.js';
+import { transcriptBaseName } from '../util/transcript-file.js';
 
 export interface CodexTokenUsageFields {
   input_tokens?: number;
@@ -71,4 +76,13 @@ export function isCodexPaginatedFamily(
   return members.length > 1
     || members.some(candidate => Boolean(candidate.historyBase || candidate.historyError))
     || (isCodexUuid(entry.rolloutId) && entry.rolloutId !== entry.sessionId);
+}
+
+export function decodeCodexSessionId(
+  filePath: string,
+  metaSessionId?: unknown,
+): string {
+  const raw = typeof metaSessionId === 'string' ? metaSessionId.trim() : '';
+  if (raw) return normalizeCodexSessionId(raw);
+  return extractCanonicalCodexSessionId(transcriptBaseName(filePath));
 }
