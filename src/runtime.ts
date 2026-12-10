@@ -161,16 +161,14 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
 
     await attemptWarmupPhase('Auto-import scheduling', () => {
       if (options.noImport || config.autoImportIntervalMinutes <= 0) return;
-      if (options.noWatch) {
-        ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
-          files: adapter.discoverSessionFiles({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
-          parserVersion: adapter.watcherParserVersion,
-          watchUpgradeActive: false,
-          importFiles: adapter.discoverImportFiles({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
-          importParserVersion: adapter.importParserVersion,
-          importUpgradeActive: true,
-        })));
-      }
+      ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
+        files: adapter.discoverSessionFiles({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+        parserVersion: adapter.watcherParserVersion,
+        watchUpgradeActive: false,
+        importFiles: adapter.discoverImportFiles({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+        importParserVersion: adapter.importParserVersion,
+        importUpgradeActive: true,
+      })));
       const intervalMs = config.autoImportIntervalMinutes * 60_000;
       autoImportDelay = setTimeout(autoImportAll, 5_000);
       autoImportTimer = setInterval(autoImportAll, intervalMs);

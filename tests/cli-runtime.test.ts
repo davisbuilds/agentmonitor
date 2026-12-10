@@ -602,3 +602,89 @@ test('serve --no-watch with auto-import writes a rollback copy before upgrading 
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('watched serve blocks auto-import scheduling when parser-upgrade rollback backup fails', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-cli-watch-backup-fail-'));
+  const dbPath = path.join(tempDir, 'agentmonitor.db');
+  const codexHome = path.join(tempDir, 'codex');
+  const claudeDir = path.join(tempDir, 'claude');
+  const antigravityDir = path.join(tempDir, 'antigravity');
+  const codexSessions = path.join(codexHome, 'sessions', '2026', '11', '01');
+  fs.mkdirSync(codexSessions, { recursive: true });
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.mkdirSync(antigravityDir, { recursive: true });
+  const codexId = '019f5555-0000-7000-8000-000000000002';
+  const codexFile = path.join(codexSessions, `rollout-2026-11-01T10-00-00-${codexId}.jsonl`);
+  fs.writeFileSync(
+    codexFile,
+    `${JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-11-01T10:00:00.000Z',
+      payload: { id: codexId, cwd: '/tmp/watchfail', source: 'cli' },
+    })}\n`,
+  );
+
+  const seed = runCli(['--db-path', dbPath, 'import', '--source', 'codex', '--codex-dir', codexHome, '--json'], {
+    ...process.env,
+    AGENTMONITOR_CLAUDE_DIR: claudeDir,
+    CODEX_HOME: codexHome,
+    AGENTMONITOR_ANTIGRAVITY_DIR: antigravityDir,
+  });
+  assert.equal(seed.status, 0, seed.stderr);
+  const db = new Database(dbPath);
+  try {
+    db.prepare('UPDATE import_state SET parser_version = 1 WHERE file_path = ?').run(path.resolve(codexFile));
+  } finally {
+    db.close();
+  }
+
+  fs.writeFileSync(path.join(tempDir, 'backups'), 'block-backup-dir');
+
+  const port = await allocatePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  let stdout = '';
+  let stderr = '';
+  const child = spawn(process.execPath, cliInvocation([
+    'serve',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(port),
+    '--no-portless',
+  ]), {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      AGENTMONITOR_DB_PATH: dbPath,
+      AGENTMONITOR_AUTO_IMPORT_MINUTES: '1',
+      AGENTMONITOR_CLAUDE_DIR: claudeDir,
+      CODEX_HOME: codexHome,
+      AGENTMONITOR_ANTIGRAVITY_DIR: antigravityDir,
+    },
+    stdio: 'pipe',
+  });
+  child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+  child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+
+  try {
+    await waitForHealth(baseUrl, child, false);
+    const deadline = performance.now() + 5_000;
+    let healthError: string | null = null;
+    while (performance.now() < deadline) {
+      const res = await fetch(`${baseUrl}/api/health`);
+      if (res.ok) {
+        const body = await res.json() as { startup?: { error?: string | null } };
+        if (body.startup?.error) {
+          healthError = body.startup.error;
+          break;
+        }
+      }
+      await delay(50);
+    }
+    assert.ok(healthError, `expected warmup error when backups dir is blocked; stderr=${stderr}`);
+    assert.doesNotMatch(stdout, /Auto-import: every/, 'auto-import timer must not be scheduled when backup fails');
+  } finally {
+    await stopChild(child);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
