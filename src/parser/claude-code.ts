@@ -1,6 +1,5 @@
 import type Database from 'better-sqlite3';
 import { stripInlineImages } from '../util/inline-images.js';
-import { claudeInvocationMode } from '../util/invocation-mode.js';
 import { config } from '../config.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import {
@@ -10,7 +9,13 @@ import {
 } from '../skills/context-observations.js';
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
 import { promptTitleFromTexts } from './session-title.js';
-import { decodeClaudeChildAgent, resolveClaudeProject } from './shared-decoders.js';
+import {
+  decodeClaudeChildAgent,
+  observeClaudeModeLine,
+  resolveClaudeMode,
+  resolveClaudeProject,
+  type ClaudeModeState,
+} from './shared-decoders.js';
 import { claudeSpawnedAgentId, SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
 
 const CATEGORY_MAP: Record<string, string> = {
@@ -462,8 +467,10 @@ export function parseSessionChunk(
   let explicitAgentHandle: string | undefined = state?.explicitAgentHandle;
   let relationshipType: string | null = null;
   let sawSidechain = state?.sawSidechain ?? false;
-  let entrypoint: string | undefined = state?.entrypoint;
-  let promptSource: string | undefined = state?.promptSource;
+  const modeState: ClaudeModeState = {
+    entrypoint: state?.entrypoint,
+    promptSource: state?.promptSource,
+  };
   let contextUsedTokens: number | undefined = state?.contextUsedTokens;
   let latestModel: string | undefined = state?.latestModel;
   // WHY: Child-agent transcripts can consist entirely of sidechain turns, while a mixed file also
@@ -538,8 +545,7 @@ export function parseSessionChunk(
       sawSidechain = true;
     }
 
-    if (entrypoint === undefined && typeof line.entrypoint === 'string') entrypoint = line.entrypoint;
-    if (promptSource === undefined && typeof line.promptSource === 'string') promptSource = line.promptSource;
+    observeClaudeModeLine(modeState, line);
 
     if (lineType !== 'user' && lineType !== 'assistant') continue;
 
@@ -707,7 +713,7 @@ export function parseSessionChunk(
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
       agent_handle: childAgent?.handle ?? null,
-      mode: claudeInvocationMode(entrypoint, promptSource),
+      mode: resolveClaudeMode(modeState),
       context_used_tokens: contextUsedTokens ?? sidechainContextUsedTokens,
       model: latestModel ?? sidechainLatestModel,
     },
@@ -746,8 +752,8 @@ export function parseSessionChunk(
       endedAt,
       userMessageCount,
       sawSidechain,
-      entrypoint,
-      promptSource,
+      entrypoint: modeState.entrypoint,
+      promptSource: modeState.promptSource,
       contextUsedTokens,
       latestModel,
       sidechainContextUsedTokens,

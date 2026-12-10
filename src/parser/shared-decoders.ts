@@ -4,6 +4,7 @@ import {
   isCodexUuid,
   normalizeCodexSessionId,
 } from '../util/codex-session-id.js';
+import { claudeInvocationMode, type InvocationMode } from '../util/invocation-mode.js';
 import { transcriptBaseName } from '../util/transcript-file.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 
@@ -137,4 +138,34 @@ export function resolveClaudeProject(
   const trimmed = typeof cwd === 'string' ? cwd.trim() : '';
   if (trimmed) return projectNameFromCwd(trimmed);
   return filePath ? claudeProjectFromPath(filePath) : null;
+}
+
+export interface ClaudeModeState {
+  entrypoint?: string;
+  promptSource?: string;
+}
+
+export function observeClaudeModeLine(
+  state: ClaudeModeState,
+  line: { entrypoint?: unknown; promptSource?: unknown } | null | undefined,
+): void {
+  if (!line) return;
+  if (state.entrypoint === undefined && typeof line.entrypoint === 'string') {
+    state.entrypoint = line.entrypoint;
+  }
+  if (state.promptSource === undefined && typeof line.promptSource === 'string') {
+    state.promptSource = line.promptSource;
+  }
+}
+
+export function resolveClaudeMode(state: ClaudeModeState): InvocationMode | undefined {
+  return claudeInvocationMode(state.entrypoint, state.promptSource);
+}
+
+export function decodeClaudeSessionMode(
+  lines: ReadonlyArray<{ entrypoint?: unknown; promptSource?: unknown } | null | undefined>,
+): InvocationMode | undefined {
+  const state: ClaudeModeState = {};
+  for (const line of lines) observeClaudeModeLine(state, line);
+  return resolveClaudeMode(state);
 }
