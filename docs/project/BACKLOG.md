@@ -160,13 +160,26 @@ so later readers know what still needs checking.
 
 ### Subsecond startup on cold, multi-gigabyte stores
 
-- The Wave A rehearsal reached HTTP 200 and full readiness on a compacted
-  copy. In a separate cold-copy control with watchers and scheduled imports
-  disabled, three matched launches of the installed baseline and candidate
-  took a median 6.70 s and 6.72 s to HTTP 200.
-- Break down time before bind on cold copies of current-schema stores and
-  verify the one-second liveness target with repeatable cold and warm runs.
-  Use `startup.ready` to measure the subsequent warmup separately.
+- The Wave A matched-copy test measured median HTTP 200 times of 6.70 s
+  and 6.72 s. Its cause remains unresolved; later measurements use a different
+  store and cache conditions.
+- On 2026-12-09, build `324c9dc9` on macOS/arm64 with Node 24.22.3 opened
+  fresh copies of a 2.98 GB current-schema `verify probe snapshot`.
+  Three `node dist/cli.js serve --no-portless --no-watch --no-import` launches
+  had median bind/first HTTP 200/readiness times of 119/309/447 ms.
+- With watchers enabled against existing Claude/Codex transcripts, three
+  launches had medians of 110/281/3,179 ms across 1,149 files (6 parsed,
+  1,143 skipped, no errors). The Codex sweep took 2.33–2.71 s; health polls
+  stayed successful, with a worst observed latency of 681 ms. Each run used
+  an isolated database, HOME and spools, with native provider collection
+  disabled or unavailable; sources were read-only but could change concurrently.
+- Fresh-process/SQLite caches do not establish cold-disk performance: the OS
+  file cache was uncontrolled and potentially warm. Antigravity and parser
+  upgrades were not measured. No optimization was justified by this sample.
+- Revisit on a reproducibly slow current-schema store. Preserve its input and
+  runtime/cache conditions; measure launch-to-bind, first HTTP 200,
+  `startup.ready`, and `startup.watcher_synced` separately, first with collectors
+  disabled and then with representative sources.
   [Startup readiness contract](../api/README.md#startup-health-and-readiness)
 
 ### Codex thread names and app-job detection
