@@ -1574,8 +1574,12 @@ without `toolUseResult`. Sessions whose transcripts were deleted before v36 were
 never re-parsed for handles. In both cases the stored result keeps the
 `agentId:` line Claude Code appends, and the upgrade links the call from it. It
 also gives every Claude `agent-` session the handle its id carries. The upgrade
-only fills empty link columns and needs no re-parse or rollback copy. To hand the
-store back to a v37 build, set `PRAGMA user_version = 37` while no server runs.
+fills only empty link columns and needs no re-parse. When it has links to fill,
+it first writes and validates `data/backups/rollback.db` (logged on stderr),
+because the transcripts those links come from may be gone. Check `/api/health`
+and a few linked subagents, then delete the copy. To hand the store back to a
+v37 build, restore that copy, or set `PRAGMA user_version = 37` while no server
+runs; the filled links then stay, and a v37 build reads them like any other link.
 
 Whenever a start or `amon sync sessions` finds session files recorded under an
 older parser version, it first writes and validates

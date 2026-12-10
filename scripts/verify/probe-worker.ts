@@ -16,6 +16,7 @@ import type * as Storage from '../../src/db/storage.js';
 import type * as TraceSummary from '../../src/trace-quality/summary.js';
 import type * as LiveBloat from '../../src/db/prune-live-bloat.js';
 import type * as ItemReferences from '../../src/db/item-references.js';
+import type * as ClaudeSpawnResults from '../../src/db/claude-spawn-results.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -176,6 +177,7 @@ async function monitorStats(options: ProbeOptions) {
 }
 
 async function subagentLinks() {
+  const { claudeSpawnResultNames } = await import(built('db/claude-spawn-results.js')) as typeof ClaudeSpawnResults;
   const db = openReadOnly(request.target!.path);
   try {
     const share = (part: number, whole: number) => whole > 0 ? Math.round((part / whole) * 10_000) / 10_000 : null;
@@ -191,12 +193,29 @@ async function subagentLinks() {
         AND t.session_id IN (SELECT @parent UNION ALL SELECT id FROM browsing_sessions WHERE parent_session_id = @parent)
       LIMIT 1
     `);
-    const namedByClaudeResult = db.prepare(`
-      SELECT 1 FROM messages m
-      WHERE m.session_id IN (SELECT @parent UNION ALL SELECT id FROM browsing_sessions WHERE parent_session_id = @parent)
-        AND m.role = 'user' AND instr(m.content, @needle) > 0
-      LIMIT 1
+    const familySpawnCalls = db.prepare(`
+      SELECT session_id, tool_use_id FROM tool_calls
+      WHERE tool_name IN ('Agent', 'Task') AND tool_use_id IS NOT NULL
+        AND session_id IN (SELECT @parent UNION ALL SELECT id FROM browsing_sessions WHERE parent_session_id = @parent)
     `);
+    const claudeResultHandles = new Map<string, Set<string>>();
+    const namedByClaudeResult = (parent: string, handle: string): boolean => {
+      let handles = claudeResultHandles.get(parent);
+      if (!handles) {
+        const bySession = new Map<string, Set<string>>();
+        for (const call of familySpawnCalls.all({ parent }) as Array<{ session_id: string; tool_use_id: string }>) {
+          const ids = bySession.get(call.session_id) ?? new Set<string>();
+          ids.add(call.tool_use_id);
+          bySession.set(call.session_id, ids);
+        }
+        handles = new Set<string>();
+        for (const [sessionId, ids] of bySession) {
+          for (const agentId of claudeSpawnResultNames(db, sessionId, ids).values()) handles.add(agentId);
+        }
+        claudeResultHandles.set(parent, handles);
+      }
+      return handles.has(handle);
+    };
     const agents: Record<string, Record<string, unknown>> = {};
     for (const agent of [...new Set(children.map(row => row.agent))].sort()) {
       const rows = children.filter(row => row.agent === agent);
@@ -208,7 +227,7 @@ async function subagentLinks() {
         const handle = row.agent_handle ?? (agent === 'claude' && row.id.startsWith('agent-') ? row.id.slice('agent-'.length) : null);
         if (!row.parent_present || !row.parent_session_id) bucket = 'unlinked_parent_absent';
         else if (handle && (namedByCall.get({ handle, parent: row.parent_session_id })
-          || (agent === 'claude' && namedByClaudeResult.get({ parent: row.parent_session_id, needle: `agentId: ${handle}` })))) bucket = 'unlinked_named_in_store';
+          || (agent === 'claude' && namedByClaudeResult(row.parent_session_id, handle)))) bucket = 'unlinked_named_in_store';
         else bucket = 'unlinked_unnamed';
         counts[bucket]++;
         const month = row.month ?? 'unknown';

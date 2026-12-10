@@ -625,11 +625,13 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       session.run('agent-anamed', 'links-root', 'subagent', 'anamed');
       session.run('agent-aunnamed', 'links-root', 'subagent', 'aunnamed');
       session.run('agent-aorphan', 'links-gone', 'subagent', 'aorphan');
+      session.run('agent-apre', 'links-root', 'subagent', 'apre');
       const message = seed.prepare("INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES ('links-root', ?, ?, ?, '2026-11-20T10:00:00Z')");
       const spawn = (ordinal: number, id: string) => message.run(ordinal, 'assistant', JSON.stringify([{ type: 'tool_use', id, name: 'Agent', input: {} }])).lastInsertRowid;
       const linkedCall = spawn(0, 'toolu_linked');
       const namedCall = spawn(1, 'toolu_named');
       message.run(2, 'user', JSON.stringify([{ type: 'tool_result', tool_use_id: 'toolu_named', content: [{ type: 'text', text: 'Launched.\nagentId: anamed (internal ID)' }] }]));
+      message.run(3, 'user', JSON.stringify([{ type: 'text', text: 'Earlier you said "tool_result" with\nagentId: aunnamed and agentId: apremium' }]));
       const call = seed.prepare("INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, subagent_session_id, subagent_handle) VALUES (?, 'links-root', 'Agent', 'agent', ?, ?, ?)");
       call.run(linkedCall, 'toolu_linked', 'agent-alinked', 'alinked');
       call.run(namedCall, 'toolu_named', null, null);
@@ -641,7 +643,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const claude = (result.measurements as { agents: Record<string, Record<string, unknown>> }).agents.claude;
       assert.deepEqual(
         [claude.subagent_sessions, claude.linked, claude.unlinked_named_in_store, claude.unlinked_unnamed, claude.unlinked_parent_absent],
-        [4, 1, 1, 1, 1],
+        [5, 1, 1, 2, 1],
       );
       assert.equal(claude.linkable_coverage, 0.5);
       assert.equal(claude.spawn_calls_named_share, 0.5);

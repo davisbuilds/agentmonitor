@@ -4,11 +4,8 @@ export const SUBAGENT_SPAWN_TOOLS: readonly string[] = ['Agent', 'Task', 'spawn_
 const CLAUDE_AGENT_ID = /^[A-Za-z0-9._-]+$/;
 const CLAUDE_AGENT_ID_TRAILER = /^agentId: ([A-Za-z0-9._-]+)/gm;
 
-/**
- * The agent id a Claude spawn result names. The record's `toolUseResult.agentId`
- * wins; a subagent's own transcript omits `toolUseResult`, so the fallback is the
- * `agentId: <id>` line Claude Code appends to the result's last text block.
- */
+// WHY: A subagent's own transcript omits `toolUseResult`, so its spawn results name the child only
+// in the `agentId: <id>` trailer Claude Code appends to the result's last text block.
 export function claudeSpawnedAgentId(toolUseResult: unknown, resultContent: unknown): string | null {
   const recorded = typeof toolUseResult === 'object' && toolUseResult !== null && !Array.isArray(toolUseResult)
     ? (toolUseResult as Record<string, unknown>)['agentId']

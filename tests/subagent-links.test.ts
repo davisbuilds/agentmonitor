@@ -263,7 +263,14 @@ test('the upgrade links Claude spawn calls from their stored results when the tr
     UPDATE browsing_sessions SET agent_handle = NULL;
     PRAGMA user_version = 37;
   `);
+  const rollback = path.join(tempDir, 'backups', 'rollback.db');
+  fs.rmSync(path.join(tempDir, 'backups'), { recursive: true, force: true });
   initSchema(db);
+  const copy = new Database(rollback, { readonly: true, fileMustExist: true });
+  try {
+    assert.equal(copy.pragma('user_version', { simple: true }), 37);
+    assert.equal(copy.prepare("SELECT COUNT(*) FROM tool_calls WHERE subagent_handle IS NOT NULL").pluck().get(), 0);
+  } finally { copy.close(); }
   assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
   assert.deepEqual(spawnLink(db, root, 'Agent'), { subagent_session_id: spawner, subagent_handle: topLevel });
   assert.deepEqual(spawnLink(db, spawner, 'Agent'), { subagent_session_id: `agent-${nested}`, subagent_handle: nested });
@@ -367,3 +374,14 @@ for (const order of ['child before fork', 'fork before child'] as const) {
     assert.equal(child(db, childUuid)?.parent_session_id, parentUuid, 'a later child sync keeps its own parent');
   });
 }
+
+test('a v38 upgrade with nothing to repair writes no rollback copy', () => {
+  const dir = fs.mkdtempSync(path.join(tempDir, 'v38-clean-'));
+  const db = new Database(path.join(dir, 'store.db'));
+  handles.push(db);
+  initSchema(db);
+  db.pragma('user_version = 37');
+  initSchema(db);
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+  assert.equal(fs.existsSync(path.join(dir, 'backups', 'rollback.db')), false);
+});

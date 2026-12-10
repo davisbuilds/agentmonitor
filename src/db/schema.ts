@@ -17,7 +17,8 @@ import {
 import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-references.js';
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
-import { claudeSpawnedAgentId, SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
+import { SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
+import { hasPendingClaudeSpawnRepair, repairClaudeSpawnLinks } from './claude-spawn-results.js';
 import {
   hasCodexIdentityRowsToMigrate,
   migrateCodexRolloutIdentity,
@@ -1096,15 +1097,19 @@ function claimReferenceConversion(db: Database): RuntimeOwnershipHandle | null {
   return acquireRuntimeOwnership(db.name);
 }
 
-function ensureRollbackBackup(db: Database, conversionPending: boolean): void {
+function ensureRollbackBackup(db: Database, conversionPending: boolean, target: number): void {
   const current = Number(db.pragma('user_version', { simple: true })) || 0;
   if (!hasFileStore(db)) return;
   const identityPending = current < 33 && hasCodexIdentityRowsToMigrate(db);
-  if (!identityPending && !conversionPending) return;
+  // WHY: The v38 repair fills links from stored results of transcripts that may be gone, so the
+  // rollback copy is the only way back to the pre-repair rows.
+  const spawnRepairPending = current < 38 && target >= 38 && hasPendingClaudeSpawnRepair(db);
+  if (!identityPending && !conversionPending && !spawnRepairPending) return;
 
+  const before = conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION : identityPending ? 33 : 38;
   const backup = writeRollbackCopy(db);
   console.error(
-    `[migration] created validated pre-v${conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION : 33} rollback backup at ${backup.output} (${backup.bytes} bytes); `
+    `[migration] created validated pre-v${before} rollback backup at ${backup.output} (${backup.bytes} bytes); `
     + 'remove it after verifying service health and migrated data',
   );
 }
@@ -1128,7 +1133,7 @@ export function initSchema(db = getDb(), options: { targetVersion?: number } = {
   const claim = conversionPending ? claimReferenceConversion(db) : null;
   try {
     // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before rows change.
-    ensureRollbackBackup(db, conversionPending);
+    ensureRollbackBackup(db, conversionPending, target);
     db.transaction(() => {
       if (!hasCurrentSchema(db, target)) initSchemaLocked(db, target);
     }).immediate();
@@ -1357,7 +1362,7 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
       clearNonSpawnSubagentLinks(db);
     }
     if (current < 38 && target >= 38 && db.prepare("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'subagent_handle'").get()) {
-      linkClaudeSpawnsFromStoredResults(db);
+      repairClaudeSpawnLinks(db);
     }
     db.pragma(`user_version = ${target}`);
   });
@@ -1376,53 +1381,6 @@ function clearNonSpawnSubagentLinks(db: Database): void {
     UPDATE tool_calls SET subagent_session_id = NULL
     WHERE subagent_session_id IS NOT NULL AND tool_name NOT IN (${SUBAGENT_SPAWN_TOOLS.map(() => '?').join(', ')})
   `).run(...SUBAGENT_SPAWN_TOOLS);
-}
-
-/**
- * v38 — Claude subagents' own transcripts record their Agent results without
- * `toolUseResult`, so a subagent's spawn calls named no child; and sessions
- * whose transcripts were deleted before v36 were never re-parsed for handles.
- * The stored result text keeps the `agentId:` line, so link those calls from
- * it and give every Claude `agent-` session the handle its id carries.
- */
-function linkClaudeSpawnsFromStoredResults(db: Database): void {
-  const calls = db.prepare(`
-    SELECT tc.id, tc.session_id, tc.tool_use_id FROM tool_calls tc
-    JOIN browsing_sessions s ON s.id = tc.session_id AND s.agent = 'claude'
-    WHERE tc.tool_name IN ('Agent', 'Task') AND tc.subagent_handle IS NULL AND tc.tool_use_id IS NOT NULL
-  `).all() as Array<{ id: number; session_id: string; tool_use_id: string }>;
-  const bySession = new Map<string, Array<{ id: number; tool_use_id: string }>>();
-  for (const call of calls) {
-    const list = bySession.get(call.session_id) ?? [];
-    list.push(call);
-    bySession.set(call.session_id, list);
-  }
-  const results = db.prepare(`
-    SELECT content FROM messages
-    WHERE session_id = ? AND role = 'user' AND instr(content, '"tool_result"') > 0 AND instr(content, 'agentId: ') > 0
-  `).pluck();
-  const link = db.prepare('UPDATE tool_calls SET subagent_handle = ?, subagent_session_id = ? WHERE id = ?');
-  for (const [sessionId, sessionCalls] of bySession) {
-    const named = new Map<string, string>();
-    for (const content of results.all(sessionId) as string[]) {
-      let blocks: unknown;
-      try { blocks = JSON.parse(content); } catch { continue; }
-      if (!Array.isArray(blocks)) continue;
-      for (const block of blocks) {
-        if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
-        const agentId = claudeSpawnedAgentId(undefined, block.content);
-        if (agentId) named.set(block.tool_use_id, agentId);
-      }
-    }
-    for (const call of sessionCalls) {
-      const agentId = named.get(call.tool_use_id);
-      if (agentId) link.run(agentId, `agent-${agentId}`, call.id);
-    }
-  }
-  db.prepare(`
-    UPDATE browsing_sessions SET agent_handle = substr(id, 7)
-    WHERE agent = 'claude' AND agent_handle IS NULL AND substr(id, 1, 6) = 'agent-' AND length(id) > 6
-  `).run();
 }
 
 /**
