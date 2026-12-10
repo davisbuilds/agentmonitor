@@ -280,7 +280,11 @@ size, nanosecond mtime, and `parser_version` match the recorded state is skipped
 without a read; a cleared hash or a `parser_version` mismatch forces a full
 re-parse (bypassing in-memory watcher checkpoints and forcing live
 `session_turns`/`session_items` rebuilds even when `messages.content` is
-unchanged). During runtime, the Claude and Codex watcher passes check
+unchanged). Shared decoders in `src/parser/shared-decoders.ts` and
+`src/parser/codex-subagent-boundary.ts` share transcript record interpretation (inherited-history boundary, Codex `token_count`
+envelope, paginated-family detection, Codex session-id derivation, and Claude
+child-agent identity, project derivation, and mode aggregation) across both `src/parser/`
+and `src/import/`. During runtime, the Claude and Codex watcher passes check
 `import_state` staleness on every file pass and trigger a throttled per-file
 event import via `src/watcher/import-scheduler.ts` (`AGENTMONITOR_IMPORT_THROTTLE_SECONDS`,
 default 30s), reusing the bytes or per-member read cache already read by the
