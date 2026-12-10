@@ -8,10 +8,15 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-stageb-decod
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
 
 const { parseCodexFile } = await import('../src/import/codex.js');
+const { runImport } = await import('../src/import/index.js');
+const { getDb, closeDb } = await import('../src/db/connection.js');
+const { initSchema } = await import('../src/db/schema.js');
+const { codexHarnessAdapter } = await import('../src/harnesses/codex.js');
 const { parseCodexSessionMessages } = await import('../src/parser/codex-sessions.js');
 const { readToolTiming } = await import('../src/monitor/tool-timing.js');
 
 after(() => {
+  closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
@@ -214,4 +219,49 @@ test('Stage B #1: tool-timing reader agrees on inheritedSpan when child has a pr
   const timing = readToolTiming({ source: 'codex', sessionId: child3, filePaths: [filePath] });
   assert.deepEqual(timing.intervals.map(i => i.callId), ['call_child']);
   assert.equal(timing.coverage.copiedRecords, 3, 'preamble ahead of copied span must not be counted as copied parent records');
+});
+
+test('Stage B #1: bumped Codex importParserVersion reconciles previously imported pre-turn child compaction without --force', () => {
+  const db = getDb();
+  initSchema(db);
+  assert.equal(fs.realpathSync.native(db.name), fs.realpathSync.native(path.join(tempDir, 'agentmonitor.db')));
+  db.exec('DELETE FROM events; DELETE FROM sessions; DELETE FROM import_state;');
+
+  const child4 = uuidV7(SPAWNED_AT + 30_000, 'eeeeeeeeeeee');
+  const codexRoot = path.join(tempDir, 'codex-reimport');
+  const dir = path.join(codexRoot, 'sessions', '2026', '09', '15');
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, `rollout-2026-09-15T15-24-19-${child4}.jsonl`);
+  const lines = [
+    spawnMeta(child4),
+    {
+      type: 'compacted',
+      timestamp: new Date(SPAWNED_AT + 31_000).toISOString(),
+      payload: { message: 'child own compaction', compaction_response_id: 'resp_child_compact_v2' },
+    },
+    turn(SPAWNED_AT + 32_000, 'gpt-5.2'),
+    {
+      type: 'token_usage_record',
+      timestamp: new Date(SPAWNED_AT + 32_500).toISOString(),
+      payload: {
+        thread_id: child4,
+        response_id: 'resp_child_compact_v2',
+        usage: { input_tokens: 30_000, cached_input_tokens: 20_000, output_tokens: 400 },
+        thread_token_usage: { input_tokens: 30_000, cached_input_tokens: 20_000, output_tokens: 400 },
+      },
+    },
+  ];
+  fs.writeFileSync(filePath, `${lines.map(line => JSON.stringify(line)).join('\n')}\n`);
+
+  runImport({ source: 'codex', codexDir: codexRoot }, db);
+  db.prepare("UPDATE events SET metadata = json_set(metadata, '$._usage_source', 'request') WHERE session_id = ? AND event_type = 'llm_response'").run(child4);
+  db.prepare('UPDATE import_state SET parser_version = 1 WHERE file_path = ?').run(filePath);
+
+  assert.ok(codexHarnessAdapter.importParserVersion >= 2, 'Codex importParserVersion must be bumped above 1');
+  const rerun = runImport({ source: 'codex', codexDir: codexRoot }, db);
+  assert.equal(rerun.skippedFiles, 0, 'existing v1 import_state must re-import under bumped importParserVersion');
+
+  const metaJson = db.prepare("SELECT metadata FROM events WHERE session_id = ? AND event_type = 'llm_response'").pluck().get(child4) as string;
+  assert.equal((JSON.parse(metaJson) as Record<string, unknown>)._usage_source, 'compaction');
+  assert.equal(db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').pluck().get(filePath), codexHarnessAdapter.importParserVersion);
 });

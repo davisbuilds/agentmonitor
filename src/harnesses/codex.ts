@@ -264,7 +264,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
   id: 'codex',
   eventAgentType: 'codex',
   importSource: 'codex',
-  importParserVersion: 1,
+  importParserVersion: 2,
   watcherParserVersion: 5,
   defaultIntegrationMode: 'codex-jsonl',
   defaultFidelity: 'full',

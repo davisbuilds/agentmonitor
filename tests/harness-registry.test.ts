@@ -70,6 +70,7 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.ok(codex);
   assert.equal(codex.eventAgentType, 'codex');
   assert.equal(codex.importSource, 'codex');
+  assert.equal(codex.importParserVersion, 2);
   assert.equal(codex.watcherParserVersion, 5);
   assert.equal(codex.defaultIntegrationMode, 'codex-jsonl');
   assert.equal(codex.defaultFidelity, 'full');

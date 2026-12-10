@@ -300,6 +300,8 @@ export function countPendingWatcherUpgrades(
 export interface HarnessUpgradeScope {
   files: readonly string[];
   parserVersion: number;
+  importFiles?: readonly string[];
+  importParserVersion?: number;
 }
 
 export function ensureParserUpgradeRollback(
@@ -307,18 +309,38 @@ export function ensureParserUpgradeRollback(
   scopes: readonly HarnessUpgradeScope[],
 ): DatabaseBackupResult | null {
   if (!db.name || db.name === ':memory:') return null;
-  const lookup = db.prepare("SELECT parser_version FROM watched_files WHERE file_path = ? AND status != 'error'");
-  const states = scopes.map(scope => {
-    let stale = 0;
-    let current = 0;
+  const watcherLookup = db.prepare("SELECT parser_version FROM watched_files WHERE file_path = ? AND status != 'error'");
+  const importLookup = db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?');
+  const states: Array<{ stale: number; current: number }> = [];
+  for (const scope of scopes) {
+    let watcherStale = 0;
+    let watcherCurrent = 0;
     for (const filePath of scope.files) {
-      const row = lookup.get(filePath) as { parser_version: number } | undefined;
+      const row = watcherLookup.get(filePath) as { parser_version: number } | undefined;
       if (!row) continue;
-      if (row.parser_version === scope.parserVersion) current++;
-      else stale++;
+      if (row.parser_version === scope.parserVersion) watcherCurrent++;
+      else watcherStale++;
     }
-    return { stale, current };
-  });
+    states.push({ stale: watcherStale, current: watcherCurrent });
+
+    if (scope.importParserVersion !== undefined) {
+      let importStale = 0;
+      let importCurrent = 0;
+      for (const filePath of scope.importFiles ?? scope.files) {
+        let row = importLookup.get(filePath) as { parser_version?: number } | undefined;
+        if (!row) {
+          const resolved = path.resolve(filePath);
+          if (resolved !== filePath) {
+            row = importLookup.get(resolved) as { parser_version?: number } | undefined;
+          }
+        }
+        if (!row) continue;
+        if ((row.parser_version ?? 1) === scope.importParserVersion) importCurrent++;
+        else importStale++;
+      }
+      states.push({ stale: importStale, current: importCurrent });
+    }
+  }
   if (!states.some(state => state.stale > 0)) return null;
   // WHY: A sweep interrupted under the new version resumes with some files already rewritten;
   // replacing rollback.db then would discard the copy its first run made of the original store.

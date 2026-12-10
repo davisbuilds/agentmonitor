@@ -116,6 +116,25 @@ export function registerMaintenanceCommands(): void {
       try {
         const { db, closeDb } = await (dryRun ? initReadOnlyDb() : initWriteDb());
         try {
+          if (!dryRun) {
+            const { createConfig } = await import('../../config.js');
+            const { selectHarnessAdapters } = await import('../../harnesses/registry.js');
+            const { ensureParserUpgradeRollback } = await import('../../watcher/index.js');
+            const runtimeConfig = createConfig();
+            const adapters = selectHarnessAdapters(source);
+            ensureParserUpgradeRollback(db, adapters.map(adapter => ({
+              files: [],
+              parserVersion: adapter.watcherParserVersion,
+              importFiles: adapter.discoverImportFiles({
+                claudeDir: parsed.values.get('--claude-dir'),
+                codexDir: parsed.values.get('--codex-dir'),
+                antigravityDir: parsed.values.get('--antigravity-dir'),
+                excludePatterns: runtimeConfig.sync.excludePatterns,
+                runtimeConfig,
+              }),
+              importParserVersion: adapter.importParserVersion,
+            })));
+          }
           const result = runImport({
             source,
             from: from ? new Date(from) : undefined,

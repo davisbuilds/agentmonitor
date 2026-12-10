@@ -78,3 +78,27 @@ test('an in-memory store gets no copy', () => {
   db.prepare("INSERT INTO watched_files (file_path, file_hash, parser_version) VALUES ('/r/a.jsonl', 'h', 3)").run();
   assert.equal(ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]), null);
 });
+
+test('an import_state parser-version bump writes a rollback copy even when watched_files is current, and preserves it while resuming', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 5], ['/r/b.jsonl', 5]]);
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/b.jsonl');
+
+  const backup = ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl', '/r/b.jsonl'],
+    parserVersion: 5,
+    importFiles: ['/r/a.jsonl', '/r/b.jsonl'],
+    importParserVersion: 2,
+  }]);
+  assert.equal(backup?.output, fs.realpathSync(rollback));
+
+  db.prepare("UPDATE import_state SET parser_version = 2 WHERE file_path = '/r/a.jsonl'").run();
+  fs.writeFileSync(rollback, 'first import run');
+  assert.equal(ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl', '/r/b.jsonl'],
+    parserVersion: 5,
+    importFiles: ['/r/a.jsonl', '/r/b.jsonl'],
+    importParserVersion: 2,
+  }]), null);
+  assert.equal(fs.readFileSync(rollback, 'utf8'), 'first import run');
+});
