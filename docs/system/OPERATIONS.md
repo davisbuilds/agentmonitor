@@ -1739,7 +1739,9 @@ just that check after building with
 The full verification suite temporarily
 modifies a local `dist` file and restores it; run it serially without concurrent
 builds or other verification against that checkout. Its probe tests run against
-fixture databases from the disposable host, never the installed one. The normal
+fixture databases from the disposable host, never the installed one. The deadline
+test observes the SQL recorder in its own worker's process group and checks that
+no living group members remain. Other recorders can run alongside it. The normal
 tests do not require Chromium or a built app; they cover the probes' read-only
 opener and target guards. CI runs it in its own `Verification scenarios` job,
 which the `E2E (Playwright)` check requires; locally, run it in a worktree, never

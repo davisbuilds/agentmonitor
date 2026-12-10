@@ -415,21 +415,6 @@ so later readers know what still needs checking.
   database with no projection and an excluded path in a disposable fixture. Keep
   provider-specific record diagnostics explicit.
 
-#### Probe deadline test scans every process on the machine
-
-- **What**: `the deadline also kills what the worker started` in
-  `scripts/verify/probe.integration.test.ts` lists all processes with `ps` and
-  expects no recorder process, so an unrelated recorder from a parallel run on
-  the same machine can fail it.
-- **Why or evidence**: it failed on the process check once during Wave C
-  (2026-12-07, MacBook). Its other failure, `cleanup` reporting `failed`, was
-  an `ENOTEMPTY` race: the killed suite still wrote into `suite-tmp` while the
-  probe removed it. It failed 3 of 3 runs under `pnpm test:verify` on
-  2026-12-09 and passed 2 of 2 once the removal retried.
-- **Next**: scope the process check to the probe's own process group or
-  evidence directory, then confirm it still fails when the deadline does not
-  kill the child.
-
 #### CLI repairs that read before they write can fail as locked beside the server
 - **What**: a deferred transaction that has read cannot wait for another
   writer: SQLite fails its first write as "database is locked" at once,
