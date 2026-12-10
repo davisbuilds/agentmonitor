@@ -313,19 +313,16 @@ export function ensureParserUpgradeRollback(
   const importLookup = db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?');
   const states: Array<{ stale: number; current: number }> = [];
   for (const scope of scopes) {
-    let watcherStale = 0;
-    let watcherCurrent = 0;
+    let stale = 0;
+    let current = 0;
     for (const filePath of scope.files) {
       const row = watcherLookup.get(filePath) as { parser_version: number } | undefined;
       if (!row) continue;
-      if (row.parser_version === scope.parserVersion) watcherCurrent++;
-      else watcherStale++;
+      if (row.parser_version === scope.parserVersion) current++;
+      else stale++;
     }
-    states.push({ stale: watcherStale, current: watcherCurrent });
 
     if (scope.importParserVersion !== undefined) {
-      let importStale = 0;
-      let importCurrent = 0;
       for (const filePath of scope.importFiles ?? scope.files) {
         let row = importLookup.get(filePath) as { parser_version?: number } | undefined;
         if (!row) {
@@ -335,11 +332,11 @@ export function ensureParserUpgradeRollback(
           }
         }
         if (!row) continue;
-        if ((row.parser_version ?? 1) === scope.importParserVersion) importCurrent++;
-        else importStale++;
+        if ((row.parser_version ?? 1) === scope.importParserVersion) current++;
+        else stale++;
       }
-      states.push({ stale: importStale, current: importCurrent });
     }
+    states.push({ stale, current });
   }
   if (!states.some(state => state.stale > 0)) return null;
   // WHY: A sweep interrupted under the new version resumes with some files already rewritten;

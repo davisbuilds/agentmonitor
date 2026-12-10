@@ -102,3 +102,18 @@ test('an import_state parser-version bump writes a rollback copy even when watch
   }]), null);
   assert.equal(fs.readFileSync(rollback, 'utf8'), 'first import run');
 });
+
+test('preserves rollback copy when watcher upgrade finished all files before queued import upgrade began', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 5]]);
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
+  fs.mkdirSync(path.dirname(rollback), { mode: 0o700 });
+  fs.writeFileSync(rollback, 'pre-upgrade store');
+
+  assert.equal(ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl'],
+    parserVersion: 5,
+    importFiles: ['/r/a.jsonl'],
+    importParserVersion: 2,
+  }]), null);
+  assert.equal(fs.readFileSync(rollback, 'utf8'), 'pre-upgrade store');
+});
