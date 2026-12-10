@@ -1352,7 +1352,20 @@ missing buckets, changed source/version/account/plan, shifted reset timestamps,
 and changed quota kind interrupt comparability. Returning to an earlier account
 or reset value does not reconnect earlier observations. Account identities are
 used for separation without emitting stored account keys. Missing account or
-source identity blocks models; unknown plan/version metadata remains explicit.
+source identity blocks models by default; unknown plan/version metadata remains
+explicit. For a provider known to use one account throughout the retained history,
+opt in with `--assume-single-account claude`; repeat the flag for another provider,
+for example `--assume-single-account antigravity`. Supported names are `claude`,
+`codex`, and `antigravity`. Assumptions apply only to selected providers and only
+in this read-only analysis. `observations.account_scope` records the selections
+and observed identity counts; affected segments and current scenarios warn
+`assumed_single_account_per_provider` while their account remains null. If a
+provider has multiple observed identities anywhere in retained bucket history,
+its unknown-account segments stay blocked with an explicit conflict reason;
+known-account segments keep their ordinary eligibility. Existing identity, reset,
+source, and collection boundaries are never joined, and history is never rewritten.
+Unobserved account switches cannot be detected. The collector retains one current
+snapshot per provider; concurrent login profiles are not collected separately.
 Count-only and disabled pools retain coverage but receive no percentage forecast.
 
 Conditional scenarios compare persistence (hold the last usage percentage), the

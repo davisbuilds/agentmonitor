@@ -897,9 +897,9 @@ async function itemIntegrity(options: ProbeOptions) {
   } finally { db.close(); }
 }
 
-async function quotaForecast() {
+async function quotaForecast(options: ProbeOptions) {
   const db = openReadOnly(request.target!.path);
-  try { return analyzeQuotaDatabase(db); }
+  try { return analyzeQuotaDatabase(db, Date.now(), { assumeSingleAccount: options.assumeSingleAccount }); }
   finally { db.close(); }
 }
 
