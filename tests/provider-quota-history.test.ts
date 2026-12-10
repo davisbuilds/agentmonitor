@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, beforeEach } from 'node:test';
+import type { ProviderQuotaSnapshotInput } from '../src/db/queries.js';
+
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-quota-history-'));
+process.env.AGENTMONITOR_DB_PATH = path.join(directory, 'fixture.db');
+process.env.AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS = '60000';
+process.env.AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS = '300000';
+process.env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS = '300000';
+const { initSchema } = await import('../src/db/schema.js');
+const { getDb, closeDb } = await import('../src/db/connection.js');
+const { getProviderQuotas, upsertProviderQuotaSnapshot } = await import('../src/db/queries.js');
+initSchema();
+const db = getDb();
+assert.equal(fs.realpathSync(db.name), fs.realpathSync(process.env.AGENTMONITOR_DB_PATH));
+after(() => {
+  closeDb();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+beforeEach(() => db.exec('DELETE FROM provider_quotas; DELETE FROM provider_quota_samples; DELETE FROM provider_quota_bucket_history;'));
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 9, 0, minute)).toISOString();
+const reset = '2026-12-16T00:00:00.123Z';
+function write(minute: number, fields: Partial<ProviderQuotaSnapshotInput> = {}) {
+  upsertProviderQuotaSnapshot({ provider: 'codex', source: 'codex-app-server', updated_at: at(minute),
+    status: 'available', buckets: [{ id: 'weekly', used_percent: 40, resets_at: reset }], ...fields });
+}
+function history() {
+  return db.prepare('SELECT * FROM provider_quota_bucket_history ORDER BY id').all() as Array<{
+    id: number; bucket_id: string; used_percent: number | null; remaining_amount: number | null; reset_raw: string;
+    sampled_at: string; observed_until: string; observation_count: number; max_gap_ms: number;
+    start_reason: string; end_reason: string | null; source: string | null; source_version: string | null; account_key: string | null;
+  }>;
+}
+function quota() {
+  return getProviderQuotas().find(row => row.provider === 'codex')!;
+}
+
+test('one day of identical minute polls creates one interval with actual observation coverage', () => {
+  for (let minute = 0; minute < 1440; minute++) write(minute);
+  const rows = history();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].sampled_at, at(0));
+  assert.equal(rows[0].observed_until, at(1439));
+  assert.equal(rows[0].observation_count, 1440);
+  assert.equal(rows[0].max_gap_ms, 60_000);
+  assert.equal(db.prepare('SELECT count(*) FROM provider_quota_collection_state').pluck().get(), 1);
+});
+
+test('changed absolute readings survive within five minutes and preserve all pool identities', () => {
+  const buckets = [{ id: 'gemini-5h', used_percent: 10 }, { id: 'gemini-week', used_percent: 20 },
+    { id: 'thirdparty-5h', used_percent: 30 }, { id: 'thirdparty-week', used_percent: 40 }];
+  write(0, { buckets });
+  write(1, { buckets: buckets.map(row => row.id === 'gemini-week' ? { ...row, used_percent: 21 } : row) });
+  assert.equal(history().length, 5);
+  assert.deepEqual(quota().buckets.map(row => [row.id, row.used_percent]), [
+    ['gemini-5h', 10], ['gemini-week', 21], ['thirdparty-5h', 30], ['thirdparty-week', 40],
+  ]);
+  assert.equal(history().find(row => row.end_reason === 'changed')?.bucket_id, 'gemini-week');
+});
+
+test('sleep gaps and refresh failures split unchanged readings without bridging missing time', () => {
+  write(0);
+  write(1);
+  write(61);
+  write(62, { status: 'error', buckets: undefined });
+  assert.equal(quota().buckets[0].observed_at, at(61));
+  assert.equal(quota().windows_observed_at, at(61));
+  assert.equal(quota().stale, true);
+  write(63);
+  assert.deepEqual(history().map(row => [row.sampled_at, row.observed_until, row.start_reason, row.end_reason]), [
+    [at(0), at(1), 'initial', 'gap'], [at(61), at(61), 'gap', 'failure'], [at(63), at(63), 'failure', null],
+  ]);
+});
+
+test('sources, versions, plans, and private account identities cannot share intervals', () => {
+  write(0, { account_label: 'first@example.invalid', source_version: '1' });
+  write(1, { account_label: 'second@example.invalid', source_version: '1' });
+  write(2, { account_label: 'second@example.invalid', source_version: '2' });
+  write(3, { account_label: 'second@example.invalid', source_version: '2', source: 'codex-statusline' });
+  write(4, { account_label: 'second@example.invalid', source_version: '2', source: 'codex-statusline', plan_type: 'pro' });
+  const rows = history();
+  assert.equal(rows.length, 5);
+  assert.equal(new Set(rows.map(row => row.account_key)).size, 2);
+  assert.equal(rows[0].account_key?.length, 64);
+  assert.ok(rows.slice(1).every(row => row.start_reason === 'context_changed'));
+  assert.doesNotMatch(JSON.stringify(rows), /example.invalid/);
+  assert.doesNotMatch(db.prepare('SELECT buckets_json FROM provider_quota_collection_state').pluck().get() as string, /example.invalid/);
+});
+
+test('failure from a different account never exposes the old account bucket readings', () => {
+  write(0, { account_key: 'first', primary: { used_percent: 40 } });
+  write(1, { account_key: 'second', status: 'error', buckets: undefined });
+  assert.deepEqual(quota().buckets, []);
+  assert.equal(quota().primary, null);
+  write(2, { account_key: 'second' });
+  assert.equal(history().length, 2);
+});
+
+test('out-of-order and duplicate explicit observations cannot mutate history or current readings', () => {
+  write(10);
+  write(11, { status: 'error', buckets: undefined });
+  const before = JSON.stringify(history());
+  write(9, { buckets: [{ id: 'weekly', used_percent: 99 }] });
+  write(11, { buckets: [{ id: 'weekly', used_percent: 99 }] });
+  assert.equal(JSON.stringify(history()), before);
+  assert.equal(quota().status, 'error');
+  assert.equal(quota().updated_at, at(11));
+  assert.equal(quota().buckets[0].used_percent, 40);
+  write(12);
+  assert.equal(history().length, 2);
+});
+
+test('unstamped same-millisecond receipts retain distinct changes with monotonic receipt times', t => {
+  t.mock.method(Date, 'now', () => Date.parse(at(0)));
+  write(0, { updated_at: undefined, buckets: [{ id: 'weekly', used_percent: 40 }] });
+  write(0, { updated_at: undefined, buckets: [{ id: 'weekly', used_percent: 41 }] });
+  assert.deepEqual(history().map(row => row.used_percent), [40, 41]);
+  assert.equal(history()[0].sampled_at, at(0));
+  assert.equal(history()[1].sampled_at, '2026-12-09T00:00:00.001Z');
+});
+
+test('disappearing and returning buckets create new intervals while retained buckets extend', () => {
+  write(0, { buckets: [{ id: 'a', used_percent: 1 }, { id: 'b', used_percent: 2 }] });
+  write(1, { buckets: [{ id: 'a', used_percent: 1 }] });
+  write(2, { buckets: [{ id: 'a', used_percent: 1 }, { id: 'b', used_percent: 2 }] });
+  assert.deepEqual(history().map(row => [row.bucket_id, row.observation_count, row.start_reason, row.end_reason]), [
+    ['a', 3, 'initial', null], ['b', 1, 'initial', 'bucket_missing'], ['b', 1, 'bucket_missing', null],
+  ]);
+});
+
+test('moving reset estimates remain raw changed observations without inferred cycle semantics', () => {
+  write(0, { buckets: [{ id: 'five-hour', used_percent: 0, resets_at: '2026-12-09T05:00:00+00:00' }] });
+  write(1, { buckets: [{ id: 'five-hour', used_percent: 0, resets_at: '2026-12-09T05:01:00+00:00' }] });
+  assert.deepEqual(history().map(row => [row.used_percent, row.reset_raw, row.start_reason]), [
+    [0, '"2026-12-09T05:00:00+00:00"', 'initial'], [0, '"2026-12-09T05:01:00+00:00"', 'changed'],
+  ]);
+});
+
+test('amount-only and disabled pools remain distinct with no fabricated percent', () => {
+  write(0, { buckets: [{ id: 'credits', remaining_amount: 123 }, { id: 'disabled', disabled: true }] });
+  assert.equal(quota().buckets[0].used_percent, null);
+  assert.equal(quota().buckets[0].remaining_percent, null);
+  assert.equal(quota().buckets[0].remaining_amount, 123);
+  assert.equal(quota().buckets[1].disabled, true);
+});
+
+test('invalid or unbounded bucket payloads roll back the complete snapshot', () => {
+  write(0);
+  for (const buckets of [
+    [{ id: 'bad', used_percent: Number.NaN }], [{ id: 'bad', remaining_amount: Infinity }],
+    [{ id: 'same' }, { id: 'same' }], Array.from({ length: 65 }, (_, index) => ({ id: String(index) })),
+  ]) assert.throws(() => write(1, { buckets }), RangeError);
+  assert.equal(history().length, 1);
+  assert.equal(quota().updated_at, at(0));
+});
+
+test('additive migration leaves legacy history untouched and does not infer old continuity', () => {
+  db.exec(`DROP TABLE provider_quota_collection_state; DROP TABLE provider_quota_bucket_history; PRAGMA user_version = 36`);
+  db.prepare(`INSERT INTO provider_quota_samples (provider, sampled_at, observed_until, primary_used_percent)
+    VALUES ('codex', ?, ?, 40)`).run(at(0), at(720));
+  const legacy = db.prepare('SELECT * FROM provider_quota_samples').all();
+  initSchema();
+  assert.deepEqual(db.prepare('SELECT * FROM provider_quota_samples').all(), legacy);
+  assert.deepEqual(history(), []);
+  write(721, { primary: { used_percent: 40 } });
+  assert.deepEqual(db.prepare('SELECT * FROM provider_quota_samples ORDER BY id LIMIT 1').all(), legacy);
+  assert.equal(history()[0].sampled_at, at(721));
+  assert.equal(history()[0].observation_count, 1);
+});
+
+
+test('a failed collector switch preserves last-good display but ends source continuity', () => {
+  write(0, { source: 'codex-statusline', account_key: 'same', primary: { used_percent: 40 } });
+  write(1, { source: 'codex-app-server', account_key: 'same', status: 'error', buckets: undefined });
+  assert.equal(quota().buckets[0].used_percent, 40);
+  assert.equal(quota().primary?.used_percent, 40);
+  assert.equal(quota().buckets[0].observed_at, at(0));
+  assert.equal(quota().stale, true);
+  write(2, { account_key: 'same' });
+  assert.equal(history().length, 2);
+  assert.equal(history()[0].end_reason, 'context_changed');
+  assert.equal(history()[1].source, 'codex-app-server');
+});
+
+
+test('source-specific continuity thresholds permit expected polls but end substantially missed coverage', () => {
+  for (const [source, limit] of [['codex-app-server', 3], ['claude-oauth-usage', 15],
+    ['antigravity-cli-usage', 15], ['push-statusline', 15]] as const) {
+    db.exec('DELETE FROM provider_quotas; DELETE FROM provider_quota_bucket_history;');
+    write(0, { source });
+    write(limit, { source });
+    write(2 * limit + 1, { source });
+    assert.deepEqual(history().map(row => [row.observation_count, row.start_reason]), [[2, 'initial'], [1, 'gap']], source);
+  }
+});
+
+test('legacy windows keep their bounded normalization without fabricating empty fallback buckets', () => {
+  write(0, { buckets: undefined, primary: { used_percent: 101, window_minutes: -1 } });
+  assert.equal(quota().primary?.used_percent, 100);
+  assert.equal(quota().buckets[0].used_percent, 100);
+  assert.equal(quota().buckets[0].window_minutes, 0);
+  write(1, { status: undefined, buckets: undefined, primary: { used_percent: null } });
+  assert.equal(quota().status, 'unavailable');
+  assert.deepEqual(quota().buckets, []);
+});

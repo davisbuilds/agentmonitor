@@ -5,6 +5,10 @@ import { config } from '../config.js';
 import { getHarnessAdapter } from '../harnesses/registry.js';
 import type { LiveProjectionUpdate } from '../harnesses/types.js';
 import { pricingRegistry } from '../pricing/index.js';
+import {
+  canPreserveQuotaReading, normalizeQuotaBuckets, normalizeQuotaReset, readProviderQuotaBuckets, recordQuotaObservation,
+  type ProviderQuotaBucket, type ProviderQuotaBucketInput,
+} from './quota-history.js';
 import { sanitizeProviderQuotaRawPayload } from '../provider-quotas/raw-payload.js';
 import { resolveGitBranch } from '../util/git-branch.js';
 import type {
@@ -1010,6 +1014,8 @@ export function getStatsForBroadcast(): Stats {
   return cachedBroadcastStats;
 }
 
+export type { ProviderQuotaBucket, ProviderQuotaBucketInput } from './quota-history.js';
+
 export type ProviderName = 'claude' | 'codex' | 'antigravity';
 
 export interface ProviderQuotaWindow {
@@ -1038,6 +1044,7 @@ export interface ProviderQuotaSnapshot {
   error_message: string | null;
   primary: ProviderQuotaWindow | null;
   secondary: ProviderQuotaWindow | null;
+  buckets: ProviderQuotaBucket[];
   credits: ProviderQuotaCredits | null;
   /** The windows are last known after a refresh error, a reset, or the source's freshness limit. */
   stale: boolean;
@@ -1070,6 +1077,9 @@ export interface ProviderQuotaSnapshotInput {
     balance?: string | null;
   } | null;
   raw_payload?: unknown;
+  buckets?: ProviderQuotaBucketInput[];
+  account_key?: string | null;
+  source_version?: string | null;
 }
 
 const PROVIDER_DEFAULTS: Record<ProviderName, Omit<ProviderQuotaSnapshot, 'provider'>> = {
@@ -1088,6 +1098,7 @@ const PROVIDER_DEFAULTS: Record<ProviderName, Omit<ProviderQuotaSnapshot, 'provi
     credits: null,
     stale: false,
     windows_observed_at: null,
+    buckets: [],
   },
   codex: {
     agent_type: 'codex',
@@ -1104,6 +1115,7 @@ const PROVIDER_DEFAULTS: Record<ProviderName, Omit<ProviderQuotaSnapshot, 'provi
     credits: null,
     stale: false,
     windows_observed_at: null,
+    buckets: [],
   },
   antigravity: {
     agent_type: 'antigravity',
@@ -1120,26 +1132,9 @@ const PROVIDER_DEFAULTS: Record<ProviderName, Omit<ProviderQuotaSnapshot, 'provi
     credits: null,
     stale: false,
     windows_observed_at: null,
+    buckets: [],
   },
 };
-
-function normalizeQuotaReset(value: string | number | null | undefined): string | null {
-  if (value == null || value === '') return null;
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return new Date(value * 1000).toISOString();
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === '') return null;
-    const numeric = Number(trimmed);
-    if (Number.isFinite(numeric) && trimmed === String(numeric)) {
-      return new Date(numeric * 1000).toISOString();
-    }
-    const parsed = Date.parse(trimmed);
-    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
-  }
-  return null;
-}
 
 function normalizeQuotaWindow(input: ProviderQuotaWindowInput | null | undefined): ProviderQuotaWindow | null {
   if (!input) return null;
@@ -1160,7 +1155,7 @@ function normalizeQuotaTimestamp(value: string | null | undefined): string {
     const parsed = Date.parse(value);
     if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
   }
-  return new Date().toISOString();
+  return new Date(Date.now()).toISOString();
 }
 
 interface StoredQuotaReading {
@@ -1183,16 +1178,15 @@ interface StoredQuotaReading {
 
 export function upsertProviderQuotaSnapshot(
   input: ProviderQuotaSnapshotInput,
-  { onlyIfNewer = false }: { onlyIfNewer?: boolean } = {},
+  _options: { onlyIfNewer?: boolean } = {},
 ): void {
   const db = getDb();
-  db.transaction(() => writeProviderQuotaSnapshot(db, input, onlyIfNewer))();
+  db.transaction(() => writeProviderQuotaSnapshot(db, input))();
 }
 
 function writeProviderQuotaSnapshot(
   db: Database.Database,
   input: ProviderQuotaSnapshotInput,
-  onlyIfNewer: boolean,
 ): void {
   const defaults = PROVIDER_DEFAULTS[input.provider];
   const primary = normalizeQuotaWindow(input.primary);
@@ -1204,19 +1198,26 @@ function writeProviderQuotaSnapshot(
         balance: input.credits.balance ?? null,
       }
     : null;
-  const status = input.status ?? (primary || secondary ? 'available' : defaults.status);
-  const updatedAt = normalizeQuotaTimestamp(input.updated_at);
+  const previous = db.prepare('SELECT updated_at FROM provider_quotas WHERE provider = ?').get(input.provider) as { updated_at: string | null } | undefined;
+  const timestamp = normalizeQuotaTimestamp(input.updated_at);
+  const lastTimestamp = Date.parse(previous?.updated_at ?? '');
+  const updatedAt = input.updated_at ? timestamp
+    : new Date(Math.max(Date.parse(timestamp), Number.isFinite(lastTimestamp) ? lastTimestamp + 1 : 0)).toISOString();
+  if (previous?.updated_at && Date.parse(updatedAt) <= Date.parse(previous.updated_at)) return;
+  const buckets = normalizeQuotaBuckets(input, updatedAt);
+  const status = input.status ?? (primary || secondary || buckets.length ? 'available' : defaults.status);
 
   // WHY: A failed refresh gives no new quota evidence; keep the last known reading available as
   // stale.
-  const lastGood = status === 'error' && !primary && !secondary
+  const lastGood = status === 'error' && !primary && !secondary && canPreserveQuotaReading(db, input)
     ? db.prepare(`
         SELECT account_label, plan_type, limit_id, limit_name, primary_used_percent,
           primary_window_minutes, primary_resets_at, secondary_used_percent,
           secondary_window_minutes, secondary_resets_at, credits_has_credits,
           credits_unlimited, credits_balance, raw_payload, windows_observed_at
         FROM provider_quotas
-        WHERE provider = ? AND (primary_used_percent IS NOT NULL OR secondary_used_percent IS NOT NULL)
+        WHERE provider = ? AND (primary_used_percent IS NOT NULL OR secondary_used_percent IS NOT NULL
+          OR EXISTS (SELECT 1 FROM provider_quota_collection_state s WHERE s.provider = provider_quotas.provider AND s.buckets_json != '[]'))
       `).get(input.provider) as StoredQuotaReading | undefined
     : undefined;
 
@@ -1250,7 +1251,6 @@ function writeProviderQuotaSnapshot(
       credits_balance = excluded.credits_balance,
       raw_payload = excluded.raw_payload,
       windows_observed_at = excluded.windows_observed_at
-    WHERE NOT ? OR provider_quotas.updated_at IS NULL OR excluded.updated_at > provider_quotas.updated_at
   `).run(
     input.provider,
     input.agent_type ?? defaults.agent_type,
@@ -1287,77 +1287,18 @@ function writeProviderQuotaSnapshot(
           credits ? (credits.unlimited ? 1 : 0) : null,
           credits?.balance ?? null,
           sanitizeProviderQuotaRawPayload(input.provider, input.raw_payload),
-          primary || secondary ? updatedAt : null,
+          primary || secondary || buckets.length ? updatedAt : null,
         ]),
-    onlyIfNewer ? 1 : 0,
   );
 
-  if (result.changes && status === 'available' && (primary || secondary)) {
-    recordProviderQuotaSample(input.provider, updatedAt, input.plan_type ?? defaults.plan_type, primary, secondary);
-  }
-}
-
-/** The least time between two quota samples of one provider. */
-const QUOTA_SAMPLE_INTERVAL_MS = 5 * 60_000;
-
-/**
- * Keep a provider's quota history without a row per poll. Codex is polled every
- * minute whether or not anything runs, and Claude posts on every statusline
- * render. A reading that changed starts a row, at most one per interval, so
- * rows come only while usage moves. A reading that held extends the latest
- * row's observed_until, at most once per interval, so an idle stretch reads as
- * flat rather than as a slow climb to the next row.
- */
-function recordProviderQuotaSample(
-  provider: string,
-  observedAt: string,
-  planType: string | null,
-  primary: ProviderQuotaWindow | null,
-  secondary: ProviderQuotaWindow | null,
-): void {
-  const db = getDb();
-  const reading = {
-    plan_type: planType,
-    primary_used_percent: primary?.used_percent ?? null,
-    primary_window_minutes: primary?.window_minutes ?? null,
-    primary_resets_at: primary?.resets_at ?? null,
-    secondary_used_percent: secondary?.used_percent ?? null,
-    secondary_window_minutes: secondary?.window_minutes ?? null,
-    secondary_resets_at: secondary?.resets_at ?? null,
-  };
-  const latest = db.prepare(`
-    SELECT id, sampled_at, observed_until, plan_type, primary_used_percent, primary_window_minutes,
-      primary_resets_at, secondary_used_percent, secondary_window_minutes, secondary_resets_at
-    FROM provider_quota_samples WHERE provider = ? ORDER BY sampled_at DESC, id DESC LIMIT 1
-  `).get(provider) as ({ id: number; sampled_at: string; observed_until: string } & typeof reading) | undefined;
-
-  const now = Date.parse(observedAt);
-  if (latest) {
-    if (now <= Date.parse(latest.observed_until)) return;
-    const held = (Object.keys(reading) as Array<keyof typeof reading>).every(key => latest[key] === reading[key]);
-    if (held) {
-      if (now - Date.parse(latest.observed_until) >= QUOTA_SAMPLE_INTERVAL_MS) {
-        db.prepare('UPDATE provider_quota_samples SET observed_until = ? WHERE id = ?').run(observedAt, latest.id);
-      }
-      return;
-    }
-    if (now - Date.parse(latest.sampled_at) < QUOTA_SAMPLE_INTERVAL_MS) return;
-  }
-  db.prepare(`
-    INSERT INTO provider_quota_samples (
-      provider, sampled_at, observed_until, plan_type, primary_used_percent, primary_window_minutes,
-      primary_resets_at, secondary_used_percent, secondary_window_minutes, secondary_resets_at
-    ) VALUES (
-      @provider, @observed_at, @observed_at, @plan_type, @primary_used_percent, @primary_window_minutes,
-      @primary_resets_at, @secondary_used_percent, @secondary_window_minutes, @secondary_resets_at
-    )
-  `).run({ provider, observed_at: observedAt, ...reading });
+  if (result.changes) recordQuotaObservation(db, input, updatedAt, status, buckets, primary, secondary);
 }
 
 const PUSH_QUOTA_FRESHNESS_MS = 60 * 60_000;
 const POLLED_QUOTA_FRESHNESS_MS = new Map([
   ['codex-app-server', 3 * config.quotas.codexPollIntervalMs],
   ['claude-oauth-usage', 3 * config.quotas.claudePollIntervalMs],
+  ['antigravity-cli-usage', 3 * config.quotas.antigravityPollIntervalMs],
 ]);
 
 export function getProviderQuotas(): ProviderQuotaSnapshot[] {
@@ -1412,12 +1353,14 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
       resets_at: row.secondary_resets_at,
       window_minutes: row.secondary_window_minutes,
     });
-    const hasWindows = primary !== null || secondary !== null;
+    const buckets = readProviderQuotaBuckets(db, provider);
+    const hasWindows = primary !== null || secondary !== null || buckets.length > 0;
     const freshnessMs = POLLED_QUOTA_FRESHNESS_MS.get(row.source ?? '') ?? PUSH_QUOTA_FRESHNESS_MS;
     const stale = hasWindows && (
-      row.status === 'error'
+      row.status !== 'available'
       || Date.parse(primary?.resets_at ?? '') < now
       || Date.parse(secondary?.resets_at ?? '') < now
+      || buckets.some(bucket => Date.parse(bucket.resets_at ?? '') < now || Date.parse(bucket.observed_at) < now - freshnessMs)
       || Date.parse(row.windows_observed_at ?? '') < now - freshnessMs
     );
     return {
@@ -1433,6 +1376,7 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
       error_message: row.error_message,
       primary,
       secondary,
+      buckets,
       credits: row.credits_has_credits == null && row.credits_unlimited == null && row.credits_balance == null
         ? null
         : {
@@ -1441,7 +1385,7 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
             balance: row.credits_balance,
           },
       stale,
-      windows_observed_at: hasWindows ? row.windows_observed_at : null,
+      windows_observed_at: hasWindows ? row.windows_observed_at ?? buckets[0]?.observed_at ?? null : null,
     };
   });
 }
