@@ -19,12 +19,14 @@ import { clearProjectedSessionStream, type ProjectionFidelity } from '../live/pr
 import { discoverAntigravityLogs, ingestAntigravitySnapshot } from '../import/antigravity.js';
 import { hashAntigravityConversation, readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
 import {
+  diskStamp,
   getImportState,
-  hasImportParserUpgrade,
   isUnchanged,
   isUnchangedOnDisk,
   type DiskStamp,
 } from '../import/shared.js';
+import { CODEX_LINEAGE_VERSION, type CodexRolloutRead } from '../import/codex-rollout.js';
+import { isCodexImportPaginated } from '../import/codex-session.js';
 import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
 import { extractCanonicalCodexSessionId, isCodexUuid } from '../util/codex-session-id.js';
@@ -33,7 +35,15 @@ import { setSessionMode, type EventRow } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
 import { rollbackCopyPath, writeRollbackCopy, type DatabaseBackupResult } from '../db/backup.js';
 import { hasCurrentCodexContextEvidence } from '../skills/codex-evidence-version.js';
-import { createCodexRolloutInventory, createCodexRolloutInventoryAsync, currentCodexRollout, resolveCodexRolloutHistory, type CodexRolloutInventory } from '../util/codex-rollout-history.js';
+import {
+  codexRolloutDependencyStamp,
+  createCodexRolloutInventory,
+  createCodexRolloutInventoryAsync,
+  currentCodexRollout,
+  resolveCodexRolloutHistory,
+  type CodexRolloutEntry,
+  type CodexRolloutInventory,
+} from '../util/codex-rollout-history.js';
 
 function hashBytes(bytes: Buffer): string {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -175,11 +185,13 @@ interface AsyncSyncOptions extends SyncOptions {
 export interface WatcherImportDue {
   filePath: string;
   stamp: DiskStamp;
+  familyStamp?: string;
   preRead?: {
     bytes: Buffer;
     hash: string;
     stamp: DiskStamp;
   };
+  codexReadCache?: ReadonlyMap<string, CodexRolloutRead>;
 }
 
 export interface SyncSessionOutcome {
@@ -614,6 +626,54 @@ function codexInventoryForFile(filePath: string, options: SyncOptions): CodexRol
   return createCodexRolloutInventory(discoverCodexRolloutFilesRecursive(root, { excludePatterns: options.excludePatterns }));
 }
 
+function checkCodexImportDue(
+  db: Database.Database,
+  filePath: string,
+  stamp: DiskStamp,
+  inventory: CodexRolloutInventory,
+  active: CodexRolloutEntry | undefined,
+  members: readonly CodexRolloutEntry[],
+  importParserVersion: number | undefined,
+  readCache?: ReadonlyMap<string, CodexRolloutRead>,
+): WatcherImportDue | undefined {
+  if (importParserVersion === undefined) return undefined;
+  const checkOptions = { parserVersion: importParserVersion };
+  if (isCodexImportPaginated(active, members)) {
+    let depStamp: string | undefined;
+    let fresh = false;
+    try {
+      depStamp = codexRolloutDependencyStamp(members, inventory);
+      fresh = members.length > 0 && members.every(member => {
+        const state = getImportState(member.filePath, db);
+        const memberStamp = readCache?.get(member.filePath) ?? diskStamp(member.filePath);
+        return isUnchangedOnDisk(member.filePath, memberStamp, checkOptions, db)
+          && state?.file_hash.startsWith(CODEX_LINEAGE_VERSION)
+          && state?.file_hash.endsWith(`:${depStamp}`);
+      });
+    } catch {
+      fresh = false;
+    }
+    if (fresh) return undefined;
+    return {
+      filePath,
+      stamp,
+      ...(depStamp ? { familyStamp: depStamp } : {}),
+      ...(readCache && readCache.size > 0 ? { codexReadCache: readCache } : {}),
+    };
+  }
+
+  const cached = readCache?.get(filePath);
+  const unchanged = cached
+    ? isUnchanged(filePath, cached.hash, stamp, checkOptions, db)
+    : isUnchangedOnDisk(filePath, stamp, checkOptions, db);
+  if (unchanged) return undefined;
+  return {
+    filePath,
+    stamp,
+    ...(readCache && readCache.size > 0 ? { codexReadCache: readCache } : {}),
+  };
+}
+
 export function syncCodexSessionFileDetailed(
   db: Database.Database,
   filePath: string,
@@ -639,10 +699,34 @@ export function syncCodexSessionFileDetailed(
     const paginated = active && (members.some(candidate => candidate.historyBase || candidate.historyError)
       || nativeMembers.length > 1
       || (nativeMembers.includes(active) && active.rolloutId !== active.sessionId));
+    const codexReadCache = new Map<string, CodexRolloutRead>();
     // WHY: Missing ancestry cannot justify replacing a complete stored transcript with a partial
     // parse.
-    const history = paginated ? resolveCodexRolloutHistory(filePath, { inventory }) : undefined;
-    const currentStamp = readFileStamp(filePath);
+    const history = paginated
+      ? resolveCodexRolloutHistory(filePath, {
+          inventory,
+          readFile: options.importParserVersion !== undefined
+            ? target => {
+                const resolved = path.resolve(target);
+                let cached = codexReadCache.get(resolved);
+                if (!cached) {
+                  const memberStamp = readFileStamp(resolved);
+                  const memberBytes = readTranscriptFile(resolved);
+                  cached = {
+                    bytes: memberBytes,
+                    hash: hashBytes(memberBytes),
+                    mtime: memberStamp.mtime,
+                    size: memberStamp.size,
+                  };
+                  codexReadCache.set(resolved, cached);
+                }
+                return cached.bytes;
+              }
+            : undefined,
+        })
+      : undefined;
+    const cachedLeaf = codexReadCache.get(filePath);
+    const currentStamp = cachedLeaf ? { mtime: cachedLeaf.mtime, size: cachedLeaf.size } : readFileStamp(filePath);
     stamp = currentStamp;
     const rawSessionId = active?.sessionId ?? history?.sessionId;
     const sessionId = rawSessionId
@@ -655,16 +739,45 @@ export function syncCodexSessionFileDetailed(
     const refreshContext = existing?.status === 'parsed' && !hasCurrentCodexContextEvidence(storedCapabilities);
     const versionMismatch = hasWatcherParserUpgrade(existing, expectedParserVersion);
     const replay = Boolean(options.force || refreshContext || versionMismatch);
-    if (!replay && !paginated && canSkipFileRead(existing, stamp, expectedParserVersion)) return { result: 'skipped' };
+    if (!replay && !paginated && canSkipFileRead(existing, stamp, expectedParserVersion)) {
+      const importDue = checkCodexImportDue(
+        db,
+        filePath,
+        currentStamp,
+        inventory,
+        active,
+        members,
+        options.importParserVersion,
+      );
+      return importDue ? { result: 'skipped', importDue } : { result: 'skipped' };
+    }
     const bytes = history?.bytes ?? readTranscriptFile(filePath);
     const read = replay
       ? { fileHash: hashBytes(bytes), checkpoint: undefined }
       : readCheckpoint<CodexParseState>(db, filePath, sessionId, bytes);
     fileHash = read.fileHash;
+    if (options.importParserVersion !== undefined && !paginated) {
+      codexReadCache.set(filePath, {
+        bytes,
+        hash: fileHash,
+        mtime: currentStamp.mtime,
+        size: currentStamp.size,
+      });
+    }
 
     if (!replay && existing?.file_hash === fileHash && existing.status !== 'error') {
       updateVerifiedStamp(db, filePath, existing, stamp);
-      return { result: 'skipped' };
+      const importDue = checkCodexImportDue(
+        db,
+        filePath,
+        currentStamp,
+        inventory,
+        active,
+        members,
+        options.importParserVersion,
+        codexReadCache.size > 0 ? codexReadCache : undefined,
+      );
+      return importDue ? { result: 'skipped', importDue } : { result: 'skipped' };
     }
 
     const parse: ChunkParser<CodexParseState> = history?.prefixLineCount
@@ -691,7 +804,22 @@ export function syncCodexSessionFileDetailed(
       })();
       for (const sibling of siblings) checkpoints.delete(sibling.filePath);
       if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync', db);
-      return { result: 'skipped', session_id: sessionId, parserUpgrade: versionMismatch };
+      const importDue = checkCodexImportDue(
+        db,
+        filePath,
+        currentStamp,
+        inventory,
+        active,
+        members,
+        options.importParserVersion,
+        codexReadCache.size > 0 ? codexReadCache : undefined,
+      );
+      return {
+        result: 'skipped',
+        session_id: sessionId,
+        parserUpgrade: versionMismatch,
+        ...(importDue ? { importDue } : {}),
+      };
     }
 
     const live = db.transaction(() => {
@@ -733,6 +861,16 @@ export function syncCodexSessionFileDetailed(
     for (const sibling of siblings) checkpoints.delete(sibling.filePath);
     safelyMaintainTraceSummaryForSession(sessionId, 'codex session sync', db);
     settleCheckpoint(db, filePath, bytes, fileHash, chunk);
+    const importDue = checkCodexImportDue(
+      db,
+      filePath,
+      currentStamp,
+      inventory,
+      active,
+      members,
+      options.importParserVersion,
+      codexReadCache.size > 0 ? codexReadCache : undefined,
+    );
 
     return {
       result: 'parsed',
@@ -740,6 +878,7 @@ export function syncCodexSessionFileDetailed(
       session_id: sessionId,
       parse: appendFrom === undefined ? 'full' : 'resumed',
       parserUpgrade: versionMismatch,
+      ...(importDue ? { importDue } : {}),
     };
   } catch (err) {
     checkpoints.delete(filePath);
@@ -780,13 +919,13 @@ function createCodexSweep(
 
 export function syncAllCodexFiles(db: Database.Database, codexHome?: string, options: SyncOptions = {}): SyncStats {
   const files = discoverCodexSessionFiles(codexHome, options);
-  return syncFiles(files, createCodexSweep(db, options, createCodexRolloutInventory(files)));
+  return syncFiles(files, createCodexSweep(db, options, createCodexRolloutInventory(files)), options.onOutcome);
 }
 
 export async function syncAllCodexFilesAsync(db: Database.Database, codexHome?: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
   const files = options.signal?.aborted ? [] : discoverCodexSessionFiles(codexHome, options);
   const inventory = await createCodexRolloutInventoryAsync(files, options.signal);
-  return syncFilesAsync(files, createCodexSweep(db, options, inventory), options.signal);
+  return syncFilesAsync(files, createCodexSweep(db, options, inventory), options.signal, options.onOutcome);
 }
 
 export function hashAntigravityDb(filePath: string): string {

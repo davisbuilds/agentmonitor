@@ -3,7 +3,13 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
 import { readTranscriptFile } from '../util/transcript-file.js';
-import { codexRolloutDependencyStamp, createCodexRolloutInventory, resolveCodexRolloutHistory, type CodexRolloutInventory } from '../util/codex-rollout-history.js';
+import {
+  codexRolloutDependencyStamp,
+  createCodexRolloutInventory,
+  resolveCodexRolloutHistory,
+  type CodexRolloutEntry,
+  type CodexRolloutInventory,
+} from '../util/codex-rollout-history.js';
 import { discoverCodexLogs, hashContent, parseCodexFile } from './codex.js';
 import type { CodexRolloutRead } from './index.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -15,6 +21,15 @@ export interface CodexSessionParse {
   paginated: boolean;
   ownedFiles: Set<string>;
   dependencyStamp?: string;
+}
+
+export function isCodexImportPaginated(
+  entry: CodexRolloutEntry | undefined,
+  members: readonly CodexRolloutEntry[],
+): boolean {
+  return members.length > 1
+    || Boolean(entry?.historyBase)
+    || (entry !== undefined && entry.rolloutId !== entry.sessionId);
 }
 
 export function codexInventoryForImport(
@@ -74,7 +89,7 @@ export function parseCodexSessionRollouts(
   });
   const entry = inventory.byFilePath.get(filePath);
   const members = entry ? inventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
-  const paginated = members.length > 1 || !!entry?.historyBase || (entry !== undefined && entry.rolloutId !== entry.sessionId);
+  const paginated = isCodexImportPaginated(entry, members);
   if (entry?.historyError) throw entry.historyError;
   for (const [file, error] of inventory.errors) {
     if (entry && file.includes(`${entry.sessionId}_`)) throw error;

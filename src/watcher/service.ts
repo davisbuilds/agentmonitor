@@ -53,6 +53,7 @@ function sweepImportOptions(adapter: HarnessAdapter, db: Database.Database) {
         filePath: outcome.importDue.filePath,
         db,
         stamp: outcome.importDue.stamp,
+        familyStamp: outcome.importDue.familyStamp,
         importParserVersion: adapter.importParserVersion,
       });
     },
@@ -79,8 +80,10 @@ export function syncWatchedFileNow(
         filePath: synced.importDue.filePath,
         db,
         stamp: synced.importDue.stamp,
+        familyStamp: synced.importDue.familyStamp,
         importParserVersion: adapter.importParserVersion,
         preRead: synced.importDue.preRead,
+        codexReadCache: synced.importDue.codexReadCache,
         inFileSync: true,
       });
     }
