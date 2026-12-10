@@ -96,9 +96,20 @@ function inventoryPaths(filePaths: readonly string[]): string[] {
   return [...unique].filter(filePath => !filePath.endsWith('.jsonl.zst') || !unique.has(filePath.slice(0, -4)));
 }
 
-function addRolloutEntry(inventory: CodexRolloutInventory, filePath: string, readFile: (filePath: string) => Buffer): void {
+export interface CachedRolloutSnapshot {
+  bytes: Buffer;
+  size: number;
+  mtime?: string;
+}
+
+function addRolloutEntry(
+  inventory: CodexRolloutInventory,
+  filePath: string,
+  readFile: (filePath: string) => Buffer,
+  cachedSnapshot?: (filePath: string) => CachedRolloutSnapshot | undefined,
+): void {
   try {
-    const entry = readEntry(filePath, readFile);
+    const entry = readEntry(filePath, readFile, cachedSnapshot);
     inventory.entries.push(entry);
     inventory.byFilePath.set(entry.filePath, entry);
     if (entry.historyError) inventory.errors.set(filePath, entry.historyError);
@@ -110,10 +121,14 @@ function addRolloutEntry(inventory: CodexRolloutInventory, filePath: string, rea
 }
 
 /** Header-only for plain files; unchanged headers are cached by nanosecond stat identity. */
-export function createCodexRolloutInventory(filePaths: readonly string[], readFile = readTranscriptFile): CodexRolloutInventory {
+export function createCodexRolloutInventory(
+  filePaths: readonly string[],
+  readFile = readTranscriptFile,
+  cachedSnapshot?: (filePath: string) => CachedRolloutSnapshot | undefined,
+): CodexRolloutInventory {
   const inventory = emptyRolloutInventory();
   for (const filePath of inventoryPaths(filePaths)) {
-    addRolloutEntry(inventory, filePath, readFile);
+    addRolloutEntry(inventory, filePath, readFile, cachedSnapshot);
   }
   return inventory;
 }
@@ -229,7 +244,16 @@ export function discoverCodexRolloutSiblings(filePath: string): string[] {
   return discoverCodexRolloutFilesRecursive(path.dirname(filePath));
 }
 
-function readEntry(filePath: string, readFile: (filePath: string) => Buffer): CodexRolloutEntry {
+function readEntry(
+  filePath: string,
+  readFile: (filePath: string) => Buffer,
+  cachedSnapshot?: (filePath: string) => CachedRolloutSnapshot | undefined,
+): CodexRolloutEntry {
+  const snapshot = cachedSnapshot?.(filePath);
+  if (snapshot) {
+    const mtimeMs = snapshot.mtime && /^\d+$/.test(snapshot.mtime) ? Number(BigInt(snapshot.mtime)) / 1e6 : 0;
+    return entryFromBytes(filePath, snapshot.bytes, { size: snapshot.size, mtimeMs, ctimeMs: 0 }, true);
+  }
   const stats = fs.statSync(filePath, { bigint: true });
   if (!stats.isFile()) throw invalid('expected a regular rollout file');
   const key = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}`;
