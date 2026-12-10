@@ -49,10 +49,10 @@ possibilities.
   [separate contract](../specs/2026-11-27-claude-native-context-attachments-spec.md)
   for a subsequent implementation.
 - Bring Antigravity telemetry and analytics up to par with Claude and Codex,
-  now that Antigravity is in growing use. Start with investigation: inventory
-  its current local stores on both Macs, compare every capture, usage, cost and
-  analytics surface, and write a gap matrix and design before implementing
-  (Backlog: Antigravity parity with Claude and Codex).
+  now that Antigravity is in growing use. CLI capture, accounting and coverage
+  are implemented. Investigate the IDE's persistence and validate whether the
+  per-pool quota evidence supports plan comparisons (Backlog: Antigravity parity
+  with Claude and Codex).
 - Start the harness, model and plan cost comparison with its first slice: a
   read-only Claude vs Codex cost-per-outcome probe that controls for project and
   pull request size and reports whether the two agents overlap enough to compare
@@ -60,9 +60,9 @@ possibilities.
 - Fix the small reliability defects the backlog records, mostly from the
   2026-11-11 state-machine audit: CLI repairs that fail as locked beside the
   server, the operational insert that fails a request after usage is stored,
-  silent watcher retries, and the unvalidated provider quota status. Confirm
-  the two recorded as hypotheses (stale-lock removal, merged pull requests
-  recorded as nonexistent) before fixing them.
+  persistent watcher failures without per-file diagnostics, and Codex available
+  quota rows that overload `error_message`. Reproduce the stale-lock removal
+  race before changing ownership recovery.
 
 ## Focus Areas
 
@@ -117,8 +117,9 @@ possibilities.
   per plan window and model, how that yield changes over time, and cost per
   task between models, including Gemini once Antigravity usage is captured
   (Backlog: Harness, model and plan cost comparison).
-- Quota burn rate: project when each provider's windows run out at the current
-  pace, now that the sampled history covers two weekly resets.
+- Quota burn rate: use `verify probe quota-forecast` to establish comparable
+  coverage and evaluate pace estimates. Show a provider's projected exhaustion
+  only when its per-pool history supports it.
 - Claude Cowork/chat as a source: finish the interactive Desktop check with a
   tool call and live delivery, then design an explicit source adapter.
 - Session identity: define persisted provider-native and child-agent identity,
