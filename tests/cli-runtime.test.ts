@@ -589,6 +589,7 @@ test('serve --no-watch with auto-import writes a rollback copy before upgrading 
       AGENTMONITOR_CLAUDE_DIR: claudeDir,
       CODEX_HOME: codexHome,
       AGENTMONITOR_ANTIGRAVITY_DIR: antigravityDir,
+      PATH: '/usr/bin:/bin',
     },
     stdio: 'pipe',
   });
@@ -660,6 +661,7 @@ test('watched serve blocks auto-import scheduling when parser-upgrade rollback b
       AGENTMONITOR_CLAUDE_DIR: claudeDir,
       CODEX_HOME: codexHome,
       AGENTMONITOR_ANTIGRAVITY_DIR: antigravityDir,
+      PATH: '/usr/bin:/bin',
     },
     stdio: 'pipe',
   });
