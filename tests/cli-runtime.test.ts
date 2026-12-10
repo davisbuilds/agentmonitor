@@ -534,3 +534,71 @@ test('status reports unavailable servers without failing the command', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('serve --no-watch with auto-import writes a rollback copy before upgrading stale import_state rows', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-cli-nowatch-rollback-'));
+  const dbPath = path.join(tempDir, 'agentmonitor.db');
+  const codexHome = path.join(tempDir, 'codex');
+  const claudeDir = path.join(tempDir, 'claude');
+  const antigravityDir = path.join(tempDir, 'antigravity');
+  const codexSessions = path.join(codexHome, 'sessions', '2026', '11', '01');
+  fs.mkdirSync(codexSessions, { recursive: true });
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.mkdirSync(antigravityDir, { recursive: true });
+  const codexId = '019f5555-0000-7000-8000-000000000001';
+  const codexFile = path.join(codexSessions, `rollout-2026-11-01T10-00-00-${codexId}.jsonl`);
+  fs.writeFileSync(
+    codexFile,
+    `${JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-11-01T10:00:00.000Z',
+      payload: { id: codexId, cwd: '/tmp/nowatch', source: 'cli' },
+    })}\n`,
+  );
+
+  const seed = runCli(['--db-path', dbPath, 'import', '--source', 'codex', '--codex-dir', codexHome, '--json'], {
+    ...process.env,
+    AGENTMONITOR_CLAUDE_DIR: claudeDir,
+    CODEX_HOME: codexHome,
+    AGENTMONITOR_ANTIGRAVITY_DIR: antigravityDir,
+  });
+  assert.equal(seed.status, 0, seed.stderr);
+  const db = new Database(dbPath);
+  try {
+    db.prepare('UPDATE import_state SET parser_version = 1 WHERE file_path = ?').run(path.resolve(codexFile));
+  } finally {
+    db.close();
+  }
+
+  const port = await allocatePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, cliInvocation([
+    'serve',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(port),
+    '--no-watch',
+    '--no-portless',
+  ]), {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      AGENTMONITOR_DB_PATH: dbPath,
+      AGENTMONITOR_AUTO_IMPORT_MINUTES: '1',
+      AGENTMONITOR_CLAUDE_DIR: claudeDir,
+      CODEX_HOME: codexHome,
+      AGENTMONITOR_ANTIGRAVITY_DIR: antigravityDir,
+    },
+    stdio: 'pipe',
+  });
+
+  try {
+    await waitForHealth(baseUrl, child, true);
+    const rollbackPath = path.join(tempDir, 'backups', 'rollback.db');
+    assert.equal(fs.existsSync(rollbackPath), true, 'expected rollback.db before auto-import upgrade under --no-watch');
+  } finally {
+    await stopChild(child);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
