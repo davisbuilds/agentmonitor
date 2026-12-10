@@ -250,14 +250,18 @@ export async function startWatcher(
 ): Promise<void> {
   if (stopping) await stopping;
   if (sweepController) return activeSweep;
+  const schedulerEnabled = !options?.noImport && config.autoImportIntervalMinutes > 0;
   ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
     files: adapter.discoverSessionFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
     parserVersion: adapter.watcherParserVersion,
+    watchUpgradeActive: true,
+    importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+    importParserVersion: adapter.importParserVersion,
+    importUpgradeActive: schedulerEnabled,
   })));
   sweepController = new AbortController();
   const { signal } = sweepController;
   activeOverrides = overrides;
-  const schedulerEnabled = !options?.noImport && config.autoImportIntervalMinutes > 0;
   activeImportScheduler = options?.importScheduler ?? (
     schedulerEnabled
       ? new ImportScheduler({

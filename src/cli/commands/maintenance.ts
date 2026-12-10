@@ -116,6 +116,28 @@ export function registerMaintenanceCommands(): void {
       try {
         const { db, closeDb } = await (dryRun ? initReadOnlyDb() : initWriteDb());
         try {
+          if (!dryRun) {
+            const { createConfig } = await import('../../config.js');
+            const { selectHarnessAdapters } = await import('../../harnesses/registry.js');
+            const { ensureParserUpgradeRollback } = await import('../../watcher/index.js');
+            const runtimeConfig = createConfig();
+            const adapters = selectHarnessAdapters(source);
+            const discoveryOptions = {
+              claudeDir: parsed.values.get('--claude-dir'),
+              codexDir: parsed.values.get('--codex-dir'),
+              antigravityDir: parsed.values.get('--antigravity-dir'),
+              excludePatterns: runtimeConfig.sync.excludePatterns,
+              runtimeConfig,
+            };
+            ensureParserUpgradeRollback(db, adapters.map(adapter => ({
+              files: adapter.discoverSessionFiles(discoveryOptions),
+              parserVersion: adapter.watcherParserVersion,
+              watchUpgradeActive: false,
+              importFiles: adapter.discoverImportFiles(discoveryOptions),
+              importParserVersion: adapter.importParserVersion,
+              importUpgradeActive: true,
+            })));
+          }
           const result = runImport({
             source,
             from: from ? new Date(from) : undefined,
@@ -277,6 +299,10 @@ export function registerMaintenanceCommands(): void {
         ensureParserUpgradeRollback(db, selectedAdapters.map(adapter => ({
           files: adapter.discoverSessionFiles({ ...overrides, excludePatterns, runtimeConfig }),
           parserVersion: adapter.watcherParserVersion,
+          watchUpgradeActive: true,
+          importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns, runtimeConfig }),
+          importParserVersion: adapter.importParserVersion,
+          importUpgradeActive: false,
         })));
         const statsById: Record<string, SyncStats> = {};
         for (const adapter of HARNESS_ADAPTERS) {

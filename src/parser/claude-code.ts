@@ -10,7 +10,12 @@ import {
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { promptTitleFromTexts } from './session-title.js';
-import { observeClaudeModeLine, resolveClaudeMode, type ClaudeModeState } from './shared-decoders.js';
+import {
+  decodeClaudeChildAgent,
+  observeClaudeModeLine,
+  resolveClaudeMode,
+  type ClaudeModeState,
+} from './shared-decoders.js';
 import { claudeSpawnedAgentId, SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
 
 const CATEGORY_MAP: Record<string, string> = {
@@ -73,6 +78,7 @@ interface ClaudeCodeLine {
   type?: string;
   parentUuid?: string | null;
   sessionId?: string;
+  agentId?: string;
   aiTitle?: string;
   customTitle?: string;
   isSidechain?: boolean;
@@ -425,6 +431,7 @@ export interface ClaudeParseState {
   title: string | null;
   customTitle?: string;
   parentSessionId: string | null;
+  explicitAgentHandle?: string;
   startedAt: string | null;
   endedAt: string | null;
   userMessageCount: number;
@@ -479,8 +486,9 @@ export function parseSessionChunk(
   let userMessageCount = state?.userMessageCount ?? 0;
   // WHY: Subagent files report their parent's session ID; a different ID on one line is insufficient
   // to identify a child.
-  const isSubagentFile = sessionId.startsWith('agent-');
+  const isSubagentFile = decodeClaudeChildAgent(sessionId) !== null;
   let parentSessionId: string | null = state?.parentSessionId ?? null;
+  let explicitAgentHandle: string | undefined = state?.explicitAgentHandle;
   let relationshipType: string | null = null;
   let sawSidechain = state?.sawSidechain ?? false;
   const modeState: ClaudeModeState = {
@@ -539,6 +547,9 @@ export function parseSessionChunk(
     if (isSubagentFile && parentSessionId === null
       && typeof line.sessionId === 'string' && line.sessionId && line.sessionId !== sessionId) {
       parentSessionId = line.sessionId;
+    }
+    if (isSubagentFile && explicitAgentHandle === undefined && typeof line.agentId === 'string' && line.agentId.trim()) {
+      explicitAgentHandle = line.agentId.trim();
     }
 
     if (lineType === 'ai-title') {
@@ -701,7 +712,8 @@ export function parseSessionChunk(
   // WHY: The recorded cwd distinguishes hyphens inside a directory name from path separators in its
   // encoded name.
   const project = firstCwd ? projectNameFromCwd(firstCwd) : (filePath ? projectFromPath(filePath) : null);
-  if (sessionId.startsWith('agent-')) {
+  const childAgent = decodeClaudeChildAgent(sessionId, explicitAgentHandle);
+  if (childAgent) {
     relationshipType = 'subagent';
   } else if (sawSidechain) {
     relationshipType = 'sidechain';
@@ -724,7 +736,7 @@ export function parseSessionChunk(
       user_message_count: userMessageCount,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
-      agent_handle: sessionId.startsWith('agent-') ? sessionId.slice('agent-'.length) : null,
+      agent_handle: childAgent?.handle ?? null,
       mode: resolveClaudeMode(modeState),
       context_used_tokens: contextUsedTokens ?? sidechainContextUsedTokens,
       model: latestModel ?? sidechainLatestModel,
@@ -759,6 +771,7 @@ export function parseSessionChunk(
       title,
       customTitle,
       parentSessionId,
+      explicitAgentHandle,
       startedAt,
       endedAt,
       userMessageCount,
