@@ -94,6 +94,22 @@ after(async () => {
 });
 
 describe('Antigravity statusline bridge', () => {
+
+  test('retains simultaneous model pools and count-based buckets', async () => {
+    const res = await postStatusline({ version: '1.5.22', quota: {
+      'gemini-5h': { remaining_fraction: 0.9 },
+      '3p-5h': { remaining_fraction: 0.1 },
+      'argon-weekly': { remaining_amount: 42 },
+    } });
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { accepted: true });
+    const quota = getProviderQuotas().find(q => q.provider === 'antigravity')!;
+    assert.deepEqual(quota.buckets?.map(bucket => [bucket.id, bucket.remaining_percent, bucket.remaining_amount]), [
+      ['3p-5h', 10, null], ['argon-weekly', null, 42], ['gemini-5h', 90, null],
+    ]);
+  });
+
+
   test('getProviderQuotas includes antigravity default snapshot', () => {
     const quotas = getProviderQuotas();
     assert.equal(quotas.length, 3);
@@ -199,6 +215,11 @@ describe('Antigravity statusline bridge', () => {
     assert.equal(agr.primary?.resets_at, null, 'epoch-zero placeholder reset_time becomes null');
     assert.equal(agr.secondary?.used_percent, 100);
     assert.equal(agr.secondary?.resets_at, '2026-12-01T01:00:00.000Z');
+    assert.deepEqual(agr.buckets.map(bucket => [bucket.id, bucket.used_percent, bucket.remaining_percent, bucket.disabled]), [
+      ['3p-5h', 0, 100, false],
+      ['3p-weekly', 100, 0, false],
+      ['gemini-5h', 50, 50, true],
+    ]);
   });
 
   test('falls back to current_usage sum and does not clobber existing antigravity-sqlite browsing row fields', async () => {

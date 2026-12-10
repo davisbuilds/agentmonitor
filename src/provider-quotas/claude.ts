@@ -44,12 +44,14 @@ function quotaWindow(window: unknown, minutes: number): ProviderQuotaSnapshotInp
   };
 }
 
-async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promise<ProviderQuotaSnapshotInput | null> {
+async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promise<ProviderQuotaSnapshotInput> {
+  const base: ProviderQuotaSnapshotInput = {
+    provider: 'claude', agent_type: 'claude_code', source: 'claude-oauth-usage', updated_at: new Date().toISOString(),
+  };
   try {
     const token = await readAccessToken(options?.securityPath ?? '/usr/bin/security', options?.timeoutMs ?? 5_000);
-    if (!token) return null;
+    if (!token) return { ...base, status: 'error', error_message: 'Claude subscription credentials are unavailable or expired.' };
 
-    const updatedAt = new Date().toISOString();
     const endpoint = new URL('/api/oauth/usage', options?.baseUrl ?? 'https://api.anthropic.com');
     const response = await fetch(endpoint, {
       headers: {
@@ -63,30 +65,27 @@ async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promi
     });
     if (!response.ok) {
       await response.body?.cancel();
-      return null;
+      return { ...base, status: 'error', error_message: 'Claude quota request failed.' };
     }
 
     const usage = await response.json() as { five_hour?: unknown; seven_day?: unknown } | null;
     const primary = quotaWindow(usage?.five_hour, 300);
     const secondary = quotaWindow(usage?.seven_day, 10080);
-    if (!primary && !secondary) return null;
+    if (!primary && !secondary) return { ...base, status: 'error', error_message: 'Claude returned an invalid quota response.' };
 
     return {
-      provider: 'claude',
-      agent_type: 'claude_code',
+      ...base,
       status: 'available',
-      source: 'claude-oauth-usage',
-      updated_at: updatedAt,
       primary,
       secondary,
     };
   } catch {
     // WHY: Errors from the subprocess and HTTP client can contain credential material.
-    return null;
+    return { ...base, status: 'error', error_message: 'Could not read Claude quotas. Check subscription sign-in in the service context.' };
   }
 }
 
 export async function pollClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promise<void> {
   const snapshot = await fetchClaudeQuotaSnapshot(options);
-  if (snapshot) upsertProviderQuotaSnapshot(snapshot, { onlyIfNewer: true });
+  upsertProviderQuotaSnapshot(snapshot, { onlyIfNewer: true });
 }

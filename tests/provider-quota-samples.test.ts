@@ -21,7 +21,7 @@ after(() => {
 });
 
 beforeEach(() => {
-  getDb().exec('DELETE FROM provider_quota_samples');
+  getDb().exec('DELETE FROM provider_quotas; DELETE FROM provider_quota_samples');
 });
 
 const at = (minute: number) => new Date(Date.UTC(2026, 9, 30, 10, minute)).toISOString();
@@ -41,7 +41,7 @@ function samples(provider = 'codex') {
     FROM provider_quota_samples WHERE provider = ? ORDER BY id`).all(provider);
 }
 
-test('a reading that moves is sampled at most once per five minutes', () => {
+test('every changed reading survives even within five minutes', () => {
   codex(0, 40);
   codex(1, 41);
   codex(3, 42);
@@ -49,7 +49,7 @@ test('a reading that moves is sampled at most once per five minutes', () => {
   codex(7, 44);
   codex(10, 45);
   assert.deepEqual(samples().map(row => [row.sampled_at, row.used]), [
-    [at(0), 40], [at(5), 43], [at(10), 45],
+    [at(0), 40], [at(1), 41], [at(3), 42], [at(5), 43], [at(7), 44], [at(10), 45],
   ]);
 });
 
@@ -59,7 +59,7 @@ test('a reading that holds extends the latest row instead of adding one', () => 
   codex(33, 40);
   codex(42, 46);
   assert.deepEqual(samples().map(row => [row.sampled_at, row.observed_until, row.used]), [
-    [at(0), at(30), 40],
+    [at(0), at(33), 40],
     [at(42), at(42), 46],
   ]);
 });
@@ -95,4 +95,22 @@ test('a read command on a store from before quota history still gets the table',
   ensureSchemaForRead();
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'provider_quota_samples'").get());
   assert.equal(db.pragma('user_version', { simple: true }), READ_COMPATIBLE_SCHEMA_VERSION);
+});
+
+test('equal readings after an overnight gap do not imply overnight coverage', () => {
+  codex(0, 40);
+  codex(1, 40);
+  codex(720, 40);
+  assert.deepEqual(samples().map(row => [row.sampled_at, row.observed_until]), [
+    [at(0), at(1)], [at(720), at(720)],
+  ]);
+});
+
+test('a failed refresh ends continuity even when the next reading is unchanged', () => {
+  codex(0, 40);
+  upsertProviderQuotaSnapshot({ provider: 'codex', status: 'error', updated_at: at(1) });
+  codex(2, 40);
+  assert.deepEqual(samples().map(row => [row.sampled_at, row.observed_until]), [
+    [at(0), at(0)], [at(2), at(2)],
+  ]);
 });

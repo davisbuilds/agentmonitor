@@ -90,14 +90,50 @@ Keychain item. It sends a valid Claude plan access token as bearer
 authentication to `GET https://api.anthropic.com/api/oauth/usage`. The request
 consumes no inference quota. AgentMonitor reads the credential without modifying
 the Keychain, refreshing the token, or storing or logging credential fields.
-It skips polling if the credential is missing, expired, or lacks a supported
-plan (Pro, Max, Team, or Enterprise).
+It records a sanitized failure if the credential is missing, expired, or lacks a
+supported plan (Pro, Max, Team, or Enterprise).
 
 Set `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` to opt out, or set
 `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` to change the interval. Polling is
 off on other platforms. The [Claude statusline bridge](../../hooks/claude-code/README.md#claude-statusline-quota-bridge)
-can supply readings on any platform. A skipped or failed poll leaves the last
-reading in place and the usual staleness rules apply.
+can supply readings on any platform. A failed poll retains the last good reading
+as stale and interrupts its history interval. A slow poll cannot replace a newer
+pushed reading.
+
+Antigravity polling runs every five minutes by default. It checks `agy --version`
+before invoking `agy usage --json`, which requires CLI 1.5.22 or later. The reader
+preserves all reported Gemini and Claude/GPT pools, including count quotas and
+missing reset times, without running inference. Each child receives
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`; monitoring never requests a binary upgrade.
+Both commands share a ten-second deadline and bounded output. Sign-in must work
+in the server's execution context; a terminal and a login service can differ.
+Failures preserve stale readings and carry sanitized diagnostics.
+
+Set `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED=false` to opt out,
+`AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS` to change the interval, or
+`AGENTMONITOR_ANTIGRAVITY_COMMAND` to select a binary (default `agy` on `PATH`).
+The [statusline bridge](../../hooks/antigravity/README.md) remains supported.
+
+#### Quota history
+
+Schema 37 adds `provider_quota_bucket_history` for absolute per-pool readings and
+`provider_quota_collection_state` for the latest collection context. Healthy,
+identical readings extend one row's `observed_until`, observation count, and
+maximum observed gap. Every changed reading is retained, including changes
+within five minutes. A failed poll, missing pool, source/version/account/plan
+change, or gap exceeding three native poll intervals starts a separate interval;
+push sources use a 15-minute continuity limit. Missing observations are not
+treated as evidence of zero consumption. Source-reported reset changes are
+retained, without inferring that each change is a new quota cycle.
+
+Account identifiers are hashed in history; unavailable identities and source
+versions remain unknown. The native AGY response currently supplies no account
+or plan identity, so account changes cannot be established from that source alone.
+No credentials or broad native response envelopes are stored. Legacy
+`provider_quotas` windows and `provider_quota_samples` remain supported; future
+legacy samples also preserve all changes and collection gaps. Existing history
+is neither rewritten nor backfilled with inferred continuity. New history will
+need coverage and forecast evaluation before supporting a depletion estimate.
 
 ### Login Service (macOS)
 
@@ -256,6 +292,7 @@ instead. Common controls include:
 | Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
 | Provider quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS`, `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED` (default true on macOS) |
+| Antigravity quotas | `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED` (default true), `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_ANTIGRAVITY_COMMAND` (default `agy`) |
 | Hook spool | `AGENTMONITOR_HOOK_SPOOL_DIR` (default `~/.local/state/agentmonitor/hook-spool`; set it for the hooks and the server alike) |
 | Git activity | `AGENTMONITOR_GIT_POLL_INTERVAL_MS` (default 10 minutes; `0` turns it off), `AGENTMONITOR_GITHUB_LOOKUPS` (default off; `1` asks GitHub, through `gh`, whether sessions' pull requests merged, and for the size and commits of the pull requests you merged), `AGENTMONITOR_GIT_AUTHOR_EMAILS` (comma-separated author emails for My work), `AGENTMONITOR_GIT_EXCLUDE_DIRS` (path list of local Git repository exclusions) |
 | Skill catalogs | `AGENTMONITOR_SKILL_CATALOG_DIRS` |

@@ -225,13 +225,17 @@ so later readers know what still needs checking.
 ### Quota burn rate
 
 - **What**: project when each provider's 5-hour and weekly windows run out at
-  the current pace, from `provider_quota_samples`.
+  the current pace, from per-pool `provider_quota_bucket_history`.
 - **Why or evidence**: the Monitor's quota pill shows only the latest reading.
-  History collection started 2026-10-30, at most one row per five minutes while
-  a reading moves.
-- **Revisit when**: two weeks of samples exist, enough to cover two weekly
-  resets. Then check whether the pace over the last hour or the window so far
-  predicts the reset-time reading better before choosing one.
+  Legacy history started 2026-10-30 but could suppress changes within five minutes
+  and bridge collection gaps. Schema 37 retains every changed reading and
+  compresses only continuous equal observations, with distinct AGY quota pools.
+  It does not reconstruct missing historical observations or infer cycles from
+  shifting reset estimates.
+- **Revisit when**: the new history has enough observed coverage across weekly
+  resets. Compare held-out forecasts against a simple pace baseline, report
+  eligible coverage, and withhold estimates across unknown gaps or identities.
+  Elapsed time alone is not evidence of usable training history.
 
 ### Explicit provenance for unresolved historical timestamps
 
