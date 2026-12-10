@@ -168,8 +168,8 @@ function statuslineQuotaBuckets(quota: Record<string, unknown>): ProviderQuotaBu
     if (!bucket || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) return [];
     const fraction = bucket.remaining_fraction;
     const amount = bucket.remaining_amount;
-    const used = typeof fraction === 'number' && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1
-      ? Number(((1 - fraction) * 100).toFixed(2)) : null;
+    const used = typeof fraction === 'number' && Number.isFinite(fraction)
+      ? Number(Math.max(0, Math.min(100, (1 - fraction) * 100)).toFixed(2)) : null;
     const remaining = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 ? amount : null;
     if (used === null && remaining === null && bucket.disabled !== true) return [];
     return [{ id, label: id, used_percent: used, remaining_amount: remaining,
