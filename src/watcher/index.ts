@@ -21,6 +21,7 @@ import { hashAntigravityConversation, readAntigravityConversationSnapshot } from
 import {
   diskStamp,
   getImportState,
+  hasImportParserUpgrade,
   isUnchanged,
   isUnchangedOnDisk,
   type DiskStamp,
