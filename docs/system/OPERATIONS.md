@@ -1339,30 +1339,52 @@ the append continued from the first sync's checkpoint (`end_to_end_parses`)
 and, among the phases, how long parsing only the appended lines takes
 (`resumed_parse_ms`) beside a whole-file parse (`parse_ms`).
 
-`quota-forecast` reads sampled provider quota history without contacting a
-provider. It compares the most recent hour's observed slope (at least 45 minutes
-of retained endpoints) with usage divided by elapsed time in the quota window.
-Both are conditional constant-pace scenarios. Projected values above 100 mean
-usage demand would exceed the allowance; they are not physically available quota.
-Current scenarios require an observation within 15 minutes. A missing rate stays
-null, and no method is automatically selected as a product forecast.
+`quota-forecast` reads `provider_quota_bucket_history` without contacting a
+provider. Its `measurements.bucket_history` summarizes the new collection;
+`measurements.series` reports each provider and bucket separately, including
+count-only and disabled pools. `measurements.legacy` describes retained
+`provider_quota_samples` as coverage only. Legacy rows never become fallback
+forecasts and are not added to per-pool observation counts. All reads share one
+read transaction; the probe does not migrate or alter its target.
 
-Backtests use only endpoints recorded at or before each cutoff. They report
-paired errors against an observation within 15 minutes before reset, with
-per-horizon exclusion counts for missing observations/rates and decreasing
-usage. This final observation is a proxy, not the exact reset-time total;
-exhaustion timing is not validated. No eligible comparisons means insufficient
-evidence, not a zero forecast error.
+Each pool is divided into chronological segments. Collection failures, gaps,
+missing buckets, changed source/version/account/plan, shifted reset timestamps,
+and changed quota kind interrupt comparability. Returning to an earlier account
+or reset value does not reconnect earlier observations. Account identities are
+used for separation without emitting stored account keys. Missing account or
+source identity blocks models; unknown plan/version metadata remains explicit.
+Count-only and disabled pools retain coverage but receive no percentage forecast.
 
-Coverage distinguishes exact reset keys from independent quota cycles and
-reports reset timestamp changes, including backwards shifts and their sizes.
-Keys are grouped by provider, slot, plan and duration; moving resets are not
-merged heuristically. History has no account or limit identity. Compressed
-holds retain only their initial and latest observation times, may span collection
-gaps, and lose intermediate cutoff observations. Eligible backtests therefore
-select retained endpoints, often active periods, and cannot establish general
-forecast accuracy. Use the probe to decide what evidence exists before adding a
-forecast to Monitor; it does not change the dashboard or stored telemetry.
+Conditional scenarios compare persistence (hold the last usage percentage), the
+most recent hour's slope (at least 45 minutes between retained endpoints), and
+usage divided by elapsed time in the quota window. Current scenarios require a
+reading within the probe's 15-minute tolerance from the latest still-open segment.
+This is an analysis tolerance, not a collector-liveness check or each provider's
+source-specific dashboard freshness limit. An older eligible segment is
+never substituted after a failure, disabled pool, or other ineligible latest
+reading. A missing rate stays null. Values above 100 mean projected demand would
+exceed the allowance, not that more allowance is available.
+
+Backtests use only actual endpoints at or before each cutoff and keep cutoff
+and outcome in the same segment. They compare all three methods on identical
+eligible pairs, with an outcome observed within 15 minutes before reset, and
+report exclusions. This outcome is a proxy for the reset-time total; exhaustion
+timing is not validated. A later failure can close a segment without invalidating
+an earlier prediction whose inputs and outcome were inside that segment.
+
+Compressed holds retain first/last timestamps, observation counts and maximum
+poll gaps, but not every polling time. A future interval endpoint cannot be
+clipped to a historical cutoff to invent an observation. Final counts and gaps
+are coverage diagnostics, not proof that exact intermediate observations were
+available at that cutoff. Exact reset changes remain distinct, without claiming
+independent quota cycles. Backtests consequently select retained endpoints and
+do not establish general forecast accuracy.
+
+A successful probe (`status: observed`) means the evidence was read, not that
+forecasting is ready. Blockers, missing rates, and zero eligible comparisons are
+explicit; zero comparisons does not mean zero error. No method is automatically
+selected or presented as a calibrated Monitor forecast. The probe changes
+neither the dashboard nor stored telemetry.
 
 `plans` measures an index's effect before it ships. On a snapshot it runs the
 compiled app's startup migrations, creates the `--index-sql` candidate (or uses an

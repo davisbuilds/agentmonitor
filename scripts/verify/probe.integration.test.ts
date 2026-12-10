@@ -75,25 +75,45 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     });
   } finally { await stopSession(session); }
 
-  await t.test('quota forecast reads real sample rows without changing the source database', async () => {
+  await t.test('quota forecast separates per-pool history from legacy evidence without changing its source', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-quota-'));
     try {
       const source = path.join(dir, 'quota.db');
       fs.copyFileSync(fixture, source);
       const writer = new Database(source);
       assert.equal(fs.realpathSync(writer.name), fs.realpathSync(source));
-      writer.exec('DELETE FROM provider_quota_samples');
+      writer.exec('DELETE FROM provider_quota_samples; DELETE FROM provider_quota_bucket_history;');
       writer.prepare(`INSERT INTO provider_quota_samples
         (provider, sampled_at, observed_until, plan_type, primary_used_percent, primary_window_minutes, primary_resets_at)
         VALUES ('codex', ?, ?, 'fixture', ?, 10080, '2026-12-10T00:00:00Z')`)
         .run('2026-12-09T14:00:00Z', '2026-12-09T14:00:00Z', 60);
+      const insert = writer.prepare(`INSERT INTO provider_quota_bucket_history
+        (provider, bucket_id, source, source_version, account_key, used_percent, remaining_amount,
+         resets_at, reset_raw, window_minutes, disabled, sampled_at, observed_until,
+         observation_count, max_gap_ms, start_reason, end_reason)
+        VALUES ('antigravity', ?, 'antigravity-cli-usage', '1.5.27', ?, ?, ?,
+          '2026-12-09T19:00:00Z', '"2026-12-09T19:00:00Z"', 300, 0, ?, ?, ?, ?, ?, ?)`);
+      const account = 'f'.repeat(64);
+      insert.run('gemini-5h', account, 10, null, '2026-12-09T14:00:00Z', '2026-12-09T14:50:00Z', 11, 300_000, 'initial', 'changed');
+      insert.run('gemini-5h', account, 20, null, '2026-12-09T14:55:00Z', '2026-12-09T14:55:00Z', 1, 0, 'changed', 'failure');
+      insert.run('gemini-5h', account, 20, null, '2026-12-09T15:00:00Z', '2026-12-09T15:05:00Z', 2, 300_000, 'failure', null);
+      insert.run('requests', account, null, 42, '2026-12-09T15:05:00Z', '2026-12-09T15:05:00Z', 1, 0, 'initial', null);
       writer.close();
       const before = digest(source);
       const result = await probe('quota-forecast', { db: source });
       assert.equal(result.status, 'observed', result.errors.join(' '));
-      const measurements = result.measurements as { sample_rows: number; series: Array<{ coverage: { rows: number } }> };
-      assert.equal(measurements.sample_rows, 1);
-      assert.equal(measurements.series[0].coverage.rows, 1);
+      const measurements = result.measurements as {
+        legacy: { rows: number };
+        bucket_history: { rows: number; observation_count: number };
+        series: Array<{ provider: string; bucket_id: string; coverage: { segments: number } }>;
+      };
+      assert.deepEqual(measurements.series.map(series => series.provider), ['antigravity', 'antigravity']);
+      assert.deepEqual(measurements.series.map(series => series.bucket_id), ['gemini-5h', 'requests']);
+      assert.equal(measurements.legacy.rows, 1);
+      assert.equal(measurements.bucket_history.rows, 4);
+      assert.equal(measurements.bucket_history.observation_count, 15);
+      assert.equal(measurements.series[0].coverage.segments, 2);
+      assert.ok(!JSON.stringify(result.measurements).includes(account));
       assert.equal(digest(source), before);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });

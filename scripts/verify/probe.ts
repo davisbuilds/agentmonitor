@@ -18,12 +18,12 @@ export const probes = [
   {
     id: 'quota-forecast',
     target: 'installed',
-    description: 'Quota sample coverage and leakage-free recent-hour versus whole-window pace backtests, with conditional reset/exhaustion projections',
+    description: 'Per-pool quota coverage and continuity-aware persistence versus pace backtests, with explicit forecast blockers',
     limits: [
-      'Read-only sampled quota history; no credentials, provider requests, or database changes',
-      'Groups provider, slot, plan, duration and reset; history has no account identity',
+      'Read-only per-pool history; legacy samples provide separate coverage only, with no credentials, provider requests, or database changes',
+      'Never joins across collection breaks, context changes or reset changes; unknown account/source identity blocks models',
       'Uses only recorded endpoints at or before each cutoff; held intervals are never interpolated using future observations',
-      'Scores paired eligible windows only, with a final observation within 15 minutes before reset; missing outcomes are not zero usage',
+      'Scores persistence, recent-hour and whole-window pace on the same eligible segments; a near-reset observation is a proxy outcome, not an independent completed cycle',
       'Constant-pace scenarios are not calibrated predictions; usage may change, and exhaustion times are unvalidated',
     ],
     deadline_ms: 60_000,
