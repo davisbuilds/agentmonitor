@@ -634,6 +634,23 @@ Follow-ups deferred from skill trigger health's first phase.
   evidence directory, then confirm it still fails when the deadline does not
   kill the child.
 
+#### The Claude statusline timing test exceeded its budget in CI
+
+- **What** — `tests/hooks.test.ts` gives the statusline bridge 600 ms to finish
+  while a loopback server accepts its quota POST and withholds the response.
+  The test times from spawning Bash to Node's child `close` event, which
+  includes shell startup, the forwarded statusline command and stdout closure.
+- **Why or evidence** — The first `main` CI attempt at `561367a6` measured
+  679 ms on 2026-12-10 UTC. The timing assertion fired before the stdout and
+  delivery checks. The bridge redirects the background `curl` streams and
+  gives it a one-second deadline. The hosted shard passed on retry, and ten
+  isolated macOS runs of the unchanged test passed. The cause remains unverified.
+  [CI run](https://github.com/davisbuilds/agentmonitor/actions/runs/48468628752/attempts/1)
+- **Next** — If it recurs, record first stdout, stdout end, shell exit and
+  POST arrival against one monotonic clock on the failing runner. Compare an
+  isolated invocation with the four-worker shard and a fast response control
+  to distinguish forward-command latency, runner contention and POST coupling.
+
 #### Watcher live tests miss a chokidar event under load
 - **What**: `tests/watcher-service-live.test.ts` (`a file created after the
   initial sweep begins is picked up live`, and once `a newly written headless
