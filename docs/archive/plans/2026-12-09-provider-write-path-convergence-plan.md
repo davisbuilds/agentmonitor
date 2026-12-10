@@ -3,9 +3,9 @@ date: 2026-12-09
 author: Claude
 topic: provider-write-path-convergence
 stage: plan
-status: in-progress
+status: implemented
 source: conversation
-spec: docs/specs/2026-12-09-provider-write-path-convergence-spec.md
+spec: docs/archive/specs/2026-12-09-provider-write-path-convergence-spec.md
 risk_profile: high
 readiness: ready
 ---
@@ -14,7 +14,7 @@ readiness: ready
 
 ## Goal
 
-Deliver the [convergence spec](../specs/2026-12-09-provider-write-path-convergence-spec.md),
+Deliver the convergence spec (`docs/archive/specs/2026-12-09-provider-write-path-convergence-spec.md`),
 in two stages:
 
 - **Stage A.** A watcher pass brings the event import up to date from what it
@@ -755,5 +755,22 @@ Critique record (2026-12-09, independent reviewer):
     re-import on startup (`EV-LEG-01`), identical closed-window cost totals
     before and after restart, live `amon import` ownership refusal active, and
     active Claude session cost imported within seconds (inside the 30 s window).
-- **Next:** Execute **Task 7 (Stage B shared decoders)**, one PR per candidate,
-  starting with the Codex inherited-history boundary.
+- **Stage B (Task 7, all 7 shared decoders): complete (2026-12-10).**
+  - Shipped one PR per decoder, each proven by `verify pipelines-compare`
+    against frozen corpora:
+    1. Codex inherited-history boundary + cross-phase
+       `ensureParserUpgradeRollback` (`#369`, `codex` watcher `4 -> 5`,
+       import `1 -> 2`);
+    2. Codex `token_count` envelope decoder (`#370`, zero-diff);
+    3. Codex paginated-family detection (`#371`, zero-diff);
+    4. Claude child-agent identity & handle (`#372`, zero-diff);
+    5. Codex session-id derivation + filename-fallback ordering fix (`#373`,
+       zero-diff);
+    6. Claude project source derivation (`#376`, `claude` import `1 -> 2`,
+       Option A preserving scratch `null` and per-line `cwd`);
+    7. Claude mode aggregation (`#377`, `claude` import `2 -> 3`, closing the
+       last incremental `sessions.metadata` diff).
+  - Rolled out and verified on both hosts on 2026-12-10: `startup.ready`,
+    `watcher_synced`, `PRAGMA integrity_check = ok`, 100% of live on-disk
+    Codex (`v5`/`v2`) and Claude (`v3`) transcripts upgraded under verified
+    `rollback.db` backups, and rollback copies removed after verification.

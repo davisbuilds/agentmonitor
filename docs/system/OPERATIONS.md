@@ -1635,12 +1635,13 @@ and a few linked subagents, then delete the copy. To hand the store back to a
 v37 build, restore that copy, or set `PRAGMA user_version = 37` while no server
 runs; the filled links then stay, and a v37 build reads them like any other link.
 
-Whenever a start or `amon sync sessions` finds session files recorded under an
-older parser version, it first writes and validates
+Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
+`amon import` finds session files recorded under an older watcher or import
+parser version, `ensureParserUpgradeRollback` first writes and validates
 `data/backups/rollback.db`, then re-parses. It logs the copy on stderr. A sweep
-that was interrupted and resumes keeps an existing copy from its first run, and
-writes a new one if none is left. Files that are gone or failed to parse do not
-count. After the sweep, check
+that was interrupted and resumes—or spans both watcher and import parser upgrades—keeps
+an existing copy from its first run, and writes a new one if none is left. Files
+that are gone or failed to parse do not count. After the sweep, check
 `/api/health` and the re-parsed sessions, then delete `rollback.db`.
 
 Schema version 35 converts transcript-backed live items into reference rows

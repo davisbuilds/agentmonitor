@@ -43,9 +43,8 @@ possibilities.
   Codex sessions archived before their first import, and Codex app jobs told
   apart by their recorded `originator` rather than prompt text (Backlog: Codex
   archived rollout discovery, Codex thread names and app-job detection).
-- Extend trustworthy skill-context evidence: the
-  [Codex evidence contract](../specs/2026-11-27-codex-context-evidence-spec.md)
-  is implemented; native Claude attachments have a
+- Extend trustworthy skill-context evidence: Codex context evidence is
+  implemented; native Claude attachments have a
   [separate contract](../specs/2026-11-27-claude-native-context-attachments-spec.md)
   for a subsequent implementation.
 - Bring Antigravity telemetry and analytics up to par with Claude and Codex,
