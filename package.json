@@ -63,12 +63,12 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.7",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.74.0"
