@@ -16,6 +16,19 @@ export const SNAPSHOT_FILE = 'agentmonitor.db';
 
 export const probes = [
   {
+    id: 'quota-forecast',
+    target: 'installed',
+    description: 'Per-pool quota coverage and continuity-aware persistence versus pace backtests, with explicit forecast blockers',
+    limits: [
+      'Read-only per-pool history; legacy samples provide separate coverage only, with no credentials, provider requests, or database changes',
+      'Never joins across collection breaks, context changes or reset changes; unknown account/source identity blocks models',
+      'Uses only recorded endpoints at or before each cutoff; held intervals are never interpolated using future observations',
+      'Scores persistence, recent-hour and whole-window pace on the same eligible segments; a near-reset observation is a proxy outcome, not an independent completed cycle',
+      'Constant-pace scenarios are not calibrated predictions; usage may change, and exhaustion times are unvalidated',
+    ],
+    deadline_ms: 60_000,
+  },
+  {
     id: 'health',
     target: 'installed',
     description: 'Running server build/staleness, the process listening on its port, and database file sizes',

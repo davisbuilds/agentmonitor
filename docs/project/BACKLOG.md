@@ -232,10 +232,14 @@ so later readers know what still needs checking.
   compresses only continuous equal observations, with distinct AGY quota pools.
   It does not reconstruct missing historical observations or infer cycles from
   shifting reset estimates.
+- **Next**: use `pnpm --silent verify probe quota-forecast --json` to inspect
+  per-pool coverage and compare conditional pace methods on eligible observed
+  outcomes. Keep legacy evidence separate from schema-37 collection continuity.
 - **Revisit when**: the new history has enough observed coverage across weekly
   resets. Compare held-out forecasts against a simple pace baseline, report
   eligible coverage, and withhold estimates across unknown gaps or identities.
   Elapsed time alone is not evidence of usable training history.
+
 
 ### Explicit provenance for unresolved historical timestamps
 

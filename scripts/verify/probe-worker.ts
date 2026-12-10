@@ -26,6 +26,7 @@ import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import Database from 'better-sqlite3';
 import { openReadOnly } from './readonly.js';
+import { analyzeQuotaDatabase } from './quota-analysis.js';
 import { createCandidateIndex } from './candidate-index.js';
 import { planFlags } from './plan-flags.js';
 import { auditIndexes, explain, replicateSchema, type AuditStatement, type StatementOrigin } from './index-audit.js';
@@ -896,8 +897,14 @@ async function itemIntegrity(options: ProbeOptions) {
   } finally { db.close(); }
 }
 
+async function quotaForecast() {
+  const db = openReadOnly(request.target!.path);
+  try { return analyzeQuotaDatabase(db); }
+  finally { db.close(); }
+}
+
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit,
+  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);
