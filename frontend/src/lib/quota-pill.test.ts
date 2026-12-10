@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { QuotaMonitorData, QuotaMonitorWindow } from './api/client';
-import { quotaPillEntries, quotaPillLabel } from './quota-pill';
+import { quotaPillEntries, quotaPillLabel, quotaShowsWindows } from './quota-pill';
 
 function win(used: number, minutes = 300): QuotaMonitorWindow {
   return { used_percent: used, remaining_percent: 100 - used, resets_at: null, window_minutes: minutes };
@@ -83,5 +83,28 @@ describe('a stale quota reading', () => {
 
   it('marks a fresh reading as not stale', () => {
     expect(quotaPillEntries([row('claude', { primary: win(25) })])[0].stale).toBe(false);
+  });
+});
+
+
+describe('separate quota pools', () => {
+  const bucket = (id: string, used: number | null, amount: number | null = null) => ({
+    id, label: id, used_percent: used, remaining_percent: used === null ? null : 100 - used,
+    remaining_amount: amount, resets_at: null, window_minutes: 300, disabled: false,
+    observed_at: '2026-12-09T12:00:00Z',
+  });
+
+  it('uses the tightest enabled percentage bucket across model pools', () => {
+    const disabled = { ...bucket('disabled', 100), disabled: true };
+    const entries = quotaPillEntries([row('antigravity', {
+      primary: win(10), buckets: [bucket('gemini-5h', 10), bucket('3p-5h', 90), disabled],
+    })]);
+    expect(entries[0].remainingPercent).toBe(10);
+  });
+
+  it('keeps count-based quota visible without inventing a percentage', () => {
+    const reading = row('antigravity', { buckets: [bucket('requests', null, 42)] });
+    expect(quotaShowsWindows(reading)).toBe(true);
+    expect(quotaPillEntries([reading])).toEqual([]);
   });
 });

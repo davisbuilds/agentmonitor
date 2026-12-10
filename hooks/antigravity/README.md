@@ -71,9 +71,13 @@ counts for context occupancy and reads
 `~/.gemini/antigravity-cli/conversation_summaries.db` (read-only, fail-open on
 optional reads) for project identity, session titles, and parent/subagent lineage.
 
-For live Antigravity subscriber quota windows (`gemini-5h`, `gemini-weekly`, or
-`3p-*` fallback) and turn-level context-window updates, send `agy` statusline
-JSON payloads to:
+For subscriber quotas, AgentMonitor polls `agy usage --json` every five minutes
+on CLI 1.5.22 or later. It preserves separate Gemini and Claude/GPT pools, including
+count quotas, and disables CLI automatic updates for its child commands. See
+[polling configuration](../../docs/system/OPERATIONS.md#provider-quota-polling).
+
+For turn-level context-window updates and push quota readings, send `agy`
+statusline JSON payloads to:
 
 ```text
 POST /api/provider-quotas/antigravity/statusline
@@ -84,6 +88,10 @@ Requests to `/api/provider-quotas/*` are capped at 64 KB. Before persisting
 central per-provider field allowlist (retaining only quota and product/version
 metadata and dropping `email`, `subagents`, and other unallowlisted fields) and
 enforces a 4 KB UTF-8 byte cap.
+Normalized quota buckets preserve each reported pool independently of that raw
+payload subset. The legacy primary/secondary windows retain the Gemini-first,
+third-party-fallback projection. An email, when supplied, is hashed for history
+identity and is not retained in the normalized bucket history.
 
 ## Fidelity
 

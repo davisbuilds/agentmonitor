@@ -73,11 +73,30 @@ needs more than the TypeScript route and query definitions.
 A snapshot with windows is `stale` if the latest refresh failed, any window's
 reported reset time has passed, or `windows_observed_at` is older than the
 source's freshness limit. The limit is three configured poll intervals for
-`codex-app-server` (three minutes by default) and `claude-oauth-usage` (15
-minutes by default), and 60 minutes for statusline bridges and other sources.
-For Claude, the newest reading from polling or `claude-statusline` supplies the
-snapshot. A poll that finishes after a newer reading or fails to obtain usage
-leaves the snapshot and its observation time in place.
+`codex-app-server` (three minutes by default), `claude-oauth-usage`, and
+`antigravity-cli-usage` (15 minutes by default for each), and 60 minutes for
+statusline bridges and other sources. Native Claude and Antigravity polls use
+their start time: a poll finishing after a newer pushed reading cannot replace
+it. Failed refreshes retain the last good values and their observation time,
+set `status=error` and `stale=true`, and break history continuity. An explicitly
+different account does not inherit the previous account's stale values.
+
+Snapshots add `buckets`, an array of named quota pools with `id`, `label`,
+`used_percent`, `remaining_percent`, `remaining_amount`, `resets_at`,
+`window_minutes`, `disabled`, and `observed_at`. Unknown amounts, percentages,
+durations, and resets are null. A legacy reading with no recorded timestamp can
+have an empty `observed_at`. Count quotas do not imply a percentage. The existing
+`primary` and `secondary` fields remain compatible; AGY projects Gemini windows
+there, falling back to third-party windows when Gemini is absent. Its `buckets`
+preserve all reported pools. Codex and Claude retain their existing two-window
+collection coverage. Migrated legacy snapshots expose derived buckets without
+backfilling history.
+
+`POST /api/provider-quotas/:provider` accepts up to 64 unique named `buckets`,
+plus optional `source_version` and `account_key` (hashed for history). Values must
+be finite, percentages within 0–100, and amounts nonnegative. Invalid bounded
+fields return HTTP 400. Explicit older or equal snapshot timestamps are ignored.
+When no buckets are supplied, the existing primary/secondary inputs are used.
 
 For `GET /api/v2/search` and `amon sessions search`, pass the response’s `cursor` to
 continue the same query and sort. Omit it to start over. A malformed cursor or one

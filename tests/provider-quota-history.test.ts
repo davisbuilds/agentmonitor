@@ -76,18 +76,18 @@ test('sleep gaps and refresh failures split unchanged readings without bridging 
 });
 
 test('sources, versions, plans, and private account identities cannot share intervals', () => {
-  write(0, { account_label: 'first@example.invalid', source_version: '1' });
-  write(1, { account_label: 'second@example.invalid', source_version: '1' });
-  write(2, { account_label: 'second@example.invalid', source_version: '2' });
-  write(3, { account_label: 'second@example.invalid', source_version: '2', source: 'codex-statusline' });
-  write(4, { account_label: 'second@example.invalid', source_version: '2', source: 'codex-statusline', plan_type: 'pro' });
+  write(0, { account_label: 'first@example.com', source_version: '1' });
+  write(1, { account_label: 'second@example.com', source_version: '1' });
+  write(2, { account_label: 'second@example.com', source_version: '2' });
+  write(3, { account_label: 'second@example.com', source_version: '2', source: 'codex-statusline' });
+  write(4, { account_label: 'second@example.com', source_version: '2', source: 'codex-statusline', plan_type: 'pro' });
   const rows = history();
   assert.equal(rows.length, 5);
   assert.equal(new Set(rows.map(row => row.account_key)).size, 2);
   assert.equal(rows[0].account_key?.length, 64);
   assert.ok(rows.slice(1).every(row => row.start_reason === 'context_changed'));
-  assert.doesNotMatch(JSON.stringify(rows), /example.invalid/);
-  assert.doesNotMatch(db.prepare('SELECT buckets_json FROM provider_quota_collection_state').pluck().get() as string, /example.invalid/);
+  assert.doesNotMatch(JSON.stringify(rows), /example\.com/);
+  assert.doesNotMatch(db.prepare('SELECT buckets_json FROM provider_quota_collection_state').pluck().get() as string, /example\.com/);
 });
 
 test('failure from a different account never exposes the old account bucket readings', () => {

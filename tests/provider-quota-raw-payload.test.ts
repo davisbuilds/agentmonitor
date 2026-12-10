@@ -296,3 +296,20 @@ describe('HTTP /api/provider-quotas body limits and route hardening', () => {
     });
   });
 });
+
+
+test('quota ingestion accepts bounded separate buckets and rejects invalid bucket identities', async () => {
+  const post = (buckets: unknown) => fetch(`${baseUrl}/api/provider-quotas/antigravity`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ buckets }),
+  });
+  const valid = await post([{ id: 'requests', remaining_amount: 42 }]);
+  assert.equal(valid.status, 202);
+  const quotas = await import('../src/db/queries.js');
+  assert.equal(quotas.getProviderQuotas().find(row => row.provider === 'antigravity')?.buckets[0]?.remaining_amount, 42);
+  for (const invalid of [null, [{ id: '' }], [{ id: 'same' }, { id: 'same' }], [{ id: 'requests', remaining_amount: -1 }]]) {
+    const response = await post(invalid);
+    assert.equal(response.status, 400);
+    await response.body?.cancel();
+  }
+});

@@ -7,6 +7,7 @@ import {
   upsertProviderQuotaSnapshot,
   type ProviderName,
   type ProviderQuotaSnapshotInput,
+  type ProviderQuotaBucketInput,
 } from '../db/queries.js';
 import { upsertAntigravityStatuslineContext, type AntigravityStatuslineContextInput } from '../live/projector.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
@@ -49,6 +50,42 @@ function parseWindowInput(value: unknown): ProviderQuotaSnapshotInput['primary']
   };
 }
 
+function parseBucketInputs(value: unknown): ProviderQuotaBucketInput[] | undefined | false {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 64) return false;
+  const seen = new Set<string>();
+  const buckets: ProviderQuotaBucketInput[] = [];
+  for (const item of value) {
+    const bucket = asRecord(item);
+    if (!bucket || typeof bucket.id !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(bucket.id) || seen.has(bucket.id)) return false;
+    seen.add(bucket.id);
+    if (bucket.label != null && (typeof bucket.label !== 'string' || bucket.label.length > 256)) return false;
+    if (bucket.disabled !== undefined && typeof bucket.disabled !== 'boolean') return false;
+    for (const key of ['used_percent', 'remaining_amount', 'window_minutes']) {
+      const amount = bucket[key];
+      if (amount != null && (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || amount > (key === 'used_percent' ? 100 : Number.MAX_SAFE_INTEGER))) return false;
+    }
+    const reset = bucket.resets_at;
+    if (reset != null && ((typeof reset !== 'string' && typeof reset !== 'number')
+      || (typeof reset === 'string' && reset.length > 128) || (typeof reset === 'number' && !Number.isFinite(reset)))) return false;
+    buckets.push({ id: bucket.id, label: bucket.label as string | null | undefined,
+      used_percent: bucket.used_percent as number | null | undefined,
+      remaining_amount: bucket.remaining_amount as number | null | undefined,
+      window_minutes: bucket.window_minutes as number | null | undefined,
+      resets_at: reset as string | number | null | undefined, disabled: bucket.disabled as boolean | undefined });
+  }
+  return buckets;
+}
+
+function persistQuotaSnapshot(snapshot: ProviderQuotaSnapshotInput, res: Response): boolean {
+  try { upsertProviderQuotaSnapshot(snapshot); return true; }
+  catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    res.status(400).json({ error: 'Invalid quota values' });
+    return false;
+  }
+}
+
 function parseCreditsInput(value: unknown): ProviderQuotaSnapshotInput['credits'] {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -82,6 +119,7 @@ function nonNegativeFinite(value: unknown): number | null {
 
 interface AntigravityQuotaBucket {
   remaining_fraction?: unknown;
+  remaining_amount?: unknown;
   reset_time?: unknown;
   reset_in_seconds?: unknown;
   disabled?: unknown;
@@ -124,11 +162,28 @@ function buildAntigravityWindow(
   };
 }
 
+function statuslineQuotaBuckets(quota: Record<string, unknown>): ProviderQuotaBucketInput[] {
+  return Object.entries(quota).flatMap(([id, value]) => {
+    const bucket = asRecord(value) as AntigravityQuotaBucket | null;
+    if (!bucket || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) return [];
+    const fraction = bucket.remaining_fraction;
+    const amount = bucket.remaining_amount;
+    const used = typeof fraction === 'number' && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1
+      ? Number(((1 - fraction) * 100).toFixed(2)) : null;
+    const remaining = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 ? amount : null;
+    if (used === null && remaining === null && bucket.disabled !== true) return [];
+    return [{ id, label: id, used_percent: used, remaining_amount: remaining,
+      resets_at: parseAntigravityResetTime(bucket),
+      window_minutes: id.endsWith('-5h') ? 300 : id.endsWith('-weekly') ? 10080 : null,
+      disabled: bucket.disabled === true }];
+  }).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 function parseAntigravityStatuslinePayload(payload: unknown): ProviderQuotaSnapshotInput | null {
   const data = asRecord(payload);
   if (!data) return null;
   const quota = asRecord(data.quota);
-  if (!quota) return null;
+  if (!quota || Object.keys(quota).length > 64) return null;
 
   const gemini5h = usableAntigravityBucket(quota['gemini-5h']);
   const geminiWeekly = usableAntigravityBucket(quota['gemini-weekly']);
@@ -136,13 +191,17 @@ function parseAntigravityStatuslinePayload(payload: unknown): ProviderQuotaSnaps
 
   const primaryBucket = hasGemini ? gemini5h : usableAntigravityBucket(quota['3p-5h']);
   const secondaryBucket = hasGemini ? geminiWeekly : usableAntigravityBucket(quota['3p-weekly']);
-  if (!primaryBucket && !secondaryBucket) return null;
+  const buckets = statuslineQuotaBuckets(quota);
+  if (!buckets.length) return null;
 
   return {
     provider: 'antigravity',
     agent_type: 'antigravity',
     status: 'available',
     source: 'antigravity-statusline',
+    source_version: nonEmptyString(data.version),
+    account_key: nonEmptyString(data.email),
+    buckets,
     plan_type: nonEmptyString(data.plan_tier),
     primary: buildAntigravityWindow(primaryBucket, 300),
     secondary: buildAntigravityWindow(secondaryBucket, 10080),
@@ -281,7 +340,7 @@ providerQuotasRouter.post('/claude/statusline', (req: Request, res: Response) =>
     return;
   }
 
-  upsertProviderQuotaSnapshot(snapshot);
+  if (!persistQuotaSnapshot(snapshot, res)) return;
   res.status(202).json({ accepted: true });
 });
 
@@ -306,7 +365,7 @@ providerQuotasRouter.post('/antigravity/statusline', (req: Request, res: Respons
 
   const snapshot = parseAntigravityStatuslinePayload(req.body);
   if (snapshot) {
-    upsertProviderQuotaSnapshot(snapshot);
+    if (!persistQuotaSnapshot(snapshot, res)) return;
   }
 
   if (!snapshot && !contextUpdate) {
@@ -339,8 +398,16 @@ providerQuotasRouter.post('/:provider', (req: Request, res: Response) => {
     return;
   }
 
+  const buckets = parseBucketInputs(body.buckets);
+  if (buckets === false) {
+    res.status(400).json({ error: 'Invalid quota buckets' });
+    return;
+  }
   const snapshot: ProviderQuotaSnapshotInput = {
     provider,
+    buckets,
+    source_version: optionalStringOrNull(body.source_version),
+    account_key: optionalStringOrNull(body.account_key),
     agent_type: body.agent_type,
     status: body.status,
     source: optionalStringOrNull(body.source),
@@ -356,6 +423,6 @@ providerQuotasRouter.post('/:provider', (req: Request, res: Response) => {
     raw_payload: body.raw_payload,
   };
 
-  upsertProviderQuotaSnapshot(snapshot);
+  if (!persistQuotaSnapshot(snapshot, res)) return;
   res.status(202).json({ accepted: true });
 });

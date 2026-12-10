@@ -94,6 +94,22 @@ after(async () => {
 });
 
 describe('Antigravity statusline bridge', () => {
+
+  test('retains simultaneous model pools and count-based buckets', async () => {
+    const res = await postStatusline({ version: '1.5.22', quota: {
+      'gemini-5h': { remaining_fraction: 0.9 },
+      '3p-5h': { remaining_fraction: 0.1 },
+      'argon-weekly': { remaining_amount: 42 },
+    } });
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { accepted: true });
+    const quota = getProviderQuotas().find(q => q.provider === 'antigravity')!;
+    assert.deepEqual(quota.buckets?.map(bucket => [bucket.id, bucket.remaining_percent, bucket.remaining_amount]), [
+      ['3p-5h', 10, null], ['argon-weekly', null, 42], ['gemini-5h', 90, null],
+    ]);
+  });
+
+
   test('getProviderQuotas includes antigravity default snapshot', () => {
     const quotas = getProviderQuotas();
     assert.equal(quotas.length, 3);
