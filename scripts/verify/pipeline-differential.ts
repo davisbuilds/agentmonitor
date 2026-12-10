@@ -850,15 +850,15 @@ export function recordPipelines(options: RecordPipelinesOptions): {
   }
 }
 
-function loadEntries(filePath: string): Map<string, PipelineRowEntry> {
+function loadEntries(filePath: string): { exists: boolean; entries: Map<string, PipelineRowEntry> } {
   const entries = new Map<string, PipelineRowEntry>();
-  if (!fs.existsSync(filePath)) return entries;
+  if (!fs.existsSync(filePath)) return { exists: false, entries };
   for (const line of fs.readFileSync(filePath, 'utf8').split('\n')) {
     if (!line) continue;
     const entry = JSON.parse(line) as PipelineRowEntry;
     entries.set(entry.key, entry);
   }
-  return entries;
+  return { exists: true, entries };
 }
 
 function differingFields(left: PipelineRowEntry | undefined, right: PipelineRowEntry | undefined): string[] {
@@ -875,6 +875,7 @@ export function comparePipelines(evidenceA: string, evidenceB: string) {
     if (!fs.existsSync(dir)) throw new Error(`${dir} does not exist; pass two pipelines evidence directories`);
   }
 
+  const incomplete: string[] = [];
   const summary = {} as Record<PipelineMode, Record<PipelineTable, { a: number; b: number; mismatched: number }>>;
   const mismatches: Array<{
     mode: PipelineMode;
@@ -889,8 +890,12 @@ export function comparePipelines(evidenceA: string, evidenceB: string) {
   for (const mode of PIPELINES_MODES) {
     summary[mode] = {} as Record<PipelineTable, { a: number; b: number; mismatched: number }>;
     for (const table of PIPELINES_TABLES) {
-      const a = loadEntries(path.join(dirA, mode, `${table}.jsonl`));
-      const b = loadEntries(path.join(dirB, mode, `${table}.jsonl`));
+      const loadedA = loadEntries(path.join(dirA, mode, `${table}.jsonl`));
+      const loadedB = loadEntries(path.join(dirB, mode, `${table}.jsonl`));
+      if (!loadedA.exists) incomplete.push(`a: missing table dump ${mode}/${table}.jsonl`);
+      if (!loadedB.exists) incomplete.push(`b: missing table dump ${mode}/${table}.jsonl`);
+      const a = loadedA.entries;
+      const b = loadedB.entries;
       let mismatched = 0;
       for (const key of [...new Set([...a.keys(), ...b.keys()])].sort()) {
         const left = a.get(key);
@@ -926,7 +931,6 @@ export function comparePipelines(evidenceA: string, evidenceB: string) {
     }
   };
 
-  const incomplete: string[] = [];
   const results = [readResult(evidenceA), readResult(evidenceB)];
   for (const [index, result] of results.entries()) {
     const side = index === 0 ? 'a' : 'b';

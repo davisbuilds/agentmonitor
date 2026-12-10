@@ -945,6 +945,17 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(steadyFail.equal, false);
       assert.match(steadyFail.incomplete.join(' '), /steady_writes is 2/);
 
+      const missingA = path.join(dir, 'missing-dump-a');
+      const missingB = path.join(dir, 'missing-dump-b');
+      fs.cpSync(first.directory, missingA, { recursive: true });
+      fs.cpSync(second.directory, missingB, { recursive: true });
+      fs.rmSync(path.join(missingA, PIPELINES_DIR, 'clean', 'events.jsonl'));
+      fs.rmSync(path.join(missingB, PIPELINES_DIR, 'clean', 'events.jsonl'));
+      const missingDumpFail = comparePipelines(missingA, missingB);
+      assert.equal(missingDumpFail.equal, false);
+      assert.match(missingDumpFail.incomplete.join(' '), /a: missing table dump clean\/events\.jsonl/);
+      assert.match(missingDumpFail.incomplete.join(' '), /b: missing table dump clean\/events\.jsonl/);
+
       const runCli = (args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args], { encoding: 'utf8' });
       assert.equal(runCli(['pipelines-compare', first.directory, second.directory, '--json']).status, 0);
       assert.equal(runCli(['pipelines-compare', first.directory, edited.directory, '--json']).status, 1);
