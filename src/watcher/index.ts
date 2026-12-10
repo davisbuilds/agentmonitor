@@ -300,8 +300,10 @@ export function countPendingWatcherUpgrades(
 export interface HarnessUpgradeScope {
   files: readonly string[];
   parserVersion: number;
+  watchUpgradeActive?: boolean;
   importFiles?: readonly string[];
   importParserVersion?: number;
+  importUpgradeActive?: boolean;
 }
 
 export function ensureParserUpgradeRollback(
@@ -315,14 +317,22 @@ export function ensureParserUpgradeRollback(
   for (const scope of scopes) {
     let stale = 0;
     let current = 0;
+    const watchActive = scope.watchUpgradeActive ?? scope.files.length > 0;
     for (const filePath of scope.files) {
-      const row = watcherLookup.get(filePath) as { parser_version: number } | undefined;
+      let row = watcherLookup.get(filePath) as { parser_version: number } | undefined;
+      if (!row) {
+        const resolved = path.resolve(filePath);
+        if (resolved !== filePath) {
+          row = watcherLookup.get(resolved) as { parser_version: number } | undefined;
+        }
+      }
       if (!row) continue;
       if (row.parser_version === scope.parserVersion) current++;
-      else stale++;
+      else if (watchActive) stale++;
     }
 
     if (scope.importParserVersion !== undefined) {
+      const importActive = scope.importUpgradeActive ?? true;
       for (const filePath of scope.importFiles ?? scope.files) {
         let row = importLookup.get(filePath) as { parser_version?: number } | undefined;
         if (!row) {
@@ -333,7 +343,7 @@ export function ensureParserUpgradeRollback(
         }
         if (!row) continue;
         if ((row.parser_version ?? 1) === scope.importParserVersion) current++;
-        else stale++;
+        else if (importActive) stale++;
       }
     }
     states.push({ stale, current });

@@ -117,3 +117,32 @@ test('preserves rollback copy when watcher upgrade finished all files before que
   }]), null);
   assert.equal(fs.readFileSync(rollback, 'utf8'), 'pre-upgrade store');
 });
+
+test('inactive phase progress preserves rollback copy without triggering a backup when only the inactive phase is stale', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 5]]);
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
+  fs.mkdirSync(path.dirname(rollback), { mode: 0o700 });
+  fs.writeFileSync(rollback, 'pre-upgrade store');
+
+  assert.equal(ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl'],
+    parserVersion: 5,
+    watchUpgradeActive: false,
+    importFiles: ['/r/a.jsonl'],
+    importParserVersion: 2,
+    importUpgradeActive: true,
+  }]), null);
+  assert.equal(fs.readFileSync(rollback, 'utf8'), 'pre-upgrade store');
+
+  const noOpStore = store([['/r/b.jsonl', 4]]);
+  noOpStore.db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 2)").run('/r/b.jsonl');
+  assert.equal(ensureParserUpgradeRollback(noOpStore.db, [{
+    files: ['/r/b.jsonl'],
+    parserVersion: 5,
+    watchUpgradeActive: false,
+    importFiles: ['/r/b.jsonl'],
+    importParserVersion: 2,
+    importUpgradeActive: true,
+  }]), null);
+  assert.equal(fs.existsSync(noOpStore.rollback), false);
+});

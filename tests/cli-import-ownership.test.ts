@@ -17,6 +17,7 @@ const { getDb, closeDb } = await import('../src/db/connection.js');
 const { initSchema } = await import('../src/db/schema.js');
 const { acquireRuntimeOwnership, readRuntimeOwner } = await import('../src/runtime-ownership.js');
 const { runImportAsync } = await import('../src/import/index.js');
+const { codexHarnessAdapter } = await import('../src/harnesses/codex.js');
 const { syncSessionFileDetailed, syncCodexSessionFileDetailed } = await import('../src/watcher/index.js');
 
 const claudeProject = path.join(claudeDir, 'projects', '-tmp-ownership-test');
@@ -207,4 +208,30 @@ test('interval fallback keys on import_state: zero reads for current files and n
   }, db);
   assert.equal(recovered.skippedFiles, 0);
   assert.ok(recovered.totalEventsImported >= 2, 'interval fallback must import when import_state is stale even if watched_files is current');
+});
+
+test('amon import preserves an existing rollback copy when watcher parser upgrade already ran', () => {
+  resetStore();
+  const db = getDb();
+  const resolvedCodexFile = path.resolve(codexFile);
+  db.prepare(
+    "INSERT INTO watched_files (file_path, file_hash, status, parser_version) VALUES (?, 'w-hash', 'parsed', ?)",
+  ).run(resolvedCodexFile, codexHarnessAdapter.watcherParserVersion);
+  db.prepare(
+    "INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'i-hash', 100, 'codex', 1, ?)",
+  ).run(resolvedCodexFile, codexHarnessAdapter.importParserVersion - 1);
+
+  const rollbackPath = path.join(path.dirname(dbPath), 'backups', 'rollback.db');
+  fs.mkdirSync(path.dirname(rollbackPath), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(rollbackPath, 'pre-upgrade store');
+  try {
+    const result = invokeCli(['import', '--source', 'codex', '--json']);
+    assert.equal(result.status, 0, result.stderr);
+    const state = db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?')
+      .get(resolvedCodexFile) as { parser_version: number } | undefined;
+    assert.equal(state?.parser_version, codexHarnessAdapter.importParserVersion);
+    assert.equal(fs.readFileSync(rollbackPath, 'utf8'), 'pre-upgrade store');
+  } finally {
+    fs.rmSync(rollbackPath, { force: true });
+  }
 });

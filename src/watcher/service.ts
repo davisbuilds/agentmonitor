@@ -254,10 +254,10 @@ export async function startWatcher(
   ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
     files: adapter.discoverSessionFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
     parserVersion: adapter.watcherParserVersion,
-    ...(schedulerEnabled ? {
-      importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
-      importParserVersion: adapter.importParserVersion,
-    } : {}),
+    watchUpgradeActive: true,
+    importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+    importParserVersion: adapter.importParserVersion,
+    importUpgradeActive: schedulerEnabled,
   })));
   sweepController = new AbortController();
   const { signal } = sweepController;
