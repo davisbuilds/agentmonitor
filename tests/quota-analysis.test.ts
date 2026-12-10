@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ProviderName } from '../src/db/queries.js';
 import Database from 'better-sqlite3';
 import { analyzeQuotaDatabase } from '../scripts/verify/quota-analysis.js';
 
@@ -41,11 +42,11 @@ function add(db: Database.Database, row: Reading) {
   const keys = Object.keys(row);
   db.prepare(`INSERT INTO provider_quota_bucket_history (${keys.join(',')}) VALUES (${keys.map(key => `@${key}`).join(',')})`).run(row);
 }
-function run(rows: Reading[], at = now) {
+function run(rows: Reading[], at = now, options: { assumeSingleAccount?: ProviderName[] } = {}) {
   const db = fixture();
   try {
     for (const row of rows) add(db, row);
-    return analyzeQuotaDatabase(db, at);
+    return analyzeQuotaDatabase(db, at, options);
   } finally { db.close(); }
 }
 
@@ -220,4 +221,66 @@ test('backwards or overlapping receipt timestamps are blocked rather than sorted
     assert.equal(recovered.segments.length, 3);
     assert.equal(recovered.current.models.recent_hour, null);
   }
+});
+
+
+test('explicit provider assumptions allow unknown identity without manufacturing it or altering history', () => {
+  const rows = [reading(-1, 60, { account_key: null, end_reason: 'changed' }), reading(0, 70, { account_key: null })];
+  const db = fixture();
+  try {
+    for (const row of rows) add(db, row);
+    const before = db.prepare('SELECT * FROM provider_quota_bucket_history').all();
+    const defaultReport = analyzeQuotaDatabase(db, now);
+    assert.ok(defaultReport.measurements.series[0].current.blockers.includes('unknown_account'));
+    const report = analyzeQuotaDatabase(db, now, { assumeSingleAccount: ['codex'] });
+    const series = report.measurements.series[0];
+    assert.equal(series.current.models.recent_hour?.rate_per_hour, 10);
+    assert.equal(series.segments[0].account, null);
+    assert.ok(series.current.warnings.includes('assumed_single_account_per_provider'));
+    assert.equal(report.observations.account_scope.mode, 'selected_provider_single_account_assumptions');
+    assert.deepEqual(report.observations.account_scope.assumed_providers, ['codex']);
+    assert.deepEqual(db.prepare('SELECT * FROM provider_quota_bucket_history').all(), before);
+    assert.ok(analyzeQuotaDatabase(db, now, { assumeSingleAccount: ['claude'] })
+      .measurements.series[0].current.blockers.includes('unknown_account'));
+  } finally { db.close(); }
+});
+
+test('assumptions never join identities, sources, resets or collection boundaries', () => {
+  for (const fields of [{ account_key: 'known' }, { source: 'different' }, { resets_at: iso(reset + hour) },
+    { start_reason: 'gap' }, { start_reason: 'failure' }]) {
+    const report = run([reading(-1, 60, { account_key: null, end_reason: 'changed' }),
+      reading(0, 70, { account_key: null, ...fields })], now, { assumeSingleAccount: ['codex'] });
+    assert.equal(report.measurements.series[0].segments.length, 2);
+    assert.equal(report.measurements.series[0].current.models.recent_hour, null);
+  }
+});
+
+test('conflicting observed accounts reject only that provider unknown-identity assumption across its pools', () => {
+  const report = run([reading(-2, 40, { account_key: 'first', end_reason: 'context_changed' }),
+    reading(-1, 50, { account_key: 'second', start_reason: 'context_changed', end_reason: 'changed' }),
+    reading(0, 60, { account_key: 'second' }),
+    reading(-1, 60, { bucket_id: 'unknown', account_key: null, end_reason: 'changed' }),
+    reading(0, 70, { bucket_id: 'unknown', account_key: null }),
+    reading(-1, 60, { provider: 'claude', account_key: null, end_reason: 'changed' }),
+    reading(0, 70, { provider: 'claude', account_key: null })], now, { assumeSingleAccount: ['claude', 'codex'] });
+  const [known, unknown, otherProvider] = report.measurements.series;
+  assert.equal(known.current.models.recent_hour?.rate_per_hour, 10);
+  assert.equal(unknown.current.models.persistence, null);
+  assert.ok(unknown.current.blockers.includes('single_account_assumption_conflicts_with_observed_accounts'));
+  assert.equal(otherProvider.current.models.recent_hour?.rate_per_hour, 10);
+  assert.deepEqual(report.observations.account_scope.providers[0], {
+    provider: 'codex', observed_identity_count: 2, unknown_identity_assumption: 'conflicting_observed_accounts',
+  });
+});
+
+test('explicit assumptions permit paired backtests but retain all other eligibility rules', () => {
+  const rows = [reading(-1, 60, { account_key: null, end_reason: 'changed' }),
+    reading(0, 70, { account_key: null, end_reason: 'changed' }), reading(8.9, 80, { account_key: null })];
+  const result = run(rows, reset + hour, { assumeSingleAccount: ['codex'] }).measurements.series[0];
+  const nine = result.backtests.find(b => b.horizon_hours === 9)!;
+  assert.equal(nine.paired_segments, 1);
+  assert.equal(nine.pairs[0].models.recent_hour.reset_used_percent, 160);
+  const blocked = run(rows.map(row => ({ ...row, source: null })), reset + hour,
+    { assumeSingleAccount: ['codex'] }).measurements.series[0];
+  assert.equal(blocked.backtests.find(b => b.horizon_hours === 9)!.paired_segments, 0);
 });

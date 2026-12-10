@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { ProviderName } from '../../src/db/queries.js';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -22,7 +23,7 @@ export const probes = [
     description: 'Per-pool quota coverage and continuity-aware persistence versus pace backtests, with explicit forecast blockers',
     limits: [
       'Read-only per-pool history; legacy samples provide separate coverage only, with no credentials, provider requests, or database changes',
-      'Never joins across collection breaks, context changes or reset changes; unknown account/source identity blocks models',
+      'Never joins across collection breaks, context changes or reset changes; unknown source blocks models, and unknown accounts require explicit selected-provider assumptions without conflicting observed identities',
       'Uses only recorded endpoints at or before each cutoff; held intervals are never interpolated using future observations',
       'Scores persistence, recent-hour and whole-window pace on the same eligible segments; a near-reset observation is a proxy outcome, not an independent completed cycle',
       'Constant-pace scenarios are not calibrated predictions; usage may change, and exhaustion times are unvalidated',
@@ -178,6 +179,7 @@ export function probeById(id: string) {
 }
 
 export interface ProbeOptions {
+  assumeSingleAccount?: ProviderName[];
   db?: string;
   url?: string;
   agent?: string;
