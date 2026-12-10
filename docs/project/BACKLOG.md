@@ -118,19 +118,50 @@ so later readers know what still needs checking.
   nested transcripts over duplicate audit records. Do not claim full desktop
   coverage from local coding samples alone.
 
-### Converge v1 (`events`/`sessions`) and v2 (`browsing_sessions`/`session_items`) write paths
+### Share Stage B transcript record decoders between watcher and import
 
-- **What** — Share transcript reads and selected record decoders between the
-  Claude and Codex event import and watcher paths. Antigravity already feeds
-  both paths from one watcher snapshot.
-- **Why or evidence** — On 2026-12-09, the Claude and Codex import paths accept
-  pre-read content and an explicit database handle, and `verify probe pipelines`
-  and `pipelines-compare` check output parity. The watcher still leaves event
-  reconciliation to a separate trigger. See the
+- **What** — Extract one shared implementation for each of the seven duplicated
+  Claude and Codex record interpretations left after Stage A converged the
+  transcript-read trigger (`SC-08`):
+  1. Codex inherited-history boundary (`src/parser/codex-subagent-boundary.ts`,
+     `src/import/codex.ts`, `src/parser/codex-sessions.ts`);
+  2. Codex `token_count` envelope decoder (shared `{ total, last,
+     modelContextWindow }` decoding while preserving cumulative billing deltas
+     vs single-turn context occupancy);
+  3. Codex paginated-family detection across watcher and import;
+  4. Claude child-agent identity and handle;
+  5. Claude project source derivation;
+  6. Claude mode aggregation (first-vs-last `entrypoint`/`promptSource`);
+  7. Codex session-id derivation (including fixing the latent filename-fallback
+     ordering bug in `src/import/codex.ts`).
+- **Why or evidence** — Stage A converged live reads onto the watcher pass with
+  throttled per-file imports, `import_state`-keyed interval fallback, and
+  exclusive CLI `amon import` ownership, leaving output identical to baseline.
+  Duplicated decoders remain a drift surface between `events`/`sessions` and
+  `browsing_sessions`/`session_items`; see the
   [convergence spec](../specs/2026-12-09-provider-write-path-convergence-spec.md)
-  and the [implementation plan](../plans/2026-12-09-provider-write-path-convergence-plan.md).
-- **Next** — Resume at watcher integration and recovery, then share the
-  decoders listed in the spec. A unified parser needs a separate decision.
+  and [implementation plan](../plans/2026-12-09-provider-write-path-convergence-plan.md).
+- **Next** — Execute Task 7 of the plan one PR per decoder, proven by
+  `verify pipelines-compare` with declared ratios and extending
+  `ensureParserUpgradeRollback` to cover `import_state.parser_version` in the
+  first PR that bumps an import parser version. A single unified parser needs a
+  separate decision.
+
+### Guard emptied or truncated transcripts against deleting imported events
+
+- **What** — An emptied (0-byte) or truncated transcript still reconciles to
+  deleting its owned rows in `events`, whereas a missing (`ENOENT`) transcript
+  retains its historical events.
+- **Why or evidence** — During Stage A convergence (2026-12-09), keeping
+  existing per-file reconciliation behavior on empty/truncated files was
+  required for zero-difference parity (`SC-03`, plan critique finding N-A). A
+  transient atomic rewrite or accidental truncation on disk can therefore strip
+  previously imported usage rows if a reconcile runs while the file is empty or
+  short.
+- **Next** — Decide whether zero-byte or abruptly shortened transcripts should
+  defer or skip destructive reconciliation (distinct from intentional parser
+  rewrites), then add a targeted guard with fixtures covering atomic editor
+  rewrites, intentional re-parses, and true log deletion.
 
 ### Codex thread names and app-job detection
 

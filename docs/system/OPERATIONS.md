@@ -73,11 +73,16 @@ read-only snapshot reader (`src/import/antigravity/snapshot.ts`) to update brows
 tables and `events`/`sessions` in one pass. Conversations active within
 `AGENTMONITOR_SESSION_TIMEOUT` become `active` and older imports stay `ended`.
 
-With auto-import enabled, the first event import is scheduled 5 seconds after
-warmup attempts finish, with periodic runs every `AGENTMONITOR_AUTO_IMPORT_MINUTES`
-(default 10).
-`--no-import` or an interval of `0` disables these runs. Event import runs
-synchronously and a large import can delay requests.
+With auto-import enabled, Claude and Codex watcher passes check `import_state`
+staleness on every file pass and trigger a throttled per-file event import
+(default `AGENTMONITOR_IMPORT_THROTTLE_SECONDS=30`) reusing the transcript
+bytes already read by the watcher. As a fallback, a periodic sweep runs 5
+seconds after warmup attempts finish and every
+`AGENTMONITOR_AUTO_IMPORT_MINUTES` (default 10), keyed strictly on
+`import_state` stamps so current files are skipped without reading disk.
+`--no-import` or an interval of `0` disables both the watcher-triggered import
+scheduler and the periodic fallback. Event import runs synchronously per file
+and a very large transcript can briefly delay requests.
 
 ### Provider Quota Polling
 
@@ -349,10 +354,15 @@ reasoning, or diff fidelity.
 Use `amon import --help`, `amon import benchmark --help`, and
 `amon sync sessions --help` for the current flags. The important distinction is:
 
-- `amon import` reconstructs event history and cost-bearing rows.
+- `amon import` reconstructs event history and cost-bearing rows. When writing
+  to a file-backed database, it acquires runtime ownership before opening the
+  store and refuses if an AgentMonitor server already owns it (the running
+  server already imports transcripts); stop the server first or pass `--dry-run`
+  to preview read-only alongside a running server.
 - `amon sync sessions` reconstructs browsing sessions, messages, turns, items, tool
   calls, and transcript-derived analytics across `--source claude|codex|antigravity|all`
-  (with optional `--claude-dir`, `--codex-home`, and `--antigravity-dir`).
+  (with optional `--claude-dir`, `--codex-home`, and `--antigravity-dir`). It stays
+  browse-only and does not write `events` or `import_state`.
 
 `import_state` and `watched_files` protect those paths independently. If browser
 tables are restored, cleared, or fall behind while watcher hashes survive, normal
