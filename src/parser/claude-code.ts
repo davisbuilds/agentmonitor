@@ -9,9 +9,8 @@ import {
   type SessionContextObservation,
 } from '../skills/context-observations.js';
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
-import { projectNameFromCwd } from '../util/project-identity.js';
 import { promptTitleFromTexts } from './session-title.js';
-import { decodeClaudeChildAgent } from './shared-decoders.js';
+import { decodeClaudeChildAgent, resolveClaudeProject } from './shared-decoders.js';
 import { claudeSpawnedAgentId, SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
 
 const CATEGORY_MAP: Record<string, string> = {
@@ -181,30 +180,6 @@ function previewTextFromBlocks(blocks: ContentBlock[], isMeta: boolean): string 
   )));
 }
 
-
-function projectFromPath(filePath: string): string | null {
-  const parts = filePath.split('/');
-  const projectsIdx = parts.indexOf('projects');
-  if (projectsIdx >= 0 && projectsIdx + 1 < parts.length) {
-    const encodedDir = parts[projectsIdx + 1];
-    // WHY: A hyphen in a Claude project directory can represent a separator or a literal part of a
-    // name.
-
-    const match = encodedDir.match(/^-(?:Users|home)-[^-]+-(.+)$/);
-    if (match) {
-      const remainder = match[1];
-      const knownDirs = ['Dev', 'Documents', 'Projects', 'repos', 'code', 'src', 'work', 'projects', 'workspace', 'git'];
-      for (const dir of knownDirs) {
-        const dirIdx = remainder.indexOf(dir + '-');
-        if (dirIdx >= 0) {
-          return remainder.slice(dirIdx + dir.length + 1);
-        }
-      }
-      return remainder;
-    }
-  }
-  return null;
-}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
@@ -706,7 +681,7 @@ export function parseSessionChunk(
 
   // WHY: The recorded cwd distinguishes hyphens inside a directory name from path separators in its
   // encoded name.
-  const project = firstCwd ? projectNameFromCwd(firstCwd) : (filePath ? projectFromPath(filePath) : null);
+  const project = resolveClaudeProject(firstCwd, filePath);
   const childAgent = decodeClaudeChildAgent(sessionId, explicitAgentHandle);
   if (childAgent) {
     relationshipType = 'subagent';

@@ -687,6 +687,6 @@ test('watched serve blocks auto-import scheduling when parser-upgrade rollback b
     assert.doesNotMatch(stdout, /Auto-import: every/, 'auto-import timer must not be scheduled when backup fails');
   } finally {
     await stopChild(child);
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
