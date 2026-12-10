@@ -59,6 +59,21 @@ test('createConfig parses live tab and privacy settings', () => {
   assert.equal(config.live.diffPayloadMaxBytes, 4096);
 });
 
+test('Antigravity quota polling is enabled with a bounded cadence and explicit executable override', () => {
+  const defaults = createConfig({}, repoRoot).quotas;
+  assert.equal(defaults.antigravityPollEnabled, true);
+  assert.equal(defaults.antigravityPollIntervalMs, 300_000);
+  assert.equal(defaults.antigravityCommand, 'agy');
+  const custom = createConfig({
+    AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED: 'false',
+    AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS: '1',
+    AGENTMONITOR_ANTIGRAVITY_COMMAND: ' /example/agy ',
+  }, repoRoot).quotas;
+  assert.equal(custom.antigravityPollEnabled, false);
+  assert.equal(custom.antigravityPollIntervalMs, 300_000);
+  assert.equal(custom.antigravityCommand, '/example/agy');
+});
+
 test('createConfig parses sync exclude patterns', () => {
   const config = createConfig({
     AGENTMONITOR_SYNC_EXCLUDE_PATTERNS: ' vercel-plugin, nested/sessions , vercel-plugin ,, ',
