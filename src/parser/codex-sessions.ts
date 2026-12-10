@@ -322,14 +322,8 @@ export function parseCodexSessionChunk(
   if (!state) {
     const boundary = findSubagentBoundary(lines.map(entry => entry.line));
     if (boundary.kind === 'unresolved') resumable = false;
-    if (boundary.kind === 'resolved') {
-      const preBoundary = lines.slice(0, boundary.line);
-      const copyStart = preBoundary.findIndex(entry =>
-        entry.line.type === 'turn_context' || entry.line.type === 'compacted');
-      const inherited = copyStart >= 0 && preBoundary.slice(copyStart).some(entry =>
-        entry.line.type === 'turn_context'
-        || (entry.line.type === 'event_msg' && entry.line.payload?.type === 'token_count'));
-      if (inherited) lines.splice(copyStart, boundary.line - copyStart);
+    if (boundary.inheritedSpan) {
+      lines.splice(boundary.inheritedSpan.start, boundary.inheritedSpan.end - boundary.inheritedSpan.start);
     }
     if (!lines.some(({ line }) => line.type === 'session_meta' && line.payload)) resumable = false;
   }

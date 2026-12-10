@@ -266,8 +266,12 @@ function ownCodexRecords(
     payload: asRecord(row.payload),
   })), meta.thread_source === 'subagent');
   if (boundary.kind !== 'resolved') throw new Error('Unresolved Codex subagent boundary');
-  coverage.copiedRecords += boundary.line - 1;
-  return records.slice(boundary.line);
+  const span = boundary.inheritedSpan;
+  if (span) {
+    coverage.copiedRecords += span.end - span.start;
+    return [...records.slice(1, span.start), ...records.slice(span.end)];
+  }
+  return records.slice(1);
 }
 
 function* readCodexEvents(

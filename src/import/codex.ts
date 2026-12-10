@@ -3,7 +3,7 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent } from '../contracts/event-contract.js';
-import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
+import { findSubagentBoundary, isInheritedSubagentLine } from '../parser/codex-subagent-boundary.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { parsePatchMeta } from '../otel/parser.js';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
@@ -152,7 +152,8 @@ export function parseCodexFile(
   }
   // WHY: Before the fork boundary, copied lines advance the counter but still belong to the parent.
   const boundary = findSubagentBoundary(parsedLines);
-  const ownFrom = Math.max(boundary.kind === 'resolved' ? boundary.line : 0, options?.history?.ownFromLine ?? 0);
+  const paginatedOwnFrom = options?.history?.ownFromLine ?? 0;
+  const isInheritedLine = (lineIndex: number): boolean => isInheritedSubagentLine(boundary, lineIndex, paginatedOwnFrom);
   let inheritedCountersSkipped = 0;
   // WHY: A falling cumulative counter marks a reset; later growth is new usage.
   let counterResets = 0;
@@ -173,7 +174,7 @@ export function parseCodexFile(
       originator = line.payload.originator;
     }
     if (
-      line.type === 'turn_context' && !firstTurnModel && lineIndex >= ownFrom
+      line.type === 'turn_context' && !firstTurnModel && !isInheritedLine(lineIndex)
       && typeof line.payload.model === 'string'
     ) {
       firstTurnModel = line.payload.model;
@@ -202,20 +203,21 @@ export function parseCodexFile(
   const counterGrowth = { input: 0, output: 0 };
   for (const [lineIndex, line] of parsedLines.entries()) {
     if (options?.usageInstrument === 'counter') break;
+    const inherited = isInheritedLine(lineIndex);
     if (!line) {
-      if (lineIndex >= ownFrom && lineIndex < parsedLines.length - 1) unreadable = true;
+      if (!inherited && lineIndex < parsedLines.length - 1) unreadable = true;
       continue;
     }
     const counted = line.type === 'event_msg' && line.payload?.type === 'token_count' ? line.payload.info?.total_token_usage : undefined;
     if (counted) {
       const current = { input: counted.input_tokens ?? 0, output: counted.output_tokens ?? 0 };
-      if (lineIndex >= ownFrom) {
+      if (!inherited) {
         counterGrowth.input += Math.max(0, current.input - lastCounter.input);
         counterGrowth.output += Math.max(0, current.output - lastCounter.output);
       }
       lastCounter = current;
     }
-    if (lineIndex < ownFrom) {
+    if (inherited) {
       const record = line.type === 'token_usage_record' ? asUsageRecord(line) : null;
       if (record && normalizeCodexSessionId(record.thread_id) === sessionId) inheritedThread = record.thread;
       continue;
@@ -329,7 +331,7 @@ export function parseCodexFile(
 
   for (const [lineIndex, line] of parsedLines.entries()) {
     if (!line) continue;
-    const inherited = lineIndex < ownFrom;
+    const inherited = isInheritedLine(lineIndex);
 
     if (line.type === 'session_meta') {
       const eventId = crypto
