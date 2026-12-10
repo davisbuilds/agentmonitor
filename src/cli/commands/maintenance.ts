@@ -94,35 +94,57 @@ export function registerMaintenanceCommands(): void {
       const to = parseDateOption(parsed.values.get('--to'), '--to');
 
       const { runImport } = await import('../../import/index.js');
+      const { resolveDbPath } = await import('../../db-path.js');
+      const { acquireRuntimeOwnership, RuntimeOwnershipError } = await import('../../runtime-ownership.js');
       const dryRun = parsed.flags.has('--dry-run');
-      const { db, closeDb } = await (dryRun ? initReadOnlyDb() : initWriteDb());
+      let ownership: ReturnType<typeof acquireRuntimeOwnership> | undefined;
+      if (!dryRun) {
+        const dbPath = resolveDbPath();
+        if (dbPath !== ':memory:') {
+          try {
+            ownership = acquireRuntimeOwnership(dbPath);
+          } catch (error) {
+            if (error instanceof RuntimeOwnershipError) {
+              throw new CliError(
+                `${error.message}\nThe running AgentMonitor server already imports transcripts; stop the server or pass --dry-run.`,
+              );
+            }
+            throw error;
+          }
+        }
+      }
       try {
-        const result = runImport({
-          source,
-          from: from ? new Date(from) : undefined,
-          to: to ? new Date(to) : undefined,
-          dryRun,
-          force: parsed.flags.has('--force'),
-          claudeDir: parsed.values.get('--claude-dir'),
-          codexDir: parsed.values.get('--codex-dir'),
-          antigravityDir: parsed.values.get('--antigravity-dir'),
-        }, db);
-        const payload = {
-          dry_run: dryRun,
-          source,
-          total_files: result.totalFiles,
-          skipped_files: result.skippedFiles,
-          parser_upgrades: result.parserUpgrades ?? 0,
-          events_found: result.totalEventsFound,
-          events_imported: result.totalEventsImported,
-          events_refreshed: result.totalEventsRefreshed,
-          events_removed: result.totalEventsRemoved,
-          duplicates: result.totalDuplicates,
-          files: result.files,
-        };
-        printSummary(ctx, 'Import results', payload);
+        const { db, closeDb } = await (dryRun ? initReadOnlyDb() : initWriteDb());
+        try {
+          const result = runImport({
+            source,
+            from: from ? new Date(from) : undefined,
+            to: to ? new Date(to) : undefined,
+            dryRun,
+            force: parsed.flags.has('--force'),
+            claudeDir: parsed.values.get('--claude-dir'),
+            codexDir: parsed.values.get('--codex-dir'),
+            antigravityDir: parsed.values.get('--antigravity-dir'),
+          }, db);
+          const payload = {
+            dry_run: dryRun,
+            source,
+            total_files: result.totalFiles,
+            skipped_files: result.skippedFiles,
+            parser_upgrades: result.parserUpgrades ?? 0,
+            events_found: result.totalEventsFound,
+            events_imported: result.totalEventsImported,
+            events_refreshed: result.totalEventsRefreshed,
+            events_removed: result.totalEventsRemoved,
+            duplicates: result.totalDuplicates,
+            files: result.files,
+          };
+          printSummary(ctx, 'Import results', payload);
+        } finally {
+          closeDb();
+        }
       } finally {
-        closeDb();
+        ownership?.release();
       }
     },
   });

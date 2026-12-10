@@ -280,13 +280,23 @@ size, nanosecond mtime, and `parser_version` match the recorded state is skipped
 without a read; a cleared hash or a `parser_version` mismatch forces a full
 re-parse (bypassing in-memory watcher checkpoints and forcing live
 `session_turns`/`session_items` rebuilds even when `messages.content` is
-unchanged). Scheduled runtime auto-import runs via `runImportAsync({ coordinateWithWatcher: true })`,
-yielding between files with `setImmediate`, honoring `AbortSignal`, and
-coordinating through `src/watcher/sync-coordinator.ts` so active/pending watcher
-files and active harness sweeps are skipped and watched Antigravity snapshots
-are not double-read, while `amon import`, `amon import --dry-run`, and
-`amon sync sessions --dry-run` run uncoordinated and preview pending
-`parser_upgrades` on a read-only SQLite handle.
+unchanged). During runtime, the Claude and Codex watcher passes check
+`import_state` staleness on every file pass and trigger a throttled per-file
+event import via `src/watcher/import-scheduler.ts` (`AGENTMONITOR_IMPORT_THROTTLE_SECONDS`,
+default 30s), reusing the bytes or per-member read cache already read by the
+watcher while keeping `watched_files` and `import_state` transactions and
+parser versions independent. Scheduled periodic auto-import stays as a fallback
+via `runImportAsync({ coordinateWithWatcher: true })`, keyed strictly on
+`import_state` (with no `watched_files` shortcut so current files perform zero
+transcript reads while stale files still recover), yielding between files with
+`setImmediate`, honoring `AbortSignal`, and coordinating through
+`src/watcher/sync-coordinator.ts` so active/pending watcher files and active
+harness sweeps are skipped and watched Antigravity snapshots are not
+double-read. `amon import` acquires runtime ownership before opening the write
+database and refuses while a server owns the store (since the server already
+imports transcripts); `amon import --dry-run` and `amon sync sessions --dry-run`
+run read-only alongside a running server and preview pending `parser_upgrades`
+on a read-only SQLite handle, while `amon sync sessions` remains browse-only.
 
 Imported events carry compact, opaque `source_ref` provenance
 (`src/import/source-ref.ts`: `cc:<12hex>:u:<uuid>` or `cc:<12hex>:L<line>` for
@@ -671,11 +681,11 @@ heartbeats, disconnect cleanup, and backpressure behavior; neither replaces stor
 state. Exact stream routes and payload wiring live in their route and emitter
 modules.
 
-A periodic auto-import that changes anything sends a `session_update` of
-`{ type: 'auto_import', imported, refreshed, removed }`. Those fields count the rows
-it inserted, rewrote, and removed because their Codex rollout no longer produces
-them. The app's Monitor store treats it as a refresh signal, not as a delta to
-apply.
+A watcher-triggered or periodic auto-import that changes anything sends a
+`session_update` of `{ type: 'auto_import', imported, refreshed, removed }`.
+Those fields count the rows it inserted, rewrote, and removed because their
+transcript no longer produces them. The app's Monitor store treats it as a
+refresh signal, not as a delta to apply.
 
 The server owns the Monitor's session lifecycle (`sessions.status`: `active`,
 `idle`, `ended`; vocabulary in `src/contracts/session-lifecycle.ts`). The idle
