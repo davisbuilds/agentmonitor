@@ -249,6 +249,11 @@ so later readers know what still needs checking.
 - **Next**: use `pnpm --silent verify probe quota-forecast --json` to inspect
   per-pool coverage and compare conditional pace methods on eligible observed
   outcomes. Keep legacy evidence separate from schema-37 collection continuity.
+  Inspect source and identity transitions: alternating native/statusline collectors
+  or known/unknown account metadata can repeatedly split healthy collection before
+  the recent-hour method reaches its required 45-minute span. Selected-provider
+  single-account assumptions remove missing-identity blockers without joining
+  those boundaries; more elapsed collection time alone may not solve this.
 - **Revisit when**: the new history has enough observed coverage across weekly
   resets. Compare held-out forecasts against a simple pace baseline, report
   eligible coverage, and withhold estimates across unknown gaps or identities.
