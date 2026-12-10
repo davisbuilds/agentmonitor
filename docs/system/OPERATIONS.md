@@ -1322,6 +1322,7 @@ pnpm --silent verify probe hotspots --db <snapshot> --json   # slowest reads beh
 pnpm --silent verify probe reclaim --json                    # what database compact would free
 pnpm --silent verify probe index-audit --json                # which events indexes statements still need
 pnpm --silent verify probe readers --db <snapshot-file> --json  # digests of what every payload reader serves
+pnpm --silent verify probe subagent-links --json             # subagent link coverage and why the rest are unlinked
 pnpm --silent verify readers-compare <evidence-a> <evidence-b> --json  # exit 0 when two readers runs match
 ```
 
@@ -1479,6 +1480,25 @@ pnpm --silent verify probe item-integrity --db <snapshot-file> --json
 pnpm --silent verify probe item-integrity --db <snapshot-file> --convert-copy <new-dir> --json
 ```
 
+`subagent-links` measures how many subagent sessions a spawn call links to, per
+agent, on a read-only connection. It sorts every unlinked subagent into one of
+three causes:
+
+- `unlinked_parent_absent`: the store has no parent session.
+- `unlinked_named_in_store`: a stored spawn call's handle, or for Claude an
+  `agentId:` line in a stored result of the parent or a sibling, names the
+  subagent, yet no call links to it. This is a linking defect.
+- `unlinked_unnamed`: the store holds no record of the spawn. Typical causes are
+  a parent transcript that was deleted before it recorded the spawn, or that never
+  recorded it, and a skill forked by a slash command.
+
+`linkable_coverage` is linked / (linked + `unlinked_named_in_store`). Track it
+rather than raw `coverage`, which also counts spawns the store never received.
+
+```bash
+pnpm --silent verify probe subagent-links --db <snapshot-file> --json
+```
+
 Schema version 36 adds `browsing_sessions.agent_handle` and
 `tool_calls.subagent_handle`, which link spawn calls to the subagent sessions
 they started. It also clears links on tools that never start a subagent. The
@@ -1499,6 +1519,15 @@ parser version again. The first start re-parses every Codex rollout in the
 startup sweep (about a minute and a half on a store of about 3 GB). This adds
 the `agent` turns and replaces stored ciphertext in tool arguments with markers.
 Pins move with their messages.
+
+Schema version 38 links Claude spawn calls from the result text the store
+already holds. A Claude subagent's own transcript records its Agent results
+without `toolUseResult`. Sessions whose transcripts were deleted before v36 were
+never re-parsed for handles. In both cases the stored result keeps the
+`agentId:` line Claude Code appends, and the upgrade links the call from it. It
+also gives every Claude `agent-` session the handle its id carries. The upgrade
+only fills empty link columns and needs no re-parse or rollback copy. To hand the
+store back to a v37 build, set `PRAGMA user_version = 37` while no server runs.
 
 Whenever a start or `amon sync sessions` finds session files recorded under an
 older parser version, it first writes and validates

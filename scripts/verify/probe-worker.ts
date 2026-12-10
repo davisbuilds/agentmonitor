@@ -174,6 +174,71 @@ async function monitorStats(options: ProbeOptions) {
   };
 }
 
+async function subagentLinks() {
+  const db = openReadOnly(request.target!.path);
+  try {
+    const share = (part: number, whole: number) => whole > 0 ? Math.round((part / whole) * 10_000) / 10_000 : null;
+    const children = db.prepare(`
+      SELECT c.id, c.agent, c.parent_session_id, c.agent_handle, substr(c.started_at, 1, 7) AS month,
+        EXISTS (SELECT 1 FROM tool_calls t WHERE t.subagent_session_id = c.id) AS linked,
+        EXISTS (SELECT 1 FROM browsing_sessions p WHERE p.id = c.parent_session_id) AS parent_present
+      FROM browsing_sessions c WHERE c.relationship_type = 'subagent'
+    `).all() as Array<{ id: string; agent: string; parent_session_id: string | null; agent_handle: string | null; month: string | null; linked: number; parent_present: number }>;
+    const namedByCall = db.prepare(`
+      SELECT 1 FROM tool_calls t
+      WHERE t.subagent_handle = @handle
+        AND t.session_id IN (SELECT @parent UNION ALL SELECT id FROM browsing_sessions WHERE parent_session_id = @parent)
+      LIMIT 1
+    `);
+    const namedByClaudeResult = db.prepare(`
+      SELECT 1 FROM messages m
+      WHERE m.session_id IN (SELECT @parent UNION ALL SELECT id FROM browsing_sessions WHERE parent_session_id = @parent)
+        AND m.role = 'user' AND instr(m.content, @needle) > 0
+      LIMIT 1
+    `);
+    const agents: Record<string, Record<string, unknown>> = {};
+    for (const agent of [...new Set(children.map(row => row.agent))].sort()) {
+      const rows = children.filter(row => row.agent === agent);
+      const counts = { subagent_sessions: rows.length, linked: 0, unlinked_parent_absent: 0, unlinked_named_in_store: 0, unlinked_unnamed: 0 };
+      const unlinkedByMonth: Record<string, Record<string, number>> = {};
+      for (const row of rows) {
+        if (row.linked) { counts.linked++; continue; }
+        let bucket: 'unlinked_parent_absent' | 'unlinked_named_in_store' | 'unlinked_unnamed';
+        const handle = row.agent_handle ?? (agent === 'claude' && row.id.startsWith('agent-') ? row.id.slice('agent-'.length) : null);
+        if (!row.parent_present || !row.parent_session_id) bucket = 'unlinked_parent_absent';
+        else if (handle && (namedByCall.get({ handle, parent: row.parent_session_id })
+          || (agent === 'claude' && namedByClaudeResult.get({ parent: row.parent_session_id, needle: `agentId: ${handle}` })))) bucket = 'unlinked_named_in_store';
+        else bucket = 'unlinked_unnamed';
+        counts[bucket]++;
+        const month = row.month ?? 'unknown';
+        unlinkedByMonth[month] ??= {};
+        unlinkedByMonth[month][bucket] = (unlinkedByMonth[month][bucket] ?? 0) + 1;
+      }
+      const calls = db.prepare(`
+        SELECT COUNT(*) AS spawn_calls,
+          SUM(t.subagent_handle IS NOT NULL OR t.subagent_session_id IS NOT NULL) AS named,
+          SUM(EXISTS (SELECT 1 FROM browsing_sessions c WHERE c.id = t.subagent_session_id)) AS linked_to_stored_child
+        FROM tool_calls t JOIN browsing_sessions s ON s.id = t.session_id
+        WHERE s.agent = ? AND t.tool_name IN ('Agent', 'Task', 'spawn_agent', 'invoke_subagent')
+      `).get(agent) as { spawn_calls: number; named: number | null; linked_to_stored_child: number | null };
+      agents[agent] = {
+        ...counts,
+        coverage: share(counts.linked, counts.subagent_sessions),
+        linkable_coverage: share(counts.linked, counts.linked + counts.unlinked_named_in_store),
+        spawn_calls: calls.spawn_calls,
+        spawn_calls_named_share: share(calls.named ?? 0, calls.spawn_calls),
+        spawn_calls_linked_to_stored_child_share: share(calls.linked_to_stored_child ?? 0, calls.spawn_calls),
+        unlinked_by_month: unlinkedByMonth,
+      };
+    }
+    return {
+      measurements: { agents },
+      observations: { schema_version: db.pragma('user_version', { simple: true }) },
+      limits: ['linkable_coverage is linked / (linked + unlinked_named_in_store): the share of subagents whose spawn the store records that a call links to'],
+    };
+  } finally { db.close(); }
+}
+
 async function snapshot() {
   const source = request.target!.path;
   const bytes = fs.statSync(source).size + (fs.existsSync(`${source}-wal`) ? fs.statSync(`${source}-wal`).size : 0);
@@ -897,7 +962,7 @@ async function itemIntegrity(options: ProbeOptions) {
 }
 
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit,
+  health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);

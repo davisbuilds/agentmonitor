@@ -45,6 +45,17 @@ export const probes = [
     deadline_ms: 120_000,
   },
   {
+    id: 'subagent-links',
+    target: 'installed',
+    description: 'Subagent link coverage per agent: subagent sessions a spawn call links to, and why the rest are unlinked (parent session absent, spawn named in stored rows but not linked, or no stored record of the spawn), with spawn-call handle and link rates',
+    limits: [
+      'Counts from a read-only connection; no session ids, handles or content',
+      'Store only: a spawn the store never received (a deleted or truncated parent transcript, a slash-command fork) counts as unnamed, not as a linking defect',
+      'Claude spawns are named by a stored spawn call\'s handle or an `agentId:` line in a stored result of the parent or a sibling; other agents by a stored spawn call\'s handle',
+    ],
+    deadline_ms: 300_000,
+  },
+  {
     id: 'snapshot',
     target: 'installed',
     description: 'Disposable copy of the database (SQLite online backup) for probes that must write',
