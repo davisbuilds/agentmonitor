@@ -20,29 +20,26 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+const USAGE_FIELDS = [
+  'input_tokens',
+  'cached_input_tokens',
+  'output_tokens',
+  'reasoning_output_tokens',
+  'total_tokens',
+] as const;
+
 function decodeCodexTokenUsage(value: unknown): CodexTokenUsageFields | undefined {
   if (!isPlainRecord(value)) return undefined;
-  const input = finiteNumber(value['input_tokens']);
-  const cached = finiteNumber(value['cached_input_tokens']);
-  const output = finiteNumber(value['output_tokens']);
-  const reasoning = finiteNumber(value['reasoning_output_tokens']);
-  const total = finiteNumber(value['total_tokens']);
-  if (
-    input === undefined
-    && cached === undefined
-    && output === undefined
-    && reasoning === undefined
-    && total === undefined
-  ) {
-    return undefined;
+  const decoded: CodexTokenUsageFields = {};
+  let hasField = false;
+  for (const field of USAGE_FIELDS) {
+    const raw = value[field];
+    if (raw === undefined) continue;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+    decoded[field] = raw;
+    hasField = true;
   }
-  return {
-    ...(input !== undefined ? { input_tokens: input } : {}),
-    ...(cached !== undefined ? { cached_input_tokens: cached } : {}),
-    ...(output !== undefined ? { output_tokens: output } : {}),
-    ...(reasoning !== undefined ? { reasoning_output_tokens: reasoning } : {}),
-    ...(total !== undefined ? { total_tokens: total } : {}),
-  };
+  return hasField ? decoded : undefined;
 }
 
 export function decodeCodexTokenCount(

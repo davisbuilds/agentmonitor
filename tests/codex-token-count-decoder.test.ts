@@ -113,3 +113,33 @@ test('Stage B #2: token_count keeps cumulative billing deltas (total_token_usage
   assert.equal(llm[1].cache_read_tokens, 12_000);
   assert.equal(llm[1].tokens_out, 300);
 });
+
+test('Stage B #2: mixed numeric/non-numeric cumulative usage object is rejected atomically without resetting baseline', () => {
+  const sessionId = '01d10000-0000-7000-8000-000000000003';
+  const lines = [
+    { type: 'session_meta', timestamp: '2026-10-01T10:00:00.000Z', payload: { id: sessionId, cwd: '/work', originator: 'codex_cli_rs' } },
+    { type: 'turn_context', timestamp: '2026-10-01T10:00:01.000Z', payload: { model: 'gpt-5.2' } },
+    {
+      type: 'event_msg',
+      timestamp: '2026-10-01T10:00:02.000Z',
+      payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 1000, output_tokens: 100 } } },
+    },
+    {
+      type: 'event_msg',
+      timestamp: '2026-10-01T10:00:03.000Z',
+      payload: { type: 'token_count', info: { total_token_usage: { input_tokens: '1500', output_tokens: 150 } } },
+    },
+    {
+      type: 'event_msg',
+      timestamp: '2026-10-01T10:00:04.000Z',
+      payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 2000, output_tokens: 200 } } },
+    },
+  ];
+  const { filePath, content } = writeRollout(sessionId, lines);
+  const imported = parseCodexFile(filePath, { codexDir: path.join(tempDir, 'codex'), content });
+  const llm = imported.filter(e => e.event_type === 'llm_response');
+  const totalIn = llm.reduce((sum, e) => sum + e.tokens_in + (e.cache_read_tokens ?? 0), 0);
+  const totalOut = llm.reduce((sum, e) => sum + e.tokens_out, 0);
+  assert.equal(totalIn, 2000, 'malformed mixed usage object must not reset cumulative input baseline to zero');
+  assert.equal(totalOut, 200);
+});
