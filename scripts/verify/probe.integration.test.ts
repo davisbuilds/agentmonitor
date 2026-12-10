@@ -676,6 +676,101 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  await t.test('outcome-comparison reports controlled cells, rejects invalid flags, and never writes the database', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-outcome-comparison-cli-'));
+    const evidence: string[] = [];
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const db = new Database(source);
+      const at = (day: number, hour: number, minute = 0, second = 0) => new Date(Date.UTC(2026, 5, day, hour, minute, second)).toISOString();
+      const alpha = path.join(dir, 'alpha');
+      db.prepare('INSERT INTO git_repos (root, last_scanned_at, github_repo) VALUES (?, ?, ?)').run(alpha, at(20, 0), 'owner/alpha');
+      const commitRow = db.prepare(`INSERT INTO git_commits (repo_root, sha, authored_at, committed_at, author_name, author_email, subject, landing)
+        VALUES (?, ?, ?, ?, 'Dev', 'dev@example.com', ?, 'merged')`);
+      const session = db.prepare(`INSERT INTO browsing_sessions (id, agent, integration_mode, cwd, title, started_at, ended_at, message_count, user_message_count)
+        VALUES (?, ?, ?, ?, 'work', ?, ?, 10, 1)`);
+      let ordinal = 100;
+      const message = db.prepare("INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES (?, ?, 'assistant', '[]', ?)");
+      const call = db.prepare('INSERT INTO tool_calls (message_id, session_id, tool_name, tool_use_id, input_json) VALUES (?, ?, ?, ?, ?)');
+      const resultItem = db.prepare("INSERT INTO session_items (session_id, ordinal, source_item_id, kind, status, payload_json) VALUES (?, 0, ?, 'tool_result', 'success', ?)");
+      const usage = db.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, project, tokens_in, tokens_out, cost_usd, client_timestamp, source)
+        VALUES (?, ?, 'llm_response', 'claude-opus-5-5', 'alpha', ?, 0, ?, ?, 'import')`);
+      const pr = db.prepare(`INSERT INTO github_pull_requests (repo, number, state, merged_at, created_at, checked_at, additions, deletions, changed_files, commit_count, author_is_bot, details_at)
+        VALUES ('owner/alpha', ?, 'MERGED', ?, ?, ?, ?, 0, 1, 1, 0, ?)`);
+      const member = db.prepare("INSERT INTO github_pull_request_commits (repo, number, sha, source) VALUES ('owner/alpha', ?, ?, 'github')");
+
+      for (const [num, usd, hour] of [[1, 6, 8], [2, 8, 10]] as const) {
+        const sid = `cmp-c-${num}`;
+        const sha = `aaaa11110${num}`;
+        session.run(sid, 'claude', 'claude-jsonl', alpha, at(10, hour), at(10, hour + 1));
+        usage.run(sid, 'claude_code', usd * 1000, usd, at(10, hour, 5));
+        const msgId = Number(message.run(sid, ordinal++, at(10, hour, 10)).lastInsertRowid);
+        call.run(msgId, sid, 'Bash', `toolu_${sha}`, JSON.stringify({ command: `git commit -m "feat: ${num}"` }));
+        commitRow.run(alpha, sha, at(10, hour, 10, 20), at(10, hour, 10, 20), `feat: ${num}`);
+        pr.run(num, at(10, hour + 1), at(10, hour, 15), at(20, 0), 100, at(20, 0));
+        member.run(num, sha);
+      }
+      for (const [num, usd, hour] of [[3, 3, 12], [4, 5, 14]] as const) {
+        const sid = `01990000-0000-7000-8000-00000000100${num}`;
+        const sha = `cccc11110${num}`;
+        session.run(sid, 'codex', 'codex-jsonl', alpha, at(10, hour), at(10, hour + 1));
+        usage.run(sid, 'codex', usd * 1000, usd, at(10, hour, 5));
+        const msgId = Number(message.run(sid, ordinal++, at(10, hour, 10)).lastInsertRowid);
+        call.run(msgId, sid, 'exec_command', `call_${sha}`, JSON.stringify({ cmd: 'git commit -F msg.txt' }));
+        resultItem.run(sid, `call_${sha}:result`, JSON.stringify({ output: `[feat/${num} ${sha}] feat: ${num}` }));
+        commitRow.run(alpha, sha, at(10, hour, 10, 20), at(10, hour, 10, 20), `feat: ${num}`);
+        pr.run(num, at(10, hour + 1), at(10, hour, 15), at(20, 0), 100, at(20, 0));
+        member.run(num, sha);
+      }
+      db.pragma('wal_checkpoint(TRUNCATE)');
+      db.close();
+
+      const before = digest(source);
+      const invoke = (...args: string[]) => {
+        const child = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args, '--json'], {
+          encoding: 'utf8',
+          env: { ...process.env, AGENTMONITOR_TIMEZONE: 'UTC' },
+        });
+        const output = JSON.parse(child.stdout);
+        if (output.directory) evidence.push(output.directory);
+        return { exit: child.status, output };
+      };
+
+      const strict = invoke('probe', 'outcome-comparison', '--db', source, '--from', '2026-06-10', '--to', '2026-06-10');
+      assert.equal(strict.exit, 0, JSON.stringify(strict.output.errors));
+      assert.equal(strict.output.measurements.summary.status, 'insufficient_overlap');
+      assert.equal(strict.output.measurements.insufficient_cells.length, 1);
+
+      const compared = invoke(
+        'probe', 'outcome-comparison', '--db', source,
+        '--from', '2026-06-10', '--to', '2026-06-10', '--min-cell-prs', '2', '--pair', 'claude_code,codex',
+      );
+      assert.equal(compared.exit, 0, JSON.stringify(compared.output.errors));
+      assert.equal(compared.output.measurements.summary.status, 'comparable');
+      assert.equal(compared.output.measurements.summary.controlled.weighted_diff_usd, -3);
+      assert.deepEqual(compared.output.measurements.pair, { baseline: 'claude', comparison: 'codex' });
+
+      for (const args of [
+        ['probe', 'outcome-comparison', '--from', '2026-02-30'],
+        ['probe', 'outcome-comparison', '--from', '2026-06-12', '--to', '2026-06-10'],
+        ['probe', 'outcome-comparison', '--min-cell-prs', '0'],
+        ['probe', 'outcome-comparison', '--pair', 'claude_code,claude'],
+        ['probe', 'health', '--from', '2026-06-10'],
+        ['list', '--min-cell-prs', '2'],
+      ]) {
+        const rejected = invoke(...args);
+        assert.equal(rejected.exit, 2);
+        assert.equal(rejected.output.status, 'blocked');
+      }
+
+      assert.equal(digest(source), before, 'outcome-comparison must never modify the database');
+    } finally {
+      for (const directory of evidence) fs.rmSync(directory, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('readers digests every item from a copy, matches itself, and names a one-byte change', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-readers-test-'));
     try {
