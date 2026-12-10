@@ -152,7 +152,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
     await attemptWarmupPhase('Hook spool drain', startHookSpoolDrain);
     if (!options.noWatch) {
       await attemptWarmupPhase('Watcher sync', async () => {
-        await startWatcher();
+        await startWatcher(undefined, { noImport: options.noImport });
         if (!closing) updateStartupStatus({ watcher_synced: true });
       });
     }

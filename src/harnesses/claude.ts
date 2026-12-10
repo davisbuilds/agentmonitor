@@ -261,10 +261,15 @@ export const claudeHarnessAdapter: HarnessAdapter = {
     return results;
   },
 
-  syncFile(db: Database.Database, filePath: string, options?: { force?: boolean; parserVersion?: number }) {
+  syncFile(
+    db: Database.Database,
+    filePath: string,
+    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number },
+  ) {
     return syncSessionFileDetailed(db, filePath, {
       force: options?.force,
       parserVersion: options?.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options?.importParserVersion,
     });
   },
 
@@ -273,6 +278,8 @@ export const claudeHarnessAdapter: HarnessAdapter = {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options.importParserVersion,
+      onOutcome: options.onOutcome,
     });
   },
 
@@ -281,6 +288,8 @@ export const claudeHarnessAdapter: HarnessAdapter = {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options.importParserVersion,
+      onOutcome: options.onOutcome,
       signal: options.signal,
     });
   },

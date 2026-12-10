@@ -270,6 +270,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     maxSseClients: parseEnvInt(env.AGENTMONITOR_MAX_SSE_CLIENTS, 50, 1),
     sseHeartbeatMs: parseEnvInt(env.AGENTMONITOR_SSE_HEARTBEAT_MS, 30000, 1000),
     autoImportIntervalMinutes: parseEnvInt(env.AGENTMONITOR_AUTO_IMPORT_MINUTES, 10, 0),
+    importThrottleSeconds: parseEnvInt(env.AGENTMONITOR_IMPORT_THROTTLE_SECONDS, 30, 1),
     projectsDir: resolveProjectsDir(env, cwd),
     claudeDir: resolveClaudeDir(env, cwd),
     hookSpoolDir: env.AGENTMONITOR_HOOK_SPOOL_DIR
