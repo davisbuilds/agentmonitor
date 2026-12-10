@@ -18,6 +18,7 @@ import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-referen
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import { SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
+import { hasPendingClaudeSpawnRepair, repairClaudeSpawnLinks } from './claude-spawn-results.js';
 import {
   hasCodexIdentityRowsToMigrate,
   migrateCodexRolloutIdentity,
@@ -1096,15 +1097,19 @@ function claimReferenceConversion(db: Database): RuntimeOwnershipHandle | null {
   return acquireRuntimeOwnership(db.name);
 }
 
-function ensureRollbackBackup(db: Database, conversionPending: boolean): void {
+function ensureRollbackBackup(db: Database, conversionPending: boolean, target: number): void {
   const current = Number(db.pragma('user_version', { simple: true })) || 0;
   if (!hasFileStore(db)) return;
   const identityPending = current < 33 && hasCodexIdentityRowsToMigrate(db);
-  if (!identityPending && !conversionPending) return;
+  // WHY: The v38 repair fills links from stored results of transcripts that may be gone, so the
+  // rollback copy is the only way back to the pre-repair rows.
+  const spawnRepairPending = current < 38 && target >= 38 && hasPendingClaudeSpawnRepair(db);
+  if (!identityPending && !conversionPending && !spawnRepairPending) return;
 
+  const before = conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION : identityPending ? 33 : 38;
   const backup = writeRollbackCopy(db);
   console.error(
-    `[migration] created validated pre-v${conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION : 33} rollback backup at ${backup.output} (${backup.bytes} bytes); `
+    `[migration] created validated pre-v${before} rollback backup at ${backup.output} (${backup.bytes} bytes); `
     + 'remove it after verifying service health and migrated data',
   );
 }
@@ -1128,7 +1133,7 @@ export function initSchema(db = getDb(), options: { targetVersion?: number } = {
   const claim = conversionPending ? claimReferenceConversion(db) : null;
   try {
     // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before rows change.
-    ensureRollbackBackup(db, conversionPending);
+    ensureRollbackBackup(db, conversionPending, target);
     db.transaction(() => {
       if (!hasCurrentSchema(db, target)) initSchemaLocked(db, target);
     }).immediate();
@@ -1355,6 +1360,9 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
     }
     if (current < 36 && target >= 36 && db.prepare("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'subagent_session_id'").get()) {
       clearNonSpawnSubagentLinks(db);
+    }
+    if (current < 38 && target >= 38 && db.prepare("SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'subagent_handle'").get()) {
+      repairClaudeSpawnLinks(db);
     }
     db.pragma(`user_version = ${target}`);
   });

@@ -383,11 +383,15 @@ is `agent-<id>`), Codex's `agent_path` (`/root/<task>`, nested as
 records the handle its result names in `tool_calls.subagent_handle`: the
 `toolUseResult.agentId` of a Claude `Agent` call, the `task_name` path a Codex
 `spawn_agent` output returns, or the conversation an Antigravity
-`invoke_subagent` result names. `insertParsedSession` links a call to the child
-with the same parent and the same handle in `tool_calls.subagent_session_id`,
-whichever of the two sessions syncs first. A child that names no handle of its
-own takes the one its parent's call gives. Links are maintained after insert,
-so the stored-prefix comparison does not treat them as part of a tool call.
+`invoke_subagent` result names. A Claude subagent's own transcript omits
+`toolUseResult`, so there the handle comes from the `agentId:` line that ends
+the result text. `insertParsedSession` links a call to the child with the same
+parent and the same handle in `tool_calls.subagent_session_id`, whichever of the
+two sessions syncs first. A Claude call names its child session (`agent-<id>`)
+directly, because Claude records every subagent, nested ones included, under the
+root session. A child that names no handle of its own takes the one its parent's
+call gives. Links are maintained after insert, so the stored-prefix comparison
+does not treat them as part of a tool call.
 
 Codex `response_item/agent_message` records become `messages` rows with role
 `agent`. Each holds one `agent_message` block: `author` and `recipient` agent
