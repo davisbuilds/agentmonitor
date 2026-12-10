@@ -27,7 +27,7 @@ import {
   type DiskStamp,
 } from '../import/shared.js';
 import { CODEX_LINEAGE_VERSION, type CodexRolloutRead } from '../import/codex-rollout.js';
-import { isCodexImportPaginated } from '../import/codex-session.js';
+import { isCodexPaginatedFamily } from '../parser/shared-decoders.js';
 import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile, transcriptBaseName } from '../util/transcript-file.js';
 import { extractCanonicalCodexSessionId, isCodexUuid } from '../util/codex-session-id.js';
@@ -669,7 +669,7 @@ function checkCodexImportDue(
 ): WatcherImportDue | undefined {
   if (importParserVersion === undefined) return undefined;
   const checkOptions = { parserVersion: importParserVersion };
-  if (isCodexImportPaginated(active, members)) {
+  if (isCodexPaginatedFamily(active, members)) {
     let depStamp: string | undefined;
     let fresh: boolean;
     try {
@@ -726,12 +726,9 @@ export function syncCodexSessionFileDetailed(
     const active = entry ? currentCodexRollout(entry, inventory) : undefined;
     if (active) filePath = active.filePath;
     const members = active ? inventory.bySessionId.get(active.sessionId) ?? [active] : [];
-    const nativeMembers = members.filter(candidate => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(candidate.rolloutId));
     // WHY: Complete compressed roots have immutable bytes; a history-mode label alone does not imply
     // external dependencies.
-    const paginated = active && (members.some(candidate => candidate.historyBase || candidate.historyError)
-      || nativeMembers.length > 1
-      || (nativeMembers.includes(active) && active.rolloutId !== active.sessionId));
+    const paginated = isCodexPaginatedFamily(active, members);
     const codexReadCache = new Map<string, CodexRolloutRead>();
     // WHY: Missing ancestry cannot justify replacing a complete stored transcript with a partial
     // parse.
