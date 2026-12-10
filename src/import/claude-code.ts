@@ -6,6 +6,7 @@ import type { NormalizedIngestEvent, EventType } from '../contracts/event-contra
 import { discoverJsonlFilesRecursive } from '../util/file-discovery.js';
 import { claudeInvocationMode } from '../util/invocation-mode.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
+import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import { claudeLineSourceRef, fileSourceKey } from './source-ref.js';
 
 interface ClaudeCodeUsage {
@@ -96,7 +97,7 @@ export function parseClaudeCodeFile(
 
   // WHY: Child-agent files report their parent's session ID; the filename identifies the physical
   // child.
-  const childAgentTranscript = fileBasename.startsWith('agent-');
+  const childAgentTranscript = decodeClaudeChildAgent(fileBasename) !== null;
 
   let prevCostUSD = 0;
 
@@ -207,9 +208,10 @@ export function parseClaudeCodeFile(
     ) {
       metadataObj.usage_observed = true;
     }
-    if (childAgentTranscript) {
-      metadataObj.agent_id = line.agentId ?? fileBasename.slice('agent-'.length);
-      metadataObj.agent_transcript = fileBasename;
+    const childAgent = decodeClaudeChildAgent(fileBasename, line.agentId);
+    if (childAgent) {
+      metadataObj.agent_id = childAgent.handle;
+      metadataObj.agent_transcript = childAgent.transcriptName;
     }
     if (typeof line.error === 'string') metadataObj.error = line.error;
     else if (line.error?.message) metadataObj.error = line.error.message;
