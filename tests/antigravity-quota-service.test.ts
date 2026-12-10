@@ -12,6 +12,7 @@ const pidFile = path.join(tempDir, 'pid');
 const modeFile = path.join(tempDir, 'mode');
 process.env.AGENTMONITOR_DB_PATH = dbPath;
 process.env.AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED = 'false';
+process.env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED = 'true';
 process.env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS = '1000';
 process.env.AGENTMONITOR_ANTIGRAVITY_COMMAND = agy;
 process.env.PATH = `${tempDir}${path.delimiter}${process.env.PATH}`;

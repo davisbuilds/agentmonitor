@@ -56,6 +56,8 @@ test('native usage preserves every model pool from the observed command envelope
   assert.equal(result.buckets?.[0]?.label, 'Gemini Models · Weekly Limit Remaining');
   assert.equal(result.buckets?.[0]?.resets_at, '2035-12-15T19:08:19.000Z');
   assert.equal(result.buckets?.[2]?.resets_at, null);
+  assert.deepEqual(result.primary, { used_percent: 0, resets_at: '2035-12-10T05:09:14.000Z', window_minutes: 300 });
+  assert.deepEqual(result.secondary, { used_percent: 0.49, resets_at: '2035-12-15T19:08:19.000Z', window_minutes: 10080 });
   assert.equal(result.raw_payload, undefined);
   assert.ok(!JSON.stringify(result).includes('private'));
   assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line)), [['--version'], ['usage', '--json']]);
@@ -81,6 +83,33 @@ test('count quotas remain counts rather than fabricated percentages', async () =
   assert.equal(result.status, 'available');
   assert.equal(result.buckets?.[0]?.remaining_amount, 12);
   assert.equal(result.buckets?.[0]?.used_percent, null);
+  assert.equal(result.primary, null);
+  assert.equal(result.secondary, null);
+});
+
+test('legacy windows select enabled Gemini percentages and otherwise the third-party pool', async () => {
+  for (const { gemini, expectGemini } of [
+    { gemini: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.9 }], expectGemini: true },
+    { gemini: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.9, disabled: true }], expectGemini: false },
+    { gemini: [{ id: 'gemini-weekly', window: 'weekly', remaining_amount: 12 }], expectGemini: false },
+  ]) {
+    const payload = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ buckets: [
+      ...gemini,
+      { id: '3p-5h', window: '5h', remaining_fraction: 0.75 },
+      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.5 },
+    ] }] } } };
+    cli(`process.stdout.write(${JSON.stringify(JSON.stringify(payload))});`);
+    const result = await fetchAntigravityQuotaSnapshot({ command });
+    assert.equal(result.status, 'available');
+    assert.equal(result.buckets?.length, 3);
+    if (expectGemini) {
+      assert.equal(result.primary, null);
+      assert.deepEqual(result.secondary, { used_percent: 10, resets_at: null, window_minutes: 10080 });
+    } else {
+      assert.deepEqual(result.primary, { used_percent: 25, resets_at: null, window_minutes: 300 });
+      assert.deepEqual(result.secondary, { used_percent: 50, resets_at: null, window_minutes: 10080 });
+    }
+  }
 });
 
 test('invalid and partial quota responses become sanitized failures', async () => {
@@ -99,6 +128,41 @@ test('invalid and partial quota responses become sanitized failures', async () =
     assert.equal(result.status, 'error');
     assert.equal(result.buckets, undefined);
     assert.ok(!JSON.stringify(result).includes('credential-marker'));
+  }
+});
+
+test('the total quota pool count is bounded across model groups', async () => {
+  for (const count of [64, 65]) {
+    const buckets = Array.from({ length: count }, (_, i) => ({ id: `pool-${i}`, remaining_fraction: 0.5 }));
+    const payload = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+      { buckets: buckets.slice(0, 32) }, { buckets: buckets.slice(32) },
+    ] } } };
+    cli(`process.stdout.write(${JSON.stringify(JSON.stringify(payload))});`);
+    const result = await fetchAntigravityQuotaSnapshot({ command });
+    assert.equal(result.status, count === 64 ? 'available' : 'error');
+    assert.equal(result.buckets?.length, count === 64 ? 64 : undefined);
+  }
+});
+
+test('combined native labels fit the stored label contract', async () => {
+  const payload = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+    { name: 'g'.repeat(160), buckets: [{ id: 'pool', name: 'b'.repeat(160), remaining_fraction: 0.5 }] },
+  ] } } };
+  cli(`process.stdout.write(${JSON.stringify(JSON.stringify(payload))});`);
+  const result = await fetchAntigravityQuotaSnapshot({ command });
+  assert.equal(result.status, 'available');
+  assert.equal(result.buckets?.[0]?.label, `${'g'.repeat(160)} · ${'b'.repeat(93)}`);
+});
+
+test('out-of-range amounts produce an error observation instead of a storage rejection', async () => {
+  for (const amount of [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1]) {
+    const payload = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+      { buckets: [{ id: 'pool', remaining_amount: amount }] },
+    ] } } };
+    cli(`process.stdout.write(${JSON.stringify(JSON.stringify(payload))});`);
+    const result = await fetchAntigravityQuotaSnapshot({ command });
+    assert.equal(result.status, amount === Number.MAX_SAFE_INTEGER ? 'available' : 'error');
+    assert.equal(result.buckets?.[0]?.remaining_amount, amount === Number.MAX_SAFE_INTEGER ? amount : undefined);
   }
 });
 

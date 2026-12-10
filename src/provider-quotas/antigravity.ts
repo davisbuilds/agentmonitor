@@ -37,7 +37,7 @@ function parseBuckets(payload: unknown): ProviderQuotaBucketInput[] | null {
       const fraction = bucket?.remaining_fraction;
       const amount = bucket?.remaining_amount;
       const hasFraction = typeof fraction === 'number' && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1;
-      const hasAmount = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0;
+      const hasAmount = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER;
       const disabled = bucket?.disabled === true;
       if ((!hasFraction && !hasAmount && !disabled)
         || (fraction !== undefined && !hasFraction) || (amount !== undefined && !hasAmount)) return null;
@@ -45,14 +45,14 @@ function parseBuckets(payload: unknown): ProviderQuotaBucketInput[] | null {
       if (reset !== undefined && (typeof reset !== 'string' || !Number.isFinite(Date.parse(reset)))) return null;
       buckets.push({
         id,
-        label: [label(group.name), label(bucket?.name)].filter(Boolean).join(' · ') || id,
+        label: [label(group.name), label(bucket?.name)].filter(Boolean).join(' · ').slice(0, 256) || id,
         used_percent: hasFraction ? Number(((1 - fraction) * 100).toFixed(2)) : null,
         remaining_amount: hasAmount ? amount : null,
         resets_at: typeof reset === 'string' ? new Date(reset).toISOString() : null,
         window_minutes: bucket?.window === '5h' ? 300 : bucket?.window === 'weekly' ? 10080 : null,
         disabled,
       });
-      if (buckets.length > 128) return null;
+      if (buckets.length > 64) return null;
     }
   }
   return buckets.length ? buckets : null;
@@ -63,6 +63,16 @@ function supportedVersion(version: string): boolean {
   if (!match) return false;
   const [major, minor, patch] = match.slice(1).map(Number);
   return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 22)));
+}
+
+function legacyWindows(buckets: ProviderQuotaBucketInput[]): Pick<ProviderQuotaSnapshotInput, 'primary' | 'secondary'> {
+  const enabled = (id: string) => buckets.find(bucket => bucket.id === id && !bucket.disabled && bucket.used_percent != null);
+  const prefix = enabled('gemini-5h') || enabled('gemini-weekly') ? 'gemini' : '3p';
+  const window = (id: string, minutes: number): ProviderQuotaSnapshotInput['primary'] => {
+    const bucket = enabled(id);
+    return bucket ? { used_percent: bucket.used_percent, resets_at: bucket.resets_at, window_minutes: minutes } : null;
+  };
+  return { primary: window(`${prefix}-5h`, 300), secondary: window(`${prefix}-weekly`, 10080) };
 }
 
 export async function fetchAntigravityQuotaSnapshot(
@@ -99,7 +109,7 @@ export async function fetchAntigravityQuotaSnapshot(
     const payload: unknown = JSON.parse(await run(['usage', '--json']));
     const buckets = parseBuckets(payload);
     if (!buckets) return { ...base, status: 'error', error_message: 'Antigravity returned an invalid quota response.' };
-    return { ...base, status: 'available', buckets };
+    return { ...base, status: 'available', buckets, ...legacyWindows(buckets) };
   } catch (error) {
     const code = record(error)?.code;
     return {
