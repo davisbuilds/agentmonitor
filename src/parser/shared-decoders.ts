@@ -78,6 +78,25 @@ export function isCodexPaginatedFamily(
     || (isCodexUuid(entry.rolloutId) && entry.rolloutId !== entry.sessionId);
 }
 
+export interface ClaudeChildAgentIdentity {
+  handle: string;
+  transcriptName: string;
+}
+
+export function decodeClaudeChildAgent(
+  sessionIdOrBasename: string,
+  lineAgentId?: unknown,
+): ClaudeChildAgentIdentity | null {
+  if (!sessionIdOrBasename.startsWith('agent-')) return null;
+  const fileHandle = sessionIdOrBasename.slice('agent-'.length).trim();
+  if (!fileHandle) return null;
+  const explicitHandle = typeof lineAgentId === 'string' ? lineAgentId.trim() : '';
+  return {
+    handle: explicitHandle || fileHandle,
+    transcriptName: sessionIdOrBasename,
+  };
+}
+
 export function decodeCodexSessionId(
   filePath: string,
   metaSessionId?: unknown,
