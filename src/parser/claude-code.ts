@@ -11,7 +11,7 @@ import {
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { promptTitleFromTexts } from './session-title.js';
-import { SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
+import { claudeSpawnedAgentId, SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
 
 const CATEGORY_MAP: Record<string, string> = {
   Read: 'Read',
@@ -644,10 +644,10 @@ export function parseSessionChunk(
       }
     }
 
-    const spawnedAgentId = asRecord(line.toolUseResult)?.['agentId'];
-    if (typeof spawnedAgentId === 'string' && /^[A-Za-z0-9._-]+$/.test(spawnedAgentId)) {
-      for (const block of normalizedBlocks) {
-        if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+    for (const block of normalizedBlocks) {
+      if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+      const spawnedAgentId = claudeSpawnedAgentId(line.toolUseResult, block.content);
+      if (spawnedAgentId) {
         subagentLinks.push({ tool_use_id: block.tool_use_id, subagent_handle: spawnedAgentId, subagent_session_id: `agent-${spawnedAgentId}` });
       }
     }
