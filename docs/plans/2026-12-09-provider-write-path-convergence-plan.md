@@ -3,7 +3,7 @@ date: 2026-12-09
 author: Claude
 topic: provider-write-path-convergence
 stage: plan
-status: draft
+status: in-progress
 source: conversation
 spec: docs/specs/2026-12-09-provider-write-path-convergence-spec.md
 risk_profile: high
@@ -744,5 +744,16 @@ Critique record (2026-12-09, independent reviewer):
 
 ## Handoff
 
-Next, the maintainer reviews the spec and plan. On approval, Task 0 and Task 1 run first; neither changes
-product behavior.
+- **Stage A (Tasks 0–6): complete (2026-12-10).**
+  - Task 0 cost gate passed for both Claude and Codex (`<= 500 ms` event-loop
+    delay delta); `30 s` throttle confirmed in the spec.
+  - Task 1 (`#355`), Task 2 (`#356`), Task 3 (`#358`), Task 4 (`#364`), and
+    Task 5 (`#365`) merged with `verify pipelines-compare` parity verified
+    across >50 sessions per provider (plus paginated Codex lineage).
+  - Task 6 rolled out and verified on both hosts on 2026-12-10: `startup.ready`
+    and `watcher_synced`, `PRAGMA integrity_check = ok`, zero historical
+    re-import on startup (`EV-LEG-01`), identical closed-window cost totals
+    before and after restart, live `amon import` ownership refusal active, and
+    active Claude session cost imported within seconds (inside the 30 s window).
+- **Next:** Execute **Task 7 (Stage B shared decoders)**, one PR per candidate,
+  starting with the Codex inherited-history boundary.
