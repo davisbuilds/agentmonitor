@@ -4,7 +4,7 @@ import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent, EventType } from '../contracts/event-contract.js';
 import { discoverJsonlFilesRecursive } from '../util/file-discovery.js';
-import { claudeInvocationMode } from '../util/invocation-mode.js';
+import { decodeClaudeSessionMode } from '../parser/shared-decoders.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { claudeLineSourceRef, fileSourceKey } from './source-ref.js';
 
@@ -119,6 +119,7 @@ export function parseClaudeCodeFile(
     if (messageId !== undefined && usage) finalUsage.set(messageId, usage);
   }
   const billedMessageIds = new Set<string>();
+  const sessionMode = decodeClaudeSessionMode(parsed);
 
   for (let i = 0; i < lines.length; i++) {
     const line = parsed[i];
@@ -280,7 +281,7 @@ export function parseClaudeCodeFile(
       metadata: Object.keys(metadataObj).length > 0 ? metadataObj : {},
       source: 'import',
       source_ref: claudeLineSourceRef(fileKey, i, line.uuid),
-      mode: claudeInvocationMode(line.entrypoint, line.promptSource),
+      mode: sessionMode,
     };
 
     events.push(event);

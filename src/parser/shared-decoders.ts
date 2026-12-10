@@ -1,5 +1,6 @@
 import type { CodexRolloutEntry } from '../util/codex-rollout-history.js';
 import { isCodexUuid } from '../util/codex-session-id.js';
+import { claudeInvocationMode, type InvocationMode } from '../util/invocation-mode.js';
 
 export interface CodexTokenUsageFields {
   input_tokens?: number;
@@ -71,4 +72,34 @@ export function isCodexPaginatedFamily(
   return members.length > 1
     || members.some(candidate => Boolean(candidate.historyBase || candidate.historyError))
     || (isCodexUuid(entry.rolloutId) && entry.rolloutId !== entry.sessionId);
+}
+
+export interface ClaudeModeState {
+  entrypoint?: string;
+  promptSource?: string;
+}
+
+export function observeClaudeModeLine(
+  state: ClaudeModeState,
+  line: { entrypoint?: unknown; promptSource?: unknown } | null | undefined,
+): void {
+  if (!line) return;
+  if (state.entrypoint === undefined && typeof line.entrypoint === 'string') {
+    state.entrypoint = line.entrypoint;
+  }
+  if (state.promptSource === undefined && typeof line.promptSource === 'string') {
+    state.promptSource = line.promptSource;
+  }
+}
+
+export function resolveClaudeMode(state: ClaudeModeState): InvocationMode | undefined {
+  return claudeInvocationMode(state.entrypoint, state.promptSource);
+}
+
+export function decodeClaudeSessionMode(
+  lines: ReadonlyArray<{ entrypoint?: unknown; promptSource?: unknown } | null | undefined>,
+): InvocationMode | undefined {
+  const state: ClaudeModeState = {};
+  for (const line of lines) observeClaudeModeLine(state, line);
+  return resolveClaudeMode(state);
 }
