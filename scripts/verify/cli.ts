@@ -20,7 +20,7 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify probe <health|ingestion|monitor-stats|quota-forecast|snapshot|reclaim|subagent-links> [--db PATH] [--json]
        [--agent A] [--since ISO] [--runs N] [--url URL] [--timeout-ms N]
        [--assume-single-account claude|codex|antigravity ...] (quota-forecast only; repeatable)
-  Ingestion scope: [--claude-dir DIR] [--codex-home DIR] [--exclude PATTERN ...]
+  Ingestion scope: [--claude-dir DIR] [--codex-home DIR] [--antigravity-dir DIR] [--exclude PATTERN ...]
   pnpm --silent verify probe resync <transcript.jsonl> [--db SNAPSHOT] [--append-lines N] [--retain-transcripts] [--json]
   pnpm --silent verify probe plans --db SNAPSHOT (--index NAME | --index-sql 'CREATE INDEX ...') [--json]
   pnpm --silent verify probe hotspots --db SNAPSHOT [--json]
@@ -77,7 +77,8 @@ try {
     json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     session: { type: 'string' }, 'max-api-ms': { type: 'string' }, 'max-ui-ms': { type: 'string' },
     'retain-transcripts': { type: 'boolean' }, 'assume-single-account': { type: 'string', multiple: true },
-    'claude-dir': { type: 'string' }, 'codex-home': { type: 'string' }, exclude: { type: 'string', multiple: true },
+    'claude-dir': { type: 'string' }, 'codex-home': { type: 'string' }, 'antigravity-dir': { type: 'string' },
+    exclude: { type: 'string', multiple: true },
     db: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, since: { type: 'string' },
     runs: { type: 'string' }, 'append-lines': { type: 'string' }, 'timeout-ms': { type: 'string' },
     index: { type: 'string' }, 'index-sql': { type: 'string' }, 'convert-copy': { type: 'string' },
@@ -92,12 +93,13 @@ try {
     const expected = (command === 'probe' && target === 'resync') || command === 'readers-compare' || command === 'pipelines-compare' ? 3 : needsTarget ? 2 : 1;
     if (positionals.length !== expected) throw new Error(`Invalid arguments for ${command}; use --help`);
     if (command !== 'run' && (values.session || values['max-api-ms'] || values['max-ui-ms'])) throw new Error('Run options require run');
-    const probeOptions = ['assume-single-account', 'retain-transcripts', 'claude-dir', 'codex-home', 'exclude', 'db', 'url', 'agent', 'since', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
+    const discoveryOptions = ['claude-dir', 'codex-home', 'antigravity-dir', 'exclude'] as const;
+    const probeOptions = ['assume-single-account', 'retain-transcripts', ...discoveryOptions, 'db', 'url', 'agent', 'since', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
     if (command !== 'probe' && probeOptions.some(name => values[name] !== undefined)) throw new Error('Probe options require probe');
     if (values['assume-single-account'] !== undefined && (command !== 'probe' || target !== 'quota-forecast')) throw new Error('--assume-single-account requires probe quota-forecast');
     if (values['assume-single-account']?.some(provider => !['claude', 'codex', 'antigravity'].includes(provider))) throw new Error('--assume-single-account requires claude, codex, or antigravity');
     if (values['retain-transcripts'] && (command !== 'probe' || target !== 'resync')) throw new Error('--retain-transcripts requires probe resync');
-    if ((values['claude-dir'] !== undefined || values['codex-home'] !== undefined || values.exclude !== undefined)
+    if (discoveryOptions.some(name => values[name] !== undefined)
       && (command !== 'probe' || target !== 'ingestion')) throw new Error('Discovery options require probe ingestion');
     if ((values.index !== undefined || values['index-sql'] !== undefined) && (command !== 'probe' || target !== 'plans')) {
       throw new Error('--index and --index-sql require probe plans');
@@ -134,7 +136,8 @@ try {
       case 'list': output = { schema_version: 1, prerequisites: ['pnpm install', 'pnpm build', 'patched Google Chrome (>= 156.0.8078.79)'], scenarios, probes }; break;
       case 'probe': {
         const result = await runProbe(target, {
-          assumeSingleAccount: values['assume-single-account'] as ProviderName[] | undefined, retainTranscripts: values['retain-transcripts'], claudeDir: values['claude-dir'], codexHome: values['codex-home'], excludePatterns: values.exclude,
+          assumeSingleAccount: values['assume-single-account'] as ProviderName[] | undefined, retainTranscripts: values['retain-transcripts'],
+          claudeDir: values['claude-dir'], codexHome: values['codex-home'], antigravityDir: values['antigravity-dir'], excludePatterns: values.exclude,
           db: values.db, url: values.url, agent: values.agent, since: values.since,
           runs: count(values.runs, '--runs'), appendLines: count(values['append-lines'], '--append-lines'),
           timeoutMs: count(values['timeout-ms'], '--timeout-ms'), transcript: positionals[2], signal: abort.signal,
