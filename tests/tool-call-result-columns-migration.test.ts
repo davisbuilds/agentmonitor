@@ -14,7 +14,7 @@ const { readRuntimeOwner } = await import('../src/runtime-ownership.js');
 
 after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-function withV35Store(name: string, verify: (db: Database.Database, backupPath: string) => void): void {
+function withV38Store(name: string, verify: (db: Database.Database, backupPath: string) => void): void {
   const dir = path.join(tempDir, name);
   fs.mkdirSync(dir);
   const db = new Database(path.join(dir, 'agentmonitor.db'));
@@ -33,7 +33,7 @@ function withV35Store(name: string, verify: (db: Database.Database, backupPath: 
         subagent_session_id TEXT
       );
     `);
-    initSchema(db, { targetVersion: 35 });
+    initSchema(db, { targetVersion: 38 });
     db.exec(`
       INSERT INTO messages (id, session_id, ordinal, role, content, content_length)
       VALUES (7, 'session', 0, 'assistant', '[]', 2);
@@ -45,7 +45,7 @@ function withV35Store(name: string, verify: (db: Database.Database, backupPath: 
                              result_content, result_content_length, subagent_session_id)
       VALUES (41, 7, 'session', 'Task', 'Agent', 'call', '{"prompt":"check"}', 'old output', 10, 'child');
     `);
-    assert.equal(db.pragma('user_version', { simple: true }), 35);
+    assert.equal(db.pragma('user_version', { simple: true }), 38);
     assert.equal(db.prepare('SELECT result_content FROM tool_calls').pluck().get(), 'old output');
     verify(db, path.join(dir, 'backups', 'rollback.db'));
   } finally {
@@ -57,10 +57,10 @@ const resultColumnNames = (db: Database.Database) => db.prepare(
   "SELECT name FROM pragma_table_info('tool_calls') WHERE name IN ('result_content', 'result_content_length') ORDER BY name",
 ).pluck().all();
 
-test('v35 upgrade removes the result columns and keeps a validated pre-upgrade backup', () => {
-  withV35Store('upgrade', (db, backupPath) => {
+test('v38 upgrade removes the result columns and keeps a validated pre-upgrade backup', () => {
+  withV38Store('upgrade', (db, backupPath) => {
     const selectIdentity = `SELECT id, message_id, session_id, tool_name, category, tool_use_id,
-                                   input_json, subagent_session_id FROM tool_calls ORDER BY id`;
+                                   input_json, subagent_session_id, subagent_handle FROM tool_calls ORDER BY id`;
     const before = db.prepare(selectIdentity).all();
     const messages = db.prepare('SELECT * FROM messages ORDER BY id').all();
     const items = db.prepare('SELECT * FROM session_items ORDER BY id').all();
@@ -84,7 +84,7 @@ test('v35 upgrade removes the result columns and keeps a validated pre-upgrade b
     initSchema(db);
     const backup = new Database(backupPath, { readonly: true, fileMustExist: true });
     try {
-      assert.equal(backup.pragma('user_version', { simple: true }), 35);
+      assert.equal(backup.pragma('user_version', { simple: true }), 38);
       assert.equal(backup.pragma('integrity_check', { simple: true }), 'ok');
       assert.deepEqual(backup.pragma('foreign_key_check'), []);
       assert.deepEqual(backup.prepare('SELECT result_content, result_content_length FROM tool_calls').get(), {
@@ -100,7 +100,7 @@ test('v35 upgrade removes the result columns and keeps a validated pre-upgrade b
 });
 
 test('a running service prevents another process from taking a backup or migrating the store', () => {
-  withV35Store('owned', (db, backupPath) => {
+  withV38Store('owned', (db, backupPath) => {
     const dbPath = fs.realpathSync(db.name);
     fs.writeFileSync(`${dbPath}.runtime.lock`, JSON.stringify({
       pid: process.ppid, startedAt: new Date().toISOString(), token: 'owned', dbPath,
@@ -109,33 +109,85 @@ test('a running service prevents another process from taking a backup or migrati
 
     assert.throws(() => initSchema(db), /result columns.*amon service restart/);
 
-    assert.equal(db.pragma('user_version', { simple: true }), 35);
+    assert.equal(db.pragma('user_version', { simple: true }), 38);
     assert.deepEqual(db.prepare('SELECT * FROM tool_calls').all(), before);
     assert.equal(fs.existsSync(backupPath), false);
   });
 });
 
-test('a failed rollback backup leaves the v35 schema and rows intact', () => {
-  withV35Store('backup-failure', (db, backupPath) => {
+test('a failed rollback backup leaves the v38 schema and rows intact', () => {
+  withV38Store('backup-failure', (db, backupPath) => {
     fs.writeFileSync(path.dirname(backupPath), 'blocked');
     const before = db.prepare('SELECT * FROM tool_calls').all();
 
     assert.throws(() => initSchema(db), /Backup output parent must be a directory/);
 
-    assert.equal(db.pragma('user_version', { simple: true }), 35);
+    assert.equal(db.pragma('user_version', { simple: true }), 38);
     assert.deepEqual(db.prepare('SELECT * FROM tool_calls').all(), before);
   });
 });
 
 test('a failed second column drop rolls back the first drop and the schema version', () => {
-  withV35Store('drop-failure', (db, backupPath) => {
+  withV38Store('drop-failure', (db, backupPath) => {
     db.exec('CREATE INDEX idx_old_result_length ON tool_calls(result_content_length)');
     const before = db.prepare('SELECT * FROM tool_calls').all();
 
     assert.throws(() => initSchema(db), /idx_old_result_length/);
 
-    assert.equal(db.pragma('user_version', { simple: true }), 35);
+    assert.equal(db.pragma('user_version', { simple: true }), 38);
     assert.deepEqual(db.prepare('SELECT * FROM tool_calls').all(), before);
+    assert.equal(fs.existsSync(backupPath), true);
+  });
+});
+
+const spawnedAgentId = 'a1234567890abcdef';
+
+function makeSpawnRepairPending(db: Database.Database): void {
+  db.prepare("INSERT INTO browsing_sessions (id, agent) VALUES ('session', 'claude')").run();
+  db.prepare("UPDATE messages SET content = ? WHERE role = 'user'").run(JSON.stringify([{
+    type: 'tool_result',
+    tool_use_id: 'call',
+    content: [{ type: 'text', text: `Async agent launched successfully.\nagentId: ${spawnedAgentId} (internal ID)` }],
+  }]));
+  db.pragma('user_version = 37');
+}
+
+const spawnLink = (db: Database.Database) => db.prepare(
+  'SELECT subagent_session_id, subagent_handle FROM tool_calls WHERE id = 41',
+).get();
+
+test('a v37 upgrade runs the v38 link repair and the column drop behind one pre-v38 rollback copy', () => {
+  withV38Store('v37-combined', (db, backupPath) => {
+    makeSpawnRepairPending(db);
+
+    initSchema(db);
+
+    assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+    assert.deepEqual(resultColumnNames(db), []);
+    assert.deepEqual(spawnLink(db), { subagent_session_id: `agent-${spawnedAgentId}`, subagent_handle: spawnedAgentId });
+    const backup = new Database(backupPath, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(backup.pragma('user_version', { simple: true }), 37);
+      assert.equal(backup.pragma('integrity_check', { simple: true }), 'ok');
+      assert.deepEqual(resultColumnNames(backup), ['result_content', 'result_content_length']);
+      assert.deepEqual(spawnLink(backup), { subagent_session_id: 'child', subagent_handle: null });
+    } finally {
+      backup.close();
+    }
+  });
+});
+
+test('a failed column drop also rolls back the v38 link repair that ran before it', () => {
+  withV38Store('v37-drop-failure', (db, backupPath) => {
+    makeSpawnRepairPending(db);
+    db.exec('CREATE INDEX idx_old_result_length ON tool_calls(result_content_length)');
+    const before = db.prepare('SELECT * FROM tool_calls').all();
+
+    assert.throws(() => initSchema(db), /idx_old_result_length/);
+
+    assert.equal(db.pragma('user_version', { simple: true }), 37);
+    assert.deepEqual(db.prepare('SELECT * FROM tool_calls').all(), before);
+    assert.deepEqual(spawnLink(db), { subagent_session_id: 'child', subagent_handle: null });
     assert.equal(fs.existsSync(backupPath), true);
   });
 });
