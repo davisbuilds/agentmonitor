@@ -14,6 +14,7 @@ const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
 const { insertEvent } = await import('../src/db/queries.js');
 const { runImport, runImportAsync } = await import('../src/import/index.js');
+const { codexHarnessAdapter } = await import('../src/harnesses/codex.js');
 const { fileSourceKey } = await import('../src/import/source-ref.js');
 const {
   clearParseCheckpoints,
@@ -492,7 +493,8 @@ test('Codex import persists compact source_ref, updates canonical event_id renam
     VALUES ('import-cdx-stale-row', ?, 'codex', 'llm_response', 'success', 1, 1, 'import', ?, '{}')
   `).run(sessionId, `cdx:${key}:L999`);
 
-  const second = runImport({ source: 'codex', codexDir, parserVersion: 2 });
+  const nextVersion = codexHarnessAdapter.importParserVersion + 1;
+  const second = runImport({ source: 'codex', codexDir, parserVersion: nextVersion });
   assert.equal(second.parserUpgrades, 1);
   assert.equal(second.totalEventsRefreshed, 1);
   assert.equal(second.totalEventsRemoved, 1);
@@ -507,15 +509,15 @@ test('Codex import persists compact source_ref, updates canonical event_id renam
   assert.ok(db.prepare('SELECT 1 FROM events WHERE event_id = ?').get('codex-otel-keep'));
   assert.equal(
     (db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(path.resolve(rolloutPath)) as { parser_version: number }).parser_version,
-    2,
+    nextVersion,
   );
 
   fs.appendFileSync(rolloutPath, '{broken-codex-json\n');
-  const malformed = runImport({ source: 'codex', codexDir, parserVersion: 3 });
+  const malformed = runImport({ source: 'codex', codexDir, parserVersion: nextVersion + 1 });
   assert.equal(malformed.totalEventsRemoved, 0);
   assert.equal(
     (db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(path.resolve(rolloutPath)) as { parser_version: number }).parser_version,
-    2,
+    nextVersion,
   );
 });
 

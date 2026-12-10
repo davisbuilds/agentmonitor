@@ -299,6 +299,10 @@ export function countPendingWatcherUpgrades(
 export interface HarnessUpgradeScope {
   files: readonly string[];
   parserVersion: number;
+  watchUpgradeActive?: boolean;
+  importFiles?: readonly string[];
+  importParserVersion?: number;
+  importUpgradeActive?: boolean;
 }
 
 export function ensureParserUpgradeRollback(
@@ -306,18 +310,43 @@ export function ensureParserUpgradeRollback(
   scopes: readonly HarnessUpgradeScope[],
 ): DatabaseBackupResult | null {
   if (!db.name || db.name === ':memory:') return null;
-  const lookup = db.prepare("SELECT parser_version FROM watched_files WHERE file_path = ? AND status != 'error'");
-  const states = scopes.map(scope => {
+  const watcherLookup = db.prepare("SELECT parser_version FROM watched_files WHERE file_path = ? AND status != 'error'");
+  const importLookup = db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?');
+  const states: Array<{ stale: number; current: number }> = [];
+  for (const scope of scopes) {
     let stale = 0;
     let current = 0;
+    const watchActive = scope.watchUpgradeActive ?? scope.files.length > 0;
     for (const filePath of scope.files) {
-      const row = lookup.get(filePath) as { parser_version: number } | undefined;
+      let row = watcherLookup.get(filePath) as { parser_version: number } | undefined;
+      if (!row) {
+        const resolved = path.resolve(filePath);
+        if (resolved !== filePath) {
+          row = watcherLookup.get(resolved) as { parser_version: number } | undefined;
+        }
+      }
       if (!row) continue;
       if (row.parser_version === scope.parserVersion) current++;
-      else stale++;
+      else if (watchActive) stale++;
     }
-    return { stale, current };
-  });
+
+    if (scope.importParserVersion !== undefined) {
+      const importActive = scope.importUpgradeActive ?? true;
+      for (const filePath of scope.importFiles ?? scope.files) {
+        let row = importLookup.get(filePath) as { parser_version?: number } | undefined;
+        if (!row) {
+          const resolved = path.resolve(filePath);
+          if (resolved !== filePath) {
+            row = importLookup.get(resolved) as { parser_version?: number } | undefined;
+          }
+        }
+        if (!row) continue;
+        if ((row.parser_version ?? 1) === scope.importParserVersion) current++;
+        else if (importActive) stale++;
+      }
+    }
+    states.push({ stale, current });
+  }
   if (!states.some(state => state.stale > 0)) return null;
   // WHY: A sweep interrupted under the new version resumes with some files already rewritten;
   // replacing rollback.db then would discard the copy its first run made of the original store.
