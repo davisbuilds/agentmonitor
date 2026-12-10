@@ -238,9 +238,14 @@ It is verified when:
 
 ## Open Questions
 
-- None blocking stage A. Plan Task 0 sets the throttle default within
-  SC-02's bound. The CLI refusal (SC-07) changes a CLI behavior and is called
-  out for the maintainer in its PR.
+- None blocking stage A. Task 0 confirmed the `30 s` throttle default (`SC-02`)
+  on a snapshot copy over the 5 largest transcripts per provider (3 repetitions
+  each, with an 80 ms busy-wait control measuring 89.5 ms on
+  `monitorEventLoopDelay`): maximum append event-loop delay deltas vs watcher
+  sync were `+366.0 ms` for Claude and `+365.0 ms` for Codex (`-15.3 ms` to
+  `-61.7 ms` on single-file rollouts), both within SC-04's 500 ms budget. The
+  CLI refusal (SC-07) changes a CLI behavior and is called out for the
+  maintainer in its PR.
 
 ## Authority And Safety
 

@@ -10,6 +10,7 @@ import { startSession, stopSession } from './session.js';
 import { zstdCompressSync } from 'node:zlib';
 import { runProbe, snapshotPrefix } from './probe.js';
 import { compareReaders } from './reader-differential.js';
+import { comparePipelines, PIPELINES_COPY_DIR, PIPELINES_DIR, PIPELINES_MODES, PIPELINES_TABLES } from './pipeline-differential.js';
 
 const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -795,6 +796,185 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const invalid = await probe('index-audit', { db: store, corpus: [corpus], table: 'events; DROP TABLE events' });
       assert.equal(invalid.status, 'blocked');
       assert.equal(digest(store), before);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  await t.test('pipelines replays clean, incremental (split-line), and steady modes, compares equal, catches a token edit, and stays content-free', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-pipelines-test-'));
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const before = digest(source);
+
+      const claudeCanary = 'CANARY_PROMPT_CLAUDE_NEVER_IN_EVIDENCE';
+      const codexCanary = 'CANARY_PROMPT_CODEX_NEVER_IN_EVIDENCE';
+      const codexUuid = '019c0000-0000-7000-8000-000000000777';
+
+      const writeCorpus = (root: string, claudeInputTokens: number) => {
+        const claudeFile = path.join(root, 'claude', 'projects', 'probe-project', 'claude-pipe-01.jsonl');
+        fs.mkdirSync(path.dirname(claudeFile), { recursive: true });
+        fs.writeFileSync(claudeFile, [
+          {
+            type: 'user',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-u1',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:00Z',
+            message: { role: 'user', content: [{ type: 'text', text: claudeCanary }] },
+          },
+          {
+            type: 'assistant',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-a1',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:02Z',
+            message: {
+              id: 'msg_pipe_1',
+              role: 'assistant',
+              model: 'claude-sonnet-4-5-20250929',
+              usage: { input_tokens: claudeInputTokens, output_tokens: 300, cache_read_input_tokens: 50, cache_creation_input_tokens: 0 },
+              content: [{ type: 'tool_use', id: 'toolu_pipe_1', name: 'Bash', input: { command: 'echo ok' } }],
+            },
+          },
+          {
+            type: 'user',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-u2',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:03Z',
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_pipe_1', content: [{ type: 'text', text: 'ok' }] }] },
+          },
+          {
+            type: 'assistant',
+            sessionId: 'claude-pipe-01',
+            uuid: 'cc-pipe-a2',
+            cwd: '/probe-claude',
+            timestamp: '2026-10-01T12:00:05Z',
+            message: {
+              id: 'msg_pipe_2',
+              role: 'assistant',
+              model: 'claude-sonnet-4-5-20250929',
+              usage: { input_tokens: 1500, output_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+              content: [{ type: 'text', text: 'All checks passed.' }],
+            },
+          },
+        ].map(line => JSON.stringify(line)).join('\n') + '\n');
+
+        const codexFile = path.join(root, 'codex', 'sessions', '2026', '10', '01', `rollout-2026-10-01T12-00-00-${codexUuid}.jsonl`);
+        fs.mkdirSync(path.dirname(codexFile), { recursive: true });
+        fs.writeFileSync(codexFile, [
+          { timestamp: '2026-10-01T12:00:00Z', type: 'session_meta', payload: { id: codexUuid, cwd: '/probe-codex', originator: 'codex_cli_rs', timestamp: '2026-10-01T12:00:00Z' } },
+          { timestamp: '2026-10-01T12:00:01Z', type: 'turn_context', payload: { model: 'gpt-5', cwd: '/probe-codex' } },
+          { timestamp: '2026-10-01T12:00:02Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: codexCanary }] } },
+          { timestamp: '2026-10-01T12:00:03Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'call_pipe_1', arguments: '{"cmd":"echo hi"}' } },
+          { timestamp: '2026-10-01T12:00:04Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'call_pipe_1', output: 'hi' } },
+          {
+            timestamp: '2026-10-01T12:00:05Z',
+            type: 'event_msg',
+            payload: {
+              type: 'token_count',
+              info: {
+                total_token_usage: { input_tokens: 800, cached_input_tokens: 100, output_tokens: 150, total_tokens: 950 },
+                last_token_usage: { input_tokens: 800, cached_input_tokens: 100, output_tokens: 150, total_tokens: 950 },
+                model_context_window: 256000,
+              },
+            },
+          },
+          { timestamp: '2026-10-01T12:00:06Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done checking.' }] } },
+        ].map(line => JSON.stringify(line)).join('\n') + '\n');
+      };
+
+      const corpusA = path.join(dir, 'corpus-a');
+      const corpusEdited = path.join(dir, 'corpus-edited');
+      writeCorpus(corpusA, 1200);
+      writeCorpus(corpusEdited, 1201);
+
+      const first = await probe('pipelines', { db: source, corpus: [corpusA] });
+      assert.equal(first.status, 'observed', first.errors.join(' '));
+      assert.equal(first.cleanup, 'complete');
+      assert.equal(fs.existsSync(path.join(first.directory, PIPELINES_COPY_DIR)), false, 'working copy dir and transcripts must be deleted');
+      assert.equal(digest(source), before, 'source snapshot is never written');
+
+      const firstMeas = first.measurements as { steady_writes: number; rows: Record<string, Record<string, number>> };
+      const firstObs = first.observations as { coverage: { claude_files: number; codex_files: number; incremental_split_lines: number; steady_writes: number } };
+      assert.equal(firstMeas.steady_writes, 0);
+      assert.equal(firstObs.coverage.steady_writes, 0);
+      assert.equal(firstObs.coverage.claude_files, 1);
+      assert.equal(firstObs.coverage.codex_files, 1);
+      assert.ok(firstObs.coverage.incremental_split_lines >= 2, 'both transcripts exercised mid-line split replay');
+      for (const mode of PIPELINES_MODES) {
+        for (const table of PIPELINES_TABLES) {
+          assert.ok(firstMeas.rows[mode][table] > 0, `expected non-zero rows for ${mode}/${table}`);
+          const dumpPath = path.join(first.directory, PIPELINES_DIR, mode, `${table}.jsonl`);
+          const dumpText = fs.readFileSync(dumpPath, 'utf8');
+          assert.equal(dumpText.includes(claudeCanary), false, `${mode}/${table} must not leak raw Claude prompt`);
+          assert.equal(dumpText.includes(codexCanary), false, `${mode}/${table} must not leak raw Codex prompt`);
+        }
+      }
+
+      const second = await probe('pipelines', { db: source, corpus: [corpusA] });
+      assert.equal(second.status, 'observed', second.errors.join(' '));
+      const same = comparePipelines(first.directory, second.directory);
+      assert.equal(same.equal, true, JSON.stringify({ incomplete: same.incomplete, mismatches: same.mismatches }));
+      assert.equal(same.mismatched, 0);
+      assert.deepEqual(same.incomplete, []);
+
+      const edited = await probe('pipelines', { db: source, corpus: [corpusEdited] });
+      assert.equal(edited.status, 'observed', edited.errors.join(' '));
+      const diff = comparePipelines(first.directory, edited.directory);
+      assert.equal(diff.equal, false);
+      assert.ok(diff.mismatched > 0);
+      for (const mode of PIPELINES_MODES) {
+        const eventDiff = diff.mismatches.find(entry => entry.mode === mode && entry.table === 'events');
+        assert.ok(eventDiff, `expected events mismatch in ${mode}: ${JSON.stringify(diff.mismatches)}`);
+        assert.ok(eventDiff.fields.includes('tokens_in'), `expected tokens_in in ${JSON.stringify(eventDiff.fields)}`);
+        assert.ok(eventDiff.fields.includes('cost_usd'), `expected cost_usd in ${JSON.stringify(eventDiff.fields)}`);
+        const summaryDiff = diff.mismatches.find(entry => entry.mode === mode && entry.table === 'session_trace_summary');
+        assert.ok(summaryDiff, `expected session_trace_summary mismatch in ${mode}`);
+        assert.ok(summaryDiff.fields.includes('tokens_in'), `expected tokens_in in ${JSON.stringify(summaryDiff.fields)}`);
+      }
+
+      const nonZeroSteady = path.join(dir, 'non-zero-steady');
+      fs.cpSync(second.directory, nonZeroSteady, { recursive: true });
+      const mutated = JSON.parse(fs.readFileSync(path.join(nonZeroSteady, 'result.json'), 'utf8')) as {
+        measurements: { steady_writes: number };
+      };
+      mutated.measurements.steady_writes = 2;
+      fs.writeFileSync(path.join(nonZeroSteady, 'result.json'), JSON.stringify(mutated));
+      const steadyFail = comparePipelines(first.directory, nonZeroSteady);
+      assert.equal(steadyFail.equal, false);
+      assert.match(steadyFail.incomplete.join(' '), /steady_writes is 2/);
+
+      const runCli = (args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args], { encoding: 'utf8' });
+      assert.equal(runCli(['pipelines-compare', first.directory, second.directory, '--json']).status, 0);
+      assert.equal(runCli(['pipelines-compare', first.directory, edited.directory, '--json']).status, 1);
+      assert.equal(runCli(['probe', 'pipelines', '--db', source, '--json']).status, 2, 'missing --corpus exits 2');
+      assert.equal(runCli(['probe', 'pipelines', '--corpus', corpusA, '--json']).status, 2, 'missing --db exits 2');
+      assert.equal(runCli(['probe', 'pipelines', '--db', source, '--corpus', corpusA, '--corpus', corpusEdited, '--json']).status, 2, 'multiple --corpus exits 2');
+
+      const seeded = path.join(dir, 'seeded.db');
+      fs.copyFileSync(source, seeded);
+      const seedWriter = new Database(seeded);
+      seedWriter.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, source, tokens_in, created_at)
+        VALUES ('stale-import-row', 'claude-pipe-01', 'claude_code', 'llm_response', 'import', 999999, '2026-10-01 12:00:00')`).run();
+      seedWriter.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, source, tokens_in, created_at)
+        VALUES ('keep-otel-row', 'claude-pipe-01', 'claude_code', 'llm_response', 'otel', 42, '2026-10-01 12:00:01')`).run();
+      seedWriter.pragma('wal_checkpoint(TRUNCATE)');
+      seedWriter.close();
+
+      const fromSeeded = await probe('pipelines', { db: seeded, corpus: [corpusA] });
+      assert.equal(fromSeeded.status, 'observed', fromSeeded.errors.join(' '));
+      const seededEventKeys = fs.readFileSync(path.join(fromSeeded.directory, PIPELINES_DIR, 'clean', 'events.jsonl'), 'utf8')
+        .split('\n').filter(Boolean).map(line => (JSON.parse(line) as { key: string }).key);
+      assert.equal(seededEventKeys.includes('stale-import-row'), false, 'clean replay must clear pre-existing corpus import rows');
+      assert.equal(seededEventKeys.includes('keep-otel-row'), true, 'clean replay must preserve non-import rows');
+
+      const walCopy = path.join(dir, 'wal-source.db');
+      fs.copyFileSync(source, walCopy);
+      fs.writeFileSync(walCopy + '-wal', 'pending');
+      const refusedWal = await probe('pipelines', { db: walCopy, corpus: [corpusA] });
+      assert.equal(refusedWal.status, 'blocked');
+      assert.match(refusedWal.errors.join(' '), /uncheckpointed WAL/);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

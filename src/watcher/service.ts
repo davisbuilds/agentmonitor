@@ -1,5 +1,11 @@
+import type Database from 'better-sqlite3';
 import { getDb } from '../db/connection.js';
-import { ensureParserUpgradeRollback, findMissingSessionProjections, type SyncStats } from './index.js';
+import {
+  ensureParserUpgradeRollback,
+  findMissingSessionProjections,
+  type SyncSessionOutcome,
+  type SyncStats,
+} from './index.js';
 import { syncCoordinator } from './sync-coordinator.js';
 import { broadcaster } from '../sse/emitter.js';
 import { broadcastLiveProjection } from '../api/v2/live-stream.js';
@@ -23,6 +29,67 @@ let stopping: Promise<void> | undefined;
 
 const debounceMap = new Map<string, ReturnType<typeof setTimeout>>();
 const DEBOUNCE_MS = 500;
+
+export function syncWatchedFileNow(
+  adapter: HarnessAdapter,
+  filePath: string,
+  db: Database.Database = getDb(),
+): SyncSessionOutcome {
+  const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => adapter.syncFile(db, filePath));
+
+  if (outcome.result === 'parsed') {
+    const sessionId = outcome.session_id ?? adapter.sessionIdFromFilePath(filePath);
+    const integrationMode = outcome.integration_mode ?? adapter.defaultIntegrationMode;
+    const fidelity = outcome.fidelity ?? adapter.defaultFidelity;
+    console.log(`[watcher] Parsed ${adapter.id} session: ${sessionId}`);
+    if (outcome.live) {
+      broadcastLiveProjection({
+        session_id: sessionId,
+        live_status: outcome.live.live_status,
+        integration_mode: integrationMode,
+        fidelity,
+        last_item_at: outcome.live.last_item_at,
+        inserted_turns: outcome.live.inserted_turns,
+        inserted_items: outcome.live.inserted_items,
+        reset: outcome.live.reset,
+      });
+    }
+
+    if (broadcaster.clientCount > 0) {
+      if (outcome.sessionStatus === 'active' && outcome.ingestedEvents?.length) {
+        for (const eventRow of outcome.ingestedEvents) {
+          broadcaster.broadcast('event', eventRow as unknown as Record<string, unknown>);
+        }
+      }
+      broadcaster.broadcast('session_update', {
+        type: 'session_parsed',
+        session_id: sessionId,
+      });
+      if (outcome.live) {
+        broadcaster.broadcast('session_update', {
+          type: 'session_presence',
+          session_id: sessionId,
+          live_status: outcome.live.live_status,
+          integration_mode: integrationMode,
+          fidelity,
+        });
+        broadcaster.broadcast('session_update', {
+          type: 'turn_update',
+          session_id: sessionId,
+          inserted_turns: outcome.live.inserted_turns,
+          reset: outcome.live.reset,
+        });
+        broadcaster.broadcast('session_update', {
+          type: 'item_delta',
+          session_id: sessionId,
+          inserted_items: outcome.live.inserted_items,
+          last_item_at: outcome.live.last_item_at,
+        });
+      }
+    }
+  }
+  return outcome;
+}
 
 function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
   const signal = sweepController?.signal;
@@ -49,60 +116,7 @@ function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
       return;
     }
 
-    const db = getDb();
-    const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => adapter.syncFile(db, filePath));
-
-    if (outcome.result === 'parsed') {
-      const sessionId = outcome.session_id ?? adapter.sessionIdFromFilePath(filePath);
-      const integrationMode = outcome.integration_mode ?? adapter.defaultIntegrationMode;
-      const fidelity = outcome.fidelity ?? adapter.defaultFidelity;
-      console.log(`[watcher] Parsed ${adapter.id} session: ${sessionId}`);
-      if (outcome.live) {
-        broadcastLiveProjection({
-          session_id: sessionId,
-          live_status: outcome.live.live_status,
-          integration_mode: integrationMode,
-          fidelity,
-          last_item_at: outcome.live.last_item_at,
-          inserted_turns: outcome.live.inserted_turns,
-          inserted_items: outcome.live.inserted_items,
-          reset: outcome.live.reset,
-        });
-      }
-
-      if (broadcaster.clientCount > 0) {
-        if (outcome.sessionStatus === 'active' && outcome.ingestedEvents?.length) {
-          for (const eventRow of outcome.ingestedEvents) {
-            broadcaster.broadcast('event', eventRow as unknown as Record<string, unknown>);
-          }
-        }
-        broadcaster.broadcast('session_update', {
-          type: 'session_parsed',
-          session_id: sessionId,
-        });
-        if (outcome.live) {
-          broadcaster.broadcast('session_update', {
-            type: 'session_presence',
-            session_id: sessionId,
-            live_status: outcome.live.live_status,
-            integration_mode: integrationMode,
-            fidelity,
-          });
-          broadcaster.broadcast('session_update', {
-            type: 'turn_update',
-            session_id: sessionId,
-            inserted_turns: outcome.live.inserted_turns,
-            reset: outcome.live.reset,
-          });
-          broadcaster.broadcast('session_update', {
-            type: 'item_delta',
-            session_id: sessionId,
-            inserted_items: outcome.live.inserted_items,
-            last_item_at: outcome.live.last_item_at,
-          });
-        }
-      }
-    }
+    syncWatchedFileNow(adapter, filePath);
   };
   debounceMap.set(debounceKey, setTimeout(sync, DEBOUNCE_MS));
 }

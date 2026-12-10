@@ -17,6 +17,11 @@ import type * as TraceSummary from '../../src/trace-quality/summary.js';
 import type * as LiveBloat from '../../src/db/prune-live-bloat.js';
 import type * as ItemReferences from '../../src/db/item-references.js';
 import type * as ClaudeSpawnResults from '../../src/db/claude-spawn-results.js';
+import type * as ClaudeHarness from '../../src/harnesses/claude.js';
+import type * as CodexHarness from '../../src/harnesses/codex.js';
+import type * as WatcherService from '../../src/watcher/service.js';
+import type * as SourceRef from '../../src/import/source-ref.js';
+import type * as CodexSessionId from '../../src/util/codex-session-id.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,6 +39,7 @@ import { auditIndexes, explain, replicateSchema, type AuditStatement, type State
 import { reviveParams, serializeParams } from './record-sql.js';
 import { repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_DIR, recordReaders } from './reader-differential.js';
+import { PIPELINES_COPY, PIPELINES_COPY_DIR, PIPELINES_DIR, recordPipelines } from './pipeline-differential.js';
 import { RECLAIM_COPY, SNAPSHOT_FILE, SUITE_TMP, type DatabaseTarget, type ProbeId, type ProbeOptions } from './probe.js';
 
 const request = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')) as {
@@ -987,8 +993,51 @@ async function quotaForecast() {
   finally { db.close(); }
 }
 
+async function pipelines(options: ProbeOptions) {
+  const corpusDir = options.corpus?.[0];
+  if (!corpusDir) throw new Error('pipelines needs --corpus DIR');
+  const { initSchema } = await import(built('db/schema.js')) as typeof Schema;
+  const { getDb, closeDb } = await import(built('db/connection.js')) as typeof Connection;
+  const { clearParseCheckpoints } = await import(built('watcher/index.js')) as typeof WatcherIndex;
+  const { claudeHarnessAdapter } = await import(built('harnesses/claude.js')) as typeof ClaudeHarness;
+  const { codexHarnessAdapter } = await import(built('harnesses/codex.js')) as typeof CodexHarness;
+  const { syncWatchedFileNow } = await import(built('watcher/service.js')) as typeof WatcherService;
+  const { fileSourceKey } = await import(built('import/source-ref.js')) as typeof SourceRef;
+  const { readTranscriptFile, transcriptBaseName } = await import(built('util/transcript-file.js')) as typeof TranscriptFile;
+  const { extractCanonicalCodexSessionId, normalizeCodexSessionId } = await import(built('util/codex-session-id.js')) as typeof CodexSessionId;
+
+  const recorded = recordPipelines({
+    snapshotCopyPath: path.join(request.evidence, PIPELINES_COPY),
+    copyDir: path.join(request.evidence, PIPELINES_COPY_DIR),
+    corpusDir,
+    outputDir: path.join(request.evidence, PIPELINES_DIR),
+    deps: {
+      initSchema,
+      getDb,
+      closeDb,
+      clearParseCheckpoints,
+      claudeAdapter: claudeHarnessAdapter,
+      codexAdapter: codexHarnessAdapter,
+      syncWatchedFileNow,
+      fileSourceKey,
+      readTranscriptFile,
+      transcriptBaseName,
+      extractCanonicalCodexSessionId,
+      normalizeCodexSessionId,
+    },
+  });
+  return {
+    measurements: recorded.measurements,
+    observations: recorded.observations,
+    limits: [
+      'Compares normalized digests of all 10 Contract tables scoped to corpus sessions and corpus file paths',
+      'Ignores autoincrement ids, wall-clock timestamps, file_mtime, and import_state.events_imported per SC-03',
+    ],
+  };
+}
+
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
+  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, snapshot, resync, plans, hotspots, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);
