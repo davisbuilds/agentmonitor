@@ -1,17 +1,19 @@
 <script lang="ts">
   import { getQuotaMonitor } from '../../stores/monitor.svelte';
-  import type { QuotaMonitorData, QuotaMonitorWindow } from '../../api/client';
+  import type { QuotaMonitorBucket, QuotaMonitorData } from '../../api/client';
   import { parseTimestamp, timeAgo } from '../../format';
   import { Popover, Bar } from '../ui';
   import AgentIcon from '../shared/AgentIcon.svelte';
-  import { quotaPillEntries, quotaPillLabel, quotaProviderLabel as providerLabel, quotaShowsWindows, quotaWindows as windows } from '../../quota-pill';
+  import { quotaPillEntries, quotaPillLabel, quotaProviderLabel as providerLabel, quotaShowsWindows, quotaBuckets as buckets } from '../../quota-pill';
 
   const rows = $derived(getQuotaMonitor());
   const entries = $derived(quotaPillEntries(rows));
   const toneDot = { ok: 'bg-ok', warn: 'bg-warn', danger: 'bg-danger' } as const;
 
-  function windowLabel(window: QuotaMonitorWindow): string {
+  function windowLabel(window: QuotaMonitorBucket): string {
+    if (window.label) return window.label;
     const minutes = window.window_minutes ?? 0;
+    if (!minutes) return window.id;
     if (minutes === 300) return '5h';
     if (minutes === 10080) return '1w';
     if (minutes >= 1440 && minutes % 1440 === 0) return `${minutes / 1440}d`;
@@ -31,7 +33,7 @@
 
   function unavailableCopy(row: QuotaMonitorData): string {
     if (row.status === 'error') return row.error_message || 'quota unavailable';
-    return row.provider === 'antigravity' ? 'statusline bridge needed' : 'native quota unavailable';
+    return 'native quota unavailable';
   }
 
 </script>
@@ -66,7 +68,7 @@
       </button>
     {/snippet}
 
-    <div class="space-y-3">
+    <div class="max-h-[70vh] space-y-3 overflow-y-auto">
       {#each rows as row (row.provider)}
         <div class="space-y-1.5">
           <div class="flex items-center justify-between">
@@ -85,12 +87,26 @@
                 Stale{#if row.windows_observed_at}: read {timeAgo(row.windows_observed_at)}{/if}{#if row.status === 'error' && row.error_message}. Refresh failed: {row.error_message}{/if}
               </p>
             {/if}
-            {#each windows(row) as window, index (index)}
-              <div class="flex items-center gap-2.5 text-meta {row.stale ? 'opacity-60' : ''}">
-                <span class="w-6 shrink-0 text-text-faint">{windowLabel(window)}</span>
-                <Bar value={window.used_percent} tone="auto" class="flex-1" />
-                <span class="tabular w-16 shrink-0 text-right font-mono text-text-muted">{Math.round(window.remaining_percent)}% left</span>
-                <span class="w-24 shrink-0 text-right text-text-faint">{resetLabel(window.resets_at)}</span>
+            {#each buckets(row) as bucket (bucket.id)}
+              <div class="space-y-1 text-meta {row.stale ? 'opacity-60' : ''}">
+                <div class="flex items-start justify-between gap-2">
+                  <span class="min-w-0 break-words text-text-muted">{windowLabel(bucket)}</span>
+                  {#if bucket.disabled}
+                    <span class="text-text-faint">disabled</span>
+                  {:else if bucket.remaining_percent !== null}
+                    <span class="tabular shrink-0 font-mono text-text-muted">{Math.round(bucket.remaining_percent)}% left</span>
+                  {:else if bucket.remaining_amount !== null}
+                    <span class="tabular shrink-0 font-mono text-text-muted">{bucket.remaining_amount.toLocaleString()} left</span>
+                  {:else}
+                    <span class="text-text-faint">unavailable</span>
+                  {/if}
+                </div>
+                {#if !bucket.disabled && bucket.used_percent !== null}
+                  <Bar value={bucket.used_percent} tone="auto" />
+                {/if}
+                {#if !bucket.disabled}
+                  <p class="text-right text-text-faint">{resetLabel(bucket.resets_at)}</p>
+                {/if}
               </div>
             {/each}
           {:else}

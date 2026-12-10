@@ -116,14 +116,17 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   session that made it, and allocating spend to what it produced (cost per
   outcome), happen at read time; neither is stored.
 - **Operational state:** content-free OTEL metrics and provider-native quota
-  snapshots, with a sampled quota history (`provider_quota_samples`): a row per
-  changed reading at most every five minutes, each held until `observed_until`,
-  so an idle stretch reads as flat. Codex records failed polls as errors and
-  keeps the last good windows with their read time (`windows_observed_at`).
-  On macOS, Claude's poller uses the read-only Claude Code Keychain credential
-  for Anthropic's usage endpoint and stores only the mapped quota windows.
-  Claude keeps the latest observation from polling or the statusline bridge.
-  A failed or skipped poll leaves that observation in place. Quota reads
+  snapshots. `provider_quota_bucket_history` stores absolute readings per pool;
+  continuous equal observations extend `observed_until`, while changes, failures,
+  gaps, and collection-context changes split intervals. Bounded
+  `provider_quota_collection_state` holds the latest context and public buckets.
+  Legacy `provider_quota_samples` remains supported without historical rewrites.
+  Codex, Claude, and Antigravity record failed polls as errors and retain the
+  last good values with their original read time (`windows_observed_at`). On
+  macOS, Claude reads its existing Keychain credential for Anthropic's usage
+  endpoint. Antigravity invokes the bounded native `agy usage --json` command,
+  preserving separate model pools without persisting the broad response wrapper.
+  Polling and statusline bridges share timestamp ordering. Quota reads
   compute `stale` from refresh status, reported window resets and observation
   age. Operational metrics never enter usage or event-count aggregates.
   Each OTLP point carries the same retry key as usage points, so an exporter

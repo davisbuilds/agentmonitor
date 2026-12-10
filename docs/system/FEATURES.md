@@ -53,8 +53,12 @@ source's freshness limit. The popover shows when the reading was taken and
 includes the refresh error when one occurred.
 Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
 default using Claude Code's existing sign-in. The statusline bridge supplies
-quota readings as a fallback on every platform. Antigravity uses its statusline
-bridge. A provider without a reading shows quota as unavailable.
+quota readings as a fallback on every platform. Antigravity polls native
+`agy usage --json` on CLI 1.5.22 or later and also accepts its statusline bridge.
+Its Gemini and Claude/GPT pools remain separate in the popover. Count quotas show
+their remaining amount; disabled pools do not affect the header percentage.
+A provider without a reading shows quota as unavailable. Repeated equal readings
+extend compressed history intervals; collection failures and gaps break continuity.
 See [Operations](OPERATIONS.md#provider-quota-polling) for polling settings.
 
 Model IDs read one way everywhere: as the vendor names the model, without a
@@ -154,7 +158,8 @@ explicit:
 - Codex encrypts the message a parent sends with `spawn_agent` or
   `send_message`; the call is kept with an `{"encrypted": true, "bytes": N}`
   marker in place of the ciphertext, which is also replaced wherever message
-  text quotes it.
+  text quotes it. Codex OTEL tool events and prompts get the same markers at
+  ingest, and `amon database scrub-otel-metadata` marks rows stored earlier.
 - Antigravity conversation files feed an `antigravity-transcript` projection
   when `transcript_full.jsonl` (preferred) or the bounded `transcript.jsonl`
   mirror is present alongside the conversation database (exposing prompts,

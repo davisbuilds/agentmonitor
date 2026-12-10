@@ -210,9 +210,6 @@ function initSchemaLocked(db: Database, target: number): void {
 
     CREATE INDEX IF NOT EXISTS idx_provider_quotas_updated_at ON provider_quotas(updated_at DESC);
 
-    -- How each provider's quota moved, for burn rate. provider_quotas keeps
-    -- only the latest reading. A row is one reading, held from sampled_at to
-    -- observed_until; see recordProviderQuotaSample for when rows are written.
     CREATE TABLE IF NOT EXISTS provider_quota_samples (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       provider TEXT NOT NULL,
@@ -229,6 +226,45 @@ function initSchemaLocked(db: Database, target: number): void {
 
     CREATE INDEX IF NOT EXISTS idx_provider_quota_samples_provider_time
       ON provider_quota_samples(provider, sampled_at);
+
+    CREATE TABLE IF NOT EXISTS provider_quota_bucket_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider TEXT NOT NULL,
+      bucket_id TEXT NOT NULL,
+      label TEXT,
+      source TEXT,
+      source_version TEXT,
+      account_key TEXT,
+      plan_type TEXT,
+      used_percent REAL,
+      remaining_amount REAL,
+      resets_at TEXT,
+      reset_raw TEXT NOT NULL CHECK (json_valid(reset_raw)),
+      window_minutes REAL,
+      disabled INTEGER NOT NULL CHECK (disabled IN (0, 1)),
+      sampled_at TEXT NOT NULL,
+      observed_until TEXT NOT NULL,
+      observation_count INTEGER NOT NULL DEFAULT 1,
+      max_gap_ms INTEGER NOT NULL DEFAULT 0,
+      start_reason TEXT NOT NULL CHECK (start_reason IN ('initial', 'changed', 'gap', 'failure', 'unavailable', 'context_changed', 'bucket_missing')),
+      end_reason TEXT CHECK (end_reason IN ('changed', 'gap', 'failure', 'unavailable', 'context_changed', 'bucket_missing'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_quota_bucket_history_provider_time
+      ON provider_quota_bucket_history(provider, bucket_id, sampled_at);
+    CREATE INDEX IF NOT EXISTS idx_quota_bucket_history_open
+      ON provider_quota_bucket_history(provider, bucket_id) WHERE end_reason IS NULL;
+
+    CREATE TABLE IF NOT EXISTS provider_quota_collection_state (
+      provider TEXT PRIMARY KEY REFERENCES provider_quotas(provider) ON DELETE CASCADE,
+      observed_at TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('available', 'unavailable', 'error')),
+      source TEXT,
+      source_version TEXT,
+      account_key TEXT,
+      plan_type TEXT,
+      buckets_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(buckets_json)),
+      legacy_sample_id INTEGER
+    );
 
     -- Commits in the repositories sessions ran in, read from local git: the
     -- evidence agent git activity is attributed from. Metadata and changed
@@ -1179,7 +1215,8 @@ function messageSearchIsCurrent(stored: (name: string) => string | undefined): b
 
 const REQUIRED_SCHEMA_TABLES = [
   'execution_receipts', 'agents', 'sessions', 'events', 'import_state',
-  'provider_quotas', 'provider_quota_samples', 'git_repos', 'git_commits',
+  'provider_quotas', 'provider_quota_samples', 'provider_quota_bucket_history',
+  'provider_quota_collection_state', 'git_repos', 'git_commits',
   'github_pull_requests', 'github_pull_request_commits', 'github_pull_request_search',
   'claude_session_accounting', 'otel_metrics', 'browsing_sessions', 'messages',
   'pinned_messages', 'insights', 'tool_calls', 'session_context_observations',

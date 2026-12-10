@@ -46,6 +46,18 @@ export interface QuotaMonitorWindow {
   window_minutes: number | null;
 }
 
+export interface QuotaMonitorBucket {
+  id: string;
+  label: string | null;
+  used_percent: number | null;
+  remaining_percent: number | null;
+  remaining_amount: number | null;
+  resets_at: string | null;
+  window_minutes: number | null;
+  disabled: boolean;
+  observed_at: string;
+}
+
 export interface QuotaMonitorCredits {
   has_credits: boolean;
   unlimited: boolean;
@@ -63,6 +75,7 @@ export interface QuotaMonitorData {
   limit_id: string | null;
   limit_name: string | null;
   error_message: string | null;
+  buckets?: QuotaMonitorBucket[];
   primary: QuotaMonitorWindow | null;
   secondary: QuotaMonitorWindow | null;
   credits: QuotaMonitorCredits | null;

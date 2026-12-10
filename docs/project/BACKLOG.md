@@ -225,23 +225,21 @@ so later readers know what still needs checking.
 ### Quota burn rate
 
 - **What**: project when each provider's 5-hour and weekly windows run out at
-  the current pace, from `provider_quota_samples`.
+  the current pace, from per-pool `provider_quota_bucket_history`.
 - **Why or evidence**: the Monitor's quota pill shows only the latest reading.
-  History collection started 2026-10-30, at most one row per five minutes while
-  a reading moves.
-- **Next**: run `pnpm --silent verify probe quota-forecast --json` to inspect
-  retained cutoff/outcome coverage and compare recent-hour and whole-window
-  pace on paired observations. The 2026-12-09 investigation found that elapsed
-  collection time alone does not establish independent weekly reset coverage:
-  reset timestamps move, compressed holds lose intermediate observation times,
-  and account/limit identity is absent from history. Keep this as analysis until
-  those ambiguities are resolved; the probe's conditional scenarios are not a
-  validated Monitor forecast.
-- **Revisit when**: quota-cycle identity and historical observation coverage
-  support multiple independent completed cycles at the intended horizons,
-  including idle and active periods. Compare against persistence as well as
-  both pace methods, measure reset-time error and exhaustion timing separately,
-  and expose insufficient-data states before adding a forecast to Monitor.
+  Legacy history started 2026-10-30 but could suppress changes within five minutes
+  and bridge collection gaps. Schema 37 retains every changed reading and
+  compresses only continuous equal observations, with distinct AGY quota pools.
+  It does not reconstruct missing historical observations or infer cycles from
+  shifting reset estimates.
+- **Next**: use `pnpm --silent verify probe quota-forecast --json` to inspect
+  per-pool coverage and compare conditional pace methods on eligible observed
+  outcomes. Keep legacy evidence separate from schema-37 collection continuity.
+- **Revisit when**: the new history has enough observed coverage across weekly
+  resets. Compare held-out forecasts against a simple pace baseline, report
+  eligible coverage, and withhold estimates across unknown gaps or identities.
+  Elapsed time alone is not evidence of usable training history.
+
 
 ### Explicit provenance for unresolved historical timestamps
 
@@ -281,16 +279,6 @@ so later readers know what still needs checking.
 - **Next**: decide whether trace quality should hash tool output from the
   message `tool_result` block (a content-free summary change) or stop claiming
   the field; then drop the two columns in a schema migration.
-
-#### Codex OTEL events still store encrypted inter-agent messages
-- **What**: Codex OTEL tool events for `spawn_agent` and `send_message` keep
-  the encrypted `message` argument in `events.metadata`. The transcript path
-  stores a size marker instead (2026-12-09), but every OTEL row for these
-  tools still carries the ciphertext.
-- **Why or evidence**: on 2026-12-09 all Codex OTEL rows for the two tools
-  held a Fernet token. It cannot be read here and only takes space.
-- **Next**: mark it at OTEL ingest, then rewrite the stored rows in a migration
-  that keeps a validated rollback copy, since it rewrites `events`.
 
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
