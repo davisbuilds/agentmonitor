@@ -5,10 +5,11 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { startSession, stopSession } from './session.js';
 import { zstdCompressSync } from 'node:zlib';
-import { runProbe, snapshotPrefix } from './probe.js';
+import { runProbe, snapshotPrefix, SUITE_TMP } from './probe.js';
 import { compareReaders } from './reader-differential.js';
 import { comparePipelines, PIPELINES_COPY_DIR, PIPELINES_DIR, PIPELINES_MODES, PIPELINES_TABLES } from './pipeline-differential.js';
 
@@ -147,21 +148,44 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
 
   await t.test('the deadline also kills what the worker started', async () => {
     // WHY: Killing only the worker would leave its child test suite running.
-    const recorder = /^\S*node\s.*--import \.\/scripts\/verify\/record-sql\.ts/;
-    const running = () => execFileSync('ps', ['-A', '-o', 'args='], { encoding: 'utf8' }).split('\n').filter(line => recorder.test(line.trim()));
-    assert.deepEqual(running(), [], 'no recorder run before the test');
-    const started = (async () => {
-      for (let i = 0; i < 200 && !running().length; i++) await new Promise(resolve => setTimeout(resolve, 50));
-      return running().length > 0;
-    })();
-    const result = await probe('index-audit', { db: fixture, timeoutMs: 6_000 });
-    assert.equal(await started, true, 'the suite must have started before the deadline');
+    const recorderImport = ' --import ./scripts/verify/record-sql.ts ';
+    const running = () => {
+      const output = execFileSync('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'args='], { encoding: 'utf8' });
+      return Array.from(output.matchAll(/^ *([0-9]+) +([0-9]+) +([0-9]+) +(\S+) *(.*)$/gm),
+        ([, pid, parent, group, status, args]) => ({ pid: Number(pid), parent: Number(parent), group: Number(group), status, args }))
+        .filter(({ status }) => !status.startsWith('Z'));
+    };
+    let worker: ReturnType<typeof running>[number] | undefined;
+    let sawRecorder = false;
+    let finished = false;
+    const pending = probe('index-audit', { db: fixture, timeoutMs: 6_000 }).finally(() => { finished = true; });
+    let result: Awaited<typeof pending>;
+    try {
+      while (!finished) {
+        const processes = running();
+        worker ??= processes.find(({ parent, args }) => parent === process.pid && args.includes('/scripts/verify/probe-worker.ts '));
+        sawRecorder = processes.some(({ group, args }) => group === worker?.group && args.includes(recorderImport));
+        if (sawRecorder) break;
+        await delay(50);
+      }
+    } finally { result = await pending; }
+
+    assert.ok(worker, 'the probe started a worker');
+    assert.ok(worker.args.endsWith(' ' + path.join(result.directory, 'request.json')), 'the observed worker belongs to this probe');
+    assert.equal(worker.group, worker.pid, 'the worker is its group leader');
+    assert.equal(sawRecorder, true, 'the recorder must start in the worker group before the deadline');
     assert.equal(result.status, 'blocked');
     assert.match(result.errors.join(' '), /deadline/);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    assert.deepEqual(running(), [], 'the test suite died with the worker');
+    const workerGroup = worker.group;
+    const members = () => running().filter(({ group }) => group === workerGroup);
+    let remaining = members();
+    for (let i = 0; remaining.length && i < 10; i++) {
+      await delay(50);
+      remaining = members();
+    }
+    assert.deepEqual(remaining.map(({ pid }) => pid), [], 'the worker group has no living processes after the deadline');
     assert.equal(result.cleanup, 'complete');
-    assert.equal(fs.existsSync(path.join(result.directory, 'suite-tmp')), false, 'the killed suite leaves no temp files');
+    assert.equal(fs.existsSync(path.join(result.directory, SUITE_TMP)), false, 'the killed suite leaves no temp files');
   });
 
   await t.test('ingestion classifies each transcript against import and watcher state', async () => {
