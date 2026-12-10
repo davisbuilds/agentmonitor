@@ -34,6 +34,7 @@ const DEBOUNCE_MS = 500;
 
 export interface SyncWatchedFileOptions {
   importScheduler?: ImportScheduler | null;
+  excludePatterns?: string[];
 }
 
 export interface StartWatcherOptions {
@@ -53,6 +54,9 @@ function sweepImportOptions(adapter: HarnessAdapter, db: Database.Database) {
         filePath: outcome.importDue.filePath,
         db,
         stamp: outcome.importDue.stamp,
+        familyStamp: outcome.importDue.familyStamp,
+        codexInventory: outcome.importDue.codexInventory,
+        excludePatterns: config.sync.excludePatterns,
         importParserVersion: adapter.importParserVersion,
       });
     },
@@ -67,11 +71,14 @@ export function syncWatchedFileNow(
 ): SyncSessionOutcome {
   const scheduler = options?.importScheduler !== undefined ? options.importScheduler : activeImportScheduler;
   const useScheduler = Boolean(scheduler?.isEnabledFor(adapter.id));
+  const excludePatterns = options?.excludePatterns ?? config.sync.excludePatterns;
   const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => {
     const synced = adapter.syncFile(
       db,
       filePath,
-      useScheduler ? { importParserVersion: adapter.importParserVersion } : undefined,
+      useScheduler
+        ? { importParserVersion: adapter.importParserVersion, excludePatterns }
+        : { excludePatterns },
     );
     if (synced.importDue && useScheduler && scheduler) {
       scheduler.requestImport({
@@ -79,8 +86,12 @@ export function syncWatchedFileNow(
         filePath: synced.importDue.filePath,
         db,
         stamp: synced.importDue.stamp,
+        familyStamp: synced.importDue.familyStamp,
         importParserVersion: adapter.importParserVersion,
         preRead: synced.importDue.preRead,
+        codexReadCache: synced.importDue.codexReadCache,
+        codexInventory: synced.importDue.codexInventory,
+        excludePatterns,
         inFileSync: true,
       });
     }
@@ -252,6 +263,7 @@ export async function startWatcher(
       ? new ImportScheduler({
           windowMs: config.importThrottleSeconds * 1000,
           enabled: true,
+          excludePatterns: config.sync.excludePatterns,
           signal,
         })
       : undefined

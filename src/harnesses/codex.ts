@@ -13,7 +13,7 @@ import {
   reconcileCodexRollout,
   type CodexRolloutRead,
 } from '../import/codex-rollout.js';
-import { codexInventoryForImport, parseCodexSessionRollouts } from '../import/codex-session.js';
+import { codexInventoryForImport, isCodexImportPaginated, parseCodexSessionRollouts } from '../import/codex-session.js';
 import {
   diskStamp,
   getImportState,
@@ -161,13 +161,14 @@ export function processCodexFile(
   const codexDir = options.codexDir ?? options.codexHome;
   const resolvedInventory = codexInventoryForImport(filePath, {
     codexDir,
+    excludePatterns: options.excludePatterns,
     inventory,
     readCache: normalizedReadCache,
   });
   const checkOptions = { ...options, parserVersion: expectedParserVersion };
   const entry = resolvedInventory.byFilePath.get(filePath);
   const members = entry ? resolvedInventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
-  const paginated = members.length > 1 || !!entry?.historyBase || (entry !== undefined && entry.rolloutId !== entry.sessionId);
+  const paginated = isCodexImportPaginated(entry, members);
   const parserUpgrade = paginated
     ? members.some(member => hasImportParserUpgrade(getImportState(member.filePath, db), expectedParserVersion))
     : hasImportParserUpgrade(getImportState(filePath, db), expectedParserVersion);
@@ -207,6 +208,7 @@ export function processCodexFile(
       {
         apply: !options.dryRun,
         codexDir,
+        excludePatterns: options.excludePatterns,
         inventory: resolvedInventory,
         previewDb: options.dryRun ? db : undefined,
         db,
@@ -364,10 +366,16 @@ export const codexHarnessAdapter: HarnessAdapter = {
     return results;
   },
 
-  syncFile(db: Database.Database, filePath: string, options?: { force?: boolean; parserVersion?: number }) {
+  syncFile(
+    db: Database.Database,
+    filePath: string,
+    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number; excludePatterns?: string[] },
+  ) {
     return syncCodexSessionFileDetailed(db, filePath, {
       force: options?.force,
       parserVersion: options?.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options?.importParserVersion,
+      excludePatterns: options?.excludePatterns,
     });
   },
 
@@ -376,6 +384,8 @@ export const codexHarnessAdapter: HarnessAdapter = {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options.importParserVersion,
+      onOutcome: options.onOutcome,
     });
   },
 
@@ -385,6 +395,8 @@ export const codexHarnessAdapter: HarnessAdapter = {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
+      importParserVersion: options.importParserVersion,
+      onOutcome: options.onOutcome,
       signal: options.signal,
     }).finally(() => {
       codexSweepInProgress = false;
