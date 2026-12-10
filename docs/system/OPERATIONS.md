@@ -1323,8 +1323,10 @@ pnpm --silent verify probe hotspots --db <snapshot> --json   # slowest reads beh
 pnpm --silent verify probe reclaim --json                    # what database compact would free
 pnpm --silent verify probe index-audit --json                # which events indexes statements still need
 pnpm --silent verify probe readers --db <snapshot-file> --json  # digests of what every payload reader serves
+pnpm --silent verify probe pipelines --db <snapshot-file> --corpus <corpus-dir> --json  # content-free digests across 10 Contract tables in clean, incremental, steady modes
 pnpm --silent verify probe subagent-links --json             # subagent link coverage and why the rest are unlinked
 pnpm --silent verify readers-compare <evidence-a> <evidence-b> --json  # exit 0 when two readers runs match
+pnpm --silent verify pipelines-compare <evidence-a> <evidence-b> --json  # exit 0 when two pipelines runs match with zero steady writes
 ```
 
 Read probes open the database `readonly` with `query_only` in a child process
@@ -1521,6 +1523,35 @@ Stored byte counts in maintenance output are reported but not compared, since a
 storage change is expected to move them. On a store of a few hundred thousand
 items a run takes between a quarter of an hour and three quarters, depending on
 machine load, most of it the per-session Git route.
+
+`pipelines` checks that changes to the Claude or Codex watcher and import
+write paths preserve stored rows across all ten Contract tables (`events`,
+`sessions`, `import_state`, `browsing_sessions`, `messages`, `tool_calls`,
+`session_turns`, `session_items`, `watched_files`, and
+`session_trace_summary`). It copies both the read-only `--db` snapshot and the
+frozen `--corpus` directory (`claude/projects/.../*.jsonl` or `claude/*.jsonl`,
+`codex/sessions/.../*.jsonl[.zst]`, optional `codex/archived_sessions/...`, and
+optional `codex/config.toml`) into `pipelines-copy/` inside the evidence
+directory, never writing either source, and removes `pipelines-copy/` on exit
+or `SIGKILL`. It pins `Date.now`, deterministic file mtimes, an empty
+`AGENTMONITOR_PROJECTS_DIR`, and a pinned `config.toml`, then runs three
+modes:
+
+- **clean**: clears only the corpus sessions' owned rows and state rows from a
+  snapshot copy, runs Claude and Codex watcher sync plus import, and dumps
+  content-free per-field digests;
+- **steady**: runs one watcher sync and import pass directly on the primed
+  clean-replay store with no file changes and asserts zero SQLite writes
+  (`steady_writes === 0`);
+- **incremental**: replays each corpus transcript chunk-by-chunk (including a
+  mid-line split) through the watcher file-change seam with deterministic
+  mtimes and fake clock steps, finishes with one import pass, and dumps digests.
+
+Run `pipelines` from two checkouts on the same snapshot and corpus, then pass
+both evidence directories to `pipelines-compare`. It exits 0 only when both
+runs are `observed` with `steady_writes === 0`, non-empty corpus coverage, and
+zero mismatched rows across every `(mode, table)` pair, reporting exact
+differing table, key, and field names on any mismatch.
 
 `item-integrity` checks reference rows on a read-only connection. For every
 transcript-backed live item it reports:

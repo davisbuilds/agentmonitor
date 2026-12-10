@@ -7,6 +7,7 @@ import { control, readSession, startSession, stopSession } from './session.js';
 import { runScenario } from './run.js';
 import { probes, runProbe } from './probe.js';
 import { compareReaders } from './reader-differential.js';
+import { comparePipelines } from './pipeline-differential.js';
 
 const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify list [--json]
@@ -25,8 +26,10 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify probe hotspots --db SNAPSHOT [--json]
   pnpm --silent verify probe index-audit [--table NAME ...] [--corpus DIR ...] [--db PATH] [--json]
   pnpm --silent verify probe readers --db SNAPSHOT [--json]
+  pnpm --silent verify probe pipelines --db SNAPSHOT --corpus DIR [--json]
   pnpm --silent verify probe item-integrity [--db PATH] [--convert-copy NEW-DIR] [--json]
   pnpm --silent verify readers-compare <baseline-evidence-DIR> <candidate-evidence-DIR> [--json]
+  pnpm --silent verify pipelines-compare <baseline-evidence-DIR> <candidate-evidence-DIR> [--json]
 
 start keeps a disposable compiled app running for up to one hour.
 run owns and stops its app unless --session is given. Evidence and fixtures
@@ -54,6 +57,13 @@ app on the copy, and records digests of what every payload reader serves. Run it
 from two checkouts on the same snapshot, then readers-compare the two evidence
 directories: it exits 0 when every digest matches and 1 on any mismatch. Stored
 byte counts in maintenance previews are reported, not compared.
+Pipelines copies the --db snapshot and frozen --corpus directory (never writing
+either), runs clean, incremental (chunked with split lines), and steady-state
+replays of the Claude and Codex watcher + import pipelines with a pinned clock,
+and records content-free per-field digests for all 10 Contract tables. Run it
+from two checkouts on the same snapshot and corpus, then pipelines-compare the
+two evidence directories: it exits 0 when every table matches with zero steady
+writes and 1 on any mismatch or incomplete run.
 sum_statement_medians_ms is a sum of separate timings, not endpoint latency.
 Ingestion scope comes from options, then the caller's environment, then defaults;
 it is recorded but is not asserted to match the running service's configuration.
@@ -77,9 +87,9 @@ try {
   if (values.help || positionals.length === 0) { process.stdout.write(help); }
   else {
     const [command, target] = positionals;
-    if (!['list', 'start', 'run', 'inspect', 'advance', 'stop', 'probe', 'readers-compare'].includes(command)) throw new Error(`Unknown command: ${command}`);
+    if (!['list', 'start', 'run', 'inspect', 'advance', 'stop', 'probe', 'readers-compare', 'pipelines-compare'].includes(command)) throw new Error(`Unknown command: ${command}`);
     const needsTarget = !['list', 'start'].includes(command);
-    const expected = (command === 'probe' && target === 'resync') || command === 'readers-compare' ? 3 : needsTarget ? 2 : 1;
+    const expected = (command === 'probe' && target === 'resync') || command === 'readers-compare' || command === 'pipelines-compare' ? 3 : needsTarget ? 2 : 1;
     if (positionals.length !== expected) throw new Error(`Invalid arguments for ${command}; use --help`);
     if (command !== 'run' && (values.session || values['max-api-ms'] || values['max-ui-ms'])) throw new Error('Run options require run');
     const probeOptions = ['assume-single-account', 'retain-transcripts', 'claude-dir', 'codex-home', 'exclude', 'db', 'url', 'agent', 'since', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
@@ -92,14 +102,21 @@ try {
     if ((values.index !== undefined || values['index-sql'] !== undefined) && (command !== 'probe' || target !== 'plans')) {
       throw new Error('--index and --index-sql require probe plans');
     }
-    if ((values.corpus !== undefined || values.table !== undefined) && (command !== 'probe' || target !== 'index-audit')) {
-      throw new Error('--corpus and --table require probe index-audit');
+    if (values.table !== undefined && (command !== 'probe' || target !== 'index-audit')) {
+      throw new Error('--table requires probe index-audit');
+    }
+    if (values.corpus !== undefined && (command !== 'probe' || (target !== 'index-audit' && target !== 'pipelines'))) {
+      throw new Error('--corpus requires probe index-audit or probe pipelines');
     }
     if (values['convert-copy'] !== undefined && (command !== 'probe' || target !== 'item-integrity')) {
       throw new Error('--convert-copy requires probe item-integrity');
     }
     if (command === 'probe' && target === 'plans' && (values.index === undefined) === (values['index-sql'] === undefined)) {
       throw new Error('probe plans needs exactly one of --index or --index-sql');
+    }
+    if (command === 'probe' && target === 'pipelines') {
+      if (!values.db) throw new Error('probe pipelines requires --db SNAPSHOT');
+      if (!values.corpus || values.corpus.length !== 1) throw new Error('probe pipelines requires exactly one --corpus DIR');
     }
     const count = (value: string | undefined, name: string) => {
       if (value === undefined) return undefined;
@@ -149,6 +166,12 @@ try {
       }
       case 'readers-compare': {
         const comparison = compareReaders(target, positionals[2]);
+        output = comparison;
+        process.exitCode = comparison.equal ? 0 : 1;
+        break;
+      }
+      case 'pipelines-compare': {
+        const comparison = comparePipelines(target, positionals[2]);
         output = comparison;
         process.exitCode = comparison.equal ? 0 : 1;
         break;
