@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
@@ -6,7 +7,7 @@ import type { EventRow } from '../db/queries.js';
 import { syncClaudeHookLiveEvent } from '../live/claude-adapter.js';
 import {
   discoverClaudeCodeLogs,
-  hashFile as hashClaudeFile,
+  hashContent as hashClaudeContent,
   parseClaudeCodeFile,
 } from '../import/claude-code.js';
 import { reconcileClaudeImportFile } from '../import/claude-reconcile.js';
@@ -18,6 +19,7 @@ import {
   isUnchanged,
   isUnchangedOnDisk,
   unchangedResult,
+  type DiskStamp,
   type ImportFileResult,
 } from '../import/shared.js';
 import { transcriptBaseName } from '../util/transcript-file.js';
@@ -114,30 +116,41 @@ function resolveClaudeRoot(overrides?: HarnessRootOverrides, runtimeConfig?: Har
   return overrides?.claudeDir ?? runtimeConfig?.claudeDir ?? config.claudeDir;
 }
 
-function processClaudeFile(
-  filePath: string,
-  options: HarnessImportOptions,
+export interface PreReadClaudeFile {
+  bytes: Buffer;
+  hash: string;
+  stamp: DiskStamp;
+}
+
+export function importClaudeBytes(
   db: Database.Database,
-  expectedParserVersion: number,
+  filePath: string,
+  preRead: PreReadClaudeFile,
+  options: HarnessImportOptions = {},
+  expectedParserVersion: number = claudeHarnessAdapter.importParserVersion,
 ): ImportFileResult {
   const checkOptions = { ...options, parserVersion: expectedParserVersion };
   const existingState = getImportState(filePath, db);
   const parserUpgrade = hasImportParserUpgrade(existingState, expectedParserVersion);
-  const stamp = diskStamp(filePath);
-  if (stamp && isUnchangedOnDisk(filePath, stamp, checkOptions, db)) return unchangedResult(filePath, 'claude-code');
-  const currentHash = hashClaudeFile(filePath);
-  if (isUnchanged(filePath, currentHash, stamp, checkOptions, db)) return unchangedResult(filePath, 'claude-code');
+  if (isUnchanged(filePath, preRead.hash, preRead.stamp, checkOptions, db)) {
+    return unchangedResult(filePath, 'claude-code');
+  }
 
   const diagnostics = { malformedLines: 0 };
-  const events = parseClaudeCodeFile(filePath, { from: options.from, to: options.to, diagnostics });
+  const events = parseClaudeCodeFile(filePath, {
+    from: options.from,
+    to: options.to,
+    diagnostics,
+    content: preRead.bytes,
+  });
   const isDateScoped = options.from !== undefined || options.to !== undefined;
   const ownsLegacyIdentity = events.length > 0 && path.basename(filePath, '.jsonl') === events[0].session_id;
 
   if (!isDateScoped && diagnostics.malformedLines === 0) {
     const { imported, refreshed, removed, duplicates } = reconcileClaudeImportFile(db, filePath, events, {
-      fileHash: currentHash,
-      fileSize: stamp.size,
-      fileMtime: stamp.mtime,
+      fileHash: preRead.hash,
+      fileSize: preRead.stamp.size,
+      fileMtime: preRead.stamp.mtime,
       parserVersion: expectedParserVersion,
       dryRun: options.dryRun,
       ownsLegacyIdentity,
@@ -160,6 +173,7 @@ function processClaudeFile(
     options.dryRun ?? false,
     ownsLegacyIdentity,
     true,
+    db,
   );
 
   return {
@@ -173,6 +187,20 @@ function processClaudeFile(
     skippedUnchanged: false,
     parserUpgrade,
   };
+}
+
+export function processClaudeFile(
+  filePath: string,
+  options: HarnessImportOptions,
+  db: Database.Database,
+  expectedParserVersion: number = claudeHarnessAdapter.importParserVersion,
+): ImportFileResult {
+  const checkOptions = { ...options, parserVersion: expectedParserVersion };
+  const stamp = diskStamp(filePath);
+  if (stamp && isUnchangedOnDisk(filePath, stamp, checkOptions, db)) return unchangedResult(filePath, 'claude-code');
+  const bytes = fs.readFileSync(filePath);
+  const hash = hashClaudeContent(bytes);
+  return importClaudeBytes(db, filePath, { bytes, hash, stamp }, options, expectedParserVersion);
 }
 
 export const claudeHarnessAdapter: HarnessAdapter = {

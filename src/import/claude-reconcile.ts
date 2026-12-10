@@ -361,7 +361,7 @@ export function reconcileClaudeImportFile(
       }
       const branchKey = event.project ? `${event.project}\0${event.client_timestamp ?? ''}` : '';
       const gitBranch = event.branch ? null : (branchByKey.get(branchKey) ?? null);
-      const inserted = insertEvent(event, { gitBranch });
+      const inserted = insertEvent(event, { gitBranch, db });
       if (inserted) {
         imported++;
         touchedSessions.add(event.session_id);
@@ -374,7 +374,7 @@ export function reconcileClaudeImportFile(
       for (const sessionId of touchedSessions) {
         maintainSessionTraceSummary(sessionId, db);
       }
-      applySessionModes(uniqueEvents);
+      applySessionModes(uniqueEvents, db);
       setImportState(
         filePath,
         options.fileHash,

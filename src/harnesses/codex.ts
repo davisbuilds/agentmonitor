@@ -13,7 +13,7 @@ import {
   reconcileCodexRollout,
   type CodexRolloutRead,
 } from '../import/codex-rollout.js';
-import { parseCodexSessionRollouts } from '../import/codex-session.js';
+import { codexInventoryForImport, parseCodexSessionRollouts } from '../import/codex-session.js';
 import {
   diskStamp,
   getImportState,
@@ -60,6 +60,17 @@ function resolveCodexRoot(overrides?: HarnessRootOverrides): string {
   return overrides?.codexHome ?? overrides?.codexDir ?? process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex');
 }
 
+function normalizeReadCache(
+  readCache?: ReadonlyMap<string, CodexRolloutRead>,
+): Map<string, CodexRolloutRead> | undefined {
+  if (!readCache) return undefined;
+  const normalized = new Map<string, CodexRolloutRead>();
+  for (const [key, value] of readCache) {
+    normalized.set(path.resolve(key), value);
+  }
+  return normalized;
+}
+
 function appendCodexEvents(
   filePath: string,
   events: ParsedImportEvent[],
@@ -69,6 +80,7 @@ function appendCodexEvents(
   inventory: CodexRolloutInventory | undefined,
   db: Database.Database,
   recordState = true,
+  readCache?: ReadonlyMap<string, CodexRolloutRead>,
 ): ImportFileResult {
   // WHY: An insert-only import cannot remove the old instrument's rows and would bill both.
   const end = events.find(event => event.event_type === 'session_end');
@@ -91,7 +103,14 @@ function appendCodexEvents(
         .map(rollout),
     );
     if (keepCounters.size > 0) {
-      const fallback = parseCodexSessionRollouts(filePath, { ...options, codexDir, inventory, read, usageInstrument: 'counter' }).events;
+      const fallback = parseCodexSessionRollouts(filePath, {
+        ...options,
+        codexDir,
+        inventory,
+        read,
+        readCache,
+        usageInstrument: 'counter',
+      }).events;
       events = [
         ...events.filter(event => !keepCounters.has(rollout(event))),
         ...fallback.filter(event => keepCounters.has(rollout(event))),
@@ -109,6 +128,7 @@ function appendCodexEvents(
       codexDir,
       inventory,
       read,
+      readCache,
       usageInstrument: 'counter',
     }).events;
     result.eventsFound = events.length;
@@ -119,7 +139,7 @@ function appendCodexEvents(
     );
     result.eventsFound = events.length;
   }
-  const { imported, duplicates } = importEvents(events, options.dryRun ?? false);
+  const { imported, duplicates } = importEvents(events, options.dryRun ?? false, false, false, db);
   result.eventsImported = imported;
   result.skippedDuplicate = duplicates;
   if (recordState) {
@@ -128,30 +148,43 @@ function appendCodexEvents(
   return result;
 }
 
-function processCodexFile(
+export function processCodexFile(
   filePath: string,
   options: HarnessImportOptions,
   db: Database.Database,
-  expectedParserVersion: number,
+  expectedParserVersion: number = codexHarnessAdapter.importParserVersion,
   inventory?: CodexRolloutInventory,
+  readCache?: ReadonlyMap<string, CodexRolloutRead>,
 ): ImportFileResult {
+  filePath = path.resolve(filePath);
+  const normalizedReadCache = normalizeReadCache(readCache);
+  const codexDir = options.codexDir ?? options.codexHome;
+  const resolvedInventory = codexInventoryForImport(filePath, {
+    codexDir,
+    inventory,
+    readCache: normalizedReadCache,
+  });
   const checkOptions = { ...options, parserVersion: expectedParserVersion };
-  const entry = inventory?.entries.find(item => item.filePath === filePath);
-  const members = entry ? inventory?.bySessionId.get(entry.sessionId) ?? [entry] : [];
+  const entry = resolvedInventory.byFilePath.get(filePath);
+  const members = entry ? resolvedInventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
   const paginated = members.length > 1 || !!entry?.historyBase || (entry !== undefined && entry.rolloutId !== entry.sessionId);
   const parserUpgrade = paginated
     ? members.some(member => hasImportParserUpgrade(getImportState(member.filePath, db), expectedParserVersion))
     : hasImportParserUpgrade(getImportState(filePath, db), expectedParserVersion);
   if (paginated) {
-    const stamp = codexRolloutDependencyStamp(members, inventory!);
+    const stamp = codexRolloutDependencyStamp(members, resolvedInventory);
     if (members.every(member => {
       const state = getImportState(member.filePath, db);
-      return isUnchangedOnDisk(member.filePath, diskStamp(member.filePath), checkOptions, db)
+      const memberStamp = normalizedReadCache?.get(member.filePath) ?? diskStamp(member.filePath);
+      return isUnchangedOnDisk(member.filePath, memberStamp, checkOptions, db)
         && state?.file_hash.startsWith(CODEX_LINEAGE_VERSION)
         && state?.file_hash.endsWith(`:${stamp}`);
     })) return unchangedResult(filePath, 'codex');
-  } else if (isUnchangedOnDisk(filePath, diskStamp(filePath), checkOptions, db)) return unchangedResult(filePath, 'codex');
-  const read = readCodexRollout(filePath);
+  } else {
+    const stamp = normalizedReadCache?.get(filePath) ?? diskStamp(filePath);
+    if (isUnchangedOnDisk(filePath, stamp, checkOptions, db)) return unchangedResult(filePath, 'codex');
+  }
+  const read = normalizedReadCache?.get(filePath) ?? readCodexRollout(filePath);
   if (!paginated && isUnchanged(filePath, read.hash, read, checkOptions, db)) return unchangedResult(filePath, 'codex');
   const result: ImportFileResult = {
     path: filePath,
@@ -168,16 +201,17 @@ function processCodexFile(
   // WHY: A date-scoped import can add evidence but cannot prove that any row outside its window is
   // stale.
   const isDateScoped = options.from !== undefined || options.to !== undefined;
-  const codexDir = options.codexDir ?? options.codexHome;
   if (!isDateScoped) {
     const { events, counts, malformedLines } = reconcileCodexRollout(
       filePath,
       {
         apply: !options.dryRun,
         codexDir,
-        inventory,
+        inventory: resolvedInventory,
         previewDb: options.dryRun ? db : undefined,
+        db,
         parserVersion: expectedParserVersion,
+        readCache: normalizedReadCache,
       },
       read,
     );
@@ -195,13 +229,20 @@ function processCodexFile(
       read,
       checkOptions,
       result,
-      inventory,
+      resolvedInventory,
       db,
       malformedLines === 0 && !parserUpgrade,
+      normalizedReadCache,
     );
   }
 
-  const { events } = parseCodexSessionRollouts(filePath, { ...options, codexDir, inventory, read });
+  const { events } = parseCodexSessionRollouts(filePath, {
+    ...options,
+    codexDir,
+    inventory: resolvedInventory,
+    read,
+    readCache: normalizedReadCache,
+  });
   result.eventsFound = events.length;
   // WHY: One physical file cannot certify completeness for a family with missing segments.
   return appendCodexEvents(
@@ -210,8 +251,10 @@ function processCodexFile(
     read,
     paginated ? { ...checkOptions, from: options.from ?? new Date(0) } : checkOptions,
     result,
-    inventory,
+    resolvedInventory,
     db,
+    true,
+    normalizedReadCache,
   );
 }
 
