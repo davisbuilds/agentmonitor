@@ -181,6 +181,7 @@ function writeSlowCodex(dir: string): string {
   fs.writeFileSync(scriptPath, `#!/usr/bin/env node
 process.stdin.resume();
 setTimeout(() => {
+  process.stdout.write(JSON.stringify({ id: 2, result: { account: null } }) + '\\n');
   process.stdout.write(JSON.stringify({
     id: 3,
     result: {

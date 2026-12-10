@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import type { ProviderName } from '../../src/db/queries.js';
 
 interface BucketRow {
   id: number; provider: string; bucket_id: string; source: string | null; source_version: string | null;
@@ -7,7 +8,9 @@ interface BucketRow {
   observation_count: number; max_gap_ms: number; start_reason: string; end_reason: string | null;
 }
 interface Point { at: number; used: number }
-interface Segment { id: number; rows: BucketRow[]; start_reasons: string[]; blockers: string[] }
+interface Segment { id: number; rows: BucketRow[]; start_reasons: string[]; blockers: string[]; accountAssumption: AccountAssumption }
+type AccountAssumption = 'not_requested' | 'applied' | 'conflicting_observed_accounts';
+interface AnalysisOptions { assumeSingleAccount?: ProviderName[] }
 export interface QuotaProjection {
   rate_per_hour: number; reset_used_percent: number; exhausts_at: string | null;
 }
@@ -38,12 +41,13 @@ function metadataBlockers(row: BucketRow): string[] {
   return reasons;
 }
 
-function warnings(row: BucketRow) {
-  return [!present(row.source_version) ? 'unknown_source_version' : null, !present(row.plan_type) ? 'unknown_plan' : null]
+function warnings(row: BucketRow, assumption: AccountAssumption) {
+  return [!present(row.source_version) ? 'unknown_source_version' : null, !present(row.plan_type) ? 'unknown_plan' : null,
+    !present(row.account_key) && assumption === 'applied' ? 'assumed_single_account_per_provider' : null]
     .filter((value): value is string => value !== null);
 }
 
-function segmentRows(rows: BucketRow[]): Segment[] {
+function segmentRows(rows: BucketRow[], accountAssumption: AccountAssumption): Segment[] {
   const segments: Segment[] = [];
   let latestObservation = -Infinity;
   for (const row of rows) {
@@ -57,7 +61,7 @@ function segmentRows(rows: BucketRow[]): Segment[] {
     if (previous && measurement(previous) !== measurement(row)) changed.push('measurement_changed');
     if (previous?.end_reason !== null && previous?.end_reason !== undefined && previous.end_reason !== 'changed') changed.push(previous.end_reason);
     if (row.start_reason !== 'changed') changed.push(row.start_reason);
-    if (!previous || changed.length > 0) segments.push({ id: segments.length + 1, rows: [], start_reasons: [...new Set(changed.length ? changed : ['initial'])], blockers: invalidReasons });
+    if (!previous || changed.length > 0) segments.push({ id: segments.length + 1, rows: [], start_reasons: [...new Set(changed.length ? changed : ['initial'])], blockers: invalidReasons, accountAssumption });
     segments.at(-1)!.rows.push(row);
     if (validInterval(row)) latestObservation = Math.max(latestObservation, time(row.observed_until));
   }
@@ -65,7 +69,10 @@ function segmentRows(rows: BucketRow[]): Segment[] {
 }
 
 function segmentBlockers(segment: Segment) {
-  return [...metadataBlockers(segment.rows[0]), ...segment.blockers];
+  const reasons = [...metadataBlockers(segment.rows[0]), ...segment.blockers];
+  if (!reasons.includes('unknown_account') || segment.accountAssumption === 'not_requested') return reasons;
+  return segment.accountAssumption === 'applied' ? reasons.filter(reason => reason !== 'unknown_account')
+    : [...reasons, 'single_account_assumption_conflicts_with_observed_accounts'];
 }
 
 function points(segment: Segment): Point[] {
@@ -206,11 +213,11 @@ function current(segment: Segment, now: number) {
   if (time(last.sampled_at) > now || time(last.observed_until) > now) blockers.push('future_observation');
   const models = blockers.length ? emptyModels() : projection.models;
   return { segment_id: segment.id, state: blockers.length || !models.recent_hour || !models.whole_window ? 'insufficient_data' : 'conditional_projection',
-    blockers: [...new Set(blockers)], method_blockers: projection.method_blockers, warnings: warnings(last), observed_at: last.observed_until,
+    blockers: [...new Set(blockers)], method_blockers: projection.method_blockers, warnings: warnings(last, segment.accountAssumption), observed_at: last.observed_until,
     used_percent: last.used_percent, remaining_amount: last.remaining_amount, models };
 }
 
-function analyzeRows(rows: BucketRow[], now: number) {
+function analyzeRows(rows: BucketRow[], now: number, accountAssumptions: Map<string, AccountAssumption>) {
   const pools = new Map<string, BucketRow[]>();
   const accounts = new Map<string, string>();
   for (const row of rows) {
@@ -220,7 +227,7 @@ function analyzeRows(rows: BucketRow[], now: number) {
     if (present(row.account_key) && !accounts.has(row.account_key!)) accounts.set(row.account_key!, `account-${accounts.size + 1}`);
   }
   return [...pools.values()].map(pool => {
-    const segments = segmentRows(pool);
+    const segments = segmentRows(pool, accountAssumptions.get(pool[0].provider) ?? 'not_requested');
     return { provider: pool[0].provider, bucket_id: pool[0].bucket_id,
       coverage: { ...coverage(pool), max_gap_ms: segments.reduce((max, segment) => Math.max(max, segmentCoverage(segment).max_gap_ms), 0),
         continuous_span_ms: segments.reduce((sum, segment) => sum + (segmentCoverage(segment).continuous_span_ms ?? 0), 0), segments: segments.length, boundary_reasons: boundaryCounts(pool), reset_changes: resetChanges(pool) },
@@ -229,7 +236,7 @@ function analyzeRows(rows: BucketRow[], now: number) {
         return { segment_id: segment.id, source: first.source, source_version: first.source_version,
           account: accounts.get(first.account_key ?? '') ?? null, plan_type: first.plan_type,
           resets_at: first.resets_at, window_minutes: first.window_minutes, disabled: first.disabled !== 0,
-          measurement: measurement(first), warnings: warnings(first), blockers: segmentBlockers(segment), coverage: segmentCoverage(segment),
+          measurement: measurement(first), warnings: warnings(first, segment.accountAssumption), blockers: segmentBlockers(segment), coverage: segmentCoverage(segment),
           start_reasons: segment.start_reasons, end_reason: segment.rows.at(-1)!.end_reason };
       }),
       current: current(segments.at(-1)!, now), backtests: backtests(segments, now),
@@ -237,7 +244,7 @@ function analyzeRows(rows: BucketRow[], now: number) {
   });
 }
 
-export function analyzeQuotaDatabase(db: Database.Database, now = Date.now()) {
+export function analyzeQuotaDatabase(db: Database.Database, now = Date.now(), options: AnalysisOptions = {}) {
   const snapshot = db.transaction(() => {
     const exists = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
     const legacyPresent = exists('provider_quota_samples');
@@ -250,12 +257,25 @@ export function analyzeQuotaDatabase(db: Database.Database, now = Date.now()) {
       observation_count, max_gap_ms, start_reason, end_reason FROM provider_quota_bucket_history ORDER BY id`).all() as BucketRow[] : [];
     return { legacy: { table_present: legacyPresent, ...legacy, role: 'coverage_only' }, bucketPresent, rows };
   }).deferred();
-  const series = analyzeRows(snapshot.rows, now);
+  const identities = new Map<string, Set<string>>();
+  for (const row of snapshot.rows) {
+    if (!identities.has(row.provider)) identities.set(row.provider, new Set());
+    if (present(row.account_key)) identities.get(row.provider)!.add(row.account_key!);
+  }
+  const assumedProviders = new Set<string>(options.assumeSingleAccount ?? []);
+  const accountAssumptions = new Map<string, AccountAssumption>([...identities].map(([provider, accounts]) =>
+    [provider, !assumedProviders.has(provider) ? 'not_requested' : accounts.size > 1 ? 'conflicting_observed_accounts' : 'applied']));
+  const series = analyzeRows(snapshot.rows, now, accountAssumptions);
   return {
     measurements: { legacy: snapshot.legacy,
       bucket_history: { table_present: snapshot.bucketPresent, rows: snapshot.rows.length, pools: series.length,
         observation_count: snapshot.rows.reduce((sum, row) => sum + row.observation_count, 0) }, series },
-    observations: { analyzed_at: iso(now), freshness_minutes: 15, recent_minimum_span_minutes: 45, outcome_tolerance_minutes: 15,
+    observations: { account_scope: {
+      mode: options.assumeSingleAccount?.length ? 'selected_provider_single_account_assumptions' : 'require_observed_identity',
+      assumed_providers: [...new Set(options.assumeSingleAccount ?? [])],
+      providers: [...identities].map(([provider, accounts]) => ({ provider, observed_identity_count: accounts.size,
+        unknown_identity_assumption: accountAssumptions.get(provider)! })),
+    }, analyzed_at: iso(now), freshness_minutes: 15, recent_minimum_span_minutes: 45, outcome_tolerance_minutes: 15,
       projection_units: 'percent of allowance demanded at unchanged pace; values above 100 exceed the allowance',
       scoring: 'paired segments; capped-at-100 reset usage mean absolute error in percentage points',
       interpretation: 'Conditional scenarios, not calibrated forecasts. No model is selected automatically.',
@@ -266,7 +286,9 @@ export function analyzeQuotaDatabase(db: Database.Database, now = Date.now()) {
         'Eligible backtests select retained endpoints, often active periods. Near-reset observations are proxies, and exhaustion timing is not scored.',
         'Fixed 15-minute cutoff freshness is an analysis tolerance, not proof of collector liveness or provider-specific UI freshness.',
         'Current scenarios require the latest segment to remain open; closing times are not retained, so closure reasons are not used as historical cutoff evidence.',
-        'Unknown account or source blocks math; unknown plan and source version remain explicit limitations.',
+        'Unknown source blocks math. Unknown account blocks math unless explicitly assuming one account per provider without conflicting observed identities.',
+        'A single-account assumption does not identify accounts, rewrite history, or bridge any existing segment boundaries. Unobserved account switches cannot be detected.',
+        'Unknown plan and source version remain explicit limitations.',
         'Pool-level error aggregates can mix contexts; pair segment IDs identify their source, version, account, plan, and reset.',
         'Whole-window pace assumes a fixed-duration allowance starting at zero at reset minus duration.',
       ],

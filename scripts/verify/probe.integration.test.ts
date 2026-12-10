@@ -841,3 +841,60 @@ test('index-audit accepts several tables and checks a shared corpus without writ
     } finally { fs.rmSync(result.directory, { recursive: true, force: true }); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+
+test('quota forecast CLI scopes explicit assumptions and leaves its database unchanged', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-quota-scope-'));
+  const evidence: string[] = [];
+  try {
+    const source = path.join(dir, 'quota.db');
+    const db = new Database(source);
+    db.exec(`CREATE TABLE provider_quota_bucket_history (
+      id INTEGER PRIMARY KEY, provider TEXT, bucket_id TEXT, source TEXT, source_version TEXT, account_key TEXT,
+      plan_type TEXT, used_percent REAL, remaining_amount REAL, resets_at TEXT, reset_raw TEXT, window_minutes REAL,
+      disabled INTEGER, sampled_at TEXT, observed_until TEXT, observation_count INTEGER, max_gap_ms INTEGER,
+      start_reason TEXT, end_reason TEXT)`);
+    const reset = new Date(Date.now() + 3_600_000).toISOString();
+    const now = new Date().toISOString();
+    for (const provider of ['claude', 'antigravity', 'codex']) {
+      db.prepare(`INSERT INTO provider_quota_bucket_history
+        (provider, bucket_id, source, used_percent, resets_at, reset_raw, window_minutes, disabled,
+        sampled_at, observed_until, observation_count, max_gap_ms, start_reason)
+        VALUES (?, 'primary', 'fixture', 40, ?, ?, 300, 0, ?, ?, 1, 0, 'initial')`)
+        .run(provider, reset, JSON.stringify(reset), now, now);
+    }
+    db.close();
+    const before = digest(source);
+    const invoke = (...args: string[]) => {
+      const child = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args, '--json'], { encoding: 'utf8' });
+      const output = JSON.parse(child.stdout);
+      if (output.directory) evidence.push(output.directory);
+      return { exit: child.status, output };
+    };
+    const strict = invoke('probe', 'quota-forecast', '--db', source);
+    assert.equal(strict.exit, 0, JSON.stringify(strict.output.errors));
+    assert.ok(strict.output.measurements.series.every((series: { current: { blockers: string[] } }) => series.current.blockers.includes('unknown_account')));
+    const assumed = invoke('probe', 'quota-forecast', '--db', source,
+      '--assume-single-account', 'claude', '--assume-single-account', 'antigravity');
+    assert.equal(assumed.exit, 0, JSON.stringify(assumed.output.errors));
+    assert.deepEqual(assumed.output.observations.account_scope.assumed_providers, ['claude', 'antigravity']);
+    for (const series of assumed.output.measurements.series) {
+      assert.equal(series.current.models.persistence !== null, series.provider !== 'codex');
+      assert.equal(series.segments[0].account, null);
+    }
+    for (const args of [
+      ['probe', 'quota-forecast', '--assume-single-account', 'invalid'],
+      ['probe', 'health', '--assume-single-account', 'claude'],
+      ['list', '--assume-single-account', 'claude'],
+      ['probe', 'quota-forecast', '--assume-single-account'],
+    ]) {
+      const rejected = invoke(...args);
+      assert.equal(rejected.exit, 2);
+      assert.equal(rejected.output.status, 'blocked');
+    }
+    assert.equal(digest(source), before);
+  } finally {
+    for (const directory of evidence) fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

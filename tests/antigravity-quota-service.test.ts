@@ -18,6 +18,7 @@ process.env.AGENTMONITOR_ANTIGRAVITY_COMMAND = agy;
 process.env.PATH = `${tempDir}${path.delimiter}${process.env.PATH}`;
 
 fs.writeFileSync(path.join(tempDir, 'codex'), `#!${process.execPath}
+process.stdout.write(JSON.stringify({id: 2, result: {account: null}}) + '\\n');
 process.stdout.write(JSON.stringify({id: 3, result: {rateLimits: {primary: {usedPercent: 1, windowDurationMins: 300}}}}) + '\\n');
 process.stdin.resume();
 `, { mode: 0o700 });

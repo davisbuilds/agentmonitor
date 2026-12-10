@@ -135,3 +135,29 @@ test('fetchCodexQuotaSnapshot surfaces a diagnostic message when the peer exits 
     `error_message should be diagnostic, got: ${JSON.stringify(snapshot.error_message)}`,
   );
 });
+
+
+test('quota responses arriving before account metadata retain the eventual identity', async () => {
+  const snapshot = await fetchCodexQuotaSnapshot(500, {
+    spawn: () => makeFakeChild({ emitStdout: write => {
+      write('{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":24}}}}');
+      setImmediate(() => write('{"id":2,"result":{"account":{"email":"operator@example.com"}}}'));
+    } }),
+  });
+  assert.equal(snapshot.status, 'available');
+  assert.equal(snapshot.account_label, 'operator@example.com');
+});
+
+test('usable quota survives account errors, missing metadata, and early peer exits', async () => {
+  for (const failure of ['error', 'timeout', 'exit']) {
+    const snapshot = await fetchCodexQuotaSnapshot(30, {
+      spawn: () => makeFakeChild({ emitStdout: write => {
+        write('{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":24}}}}');
+        if (failure === 'error') write('{"id":2,"error":{"message":"account unavailable"}}');
+      }, exitAfterMs: failure === 'exit' ? 5 : undefined }),
+    });
+    assert.equal(snapshot.status, 'available', failure);
+    assert.equal(snapshot.primary?.used_percent, 24, failure);
+    assert.equal(snapshot.account_label, null, failure);
+  }
+});
