@@ -236,7 +236,7 @@ test('startup refreshes pre-tool-result summaries from retained result blocks', 
   db.prepare("INSERT INTO tool_calls (message_id, session_id, tool_name, tool_use_id) VALUES (?, 's-tool-result', 'Read', 'failed-call')")
     .run(message.lastInsertRowid);
   maintainSessionTraceSummary('s-tool-result');
-  db.prepare("UPDATE session_trace_summary SET projection_version = 'sts:v6', error_count = 0 WHERE session_id = 's-tool-result'").run();
+  db.prepare("UPDATE session_trace_summary SET projection_version = 'sts:v7', error_count = 0 WHERE session_id = 's-tool-result'").run();
 
   const { ensureSessionTraceSummaryBackfill } = await import('../src/trace-quality/summary.js');
   ensureSessionTraceSummaryBackfill();
