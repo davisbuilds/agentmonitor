@@ -8,7 +8,7 @@ export function usageMetricPresenceCondition(alias: string): string {
   )`;
 }
 
-function usageTimestampExpression(alias: string): string {
+export function usageTimestampExpression(alias: string): string {
   return `datetime(COALESCE(${alias}.client_timestamp, ${alias}.created_at))`;
 }
 
