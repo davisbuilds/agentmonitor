@@ -377,6 +377,16 @@ so later readers know what still needs checking.
 
 ### Reliability And Observability
 
+#### The CLI rollback test can leave its temporary directory during teardown
+
+- **What** — `serve --no-watch with auto-import writes a rollback copy before
+  upgrading stale import_state rows` in `tests/cli-runtime.test.ts` can fail with
+  `ENOTEMPTY` while removing its temporary directory.
+- **Evidence** — On macOS on 2026-12-10, cleanup failed in two concurrent full
+  runs. The test passed in isolation and in the full suite run serially.
+- **Next** — Trace the server child and its descendants through shutdown and
+  record which files remain at the failed removal before changing teardown.
+
 #### A failed operational insert fails the request after usage is stored
 - **What**: the OTLP metrics route stores usage events before operational
   points; if the operational insert throws, the request returns 500 after the
