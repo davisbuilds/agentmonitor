@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { decodeCodexTokenCount } from './shared-decoders.js';
 import {
   catalogFingerprint,
   codexCatalogBlocks,
@@ -143,12 +144,13 @@ export class CodexContextParser {
         return;
       }
       case 'turn_context': {
-        const window = codexRecord(codexRecord(next?.payload)?.['info'])?.['model_context_window'];
+        const nextTokenCount = decodeCodexTokenCount(next);
+        const window = nextTokenCount?.modelContextWindow;
         const contextCwd = string(payload?.['cwd']);
         const model = string(payload?.['model']);
         const turnId = string(payload?.['turn_id']);
         const windowTurn = string(codexRecord(next?.payload)?.['turn_id']);
-        const windowReported = next?.type === 'event_msg' && codexRecord(next.payload)?.['type'] === 'token_count'
+        const windowReported = nextTokenCount !== null
           && (!turnId || !windowTurn || turnId === windowTurn)
           && typeof window === 'number' && Number.isSafeInteger(window) && window > 0
           ? window : null;

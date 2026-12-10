@@ -4,6 +4,7 @@ import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent } from '../contracts/event-contract.js';
 import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
+import { decodeCodexTokenCount, type CodexTokenUsageFields } from '../parser/shared-decoders.js';
 import { pricingRegistry } from '../pricing/index.js';
 import { parsePatchMeta } from '../otel/parser.js';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
@@ -206,7 +207,7 @@ export function parseCodexFile(
       if (lineIndex >= ownFrom && lineIndex < parsedLines.length - 1) unreadable = true;
       continue;
     }
-    const counted = line.type === 'event_msg' && line.payload?.type === 'token_count' ? line.payload.info?.total_token_usage : undefined;
+    const counted = decodeCodexTokenCount(line)?.total;
     if (counted) {
       const current = { input: counted.input_tokens ?? 0, output: counted.output_tokens ?? 0 };
       if (lineIndex >= ownFrom) {
@@ -395,8 +396,9 @@ export function parseCodexFile(
       continue;
     }
 
-    if (line.type === 'event_msg' && line.payload?.type === 'token_count') {
-      const usage = line.payload.info?.total_token_usage;
+    const tokenCount = decodeCodexTokenCount(line);
+    if (tokenCount) {
+      const usage: CodexTokenUsageFields | undefined = tokenCount.total;
       if (!usage) continue;
 
       const totalIn = (usage.input_tokens ?? 0);
