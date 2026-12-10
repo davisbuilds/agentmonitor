@@ -1,3 +1,6 @@
+import type { CodexRolloutEntry } from '../util/codex-rollout-history.js';
+import { isCodexUuid } from '../util/codex-session-id.js';
+
 export interface CodexTokenUsageFields {
   input_tokens?: number;
   cached_input_tokens?: number;
@@ -58,4 +61,14 @@ export function decodeCodexTokenCount(
     ...(last !== undefined ? { last } : {}),
     ...(modelContextWindow !== undefined ? { modelContextWindow } : {}),
   };
+}
+
+export function isCodexPaginatedFamily(
+  entry: CodexRolloutEntry | undefined,
+  members: readonly CodexRolloutEntry[],
+): boolean {
+  if (!entry) return false;
+  return members.length > 1
+    || members.some(candidate => Boolean(candidate.historyBase || candidate.historyError))
+    || (isCodexUuid(entry.rolloutId) && entry.rolloutId !== entry.sessionId);
 }

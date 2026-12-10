@@ -11,7 +11,7 @@ import {
   type CodexRolloutInventory,
 } from '../util/codex-rollout-history.js';
 import { discoverCodexLogs, hashContent, parseCodexFile } from './codex.js';
-import { decodeCodexTokenCount } from '../parser/shared-decoders.js';
+import { decodeCodexTokenCount, isCodexPaginatedFamily } from '../parser/shared-decoders.js';
 import type { CodexRolloutRead } from './index.js';
 import type { ParsedImportEvent } from './claude-code.js';
 
@@ -28,9 +28,7 @@ export function isCodexImportPaginated(
   entry: CodexRolloutEntry | undefined,
   members: readonly CodexRolloutEntry[],
 ): boolean {
-  return members.length > 1
-    || Boolean(entry?.historyBase)
-    || (entry !== undefined && entry.rolloutId !== entry.sessionId);
+  return isCodexPaginatedFamily(entry, members);
 }
 
 export function codexInventoryForImport(
