@@ -11,6 +11,7 @@ import {
   type CodexRolloutInventory,
 } from '../util/codex-rollout-history.js';
 import { discoverCodexLogs, hashContent, parseCodexFile } from './codex.js';
+import { decodeCodexTokenCount, isCodexPaginatedFamily } from '../parser/shared-decoders.js';
 import type { CodexRolloutRead } from './index.js';
 import type { ParsedImportEvent } from './claude-code.js';
 
@@ -27,9 +28,7 @@ export function isCodexImportPaginated(
   entry: CodexRolloutEntry | undefined,
   members: readonly CodexRolloutEntry[],
 ): boolean {
-  return members.length > 1
-    || Boolean(entry?.historyBase)
-    || (entry !== undefined && entry.rolloutId !== entry.sessionId);
+  return isCodexPaginatedFamily(entry, members);
 }
 
 export function codexInventoryForImport(
@@ -176,10 +175,9 @@ export function parseCodexSessionRollouts(
       for (const record of history.records) {
         if (inherited && !record.inherited) continue;
         const payload = record.value.payload as Record<string, unknown> | undefined;
-        const info = payload?.info as Record<string, unknown> | undefined;
         const usage = useThread
           ? record.value.type === 'token_usage_record' && payload?.thread_id === history.sessionId ? payload.thread_token_usage : undefined
-          : record.value.type === 'event_msg' && payload?.type === 'token_count' ? info?.total_token_usage : undefined;
+          : decodeCodexTokenCount(record.value)?.total;
         if (usage && typeof usage === 'object') {
           const value = usage as Record<string, unknown>;
           if (typeof value.input_tokens === 'number' && typeof value.output_tokens === 'number') last = { input: value.input_tokens, output: value.output_tokens };
