@@ -81,10 +81,14 @@ export type ParsedImportEvent = NormalizedIngestEvent & { legacy_event_id?: stri
 
 export function parseClaudeCodeFile(
   filePath: string,
-  options?: { from?: Date; to?: Date; diagnostics?: { malformedLines: number } },
+  options?: { from?: Date; to?: Date; diagnostics?: { malformedLines: number }; content?: string | Buffer },
 ): ParsedImportEvent[] {
   const events: ParsedImportEvent[] = [];
-  const content = fs.readFileSync(filePath, 'utf-8');
+  const content = options?.content === undefined
+    ? fs.readFileSync(filePath, 'utf-8')
+    : typeof options.content === 'string'
+      ? options.content
+      : options.content.toString('utf-8');
   const lines = content.split('\n').filter(l => l.trim());
 
   const fileBasename = path.basename(filePath, '.jsonl');
@@ -286,7 +290,10 @@ export function parseClaudeCodeFile(
 }
 
 
-export function hashFile(filePath: string): string {
-  const content = fs.readFileSync(filePath);
+export function hashContent(content: Buffer | string): string {
   return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+export function hashFile(filePath: string): string {
+  return hashContent(fs.readFileSync(filePath));
 }

@@ -33,6 +33,7 @@ export interface CodexReconcileCounts {
 export interface CodexReconcileOptions {
   apply: boolean;
   previewDb?: Database;
+  db?: Database;
   /** Test seam: runs inside the session transaction after stale rows are deleted. */
   onAfterDelete?: () => void;
   /**
@@ -212,15 +213,16 @@ export function reconcileCodexImport(
   if (!ownsSession) return counts;
 
   if (!options.apply) {
-    const db = options.previewDb ?? openReadOnlyDb();
+    const readDb = options.previewDb ?? options.db;
+    const db = readDb ?? openReadOnlyDb();
     try {
       return previewCodexImport(db, sessionId, parsed, counts);
     } finally {
-      if (!options.previewDb) db.close();
+      if (!readDb) db.close();
     }
   }
 
-  const db = getDb();
+  const db = options.db ?? getDb();
   const browsingMode = getBrowsingIntegrationMode(db, sessionId);
   if (browsingMode !== null && !RECONCILABLE_MODES.has(browsingMode)) return counts;
   const canMutateSummaryProjection = browsingMode !== null && SUMMARY_MODES.has(browsingMode);
@@ -235,7 +237,7 @@ export function reconcileCodexImport(
   db.transaction(() => {
     const rows = listImportedCodexRows(sessionId, db);
     const { matched, stale } = matchCodexImportRows(parsed, rows, db);
-    deleteImportedCodexRows(stale.map(row => row.id));
+    deleteImportedCodexRows(stale.map(row => row.id), db);
     const touched = stale.map(row => row.event_id);
     let projectionChanged = false;
     if (canMutateSummaryProjection) {
@@ -250,7 +252,7 @@ export function reconcileCodexImport(
       const existing = matched.get(parsedEvent.event_id!);
       const event = reconciledEvent(existing, parsedEvent);
       if (!existing) {
-        const inserted = insertEvent({ ...event }, { gitBranch });
+        const inserted = insertEvent({ ...event }, { gitBranch, db });
         if (inserted) {
           counts.inserted++;
           touched.push(event.event_id!);
@@ -261,7 +263,7 @@ export function reconcileCodexImport(
         counts.unchanged++;
         continue;
       }
-      const updated = updateImportedCodexRow(existing.id, event);
+      const updated = updateImportedCodexRow(existing.id, event, db);
       if (!updated) continue;
       counts.updated++;
       touched.push(existing.event_id);

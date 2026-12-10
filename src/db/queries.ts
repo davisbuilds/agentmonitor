@@ -24,8 +24,7 @@ import {
   usageMetricPresenceCondition,
 } from './usage-reconciliation.js';
 
-function upsertAgent(id: string, agentType: string, name?: string): void {
-  const db = getDb();
+function upsertAgent(id: string, agentType: string, name?: string, db: Database.Database = getDb()): void {
   db.prepare(`
     INSERT INTO agents (id, agent_type, name)
     VALUES (?, ?, ?)
@@ -39,9 +38,9 @@ function upsertSession(
   agentType: string,
   project?: string,
   branch?: string,
-  mode?: 'interactive' | 'headless'
+  mode?: 'interactive' | 'headless',
+  db: Database.Database = getDb(),
 ): void {
-  const db = getDb();
   db.prepare(`
     INSERT INTO sessions (id, agent_id, agent_type, project, branch, metadata)
     VALUES (
@@ -116,9 +115,13 @@ export function truncateEventMetadata(metadata: unknown): { value: string; trunc
   return truncateMetadata(metadata);
 }
 
-export function updateImportedCodexRow(id: number, event: NormalizedIngestEvent): EventRow | null {
+export function updateImportedCodexRow(
+  id: number,
+  event: NormalizedIngestEvent,
+  db: Database.Database = getDb(),
+): EventRow | null {
   const metadata = truncateMetadata(event.metadata);
-  const row = getDb().prepare(`
+  const row = db.prepare(`
     UPDATE events
     SET event_id = COALESCE(@eventId, event_id),
         source_ref = COALESCE(@sourceRef, source_ref),
@@ -151,8 +154,8 @@ export function updateImportedCodexRow(id: number, event: NormalizedIngestEvent)
   return row ?? null;
 }
 
-export function deleteImportedCodexRows(ids: number[]): void {
-  const remove = getDb().prepare(`
+export function deleteImportedCodexRows(ids: number[], db: Database.Database = getDb()): void {
+  const remove = db.prepare(`
     DELETE FROM events
     WHERE id = ? AND source = 'import' AND agent_type = 'codex' AND event_id LIKE 'import-cdx-%'
   `);
@@ -259,8 +262,9 @@ function upsertReplayedSession(
   project?: string,
   branch?: string,
   mode?: 'interactive' | 'headless',
+  db: Database.Database = getDb(),
 ): void {
-  getDb().prepare(`
+  db.prepare(`
     INSERT INTO sessions (id, agent_id, agent_type, project, branch, started_at, last_event_at, metadata)
     VALUES (
       @id, @agentId, @agentType, @project, @branch, datetime(@at), datetime(@at),
@@ -281,16 +285,14 @@ function upsertReplayedSession(
   `).run({ id, agentId, agentType, at: occurredAt, project: project || null, branch: branch || null, mode: mode ?? null });
 }
 
-function idleSession(sessionId: string): void {
-  const db = getDb();
+function idleSession(sessionId: string, db: Database.Database = getDb()): void {
   db.prepare(`
     UPDATE sessions SET status = 'idle', ended_at = NULL
     WHERE id = ? AND status != 'ended'
   `).run(sessionId);
 }
 
-function endSession(sessionId: string): void {
-  const db = getDb();
+function endSession(sessionId: string, db: Database.Database = getDb()): void {
   db.prepare(`
     UPDATE sessions SET status = 'ended', ended_at = datetime('now')
     WHERE id = ?
@@ -469,8 +471,7 @@ export function refreshImportedUsage(event: {
   cache_read_tokens?: number;
   cache_write_tokens?: number;
   cache_write_1h_tokens?: number;
-}): number | null {
-  const db = getDb();
+}, db: Database.Database = getDb()): number | null {
   const row = db.prepare(`
     SELECT id, session_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
            cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp
@@ -572,8 +573,9 @@ export function insertEvent(event: {
    */
   replayed?: boolean;
   onLiveProjection?: (projection: LiveProjectionUpdate) => void;
+  db?: Database.Database;
 } = {}): EventRow | null {
-  const db = getDb();
+  const db = options.db ?? getDb();
   const isHistoricalImport = isHistoricalImportedEvent(event);
   // WHY: A batch-imported benchmark owns historical cells and cannot establish current session
   // liveness.
@@ -620,14 +622,14 @@ export function insertEvent(event: {
   const occurredAt = options.replayed && event.client_timestamp ? event.client_timestamp : null;
   const insert = db.transaction((): EventRow => {
     const agentId = `${event.agent_type}-default`;
-    upsertAgent(agentId, event.agent_type);
+    upsertAgent(agentId, event.agent_type, undefined, db);
     const leads = occurredAt === null || (db.prepare(`
       SELECT 1 FROM sessions WHERE id = ? AND last_event_at > datetime(?)
     `).get(event.session_id, occurredAt) === undefined);
     if (occurredAt === null) {
-      upsertSession(event.session_id, agentId, event.agent_type, event.project, event.branch, event.mode);
+      upsertSession(event.session_id, agentId, event.agent_type, event.project, event.branch, event.mode, db);
     } else {
-      upsertReplayedSession(event.session_id, agentId, event.agent_type, occurredAt, event.project, event.branch, event.mode);
+      upsertReplayedSession(event.session_id, agentId, event.agent_type, occurredAt, event.project, event.branch, event.mode, db);
     }
 
     const eventSource = event.source || 'api';
@@ -678,9 +680,9 @@ export function insertEvent(event: {
 
     // WHY: Imported lifecycle markers may describe a snapshot rather than a live process transition.
     if (event.event_type === 'turn_end' && leads && event.source !== 'import' && !isHistoricalImport) {
-      idleSession(event.session_id);
+      idleSession(event.session_id, db);
     } else if (event.event_type === 'session_end' && leads && (event.source !== 'import' || isHistoricalImport)) {
-      endSession(event.session_id);
+      endSession(event.session_id, db);
     }
 
     if (isHistoricalImport || isBenchmark) {

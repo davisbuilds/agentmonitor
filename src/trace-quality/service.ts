@@ -15,9 +15,9 @@ import { bumpSessionTraceSummaryForEvent, maintainSessionTraceSummary } from './
  * event-sourced sessions; failures are swallowed so ingestion never breaks on a
  * summary update.
  */
-export function safelyMaintainTraceSummaryForEvent(eventId: number, context: string): void {
+export function safelyMaintainTraceSummaryForEvent(eventId: number, context: string, db?: Database): void {
   try {
-    bumpSessionTraceSummaryForEvent(eventId);
+    bumpSessionTraceSummaryForEvent(eventId, db);
   } catch (err) {
     console.error(`[trace-quality] Failed to update summary for event ${eventId} after ${context}:`, err);
   }

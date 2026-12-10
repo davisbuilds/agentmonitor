@@ -605,8 +605,7 @@ function countedUsageDelta(db: Database, eventId: number, event: EventRowForSumm
   };
 }
 
-export function bumpSessionTraceSummaryForEvent(eventId: number): void {
-  const db = getDb();
+export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = getDb()): void {
   const event = db.prepare(`
     SELECT session_id, agent_type, source, project, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
            cost_usd, cost_source, duration_ms, status, event_type, tool_name,

@@ -17,21 +17,56 @@ export interface CodexSessionParse {
   dependencyStamp?: string;
 }
 
-/** One immutable read per participating physical file, shared by parsing and hash commits. */
-export function parseCodexSessionRollouts(
+export function codexInventoryForImport(
   filePath: string,
-  options: { codexDir?: string; inventory?: CodexRolloutInventory; read?: CodexRolloutRead; usageInstrument?: 'counter'; from?: Date; to?: Date } = {},
-): CodexSessionParse {
-  filePath = path.resolve(filePath);
-  let root = path.dirname(filePath);
+  options: {
+    codexDir?: string;
+    inventory?: CodexRolloutInventory;
+    readCache?: ReadonlyMap<string, CodexRolloutRead>;
+  } = {},
+): CodexRolloutInventory {
+  if (options.inventory) return options.inventory;
+  const resolved = path.resolve(filePath);
+  let root = path.dirname(resolved);
   for (let directory = root; path.dirname(directory) !== directory; directory = path.dirname(directory)) {
     if (path.basename(directory) === 'sessions') { root = directory; break; }
   }
-  const inventory = options.inventory ?? createCodexRolloutInventory([
+  const readForInventory = options.readCache
+    ? (file: string): Buffer => options.readCache!.get(path.resolve(file))?.bytes ?? readTranscriptFile(file)
+    : undefined;
+  return createCodexRolloutInventory([
     ...discoverCodexRolloutFilesRecursive(root),
     ...(options.codexDir ? discoverCodexLogs(options.codexDir) : []),
-  ]);
-  const entry = inventory.entries.find(entry => entry.filePath === filePath);
+  ], readForInventory);
+}
+
+/** One immutable read per participating physical file, shared by parsing and hash commits. */
+export function parseCodexSessionRollouts(
+  filePath: string,
+  options: {
+    codexDir?: string;
+    inventory?: CodexRolloutInventory;
+    read?: CodexRolloutRead;
+    readCache?: ReadonlyMap<string, CodexRolloutRead>;
+    usageInstrument?: 'counter';
+    from?: Date;
+    to?: Date;
+  } = {},
+): CodexSessionParse {
+  filePath = path.resolve(filePath);
+  const reads = new Map<string, CodexRolloutRead>();
+  if (options.readCache) {
+    for (const [cachedPath, cachedRead] of options.readCache) {
+      reads.set(path.resolve(cachedPath), cachedRead);
+    }
+  }
+  if (options.read) reads.set(filePath, options.read);
+  const inventory = codexInventoryForImport(filePath, {
+    codexDir: options.codexDir,
+    inventory: options.inventory,
+    readCache: reads.size > 0 ? reads : undefined,
+  });
+  const entry = inventory.byFilePath.get(filePath);
   const members = entry ? inventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
   const paginated = members.length > 1 || !!entry?.historyBase || (entry !== undefined && entry.rolloutId !== entry.sessionId);
   if (entry?.historyError) throw entry.historyError;
@@ -39,15 +74,14 @@ export function parseCodexSessionRollouts(
     if (entry && file.includes(`${entry.sessionId}_`)) throw error;
   }
   const ownedFiles = new Set(members.length ? members.map(member => member.filePath) : [filePath]);
-  const reads = new Map<string, CodexRolloutRead>();
-  if (options.read) reads.set(filePath, options.read);
   const readFile = (file: string): Buffer => {
-    let read = reads.get(file);
+    const resolved = path.resolve(file);
+    let read = reads.get(resolved);
     if (!read) {
-      const stat = fs.statSync(file, { bigint: true });
-      const bytes = readTranscriptFile(file);
+      const stat = fs.statSync(resolved, { bigint: true });
+      const bytes = readTranscriptFile(resolved);
       read = { bytes, hash: hashContent(bytes), mtime: stat.mtimeNs.toString(), size: Number(stat.size) };
-      reads.set(file, read);
+      reads.set(resolved, read);
     }
     return read.bytes;
   };
