@@ -1029,7 +1029,7 @@ async function pipelines(options: ProbeOptions) {
           : undefined,
       ),
       createImportScheduler: now => new ImportScheduler({
-        enabledHarnesses: ['claude'],
+        enabled: true,
         windowMs: 30_000,
         now,
       }),
