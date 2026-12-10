@@ -37,6 +37,7 @@ export function reconcileCodexRollout(
   options: {
     apply: boolean;
     codexDir?: string;
+    excludePatterns?: string[];
     inventory?: CodexRolloutInventory;
     previewDb?: Database;
     db?: Database;

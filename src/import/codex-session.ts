@@ -36,6 +36,7 @@ export function codexInventoryForImport(
   filePath: string,
   options: {
     codexDir?: string;
+    excludePatterns?: string[];
     inventory?: CodexRolloutInventory;
     readCache?: ReadonlyMap<string, CodexRolloutRead>;
   } = {},
@@ -55,9 +56,10 @@ export function codexInventoryForImport(
         return cached ? { bytes: cached.bytes, size: cached.size, mtime: cached.mtime } : undefined;
       }
     : undefined;
+  const discoveryOptions = options.excludePatterns ? { excludePatterns: options.excludePatterns } : undefined;
   return createCodexRolloutInventory([
-    ...discoverCodexRolloutFilesRecursive(root),
-    ...(options.codexDir ? discoverCodexLogs(options.codexDir) : []),
+    ...discoverCodexRolloutFilesRecursive(root, discoveryOptions),
+    ...(options.codexDir ? discoverCodexLogs(options.codexDir, discoveryOptions) : []),
   ], readForInventory, cachedSnapshot);
 }
 
@@ -66,6 +68,7 @@ export function parseCodexSessionRollouts(
   filePath: string,
   options: {
     codexDir?: string;
+    excludePatterns?: string[];
     inventory?: CodexRolloutInventory;
     read?: CodexRolloutRead;
     readCache?: ReadonlyMap<string, CodexRolloutRead>;
@@ -84,6 +87,7 @@ export function parseCodexSessionRollouts(
   if (options.read) reads.set(filePath, options.read);
   const inventory = codexInventoryForImport(filePath, {
     codexDir: options.codexDir,
+    excludePatterns: options.excludePatterns,
     inventory: options.inventory,
     readCache: reads.size > 0 ? reads : undefined,
   });

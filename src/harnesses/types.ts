@@ -87,7 +87,7 @@ export interface HarnessAdapter {
   syncFile(
     db: Database.Database,
     filePath: string,
-    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number },
+    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number; excludePatterns?: string[] },
   ): SyncSessionOutcome;
   syncAll(db: Database.Database, options?: HarnessSyncOptions): SyncStats;
   syncAllAsync(db: Database.Database, options?: HarnessAsyncSyncOptions): Promise<SyncStats>;

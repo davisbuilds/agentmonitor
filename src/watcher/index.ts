@@ -193,6 +193,7 @@ export interface WatcherImportDue {
     stamp: DiskStamp;
   };
   codexReadCache?: ReadonlyMap<string, CodexRolloutRead>;
+  codexInventory?: CodexRolloutInventory;
 }
 
 export interface SyncSessionOutcome {
@@ -660,6 +661,7 @@ function checkCodexImportDue(
       stamp,
       ...(depStamp ? { familyStamp: depStamp } : {}),
       ...(readCache && readCache.size > 0 ? { codexReadCache: readCache } : {}),
+      codexInventory: inventory,
     };
   }
 
@@ -672,6 +674,7 @@ function checkCodexImportDue(
     filePath,
     stamp,
     ...(readCache && readCache.size > 0 ? { codexReadCache: readCache } : {}),
+    codexInventory: inventory,
   };
 }
 

@@ -1772,3 +1772,135 @@ test('SC-05: Codex version independence — raising importParserVersion re-impor
 
   scheduler.stop();
 });
+
+test('Codex watcher-triggered import preserves excludePatterns for excluded siblings on immediate and trailing runs', () => {
+  const db = getDb();
+  const clock = new FakeClock();
+  const excludePatterns = ['excluded-sub'];
+  const scheduler = new ImportScheduler({
+    windowMs: 30_000,
+    excludePatterns,
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    setImmediate: clock.setImmediate,
+    clearImmediate: clock.clearImmediate,
+  });
+
+  const sessionId = '01c90000-0000-7000-8000-000000000001';
+  const siblingId = '01c90000-0000-7000-8000-000000000002';
+  const codexRoot = path.join(tempDir, 'codex-excluded-sibling');
+  const includedDir = path.join(codexRoot, 'sessions', '2026', '11', '01');
+  const excludedDir = path.join(codexRoot, 'sessions', '2026', '11', '01', 'excluded-sub');
+  fs.mkdirSync(includedDir, { recursive: true });
+  fs.mkdirSync(excludedDir, { recursive: true });
+
+  const includedFile = path.join(includedDir, `rollout-2026-11-01T10-00-00-${sessionId}.jsonl`);
+  const excludedFile = path.join(excludedDir, `rollout-2026-11-01T10-05-00-${siblingId}.jsonl`);
+  fs.writeFileSync(
+    includedFile,
+    jsonlLines([...codexHeaderAndTurn(sessionId), ...codexTurnRecords(1, 20_000, 8_000, 500)]),
+  );
+  fs.writeFileSync(
+    excludedFile,
+    jsonlLines([
+      {
+        timestamp: '2026-11-01T10:05:00.000Z',
+        type: 'session_meta',
+        payload: { id: sessionId, timestamp: '2026-11-01T10:05:00.000Z', cwd: '/tmp/codex-project', originator: 'codex_cli_rs' },
+      },
+      { timestamp: '2026-11-01T10:05:01.000Z', type: 'turn_context', payload: { model: 'gpt-5.2' } },
+      ...codexTurnRecords(2, 99_000, 12_000, 900),
+    ]),
+  );
+  fs.utimesSync(includedFile, 1_700_002_000, 1_700_002_000);
+  fs.utimesSync(excludedFile, 1_700_002_000, 1_700_002_000);
+
+  syncWatchedFileNow(codexHarnessAdapter, includedFile, db, {
+    importScheduler: scheduler,
+    excludePatterns,
+  });
+
+  assert.equal(db.prepare('SELECT COUNT(*) FROM import_state WHERE file_path = ?').pluck().get(includedFile), 1);
+  assert.equal(
+    db.prepare('SELECT COUNT(*) FROM import_state WHERE file_path = ?').pluck().get(excludedFile),
+    0,
+    'excluded sibling must not be imported on immediate watcher pass',
+  );
+
+  clock.advanceBy(5_000);
+  fs.appendFileSync(includedFile, jsonlLines(codexTurnRecords(3, 35_000, 10_000, 700)));
+  fs.utimesSync(includedFile, 1_700_002_005, 1_700_002_005);
+  syncWatchedFileNow(codexHarnessAdapter, includedFile, db, {
+    importScheduler: scheduler,
+    excludePatterns,
+  });
+  clock.advanceBy(25_000);
+
+  assert.equal(
+    db.prepare('SELECT COUNT(*) FROM import_state WHERE file_path = ?').pluck().get(excludedFile),
+    0,
+    'excluded sibling must not be imported on trailing timer rebuild',
+  );
+
+  scheduler.stop();
+});
+
+test('Codex sweep import drain reuses sweep inventory without rescanning the sessions directory per file', () => {
+  const db = getDb();
+  const clock = new FakeClock();
+  const scheduler = new ImportScheduler({
+    windowMs: 30_000,
+    now: clock.now,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    setImmediate: clock.setImmediate,
+    clearImmediate: clock.clearImmediate,
+  });
+
+  const codexRoot = path.join(tempDir, 'codex-sweep-reuse');
+  const sessionsDir = path.join(codexRoot, 'sessions', '2026', '11', '01');
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const files: string[] = [];
+  for (let i = 1; i <= 4; i++) {
+    const sid = `01ca0000-0000-7000-8000-00000000000${i}`;
+    const file = path.join(sessionsDir, `rollout-2026-11-01T10-0${i}-00-${sid}.jsonl`);
+    fs.writeFileSync(file, jsonlLines([...codexHeaderAndTurn(sid), ...codexTurnRecords(1, 10_000 * i, 4_000, 200)]));
+    fs.utimesSync(file, 1_700_003_000 + i, 1_700_003_000 + i);
+    files.push(file);
+  }
+
+  codexHarnessAdapter.syncAll(db, {
+    codexHome: codexRoot,
+    importParserVersion: codexHarnessAdapter.importParserVersion,
+    onOutcome: (_filePath, outcome) => {
+      if (!outcome.importDue) return;
+      scheduler.enqueueSweepImport({
+        harnessId: 'codex',
+        filePath: outcome.importDue.filePath,
+        db,
+        stamp: outcome.importDue.stamp,
+        familyStamp: outcome.importDue.familyStamp,
+        codexInventory: outcome.importDue.codexInventory,
+        importParserVersion: codexHarnessAdapter.importParserVersion,
+      });
+    },
+  });
+
+  let dirScans = 0;
+  const originalReaddir = fs.readdirSync;
+  mock.method(fs, 'readdirSync', (...args: Parameters<typeof fs.readdirSync>) => {
+    const target = String(args[0]);
+    if (target.startsWith(codexRoot)) dirScans += 1;
+    return originalReaddir.apply(fs, args);
+  });
+
+  clock.flushImmediates();
+
+  for (const file of files) {
+    assert.equal(db.prepare('SELECT COUNT(*) FROM import_state WHERE file_path = ?').pluck().get(file), 1);
+  }
+  assert.equal(dirScans, 0, `draining sweep imports should reuse sweep inventory with 0 dir scans, got ${dirScans}`);
+
+  scheduler.stop();
+});

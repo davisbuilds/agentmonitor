@@ -161,6 +161,7 @@ export function processCodexFile(
   const codexDir = options.codexDir ?? options.codexHome;
   const resolvedInventory = codexInventoryForImport(filePath, {
     codexDir,
+    excludePatterns: options.excludePatterns,
     inventory,
     readCache: normalizedReadCache,
   });
@@ -207,6 +208,7 @@ export function processCodexFile(
       {
         apply: !options.dryRun,
         codexDir,
+        excludePatterns: options.excludePatterns,
         inventory: resolvedInventory,
         previewDb: options.dryRun ? db : undefined,
         db,
@@ -367,12 +369,13 @@ export const codexHarnessAdapter: HarnessAdapter = {
   syncFile(
     db: Database.Database,
     filePath: string,
-    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number },
+    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number; excludePatterns?: string[] },
   ) {
     return syncCodexSessionFileDetailed(db, filePath, {
       force: options?.force,
       parserVersion: options?.parserVersion ?? this.watcherParserVersion,
       importParserVersion: options?.importParserVersion,
+      excludePatterns: options?.excludePatterns,
     });
   },
 

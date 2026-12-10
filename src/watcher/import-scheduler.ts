@@ -18,7 +18,7 @@ import {
   type ImportFileResult,
 } from '../import/shared.js';
 import { broadcaster } from '../sse/emitter.js';
-import { codexRolloutDependencyStamp } from '../util/codex-rollout-history.js';
+import { codexRolloutDependencyStamp, type CodexRolloutInventory } from '../util/codex-rollout-history.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile } from '../util/transcript-file.js';
 import { syncCoordinator } from './sync-coordinator.js';
 
@@ -32,12 +32,14 @@ export type DiskReadResult =
       status: 'read';
       preRead: PreReadClaudeFile;
       codexReadCache?: ReadonlyMap<string, CodexRolloutRead>;
+      codexInventory?: CodexRolloutInventory;
       familyStamp?: string;
     };
 
 export interface ImportSchedulerOptions {
   windowMs: number;
   enabled?: boolean;
+  excludePatterns?: string[];
   signal?: AbortSignal;
   now?: () => number;
   setTimeout?: (fn: () => void, delayMs: number) => SchedulerTimerHandle;
@@ -54,6 +56,7 @@ export interface ImportSchedulerOptions {
     filePath: string,
     db: Database.Database,
     importParserVersion: number,
+    options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
   ) => DiskReadResult;
   importBytes?: (
     harnessId: HarnessId,
@@ -62,6 +65,7 @@ export interface ImportSchedulerOptions {
     preRead: PreReadClaudeFile,
     importParserVersion: number,
     codexReadCache?: ReadonlyMap<string, CodexRolloutRead>,
+    options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
   ) => ImportFileResult;
   isStateCommitted?: (
     harnessId: HarnessId,
@@ -70,6 +74,7 @@ export interface ImportSchedulerOptions {
     preRead: PreReadClaudeFile,
     importParserVersion: number,
     codexReadCache?: ReadonlyMap<string, CodexRolloutRead>,
+    options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
   ) => boolean;
 }
 
@@ -82,6 +87,8 @@ export interface ImportRequest {
   importParserVersion: number;
   preRead?: PreReadClaudeFile;
   codexReadCache?: ReadonlyMap<string, CodexRolloutRead>;
+  codexInventory?: CodexRolloutInventory;
+  excludePatterns?: string[];
   inFileSync?: boolean;
 }
 
@@ -91,6 +98,8 @@ export interface SweepImportRequest {
   db: Database.Database;
   stamp: DiskStamp;
   familyStamp?: string;
+  codexInventory?: CodexRolloutInventory;
+  excludePatterns?: string[];
   importParserVersion: number;
 }
 
@@ -102,6 +111,8 @@ interface FileImportState {
   filePath: string;
   db: Database.Database;
   importParserVersion: number;
+  excludePatterns?: string[];
+  codexInventory?: CodexRolloutInventory;
   lastAttemptAt: number | null;
   failures: number;
   backoffUntil: number | null;
@@ -183,6 +194,7 @@ function defaultReadFromDisk(
   filePath: string,
   db: Database.Database,
   importParserVersion: number,
+  options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
 ): DiskReadResult {
   if (harnessId === 'claude') {
     let stamp: DiskStamp;
@@ -222,7 +234,10 @@ function defaultReadFromDisk(
       throw err;
     }
     const codexDir = inferCodexDir(resolvedPath);
-    const inventory = codexInventoryForImport(resolvedPath, { codexDir });
+    const inventory = options?.codexInventory ?? codexInventoryForImport(resolvedPath, {
+      codexDir,
+      excludePatterns: options?.excludePatterns,
+    });
     const entry = inventory.byFilePath.get(resolvedPath);
     const members = entry ? inventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
     const paginated = isCodexImportPaginated(entry, members);
@@ -263,6 +278,7 @@ function defaultReadFromDisk(
       status: 'read',
       preRead: { bytes, hash, stamp },
       codexReadCache: new Map([[resolvedPath, read]]),
+      codexInventory: inventory,
       ...(familyStamp ? { familyStamp } : {}),
     };
   }
@@ -277,6 +293,7 @@ function defaultImportBytes(
   preRead: PreReadClaudeFile,
   importParserVersion: number,
   codexReadCache?: ReadonlyMap<string, CodexRolloutRead>,
+  options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
 ): ImportFileResult {
   if (harnessId === 'claude') {
     return importClaudeBytes(db, filePath, preRead, {}, importParserVersion);
@@ -287,10 +304,13 @@ function defaultImportBytes(
     const readCache = buildCodexReadCache(resolvedPath, preRead, codexReadCache);
     return processCodexFile(
       resolvedPath,
-      codexDir ? { codexDir } : {},
+      {
+        ...(codexDir ? { codexDir } : {}),
+        ...(options?.excludePatterns ? { excludePatterns: options.excludePatterns } : {}),
+      },
       db,
       importParserVersion,
-      undefined,
+      options?.codexInventory,
       readCache,
     );
   }
@@ -304,6 +324,7 @@ function defaultIsStateCommitted(
   preRead: PreReadClaudeFile,
   importParserVersion: number,
   codexReadCache?: ReadonlyMap<string, CodexRolloutRead>,
+  options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
 ): boolean {
   if (harnessId === 'claude') {
     const state = getImportState(filePath, db);
@@ -315,7 +336,11 @@ function defaultIsStateCommitted(
     const resolvedPath = path.resolve(filePath);
     const codexDir = inferCodexDir(resolvedPath);
     const readCache = buildCodexReadCache(resolvedPath, preRead, codexReadCache);
-    const inventory = codexInventoryForImport(resolvedPath, { codexDir, readCache });
+    const inventory = options?.codexInventory ?? codexInventoryForImport(resolvedPath, {
+      codexDir,
+      excludePatterns: options?.excludePatterns,
+      readCache,
+    });
     const entry = inventory.byFilePath.get(resolvedPath);
     const members = entry ? inventory.bySessionId.get(entry.sessionId) ?? [entry] : [];
     if (isCodexImportPaginated(entry, members)) {
@@ -360,6 +385,7 @@ function defaultBroadcast(result: ImportFileResult): void {
 export class ImportScheduler {
   private readonly windowMs: number;
   private readonly enabled: boolean;
+  private readonly defaultExcludePatterns?: string[];
   private readonly signal?: AbortSignal;
   private readonly now: () => number;
   private readonly setTimeoutFn: (fn: () => void, delayMs: number) => SchedulerTimerHandle;
@@ -376,6 +402,7 @@ export class ImportScheduler {
     filePath: string,
     db: Database.Database,
     importParserVersion: number,
+    options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
   ) => DiskReadResult;
   private readonly importBytesFn: (
     harnessId: HarnessId,
@@ -384,6 +411,7 @@ export class ImportScheduler {
     preRead: PreReadClaudeFile,
     importParserVersion: number,
     codexReadCache?: ReadonlyMap<string, CodexRolloutRead>,
+    options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
   ) => ImportFileResult;
   private readonly isStateCommittedFn: (
     harnessId: HarnessId,
@@ -392,6 +420,7 @@ export class ImportScheduler {
     preRead: PreReadClaudeFile,
     importParserVersion: number,
     codexReadCache?: ReadonlyMap<string, CodexRolloutRead>,
+    options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
   ) => boolean;
 
   private readonly fileStates = new Map<string, FileImportState>();
@@ -404,6 +433,7 @@ export class ImportScheduler {
   constructor(options: ImportSchedulerOptions) {
     this.windowMs = Math.max(1, options.windowMs);
     this.enabled = options.enabled ?? true;
+    this.defaultExcludePatterns = options.excludePatterns;
     this.signal = options.signal;
     this.now = options.now ?? (() => Date.now());
     this.setTimeoutFn = options.setTimeout ?? ((fn, delayMs) => globalThis.setTimeout(fn, delayMs));
@@ -462,8 +492,10 @@ export class ImportScheduler {
     filePath: string,
     db: Database.Database,
     importParserVersion: number,
+    excludePatterns?: string[],
   ): FileImportState {
     const key = this.stateKey(harnessId, filePath);
+    const resolvedExcludePatterns = excludePatterns ?? this.defaultExcludePatterns;
     let state = this.fileStates.get(key);
     if (!state) {
       state = {
@@ -472,6 +504,7 @@ export class ImportScheduler {
         filePath,
         db,
         importParserVersion,
+        excludePatterns: resolvedExcludePatterns,
         lastAttemptAt: null,
         failures: 0,
         backoffUntil: null,
@@ -489,6 +522,9 @@ export class ImportScheduler {
       state.filePath = filePath;
       state.db = db;
       state.importParserVersion = importParserVersion;
+      if (excludePatterns !== undefined) {
+        state.excludePatterns = excludePatterns;
+      }
     }
     return state;
   }
@@ -583,7 +619,13 @@ export class ImportScheduler {
 
   requestImport(request: ImportRequest): RequestImportDecision {
     if (!this.isEnabledFor(request.harnessId)) return 'disabled';
-    const state = this.getOrCreateState(request.harnessId, request.filePath, request.db, request.importParserVersion);
+    const state = this.getOrCreateState(
+      request.harnessId,
+      request.filePath,
+      request.db,
+      request.importParserVersion,
+      request.excludePatterns,
+    );
     this.updateStampAndResetBackoff(state, request.stamp, request.familyStamp);
 
     const now = this.now();
@@ -608,12 +650,13 @@ export class ImportScheduler {
     if (now >= nextEligibleAt) {
       this.clearFileTimer(state);
       state.pending = false;
+      state.codexInventory = undefined;
       const runNow = () => {
         if (preRead) {
-          this.executePreRead(state, preRead, now, request.codexReadCache);
+          this.executePreRead(state, preRead, now, request.codexReadCache, request.codexInventory);
           return 'ran' as const;
         }
-        const outcome = this.executeFromDisk(state, now);
+        const outcome = this.executeFromDisk(state, now, request.codexInventory);
         return outcome === 'deferred' ? 'deferred' as const : 'ran' as const;
       };
       return request.inFileSync
@@ -622,14 +665,22 @@ export class ImportScheduler {
     }
 
     state.pending = false;
+    state.codexInventory = undefined;
     this.scheduleFileTimer(state, nextEligibleAt, now);
     return partialEdge !== null && partialEdge >= nextEligibleAt ? 'deferred' : 'scheduled';
   }
 
   enqueueSweepImport(request: SweepImportRequest): void {
     if (!this.isEnabledFor(request.harnessId)) return;
-    const state = this.getOrCreateState(request.harnessId, request.filePath, request.db, request.importParserVersion);
+    const state = this.getOrCreateState(
+      request.harnessId,
+      request.filePath,
+      request.db,
+      request.importParserVersion,
+      request.excludePatterns,
+    );
     this.updateStampAndResetBackoff(state, request.stamp, request.familyStamp);
+    state.codexInventory = request.codexInventory;
 
     const now = this.now();
     const partialEdge = state.partialTailSince !== null && sameStamp(state.partialTailStamp, request.stamp)
@@ -640,6 +691,7 @@ export class ImportScheduler {
       this.clearFileTimer(state);
       this.enqueueForDrain(state);
     } else {
+      state.codexInventory = undefined;
       this.scheduleFileTimer(state, nextEligibleAt, now);
     }
   }
@@ -673,6 +725,7 @@ export class ImportScheduler {
         : null;
       const nextEligibleAt = this.computeNextEligibleAt(state, partialEdge);
       if (now < nextEligibleAt) {
+        state.codexInventory = undefined;
         this.scheduleFileTimer(state, nextEligibleAt, now);
       } else {
         this.withFileSyncFn(state.harnessId, state.filePath, () => {
@@ -693,10 +746,16 @@ export class ImportScheduler {
   private executeFromDisk(
     state: FileImportState,
     now: number,
+    explicitInventory?: CodexRolloutInventory,
   ): 'ran' | 'deferred' | 'missing' | 'unchanged' {
+    const codexInventory = explicitInventory ?? state.codexInventory;
+    state.codexInventory = undefined;
     let disk: DiskReadResult;
     try {
-      disk = this.readFromDiskFn(state.harnessId, state.filePath, state.db, state.importParserVersion);
+      disk = this.readFromDiskFn(state.harnessId, state.filePath, state.db, state.importParserVersion, {
+        excludePatterns: state.excludePatterns,
+        codexInventory,
+      });
     } catch (error) {
       this.recordFailure(state, now, `[watcher] Failed to read ${state.harnessId} ${state.filePath} for import:`, error);
       return 'ran';
@@ -718,7 +777,7 @@ export class ImportScheduler {
       return 'unchanged';
     }
 
-    const { preRead, codexReadCache, familyStamp } = disk;
+    const { preRead, codexReadCache, codexInventory: diskInventory, familyStamp } = disk;
     this.updateStampAndResetBackoff(state, preRead.stamp, familyStamp);
 
     if (hasPartialFinalLine(state.filePath, preRead.bytes)) {
@@ -736,7 +795,7 @@ export class ImportScheduler {
       state.partialTailStamp = null;
     }
 
-    this.executePreRead(state, preRead, now, codexReadCache);
+    this.executePreRead(state, preRead, now, codexReadCache, diskInventory ?? codexInventory);
     return 'ran';
   }
 
@@ -745,9 +804,14 @@ export class ImportScheduler {
     preRead: PreReadClaudeFile,
     now: number,
     codexReadCache?: ReadonlyMap<string, CodexRolloutRead>,
+    codexInventory?: CodexRolloutInventory,
   ): void {
     state.lastAttemptAt = now;
     state.lastStamp = preRead.stamp;
+    const codexOptions = {
+      excludePatterns: state.excludePatterns,
+      codexInventory,
+    };
     try {
       const result = this.importBytesFn(
         state.harnessId,
@@ -756,6 +820,7 @@ export class ImportScheduler {
         preRead,
         state.importParserVersion,
         codexReadCache,
+        codexOptions,
       );
       if (result.eventsImported > 0 || result.eventsRefreshed > 0 || result.eventsRemoved > 0) {
         this.onBroadcastFn(result);
@@ -769,6 +834,7 @@ export class ImportScheduler {
           preRead,
           state.importParserVersion,
           codexReadCache,
+          codexOptions,
         )
       );
       if (committed) {
