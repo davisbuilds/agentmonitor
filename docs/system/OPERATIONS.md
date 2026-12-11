@@ -1962,4 +1962,5 @@ clean-history checks consistent. Return to a supported publisher artifact with
 an immutable digest once its embedded runtime and dependencies cover these
 fixes and the same scanner controls pass. Compiler downloads, module caches,
 build output and the scanner are temporary job data; the script removes its
-owned directory on success or failure.
+owned directory on success or failure. The job has a ten-minute timeout to allow
+the bounded compiler download retries and a cold module build.
