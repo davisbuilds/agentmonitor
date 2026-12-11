@@ -40,16 +40,27 @@ function nearestExistingDir(targetPath: string): string {
   return fs.statSync(current).isDirectory() ? current : path.dirname(current);
 }
 
+const MIN_NODE_MAJOR = 22;
+const MIN_NODE_MINOR = 22;
+
+export function isSupportedNodeVersion(version: string): boolean {
+  const [rawMajor, rawMinor] = version.split('.');
+  const major = Number.parseInt(rawMajor ?? '', 10);
+  const minor = Number.parseInt(rawMinor ?? '', 10);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+  return major > MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR);
+}
+
 function checkNodeRuntime(): DoctorCheck {
   const version = process.versions.node;
   const major = Number.parseInt(version.split('.')[0] ?? '0', 10);
-  const supported = Number.isFinite(major) && major >= 22;
+  const supported = isSupportedNodeVersion(version);
   return {
     id: 'node_runtime',
     status: supported ? 'pass' : 'fail',
     summary: supported
       ? `Node.js v${version} (${process.platform}/${process.arch})`
-      : `Node.js v${version} is below the required >=22 floor`,
+      : `Node.js v${version} is below the required >=${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0 floor`,
     details: { version, major, platform: process.platform, arch: process.arch },
   };
 }

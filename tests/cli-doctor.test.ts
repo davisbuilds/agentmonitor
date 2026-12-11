@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import test, { after } from 'node:test';
 
-import { formatDoctorReport, runDoctor } from '../src/cli/doctor.js';
+import { formatDoctorReport, isSupportedNodeVersion, runDoctor } from '../src/cli/doctor.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-doctor-'));
 after(() => {
@@ -146,6 +146,13 @@ test('runDoctor reports failure when bundled frontend or pricing assets are miss
   assert.equal(assets?.status, 'fail');
   assert.match(assets?.summary ?? '', /frontend\/dist\/index\.html/);
   assert.equal(report.checks.find(c => c.id === 'agent_history')?.status, 'warn');
+});
+
+test('isSupportedNodeVersion enforces the >=22.22.0 floor matching chokidar', () => {
+  assert.equal(isSupportedNodeVersion('20.19.0'), false);
+  assert.equal(isSupportedNodeVersion('22.21.9'), false);
+  assert.equal(isSupportedNodeVersion('22.22.0'), true);
+  assert.equal(isSupportedNodeVersion('24.24.0'), true);
 });
 
 test('amon doctor --json returns structured checks via the CLI', async () => {
