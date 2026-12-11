@@ -393,7 +393,13 @@ With lookups off, a pull request's commits come from local merge commits only,
 so a squash-merged branch's commits read as not landed. Splitting the same work
 into more, smaller pull requests cannot be told apart from doing it for less:
 size accounts for lines changed, not scope. Landing reflects each repository's
-last fetch.
+last fetch. When no single-agent filter is active, the section also includes a
+controlled agent comparison (`GET /api/v2/analytics/outcome-comparison` and
+`amon analytics outcome-comparison`) that matches single-agent merged pull
+requests inside `(project, size_bucket)` cells meeting the minimum sample
+threshold (default 3 per agent), separates mixed-agent and unknown-size pull
+requests, and reports insufficient overlap explicitly rather than comparing raw
+medians across different project mixes.
 
 External profile authorities may attach bounded, immutable expected-realization
 evidence to a compatible session. The session view then compares desired context

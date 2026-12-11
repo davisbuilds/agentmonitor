@@ -235,6 +235,21 @@ export interface OutcomeComparisonOptions {
   minCellPrs?: number;
 }
 
+export interface OutcomeComparisonReport extends OutcomeComparisonResult {
+  filter: {
+    date_from: string | null;
+    date_to: string | null;
+    project: string | null;
+  };
+  coverage: {
+    observable_share: number | null;
+    github_merged: number | null;
+    github_linked: number | null;
+    truncated_commit_lists: number;
+    membership: { github: number; local: number; none: number };
+  };
+}
+
 const roundUsd = (value: number) => Math.round(value * 1e6) / 1e6;
 const roundRatio = (value: number) => Math.round(value * 10_000) / 10_000;
 

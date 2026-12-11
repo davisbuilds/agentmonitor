@@ -9,7 +9,9 @@ import {
   getAnalyticsGitActivity,
   getAnalyticsChangeMarkers,
   getAnalyticsOutcomes,
+  getOutcomeComparison,
   getAnalyticsHourOfWeek,
+  type OutcomeComparisonQueryParams,
   getAnalyticsProjects,
   getAnalyticsSkillHealthParts,
   getAnalyticsSkillsDaily,
@@ -32,6 +34,7 @@ import type {
   AnalyticsGitActivity,
   AnalyticsChangeMarkers,
   AnalyticsOutcomes,
+  AnalyticsOutcomeComparison,
   AnalyticsOverview,
   AnalyticsParams,
   AnalyticsSummary,
@@ -150,6 +153,12 @@ export function getAnalyticsChangeMarkersResponse(params: AnalyticsParams = {}):
 
 export function getAnalyticsOutcomesResponse(params: AnalyticsParams = {}): AnalyticsOutcomes {
   return getDb().transaction(() => getAnalyticsOutcomes(params))();
+}
+
+export function getAnalyticsOutcomeComparisonResponse(
+  params: OutcomeComparisonQueryParams = {},
+): AnalyticsOutcomeComparison {
+  return getDb().transaction(() => getOutcomeComparison(params))();
 }
 
 export function getAnalyticsGitActivityResponse(params: AnalyticsParams = {}, authorEmails?: ReadonlySet<string>): AnalyticsGitActivity {

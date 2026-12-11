@@ -52,10 +52,6 @@ possibilities.
   are implemented. Investigate the IDE's persistence and validate whether the
   per-pool quota evidence supports plan comparisons (Backlog: Antigravity parity
   with Claude and Codex).
-- Start the harness, model and plan cost comparison with its first slice: a
-  read-only Claude vs Codex cost-per-outcome probe that controls for project and
-  pull request size and reports whether the two agents overlap enough to compare
-  (Backlog: Claude vs Codex cost per outcome).
 - Fix the small reliability defects the backlog records, mostly from the
   2026-11-11 state-machine audit: CLI repairs that fail as locked beside the
   server, the operational insert that fails a request after usage is stored,
@@ -124,8 +120,6 @@ possibilities.
 - Session identity: define persisted provider-native and child-agent identity,
   with a migration plan for stored aliases that preserves links and pins. The
   migration itself needs the maintainer's approval.
-- Build the cost-per-outcome comparison's API and UI if the first slice shows
-  enough overlap to compare.
 - Show the operational metrics that `amon ops metrics` already reads in the app.
 
 ## Later

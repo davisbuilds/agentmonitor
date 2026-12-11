@@ -406,8 +406,10 @@ credential fields.
 
 ### Cost per outcome
 
-Cost per outcome counts a pull request once it lands on main. The maintainer
-selected the controlled Claude vs Codex comparison on 2026-11-20.
+Cost per outcome counts a pull request once it lands on main. The controlled
+agent comparison (`verify probe outcome-comparison`,
+`GET /api/v2/analytics/outcome-comparison`, `amon analytics outcome-comparison`,
+and the Git sub-view panel) is implemented.
 [Revert detection](#whether-merged-work-stayed-merged) remains deferred.
 
 #### Harness, model and plan cost comparison
@@ -428,33 +430,12 @@ selected the controlled Claude vs Codex comparison on 2026-11-20.
   the joins: quota deltas per window against usage in the same window, per
   model and plan. Account for sampling gaps, resets, identity changes and
   models sharing a pool. Once observed windows and attribution support it,
-  compare quota consumed per outcome alongside API-equivalent cost. The
-  [Claude vs Codex probe](#claude-vs-codex-cost-per-outcome) establishes the
-  outcome comparison first.
+  compare quota consumed per outcome alongside API-equivalent cost, building on
+  the controlled outcome comparison already shipped.
 - **Done when** (design and investigation) — Record the reusable approaches
   with license and provenance, and describe the quota-to-usage join and the
   window, identity and pool conditions it needs to attribute usage by model
   and plan.
-
-#### Claude vs Codex cost per outcome
-- **What**: the agent filter narrows the section to one agent, but no view
-  compares the two side by side.
-- **Decision**: wanted (maintainer, 2026-11-20; deferred on 2026-11-03), as a
-  controlled comparison rather than raw medians side by side.
-- **Why or evidence** — The November 2026 review found Codex's share of merged
-  pull requests rose from 0.17 to 0.42 from June to October. Control for project
-  mix and pull request size before comparing agents. Current overlap is unknown.
-- **Next**: a first slice is a read-only `verify probe` on the installed store,
-  before any API or UI. For merged pull requests in a range, group by agent
-  within each (project, size bucket) cell, using the attribution and
-  `SIZE_BUCKETS` that `getAnalyticsOutcomes` already applies, and report per
-  cell each agent's count and median allocated cost, plus a mix-weighted
-  difference over only the cells both agents have. Report separately the pull
-  requests whose milestones came from both agents' sessions, and the cells too
-  small to compare.
-- **Done when** (probe) — The output shows which project and size cells support
-  a comparison, or shows that overlap is insufficient. Use that result to
-  decide the API and UI shape in a later slice.
 
 ### Implicit state machines (audit 2026-11-11)
 

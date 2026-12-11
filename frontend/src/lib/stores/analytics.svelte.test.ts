@@ -74,19 +74,45 @@ describe('Skills requests', () => {
 });
 
 describe('Git requests', () => {
-  it('loads cost per outcome beside git activity, and refetches both with the new shared filter', async () => {
+  it('loads cost per outcome and controlled comparison beside git activity, and refetches them with the new shared filter', async () => {
     await analytics.initializeGit();
-    expect(paths()).toEqual(expect.arrayContaining(['/api/v2/analytics/git-activity', '/api/v2/analytics/outcomes']));
+    expect(paths()).toEqual(expect.arrayContaining([
+      '/api/v2/analytics/git-activity',
+      '/api/v2/analytics/outcomes',
+      '/api/v2/analytics/outcome-comparison',
+    ]));
     expect(paths()).not.toContain('/api/v2/analytics/summary');
     requested.length = 0;
 
     analyticsFilters.setProject('alpha');
     await vi.waitFor(() => {
-      expect(paths()).toEqual(expect.arrayContaining(['/api/v2/analytics/git-activity', '/api/v2/analytics/outcomes']));
+      expect(paths()).toEqual(expect.arrayContaining([
+        '/api/v2/analytics/git-activity',
+        '/api/v2/analytics/outcomes',
+        '/api/v2/analytics/outcome-comparison',
+      ]));
     });
     for (const url of requested) {
       expect(url.searchParams.get('project')).toBe('alpha');
     }
+  });
+
+  it('refreshes only outcome comparison on pair switch and skips it when a single-agent filter is active', async () => {
+    await analytics.initializeGit();
+    requested.length = 0;
+
+    await analytics.setOutcomeComparisonPair('claude', 'antigravity');
+    expect(paths()).toEqual(['/api/v2/analytics/outcome-comparison']);
+    expect(requested[0].searchParams.get('baseline')).toBe('claude');
+    expect(requested[0].searchParams.get('comparison')).toBe('antigravity');
+
+    requested.length = 0;
+    analyticsFilters.setAgent('codex');
+    await vi.waitFor(() => {
+      expect(paths()).toEqual(expect.arrayContaining(['/api/v2/analytics/git-activity', '/api/v2/analytics/outcomes']));
+    });
+    expect(paths()).not.toContain('/api/v2/analytics/outcome-comparison');
+    expect(analytics.outcomeComparison).toBeNull();
   });
 
   it('defaults to My work and refreshes only Git activity when switching commit scope', async () => {

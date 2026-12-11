@@ -57,6 +57,7 @@ import {
   getAnalyticsGitActivityResponse,
   getAnalyticsChangeMarkersResponse,
   getAnalyticsOutcomesResponse,
+  getAnalyticsOutcomeComparisonResponse,
   getAnalyticsHourOfWeekResponse,
   getAnalyticsProjectsResponse,
   getAnalyticsSkillHealthResponse,
@@ -72,6 +73,7 @@ import {
   listSessionTraces,
 } from '../../trace-quality/on-demand.js';
 import { liveStreamRouter } from './live-stream.js';
+import { browserAgentName } from '../../util/agent-identity.js';
 import { generateInsight } from '../../insights/service.js';
 import { getInsightsListResponse } from '../../insights/responses.js';
 import { getUsageBudgets } from '../../usage/budgets.js';
@@ -953,6 +955,44 @@ v2Router.get('/analytics/outcomes', (req: Request, res: Response) => {
   } catch (err) {
     console.error('[v2/analytics/outcomes] Error:', err);
     res.status(500).json({ error: 'Failed to get cost per outcome' });
+  }
+});
+
+v2Router.get('/analytics/outcome-comparison', (req: Request, res: Response) => {
+  const rawMin = typeof req.query.min_cell_prs === 'string' ? req.query.min_cell_prs.trim() : undefined;
+  let minCellPrs: number | undefined;
+  if (rawMin !== undefined) {
+    if (!/^\d+$/.test(rawMin) || Number(rawMin) < 1) {
+      res.status(400).json({ error: 'min_cell_prs must be a positive integer', code: 'invalid_query' });
+      return;
+    }
+    minCellPrs = Number(rawMin);
+  }
+  const rawBaseline = typeof req.query.baseline === 'string' ? req.query.baseline.trim() : undefined;
+  const rawComparison = typeof req.query.comparison === 'string' ? req.query.comparison.trim() : undefined;
+  if (rawBaseline === '' || rawComparison === '') {
+    res.status(400).json({ error: 'baseline and comparison must be non-empty agent names', code: 'invalid_query' });
+    return;
+  }
+  const baseline = rawBaseline ? browserAgentName(rawBaseline) : 'claude';
+  const comparison = rawComparison ? browserAgentName(rawComparison) : 'codex';
+  if (baseline === comparison) {
+    res.status(400).json({ error: 'baseline and comparison must name two distinct agents', code: 'invalid_query' });
+    return;
+  }
+  try {
+    const params = readAnalyticsParams(req);
+    res.json(getAnalyticsOutcomeComparisonResponse({
+      date_from: params.date_from,
+      date_to: params.date_to,
+      project: params.project,
+      baseline,
+      comparison,
+      minCellPrs,
+    }));
+  } catch (err) {
+    console.error('[v2/analytics/outcome-comparison] Error:', err);
+    res.status(500).json({ error: 'Failed to get outcome comparison' });
   }
 });
 

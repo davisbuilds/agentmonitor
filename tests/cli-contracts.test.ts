@@ -876,7 +876,7 @@ test('reporting help names every supported filter', async () => {
   assert.equal(root.exitCode, 0, root.stderr);
   for (const command of [
     'analytics overview', 'analytics activity', 'analytics projects', 'analytics agents',
-    'analytics velocity', 'analytics hour-of-week', 'analytics skills daily',
+    'analytics outcome-comparison', 'analytics velocity', 'analytics hour-of-week', 'analytics skills daily',
     'analytics skills health', 'quality trace', 'quality observations', 'insights list',
     'insights show', 'benchmarks list', 'benchmarks show', 'projects list', 'agents list',
     'sessions activity', 'sessions children', 'sessions pins', 'live settings', 'live show',
