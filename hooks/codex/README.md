@@ -4,13 +4,22 @@ Codex CLI integrates with AgentMonitor via its native OpenTelemetry (OTLP) expor
 
 ## Setup
 
-From the AgentMonitor project root, print the recommended Codex config snippet:
+Preview and install the managed OTEL block into `~/.codex/config.toml`:
 
 ```bash
-pnpm cli -- hooks print-codex-config
+amon hooks install codex --dry-run
+amon hooks install codex --force
 ```
 
-Add the output to `~/.codex/config.toml`:
+To remove the managed block later, run `amon hooks install codex --uninstall --force`.
+If you already have a custom `[otel]` section in `~/.codex/config.toml`, print the
+snippet and merge it manually:
+
+```bash
+amon hooks print-codex-config
+```
+
+The generated block looks like:
 
 ```toml
 [otel]
@@ -26,8 +35,8 @@ protocol = "json"
 ```
 
 Start AgentMonitor with `amon serve`, then use Codex as normal. View events at
-`https://agentmonitor.localhost`; Codex continues exporting OTEL directly to
-`http://127.0.0.1:3141`.
+`http://127.0.0.1:3141/app/` (or `https://agentmonitor.localhost` with
+`amon serve --portless`); Codex exports OTEL directly to `http://127.0.0.1:3141`.
 
 ## What Gets Captured
 

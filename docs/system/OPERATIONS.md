@@ -141,32 +141,36 @@ legacy samples also preserve all changes and collection gaps. Existing history
 is neither rewritten nor backfilled with inferred continuity. New history will
 need coverage and forecast evaluation before supporting a depletion estimate.
 
-### Login Service (macOS)
+### Login Service (macOS and Linux)
 
 ```bash
-pnpm build
 amon service install     # or: node dist/cli.js service install
 amon service status
 amon service start       # start an installed service if it has no running PID
-amon service restart     # after every rebuild; also starts a stopped service
+amon service restart     # after every rebuild or update; also starts a stopped service
 amon service stop        # stays installed; starts again on demand or at login
 amon service uninstall
 ```
 
-`amon service install` writes the launchd agent
-`~/Library/LaunchAgents/dev.agentmonitor.serve.plist` and starts it. The agent
-runs the build the installing CLI belongs to (`node <install>/dist/cli.js serve
+On macOS, `amon service install` writes the launchd agent
+`~/Library/LaunchAgents/dev.agentmonitor.serve.plist` and starts it (logs go to
+`~/Library/Logs/agentmonitor/serve.log`, which nothing rotates). On Linux, it
+writes the `systemd --user` unit
+`${XDG_CONFIG_HOME:-~/.config}/systemd/user/agentmonitor.service`, reloads the
+user daemon, and enables + starts it (logs are read via
+`journalctl --user -u agentmonitor.service`).
+
+The service runs the build the installing CLI belongs to (`node <install>/dist/cli.js serve
 --no-portless`) from the install root, starts at login, and restarts the server
 when it exits with an error. A server that was stopped (`amon service stop`,
-`amon service uninstall`) exits cleanly and stays stopped: `stop` unloads the
-agent but keeps its plist, waits for the server to exit, and leaves it stopped
-until `amon service start` or the next login. `amon service start` uses the
-database from the installed plist and refuses to launch while another process
-owns it. If launchd already reports a PID, `start` leaves that process running.
+`amon service uninstall`) exits cleanly and stays stopped: `stop` unloads/stops the
+service while keeping its definition file, waits for the server to exit, and leaves it stopped
+until `amon service start` or the next login. `amon service start` reads the
+database path from the installed plist/unit and refuses to launch while another process
+owns it. If the service manager already reports a running PID, `start` leaves that process running.
 `amon service start --json` reports `{"outcome":"started"}` or
 `{"outcome":"already-running"}`. Use `amon service status` to check whether the
-server responds after a start. Output goes to
-`~/Library/Logs/agentmonitor/serve.log`, which nothing rotates.
+server responds after a start.
 
 The service also records the installing Node executable. After upgrading Node,
 run `service install` with the new Node and the existing service settings in
@@ -325,9 +329,17 @@ changes more frequently than the monitoring runtime.
 ### Claude Code
 
 ```bash
-pnpm cli -- hooks install claude --dry-run
-pnpm cli -- hooks install claude --force
+amon hooks install claude --dry-run
+amon hooks install claude --force
 ```
+
+`amon hooks install claude` stages the hook scripts into user state
+(`${XDG_STATE_HOME:-~/.local/state}/agentmonitor/hooks/claude-code`) and merges
+`~/.claude/settings.json` natively in Node (no `jq` required, with a timestamped
+backup), so package upgrades or `npx` cache cleanups never break installed hooks.
+Pass `--python` for Python hooks or `--uninstall` to remove them. To wrap an
+existing Claude statusline for fallback quota and running-cost telemetry, run
+`amon hooks install claude-statusline --dry-run` followed by `--force`.
 
 Restart Claude Code after installation. The hook emits asynchronous, content-free
 instruction-load metadata in addition to lifecycle and tool events. It never reads
@@ -337,8 +349,15 @@ names and payload details.
 ### Codex
 
 ```bash
-pnpm cli -- hooks print-codex-config
+amon hooks install codex --dry-run
+amon hooks install codex --force
 ```
+
+`amon hooks install codex` manages a delimited `# >>> agentmonitor otel >>>` block
+in `~/.codex/config.toml` (creating a timestamped backup and refusing to overwrite
+unmanaged `[otel]` tables; pass `--uninstall` to remove the managed block). Use
+`amon hooks print-codex-config` when merging into an existing custom `[otel]`
+section by hand.
 
 The generated `~/.codex/config.toml` snippet points JSON OTLP logs and metrics to
 the direct backend. Start AgentMonitor before the Codex session. If Codex terminal
