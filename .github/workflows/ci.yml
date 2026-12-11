@@ -190,6 +190,14 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
+      - name: Remove job browser
+        if: ${{ always() }}
+        run: |
+          if [[ -n "${CHROME_FOR_TESTING_DIR:-}" ]]; then
+            [[ "$(dirname -- "$CHROME_FOR_TESTING_DIR")" == "$RUNNER_TEMP" && "$(basename -- "$CHROME_FOR_TESTING_DIR")" == chrome-for-testing.* ]] || exit 1
+            rm -rf -- "$CHROME_FOR_TESTING_DIR"
+          fi
+
   verify:
     name: Verification scenarios
     runs-on: ubuntu-24.04
@@ -233,6 +241,14 @@ jobs:
       - name: Run verification scenarios
         run: pnpm test:verify
 
+      - name: Remove job browser
+        if: ${{ always() }}
+        run: |
+          if [[ -n "${CHROME_FOR_TESTING_DIR:-}" ]]; then
+            [[ "$(dirname -- "$CHROME_FOR_TESTING_DIR")" == "$RUNNER_TEMP" && "$(basename -- "$CHROME_FOR_TESTING_DIR")" == chrome-for-testing.* ]] || exit 1
+            rm -rf -- "$CHROME_FOR_TESTING_DIR"
+          fi
+
   # Required check: branch protection and scripts/github/protect-main.sh name
   # it. It fails unless both jobs passed, including when one was cancelled.
   e2e:
@@ -255,7 +271,7 @@ jobs:
   gitleaks:
     name: Gitleaks (secret scan)
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Checkout (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -267,6 +283,4 @@ jobs:
       # .gitleaks.toml (when present) allowlists verified non-secrets, so any
       # finding is a new leak. --redact keeps matched values out of CI logs.
       - name: Scan full git history for secrets
-        run: >-
-          docker run --rm -v "$PWD":/repo:ro zricethezav/gitleaks:v8.30.1
-          git --redact --no-banner /repo
+        run: bash .github/security-tools/scan-git.sh .

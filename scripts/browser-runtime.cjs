@@ -1,11 +1,11 @@
-const minimumVersion = [156, 0, 8078, 79];
+const minimumVersion = [159, 0, 8154, 58];
 function assertPatchedVersion(version) {
   if (!/^\d+\.\d+\.\d+\.\d+$/.test(version)) {
     throw new Error(`Cannot verify Chrome version: ${version}`);
   }
   const parts = version.split('.').map(Number);
   const comparison = parts.map((part, index) => Math.sign(part - minimumVersion[index])).find(value => value !== 0) ?? 0;
-  if (comparison < 0) throw new Error(`Chrome ${version} is affected by CVE-2026-76024; install Chrome >= 156.0.8078.79.`);
+  if (comparison < 0) throw new Error(`Chrome ${version} is below the required version ${minimumVersion.join('.')}.`);
 }
 
 const browserUse = {
@@ -30,7 +30,7 @@ async function launchPatchedChromium(options = {}) {
 
 async function checkBrowser() {
   const browser = await launchPatchedChromium();
-  try { console.log(`Verified Chrome ${browser.version()} (CVE-2026-76024 floor)`); }
+  try { console.log(`Verified Chrome ${browser.version()} (minimum ${minimumVersion.join('.')})`); }
   finally { await browser.close(); }
 }
 
