@@ -235,8 +235,17 @@ export async function publishRuns(
 ): Promise<WarehousePublishResult> {
   if (!config.dsn) throw new Error('AGENTMONITOR_WAREHOUSE_DSN is required to publish warehouse rows');
   const schema = schemaName(config);
-  const client: WarehouseClient = options.client
-    ?? new (await import('pg')).Client({ connectionString: config.dsn });
+  let client: WarehouseClient;
+  if (options.client) {
+    client = options.client;
+  } else {
+    try {
+      const { Client } = await import('pg');
+      client = new Client({ connectionString: config.dsn });
+    } catch {
+      throw new Error('The optional `pg` dependency is required for warehouse publishing.');
+    }
+  }
   await client.connect();
   try {
     await client.query('BEGIN');

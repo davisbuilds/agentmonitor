@@ -116,7 +116,7 @@ try {
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const stderrLines = [];
-  child = spawn(process.execPath, [cliEntry, 'serve', '--no-portless', '--no-watch', '--no-import', '--port', String(port)], {
+  child = spawn(process.execPath, [cliEntry, 'serve', '--no-watch', '--no-import', '--port', String(port)], {
     cwd: tempDir,
     env: isolatedEnv,
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -137,6 +137,17 @@ try {
   const expectedDb = path.join(xdgState, 'agentmonitor', 'agentmonitor.db');
   assert.ok(fs.existsSync(expectedDb), `Expected database under XDG_STATE_HOME at ${expectedDb}`);
   assert.equal(fs.existsSync(path.join(pkgDir, 'data')), false, 'Packaged install must not write inside node_modules');
+
+  const doctorRaw = execFileSync(process.execPath, [cliEntry, '--url', baseUrl, 'doctor', '--json'], {
+    cwd: tempDir,
+    env: isolatedEnv,
+    encoding: 'utf8',
+  });
+  const doctor = JSON.parse(doctorRaw);
+  assert.equal(doctor.ok, true);
+  assert.equal(doctor.checks.find(entry => entry.id === 'native_sqlite')?.status, 'pass');
+  assert.equal(doctor.checks.find(entry => entry.id === 'bundled_assets')?.status, 'pass');
+  assert.equal(doctor.checks.find(entry => entry.id === 'server')?.status, 'pass');
 
   child.kill('SIGTERM');
   await new Promise((resolve, reject) => {

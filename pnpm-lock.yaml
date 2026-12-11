@@ -23,12 +23,6 @@ importers:
       express:
         specifier: ^5.3.0
         version: 5.3.0
-      pg:
-        specifier: ^8.23.1
-        version: 8.23.1
-      portless:
-        specifier: 0.18.1
-        version: 0.18.1
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -60,6 +54,13 @@ importers:
       typescript-eslint:
         specifier: ^8.74.0
         version: 8.74.0(eslint@10.15.0(jiti@2.7.0))(typescript@6.0.3)
+    optionalDependencies:
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+      portless:
+        specifier: 0.18.1
+        version: 0.18.1
 
   frontend:
     dependencies:
@@ -2932,17 +2933,20 @@ snapshots:
   pg-cloudflare@1.4.1:
     optional: true
 
-  pg-connection-string@2.14.1: {}
+  pg-connection-string@2.14.1:
+    optional: true
 
   pg-int8@1.0.1: {}
 
   pg-pool@3.14.0(pg@8.23.1):
     dependencies:
       pg: 8.23.1
+    optional: true
 
   pg-protocol@1.16.0: {}
 
-  pg-protocol@1.16.1: {}
+  pg-protocol@1.16.1:
+    optional: true
 
   pg-types@2.2.0:
     dependencies:
@@ -2961,10 +2965,12 @@ snapshots:
       pgpass: 1.0.5
     optionalDependencies:
       pg-cloudflare: 1.4.1
+    optional: true
 
   pgpass@1.0.5:
     dependencies:
       split2: 4.2.0
+    optional: true
 
   picocolors@1.1.1: {}
 
@@ -2976,7 +2982,8 @@ snapshots:
     dependencies:
       playwright-core: 1.65.1
 
-  portless@0.18.1: {}
+  portless@0.18.1:
+    optional: true
 
   postcss@8.5.33:
     dependencies:
@@ -3128,7 +3135,8 @@ snapshots:
 
   source-map-js@1.2.2: {}
 
-  split2@4.2.0: {}
+  split2@4.2.0:
+    optional: true
 
   statuses@2.0.2: {}
 

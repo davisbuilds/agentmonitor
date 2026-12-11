@@ -21,7 +21,7 @@ export function startStatsBroadcast(): void {
     }
     const unpriced = getRecentUnpricedModels().map(entry => entry.model).join(', ');
     if (unpriced && unpriced !== unpricedLogged) {
-      console.warn(`[pricing] recent usage from models with no rate card bills as $0: ${unpriced}. Add their rates under src/pricing/data/, rebuild and restart; startup then prices the stored rows.`);
+      console.warn(`[pricing] recent usage from models with no rate card bills as $0: ${unpriced}. Update AgentMonitor when pricing for these models is available, then restart; startup then prices the stored rows.`);
     }
     unpricedLogged = unpriced;
     if (broadcaster.clientCount === 0) return;

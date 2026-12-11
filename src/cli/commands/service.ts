@@ -52,7 +52,7 @@ export function registerServiceCommands(getHost: () => LaunchdHost = currentLaun
         ...(spec.skippedSecrets.length > 0
           ? [`Not recorded (secret): ${spec.skippedSecrets.join(', ')}`]
           : []),
-        'After a rebuild, run `amon service restart`.',
+        'After updating AgentMonitor, run `amon service restart`.',
       ].join('\n'));
     },
   });

@@ -108,7 +108,7 @@ export function buildServiceSpec(input: {
   if (path.basename(path.dirname(entry)) !== 'dist') {
     throw new CliError(
       `The service runs the built CLI, but this command is running ${entry}. `
-      + 'Run `pnpm build`, then `amon service install` (or `node dist/cli.js service install`).',
+      + 'Build the CLI (or run the installed `amon` binary), then run `amon service install`.',
     );
   }
 
