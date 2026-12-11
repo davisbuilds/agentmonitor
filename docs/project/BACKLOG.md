@@ -250,24 +250,6 @@ credential fields.
   transcript-only coverage. Require linkage to `call_id` and keep unknown
   outcomes explicit. The preview can help a human investigate a call.
 
-#### Antigravity conversations re-parse on every resync without changing
-- **What**: the watcher re-parses Antigravity conversations whose files have not
-  changed, at every 15-minute resync and on file events. Each check also reads
-  the whole conversation database to hash it.
-- **Why or evidence**: 2026-12-11, MacBook login service. Antigravity re-parses
-  made up over half of the recent service log lines, and each resync re-parsed
-  between a third and a half of the Antigravity conversations. A conversation
-  untouched for two weeks was re-parsed at every resync. Its stored watcher and
-  import hashes agreed with each other, but `hashAntigravityConversation` run
-  outside the service returned a different, stable value twice in a row, so the
-  service is computing a hash that does not match on the next check. Which
-  input differs under launchd (summary read, transcript files, sidecars) is a
-  **hypothesis, unmeasured**. The repeated reads and row rewrites may also evict
-  the store's pages and slow cold Analytics reads (**hypothesis, unmeasured**).
-- **Next**: log each hash component inside the service for one unchanged
-  conversation across two checks, drop or stabilize the volatile one, and add a
-  test that an unchanged conversation is skipped on the second sync.
-
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
   token change. A Codex import row that spans several requests can therefore
@@ -725,9 +707,8 @@ Follow-ups deferred from skill trigger health's first phase.
   index on `events(model, agent_type, source, client_timestamp, created_at)`
   took the marker read from about 590 ms to 330 ms warm, for about 2% more
   database size and one more index write per event.
-- **Revisit when**: Overview cold loads remain slow after the Antigravity
-  re-parse fix, or a rollup store is built for these reads (see the usage
-  overview entry above).
+- **Revisit when**: Overview cold loads become a recurring problem, or a rollup
+  store is built for these reads (see the usage overview entry above).
 
 #### Monitor session list parses every event of the listed sessions
 - **What**: `listMonitorSessions` pages the sessions cheaply, then aggregates
