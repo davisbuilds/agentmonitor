@@ -6,6 +6,13 @@ import { resolveDbPath } from '../db-path.js';
 import { assertSchemaVersionSupported } from './schema-version.js';
 
 let db: Database.Database | undefined;
+let readOnlyProcess = false;
+const READER_CACHE_KIB = 32_000;
+
+/** Make this thread's getDb() a query-only reader, as the analytics read workers need. */
+export function useReadOnlyDatabase(): void {
+  readOnlyProcess = true;
+}
 const SQLITE_BUSY_TIMEOUT_MS = 30_000;
 const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
@@ -43,6 +50,13 @@ export function openReadOnlyDb(dbPath = config.dbPath): Database.Database {
 }
 
 export function getDb({ fileMustExist = false, readonly = false } = {}): Database.Database {
+  if (readOnlyProcess) {
+    if (!db) {
+      db = openReadOnlyDb();
+      db.pragma(`cache_size = -${READER_CACHE_KIB}`);
+    }
+    return db;
+  }
   if (db && db.readonly !== readonly) {
     throw new Error('Database singleton is already open in a different read-only/write mode');
   }

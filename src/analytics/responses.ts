@@ -105,7 +105,14 @@ function buildAnalyticsSkillHealthResponse(
 }
 
 export function getAnalyticsSkillHealthResponse(params: AnalyticsParams = {}): SkillHealthResponse {
-  const catalog = refreshSkillCatalogSnapshots();
+  return getAnalyticsSkillHealthForCatalog(params, refreshSkillCatalogSnapshots());
+}
+
+/** The read half of skill health, for a catalog already refreshed by the writer. */
+export function getAnalyticsSkillHealthForCatalog(
+  params: AnalyticsParams,
+  catalog: ReturnType<typeof refreshSkillCatalogSnapshots>,
+): SkillHealthResponse {
   return buildAnalyticsSkillHealthResponse(
     params,
     getAnalyticsCoverage(params, 'all_sessions'),

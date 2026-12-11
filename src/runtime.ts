@@ -31,6 +31,7 @@ import {
 } from './trace-quality/summary.js';
 import { recalculateEventCosts } from './pricing/recalc.js';
 import { startSearchIndexMaintenance, type SearchIndexMaintenance } from './db/storage.js';
+import { startReadPool, stopReadPool } from './analytics/read-pool.js';
 
 export interface RuntimeOptions {
   noWatch?: boolean;
@@ -225,6 +226,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       await attempt(stopGitActivityPolling);
       await attempt(() => searchIndexMaintenance?.stop());
       if (serverClosePromise) await attempt(() => serverClosePromise);
+      await attempt(stopReadPool);
       await attempt(() => closeDb());
       await attempt(() => ownership.release());
 
@@ -237,6 +239,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
 
   try {
     initSchema();
+    startReadPool(config.readWorkers);
     const app = createApp();
     server = app.listen(config.port, config.host);
     await once(server, 'listening');

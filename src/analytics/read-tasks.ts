@@ -1,0 +1,90 @@
+import {
+  getAnalyticsActivityResponse,
+  getAnalyticsAgentsResponse,
+  getAnalyticsChangeMarkersResponse,
+  getAnalyticsDelegationResponse,
+  getAnalyticsFrictionResponse,
+  getAnalyticsGitActivityResponse,
+  getAnalyticsHeadlinesResponse,
+  getAnalyticsHourOfWeekResponse,
+  getAnalyticsOutcomeComparisonResponse,
+  getAnalyticsOutcomesResponse,
+  getAnalyticsProjectsResponse,
+  getAnalyticsSessionDepthResponse,
+  getAnalyticsSkillHealthForCatalog,
+  getAnalyticsSkillsDailyResponse,
+  getAnalyticsSummaryResponse,
+  getAnalyticsToolsResponse,
+  getAnalyticsTopSessionsResponse,
+  getAnalyticsVelocityResponse,
+} from './responses.js';
+import {
+  getUsageAgents,
+  getUsageCoverage,
+  getUsageDaily,
+  getUsageFacets,
+  getUsageModels,
+  getUsageModelsDaily,
+  getUsageOverview,
+  getUsageProjects,
+  getUsageRows,
+  getUsageSummary,
+  getUsageTiers,
+  getUsageTopSessions,
+  type OutcomeComparisonQueryParams,
+} from '../db/v2-queries.js';
+import { getUsageBudgets } from '../usage/budgets.js';
+import { getUsageTierFeedback } from '../usage/tier-feedback.js';
+import type { AnalyticsParams } from '../api/v2/types.js';
+
+type UsageRows = ReturnType<typeof getUsageRows>;
+
+function withUsageCoverage<T>(params: AnalyticsParams, read: (params: AnalyticsParams, rows: UsageRows) => T) {
+  const usageRows = getUsageRows(params);
+  return { data: read(params, usageRows), coverage: getUsageCoverage(params, usageRows) };
+}
+
+/**
+ * The reads the Analytics and Usage routes serve, by name. Each runs on a read
+ * worker's query-only connection (see read-pool.ts), or inline where no pool
+ * runs. A task must not write: a worker's connection rejects it.
+ */
+export const READ_TASKS = {
+  'analytics.summary': (params: AnalyticsParams) => getAnalyticsSummaryResponse(params),
+  'analytics.activity': (params: AnalyticsParams) => getAnalyticsActivityResponse(params),
+  'analytics.projects': (params: AnalyticsParams) => getAnalyticsProjectsResponse(params),
+  'analytics.tools': (params: AnalyticsParams) => getAnalyticsToolsResponse(params),
+  'analytics.skills.daily': (params: AnalyticsParams) => getAnalyticsSkillsDailyResponse(params),
+  'analytics.skills.health': (
+    params: AnalyticsParams,
+    catalog: Parameters<typeof getAnalyticsSkillHealthForCatalog>[1],
+  ) => getAnalyticsSkillHealthForCatalog(params, catalog),
+  'analytics.hourOfWeek': (params: AnalyticsParams) => getAnalyticsHourOfWeekResponse(params),
+  'analytics.topSessions': (params: AnalyticsParams) => getAnalyticsTopSessionsResponse(params),
+  'analytics.headlines': (params: AnalyticsParams) => getAnalyticsHeadlinesResponse(params),
+  'analytics.sessionDepth': (params: AnalyticsParams) => getAnalyticsSessionDepthResponse(params),
+  'analytics.delegation': (params: AnalyticsParams) => getAnalyticsDelegationResponse(params),
+  'analytics.friction': (params: AnalyticsParams) => getAnalyticsFrictionResponse(params),
+  'analytics.changeMarkers': (params: AnalyticsParams) => getAnalyticsChangeMarkersResponse(params),
+  'analytics.outcomes': (params: AnalyticsParams) => getAnalyticsOutcomesResponse(params),
+  'analytics.outcomeComparison': (params: OutcomeComparisonQueryParams) => getAnalyticsOutcomeComparisonResponse(params),
+  'analytics.gitActivity': (params: AnalyticsParams, authorEmails?: ReadonlySet<string>) =>
+    getAnalyticsGitActivityResponse(params, authorEmails),
+  'analytics.velocity': (params: AnalyticsParams) => getAnalyticsVelocityResponse(params),
+  'analytics.agents': (params: AnalyticsParams) => getAnalyticsAgentsResponse(params),
+  'usage.overview': (params: AnalyticsParams) => getUsageOverview(params),
+  'usage.facets': (params: AnalyticsParams) => getUsageFacets(params),
+  'usage.summary': (params: AnalyticsParams) => getUsageSummary(params),
+  'usage.daily': (params: AnalyticsParams) => withUsageCoverage(params, getUsageDaily),
+  'usage.projects': (params: AnalyticsParams) => withUsageCoverage(params, getUsageProjects),
+  'usage.models': (params: AnalyticsParams) => withUsageCoverage(params, getUsageModels),
+  'usage.modelsDaily': (params: AnalyticsParams) => withUsageCoverage(params, getUsageModelsDaily),
+  'usage.tiers': (params: AnalyticsParams) => withUsageCoverage(params, getUsageTiers),
+  'usage.agents': (params: AnalyticsParams) => withUsageCoverage(params, getUsageAgents),
+  'usage.topSessions': (params: AnalyticsParams) => withUsageCoverage(params, getUsageTopSessions),
+  'usage.budgets': () => getUsageBudgets(),
+  'usage.tierFeedback': (params: AnalyticsParams) => getUsageTierFeedback(params),
+};
+
+export type ReadTasks = typeof READ_TASKS;
+export type ReadTaskName = keyof ReadTasks;
