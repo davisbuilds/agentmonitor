@@ -190,9 +190,9 @@ function resolveUserPath(value: string, cwd: string, home: string): string {
 
 function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
   const home = env.HOME?.trim() || os.homedir();
-  const claudeEnv = env.AGENTMONITOR_CLAUDE_DIR?.trim() || env.CLAUDE_CONFIG_DIR?.trim();
-  const claudeRoot = claudeEnv
-    ? resolveUserPath(claudeEnv, cwd, home)
+  // WHY: Match src/config.ts resolveClaudeDir so doctor inspects the same directory the importer reads.
+  const claudeRoot = env.AGENTMONITOR_CLAUDE_DIR?.trim()
+    ? resolveUserPath(env.AGENTMONITOR_CLAUDE_DIR.trim(), cwd, home)
     : path.join(home, '.claude');
   const codexRoot = env.CODEX_HOME?.trim()
     ? resolveUserPath(env.CODEX_HOME.trim(), cwd, home)
@@ -207,13 +207,24 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
     antigravity: { path: antigravityRoot, exists: fs.existsSync(antigravityRoot) },
   };
   const found = Object.entries(roots).filter(([, info]) => info.exists).map(([name]) => name);
+  const claudeConfigDir = env.CLAUDE_CONFIG_DIR?.trim()
+    ? resolveUserPath(env.CLAUDE_CONFIG_DIR.trim(), cwd, home)
+    : null;
+  const claudeDirMismatch = Boolean(
+    claudeConfigDir && !env.AGENTMONITOR_CLAUDE_DIR?.trim() && claudeConfigDir !== claudeRoot,
+  );
   return {
     id: 'agent_history',
     status: found.length > 0 ? 'pass' : 'warn',
     summary: found.length > 0
       ? `Found local history roots: ${found.join(', ')}`
-      : 'No local Claude, Codex, or Antigravity history roots found yet',
-    details: roots,
+      : claudeDirMismatch
+        ? `No history at ${claudeRoot}; set AGENTMONITOR_CLAUDE_DIR=${claudeConfigDir} to import from CLAUDE_CONFIG_DIR`
+        : 'No local Claude, Codex, or Antigravity history roots found yet',
+    details: {
+      ...roots,
+      ...(claudeDirMismatch ? { claude_config_dir_unset_hint: claudeConfigDir } : {}),
+    },
   };
 }
 

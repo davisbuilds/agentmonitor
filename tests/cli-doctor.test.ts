@@ -155,6 +155,37 @@ test('isSupportedNodeVersion enforces the >=22.22.0 floor matching chokidar', ()
   assert.equal(isSupportedNodeVersion('24.24.0'), true);
 });
 
+test('runDoctor agent_history matches runtime AGENTMONITOR_CLAUDE_DIR instead of CLAUDE_CONFIG_DIR', async () => {
+  const pkgRoot = path.join(tempDir, 'pkg-claude-dir');
+  const fakeHome = path.join(tempDir, 'home-no-claude');
+  const customClaude = path.join(tempDir, 'custom-claude-config');
+  fs.mkdirSync(path.join(pkgRoot, 'frontend', 'dist'), { recursive: true });
+  fs.mkdirSync(path.join(pkgRoot, 'dist', 'pricing', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(pkgRoot, 'frontend', 'dist', 'index.html'), '<!doctype html>');
+  for (const table of ['claude.json', 'codex.json', 'gemini.json', 'openrouter.json']) {
+    fs.writeFileSync(path.join(pkgRoot, 'dist', 'pricing', 'data', table), '{}');
+  }
+  fs.mkdirSync(path.join(customClaude, 'projects'), { recursive: true });
+
+  const mismatchReport = await runDoctor({
+    url: 'http://127.0.0.1:1',
+    env: { HOME: fakeHome, CLAUDE_CONFIG_DIR: customClaude },
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+  });
+  const history = mismatchReport.checks.find(c => c.id === 'agent_history');
+  assert.equal(history?.status, 'warn');
+  assert.match(history?.summary ?? '', /AGENTMONITOR_CLAUDE_DIR=/);
+
+  const alignedReport = await runDoctor({
+    url: 'http://127.0.0.1:1',
+    env: { HOME: fakeHome, AGENTMONITOR_CLAUDE_DIR: customClaude },
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+  });
+  assert.equal(alignedReport.checks.find(c => c.id === 'agent_history')?.status, 'pass');
+});
+
 test('amon doctor --json returns structured checks via the CLI', async () => {
   const { main } = await import('../src/cli.js');
   const stdout = new CaptureStream();
