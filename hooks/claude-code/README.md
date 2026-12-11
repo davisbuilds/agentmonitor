@@ -5,12 +5,13 @@ Drop-in hook scripts that connect Claude Code to AgentMonitor. Events flow from 
 ## Quick Start
 
 ```bash
-# From the agentmonitor project root:
-pnpm cli -- hooks install claude --dry-run
-pnpm cli -- hooks install claude --force
+amon hooks install claude --dry-run
+amon hooks install claude --force
 ```
 
-This registers hooks in `~/.claude/settings.json` that fire on:
+This stages the hook scripts into user state (`~/.local/state/agentmonitor/hooks/claude-code`,
+so package upgrades never invalidate script paths) and merges `~/.claude/settings.json`
+natively in Node (no `jq` required) with a timestamped backup. Hooks fire on:
 
 | Claude Code Event | AgentMonitor Event | Mode |
 |---|---|---|
@@ -23,23 +24,23 @@ This registers hooks in `~/.claude/settings.json` that fire on:
 | `InstructionsLoaded` (all load reasons) | `instruction_load` | async (non-blocking) |
 
 Start AgentMonitor with `amon serve`, then use Claude Code as normal. View events
-at `https://agentmonitor.localhost`; hooks continue posting directly to
-`http://127.0.0.1:3141`.
+at `http://127.0.0.1:3141/app/` (or `https://agentmonitor.localhost` when running
+`amon serve --portless`); hooks always post directly to `http://127.0.0.1:3141`.
 
-The underlying installer remains available as `./hooks/claude-code/install.sh`
-for manual use or environments that are not running through pnpm.
+The standalone shell installer remains available as `./hooks/claude-code/install.sh`
+for manual use (requires `jq`).
 
 ## Options
 
 ```bash
 # Use Python scripts instead of shell
-pnpm cli -- hooks install claude --python --force
+amon hooks install claude --python --force
 
 # Custom AgentMonitor URL
-pnpm cli -- --url http://localhost:9000 hooks install claude --force
+amon --url http://localhost:9000 hooks install claude --force
 
 # Remove hooks
-pnpm cli -- hooks install claude --uninstall --force
+amon hooks install claude --uninstall --force
 ```
 
 ## Claude Statusline Quota Bridge
@@ -57,17 +58,18 @@ minutes old.
 If you already have a `statusLine.command` configured, wrap it with the bridge:
 
 ```bash
-./hooks/claude-code/install-statusline-bridge.sh
+amon hooks install claude-statusline --dry-run
+amon hooks install claude-statusline --force
 ```
 
 Options:
 
 ```bash
 # Point the bridge at a non-default AgentMonitor URL
-./hooks/claude-code/install-statusline-bridge.sh --url http://127.0.0.1:3141
+amon --url http://127.0.0.1:3141 hooks install claude-statusline --force
 
 # Restore your original statusline command
-./hooks/claude-code/install-statusline-bridge.sh --uninstall
+amon hooks install claude-statusline --uninstall --force
 ```
 
 How it works:

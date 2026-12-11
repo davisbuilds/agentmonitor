@@ -253,5 +253,5 @@ echo "  PreToolUse    -> safety checks on Bash (sync, blocks destructive command
 echo "  UserPromptSubmit -> user_prompt event (async)"
 echo "  InstructionsLoaded -> instruction_load event (async, metadata only)"
 echo ""
-echo "Start AgentMonitor with 'pnpm dev' then use Claude Code as normal."
+echo "Start AgentMonitor with 'amon serve' then use Claude Code as normal."
 echo "Events will appear in the dashboard at $AGENTMONITOR_URL"
