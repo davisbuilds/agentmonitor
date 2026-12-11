@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { provenance, repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
+import { defaultDbPath } from '../../src/db-path.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -247,8 +248,8 @@ export function installedDatabase(): DatabaseTarget {
     cli = fs.realpathSync(absolute ?? path.join(path.dirname(binary), relative!));
   }
   const root = path.dirname(path.dirname(cli));
-  const file = path.join(root, 'data', 'agentmonitor.db');
-  if (!fs.existsSync(file)) throw new Error(`Installed amon at ${root} has no data/agentmonitor.db`);
+  const file = defaultDbPath(root);
+  if (!fs.existsSync(file)) throw new Error(`Installed amon at ${root} has no database at ${file}`);
   return { kind: 'installed', path: fs.realpathSync(file), resolved_by: `which amon -> ${cli}` };
 }
 

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveDbPath } from './db-path.js';
+import { resolveDbPath, userStateDir } from './db-path.js';
+import { isAgentMonitorPackageManifest } from './cli/package.js';
 import { resolveReportingTimeZone } from './util/time-zone.js';
 
 type EnvMap = NodeJS.ProcessEnv;
@@ -100,11 +101,11 @@ interface WarehouseConfig {
 
 function isAgentMonitorRepo(dir: string): boolean {
   const packageJsonPath = path.join(dir, 'package.json');
-  if (!fs.existsSync(packageJsonPath)) return false;
+  if (!fs.existsSync(packageJsonPath) || !fs.existsSync(path.join(dir, '.git'))) return false;
 
   try {
-    const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8')) as { name?: string };
-    return pkg.name === 'agentmonitor';
+    const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8')) as { name?: string; bin?: Record<string, string> | string };
+    return isAgentMonitorPackageManifest(pkg);
   } catch {
     return false;
   }
@@ -275,7 +276,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     claudeDir: resolveClaudeDir(env, cwd),
     hookSpoolDir: env.AGENTMONITOR_HOOK_SPOOL_DIR
       ? path.resolve(cwd, expandTilde(env.AGENTMONITOR_HOOK_SPOOL_DIR))
-      : path.join(os.homedir(), '.local', 'state', 'agentmonitor', 'hook-spool'),
+      : path.join(userStateDir(env), 'hook-spool'),
     executionSpoolDir: env.AGENTMONITOR_EXECUTIONS_DIR
       ? path.resolve(cwd, expandTilde(env.AGENTMONITOR_EXECUTIONS_DIR)) : undefined,
     quotas: parseQuotaConfig(env),

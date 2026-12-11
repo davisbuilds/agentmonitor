@@ -5,9 +5,15 @@ import { fileURLToPath } from 'node:url';
 interface PackageJson {
   name?: string;
   version?: string;
+  bin?: Record<string, string> | string;
 }
 
 let cachedPackage: PackageJson | undefined;
+
+export function isAgentMonitorPackageManifest(pkg: PackageJson): boolean {
+  if (pkg.name === '@davisbuilds/agentmonitor' || pkg.name === 'agentmonitor') return true;
+  return typeof pkg.bin === 'object' && pkg.bin !== null && 'amon' in pkg.bin;
+}
 
 export function findPackageRoot(startUrl: string = import.meta.url): string {
   let current = path.dirname(fileURLToPath(startUrl));
@@ -16,7 +22,7 @@ export function findPackageRoot(startUrl: string = import.meta.url): string {
     if (fs.existsSync(packageJson)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(packageJson, 'utf-8')) as PackageJson;
-        if (parsed.name === 'agentmonitor') return current;
+        if (isAgentMonitorPackageManifest(parsed)) return current;
       } catch {
         // WHY: An unreadable manifest in a nested directory must not hide the enclosing package.
       }
