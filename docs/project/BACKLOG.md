@@ -869,6 +869,11 @@ reproduction.
   event for the new file, so the sync path never ran. The PR #330 branch failed
   3 of 10 runs while the host was busy, then 0 of 15. Whether fsevents drops
   or delays the event is **hypothesis, unmeasured**.
+- **Recurrence (2026-12-11):** the browser/scanner CI qualification hit the
+  same initial-sweep assertion once in the full local Node suite after two
+  successful full runs. The watcher source was unchanged. Its isolated suite
+  was rerun without changing the polling limit; this does not establish a
+  cause or resolve the missed-event risk.
 - **Revisit when** — The failure recurs. Log chokidar's raw events and the
   time from write to event before lengthening the poll.
 
