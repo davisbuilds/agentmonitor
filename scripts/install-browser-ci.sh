@@ -11,7 +11,10 @@ archive="$destination/chrome-linux64.zip"
 curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 15 --max-time 180 --output "$archive" \
   "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-linux64.zip"
-printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check --status
+if ! printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check --status; then
+  echo "Chrome for Testing $version archive failed SHA-256 verification" >&2
+  exit 1
+fi
 unzip -q "$archive" -d "$destination"
 browser="$destination/chrome-linux64/chrome"
 [[ -f "$browser" && -x "$browser" ]] || { echo 'Chrome executable missing from archive' >&2; exit 1; }

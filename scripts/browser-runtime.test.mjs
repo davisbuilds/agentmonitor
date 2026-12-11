@@ -39,19 +39,23 @@ function installerFixture(t, { corrupt = false, executable = true } = {}) {
   fs.writeFileSync(path.join(bin, 'uname'), '#!/bin/sh\nif [ "$1" = -s ]; then echo Linux; else echo x86_64; fi\n', { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = --output ]; then shift; cp "$FIXTURE_ARCHIVE" "$1"; exit; fi\n  shift\ndone\nexit 2\n', { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'pnpm'), '#!/bin/sh\nprintf legacy >> "$BROWSER_MARKER"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'unzip'), '#!/bin/sh\nprintf extracted >> "$EXTRACTION_MARKER"\nexec /usr/bin/unzip "$@"\n', { mode: 0o755 });
+  const extraction = path.join(directory, 'extracted');
   const marker = path.join(directory, 'executed');
   const environment = path.join(directory, 'github-env');
   const result = spawnSync('bash', [installer], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: temporary, GITHUB_ENV: environment, FIXTURE_ARCHIVE: archive, BROWSER_MARKER: marker },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: temporary, GITHUB_ENV: environment, FIXTURE_ARCHIVE: archive, BROWSER_MARKER: marker, EXTRACTION_MARKER: extraction },
     encoding: 'utf8', timeout: 10_000,
   });
   assert.equal(fs.readFileSync(path.join(temporary, 'sentinel'), 'utf8'), 'unrelated');
-  return { result, temporary, environment, marker };
+  return { result, temporary, environment, marker, extraction };
 }
 
 test('installer verifies archive bytes before executing or publishing the browser', (t) => {
   const fixture = installerFixture(t, { corrupt: true });
   assert.notEqual(fixture.result.status, 0);
+  assert.match(fixture.result.stderr, /failed SHA-256 verification/);
+  assert.equal(fs.existsSync(fixture.extraction), false);
   assert.equal(fs.existsSync(fixture.marker), false);
   assert.equal(fs.existsSync(fixture.environment), false);
   assert.deepEqual(fs.readdirSync(fixture.temporary), ['sentinel']);
