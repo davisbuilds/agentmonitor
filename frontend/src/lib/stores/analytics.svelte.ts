@@ -7,6 +7,7 @@ import {
   fetchAnalyticsChangeMarkers,
   fetchAnalyticsGitActivity,
   fetchAnalyticsOutcomes,
+  fetchAnalyticsOutcomeComparison,
   fetchAnalyticsActivity,
   fetchAnalyticsProjects,
   fetchAnalyticsTools,
@@ -24,6 +25,7 @@ import {
   type AnalyticsGitActivity,
   type GitCommitScope,
   type AnalyticsOutcomes,
+  type AnalyticsOutcomeComparison,
   type AnalyticsCoverage,
   type ActivityDataPoint,
   type ProjectBreakdown,
@@ -51,6 +53,7 @@ type PanelKey =
   | 'markers'
   | 'git'
   | 'outcomes'
+  | 'outcomeComparison'
   | 'activity'
   | 'projects'
   | 'tools'
@@ -72,7 +75,7 @@ type FiltersSnapshot = {
 };
 
 class AnalyticsStore {
-  private readonly versions: Record<Exclude<PanelKey, 'git' | ExportPanel>, number> = {
+  private readonly versions: Record<Exclude<PanelKey, 'git' | 'outcomeComparison' | ExportPanel>, number> = {
     headlines: 0,
     depth: 0,
     delegation: 0,
@@ -93,6 +96,8 @@ class AnalyticsStore {
   };
   private exportSlices = $state<Partial<Record<ExportPanel, string>>>({});
   private readonly gitRequests = latestRequest();
+  private readonly outcomeComparisonRequests = latestRequest();
+  private outcomeComparisonSlice: string | null = null;
   private unsubscribe: (() => void) | null = null;
   private subscriptionMode: 'overview' | 'skills' | 'git' | null = null;
 
@@ -115,6 +120,8 @@ class AnalyticsStore {
   gitActivity = $state<AnalyticsGitActivity | null>(null);
   gitCommitScope = $state<GitCommitScope>('mine');
   outcomes = $state<AnalyticsOutcomes | null>(null);
+  outcomeComparison = $state<AnalyticsOutcomeComparison | null>(null);
+  outcomeComparisonPair = $state<[string, string]>(['claude', 'codex']);
   activity = $state<ActivityDataPoint[]>([]);
   projectBreakdowns = $state<ProjectBreakdown[]>([]);
   toolUsage = $state<ToolUsageStat[]>([]);
@@ -133,6 +140,7 @@ class AnalyticsStore {
     markers: null,
     git: null,
     outcomes: null,
+    outcomeComparison: null,
     activity: null,
     projects: null,
     tools: null,
@@ -152,6 +160,7 @@ class AnalyticsStore {
     markers: false,
     git: false,
     outcomes: false,
+    outcomeComparison: false,
     activity: false,
     projects: false,
     tools: false,
@@ -171,6 +180,7 @@ class AnalyticsStore {
     markers: null,
     git: null,
     outcomes: null,
+    outcomeComparison: null,
     activity: null,
     projects: null,
     tools: null,
@@ -347,7 +357,51 @@ class AnalyticsStore {
 
   /** Everything the Git sub-view shows: commits and pull requests, and what the spend produced. */
   async fetchGitView(): Promise<void> {
-    await Promise.all([this.fetchGitActivity(), this.fetchOutcomes()]);
+    await Promise.all([this.fetchGitActivity(), this.fetchOutcomes(), this.fetchOutcomeComparison()]);
+  }
+
+  async fetchOutcomeComparison(): Promise<void> {
+    if (this.agent) {
+      this.outcomeComparisonRequests.invalidate();
+      this.outcomeComparison = null;
+      this.outcomeComparisonSlice = null;
+      this.loading.outcomeComparison = false;
+      this.errors.outcomeComparison = null;
+      return;
+    }
+    const isCurrent = this.outcomeComparisonRequests.begin();
+    const [baseline, comparison] = this.outcomeComparisonPair;
+    const params: Record<string, string> = {
+      date_from: this.from,
+      date_to: this.to,
+      baseline,
+      comparison,
+    };
+    if (this.project) params.project = this.project;
+    const slice = JSON.stringify(params);
+    if (slice !== this.outcomeComparisonSlice) this.outcomeComparison = null;
+    this.loading.outcomeComparison = true;
+    this.errors.outcomeComparison = null;
+    try {
+      const result = await fetchAnalyticsOutcomeComparison(params);
+      if (!isCurrent()) return;
+      this.outcomeComparison = result;
+      this.outcomeComparisonSlice = slice;
+    } catch (err) {
+      if (!isCurrent()) return;
+      console.error('Failed to load controlled outcome comparison:', err);
+      this.errors.outcomeComparison = 'Failed to load agent outcome comparison.';
+    } finally {
+      if (isCurrent()) {
+        this.loading.outcomeComparison = false;
+      }
+    }
+  }
+
+  async setOutcomeComparisonPair(baseline: string, comparison: string): Promise<void> {
+    if (this.outcomeComparisonPair[0] === baseline && this.outcomeComparisonPair[1] === comparison) return;
+    this.outcomeComparisonPair = [baseline, comparison];
+    await this.fetchOutcomeComparison();
   }
 
   async fetchOutcomes(): Promise<void> {

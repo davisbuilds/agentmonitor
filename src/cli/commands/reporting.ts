@@ -1,7 +1,7 @@
 import { parseDateOption, parseIntegerOption, parseOptionSet } from '../args.js';
 import { registerCommand } from '../commands.js';
 import { invalidUsage } from '../errors.js';
-import { formatAnalyticsOverview, formatCurrency, formatRows, formatUsageFacets, formatUsageOverview, formatUsageSummary } from '../formatters/reporting.js';
+import { formatAnalyticsOverview, formatCurrency, formatOutcomeComparison, formatRows, formatUsageFacets, formatUsageOverview, formatUsageSummary } from '../formatters/reporting.js';
 import { writeJson, writeStdout } from '../output.js';
 import type { CliContext } from '../output.js';
 import { initReadDb } from '../db.js';
@@ -11,6 +11,7 @@ const USAGE_FLAGS = new Set([
   '--date-from', '--date-to', '--project', '--agent', '--model', '--provider', '--tier',
 ]);
 const ANALYTICS_FLAGS = new Set(['--date-from', '--date-to', '--project', '--agent']);
+const OUTCOME_COMPARISON_FLAGS = new Set(['--date-from', '--date-to', '--project', '--pair', '--min-cell-prs']);
 const QUALITY_TRACE_FLAGS = new Set([
   '--date-from', '--date-to', '--project', '--agent', '--session-id', '--limit', '--offset',
 ]);
@@ -289,6 +290,50 @@ export function registerReportingCommands(): void {
       },
     });
   }
+
+  registerCommand({
+    name: 'analytics outcome-comparison',
+    group: 'Analytics Commands',
+    summary: 'Compare merged PR cost per outcome between two agents controlled by project and size',
+    usage: 'analytics outcome-comparison [--date-from <date>] [--date-to <date>] [--project <name>] [--pair <baseline,comparison>] [--min-cell-prs <n>] [--json]',
+    examples: [
+      'analytics outcome-comparison --json',
+      'analytics outcome-comparison --date-from 2026-09-01 --pair claude,codex --min-cell-prs 3 --json',
+    ],
+    async handler(ctx, args) {
+      const values = parseValues(args, OUTCOME_COMPARISON_FLAGS);
+      const date_from = parseDateOption(values.get('--date-from'), '--date-from');
+      const date_to = parseDateOption(values.get('--date-to'), '--date-to');
+      const project = values.get('--project');
+      const minCellPrs = parseIntegerOption(values.get('--min-cell-prs'), '--min-cell-prs');
+      if (minCellPrs !== undefined && minCellPrs < 1) {
+        throw invalidUsage('--min-cell-prs must be a positive integer');
+      }
+      let baseline: string | undefined;
+      let comparison: string | undefined;
+      const rawPair = values.get('--pair');
+      if (rawPair !== undefined) {
+        const parts = rawPair.split(',').map(part => part.trim()).filter(Boolean);
+        if (parts.length !== 2) {
+          throw invalidUsage('--pair must name two distinct agents as baseline,comparison');
+        }
+        const { browserAgentName } = await import('../../util/agent-identity.js');
+        baseline = browserAgentName(parts[0]);
+        comparison = browserAgentName(parts[1]);
+        if (baseline === comparison) {
+          throw invalidUsage('--pair must name two distinct agents as baseline,comparison');
+        }
+      }
+      const { closeDb } = await initReadDb();
+      try {
+        const { getOutcomeComparison } = await import('../../db/v2-queries.js');
+        const report = getOutcomeComparison({ date_from, date_to, project, baseline, comparison, minCellPrs });
+        writeReport(ctx, report, formatOutcomeComparison(report));
+      } finally {
+        closeDb();
+      }
+    },
+  });
 
   registerCommand({
     name: 'quality traces',
