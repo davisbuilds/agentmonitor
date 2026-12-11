@@ -41,7 +41,7 @@ Set up AgentMonitor for me: https://github.com/davisbuilds/agentmonitor
 
 Read its README first. Clone it if I don't already have a checkout. Using
 Node.js 24.24.0 and pnpm 11.29.1, run `pnpm install` and `pnpm build` in the
-checkout. Start it with `node dist/cli.js serve --no-portless` and keep it
+checkout. Start it with `node dist/cli.js serve` and keep it
 running. Give me the link http://127.0.0.1:3141/app/ once the server answers.
 It reads my existing history during warmup. Check `node dist/cli.js health --json`
 until `startup.ready` is true or `startup.error` has a message. On success, use
@@ -72,7 +72,7 @@ git clone https://github.com/davisbuilds/agentmonitor.git
 cd agentmonitor
 pnpm install
 pnpm build
-node dist/cli.js serve --no-portless
+node dist/cli.js serve
 ```
 
 Then open <http://127.0.0.1:3141/app/>. Press Ctrl-C in that terminal to stop it.
@@ -116,9 +116,10 @@ to show.
 
 ### Optional: the named HTTPS address
 
-Without `--no-portless`, `node dist/cli.js serve` also serves the app at
+`node dist/cli.js serve` listens directly on `http://127.0.0.1:3141` by default.
+Pass `--portless` (or set `AGENTMONITOR_PORTLESS=1`) to also serve the app at
 <https://agentmonitor.localhost> through [Portless](https://github.com/vercel-labs/portless),
-which comes with AgentMonitor. On its first run, Portless creates a local
+an optional dependency of AgentMonitor. On its first run, Portless creates a local
 certificate authority, adds it to your system's trusted certificates, and listens
 on port 443. That can prompt for your password. Hooks and Codex telemetry keep
 using `http://127.0.0.1:3141` either way.
@@ -241,7 +242,7 @@ copy the example file and pass it to Node:
 
 ```bash
 cp .env.example .env    # then edit
-node --env-file=.env dist/cli.js serve --no-portless
+node --env-file=.env dist/cli.js serve
 ```
 
 Variables already set in your shell take priority over the file. The ones people
@@ -274,7 +275,7 @@ The Insights view appears under Analytics once a key is set.
 | No Insights view | Set a provider key (see [Configuration](#configuration)) and restart. Under the login service, keys aren't passed through. |
 | Claude quota shows as unavailable | On macOS, check that Claude Code is signed in to a supported plan and that [quota polling](docs/system/OPERATIONS.md#provider-quota-polling) is enabled. The [statusline bridge](hooks/claude-code/README.md#claude-statusline-quota-bridge) can supply fallback readings. |
 | `pnpm install` fails building `better-sqlite3` | Switch to Node.js 24.24.0 (`nvm use`) and install again. |
-| Certificate warning or password prompt | That's Portless setting up the HTTPS address. Run with `--no-portless`, or check its state with `pnpm exec portless doctor`. |
+| Certificate warning or password prompt | That's Portless setting up the HTTPS address when `--portless` or `AGENTMONITOR_PORTLESS=1` is used. Omit `--portless` (or pass `--no-portless`), or check its state with `pnpm exec portless doctor`. |
 
 Deeper recovery procedures, such as rebuilding session history or repairing
 imported costs, are in [Operations](docs/system/OPERATIONS.md).

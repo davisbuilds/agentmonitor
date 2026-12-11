@@ -40,16 +40,27 @@ function nearestExistingDir(targetPath: string): string {
   return fs.statSync(current).isDirectory() ? current : path.dirname(current);
 }
 
+const MIN_NODE_MAJOR = 22;
+const MIN_NODE_MINOR = 22;
+
+export function isSupportedNodeVersion(version: string): boolean {
+  const [rawMajor, rawMinor] = version.split('.');
+  const major = Number.parseInt(rawMajor ?? '', 10);
+  const minor = Number.parseInt(rawMinor ?? '', 10);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+  return major > MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR);
+}
+
 function checkNodeRuntime(): DoctorCheck {
   const version = process.versions.node;
   const major = Number.parseInt(version.split('.')[0] ?? '0', 10);
-  const supported = Number.isFinite(major) && major >= 22;
+  const supported = isSupportedNodeVersion(version);
   return {
     id: 'node_runtime',
     status: supported ? 'pass' : 'fail',
     summary: supported
       ? `Node.js v${version} (${process.platform}/${process.arch})`
-      : `Node.js v${version} is below the required >=22 floor`,
+      : `Node.js v${version} is below the required >=${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0 floor`,
     details: { version, major, platform: process.platform, arch: process.arch },
   };
 }
@@ -79,29 +90,64 @@ async function checkNativeSqlite(): Promise<DoctorCheck> {
   }
 }
 
+const REQUIRED_PRICING_TABLES = ['claude.json', 'codex.json', 'gemini.json', 'openrouter.json'] as const;
+
 function checkDatabase(env: NodeJS.ProcessEnv, cwd: string, installRoot: string): DoctorCheck {
   const dbPath = path.resolve(cwd, resolveDbPath(env, installRoot));
   const exists = fs.existsSync(dbPath);
   const parentDir = path.dirname(dbPath);
   const checkDir = nearestExistingDir(parentDir);
-  let writable: boolean;
+  let dirWritable: boolean;
   try {
     fs.accessSync(checkDir, fs.constants.W_OK);
-    writable = true;
+    dirWritable = true;
   } catch {
-    writable = false;
+    dirWritable = false;
   }
-  const owner = readRuntimeOwner(dbPath);
+
+  let fileRegular = true;
+  let fileAccessible = true;
+  if (exists) {
+    try {
+      fileRegular = fs.statSync(dbPath).isFile();
+    } catch {
+      fileRegular = false;
+    }
+    if (fileRegular) {
+      try {
+        fs.accessSync(dbPath, fs.constants.R_OK | fs.constants.W_OK);
+      } catch {
+        fileAccessible = false;
+      }
+    } else {
+      fileAccessible = false;
+    }
+  }
+
+  const ok = dirWritable && fileRegular && fileAccessible;
+  const owner = exists && fileRegular ? readRuntimeOwner(dbPath) : null;
+  let summary: string;
+  if (!dirWritable) {
+    summary = `Database directory is not writable: ${checkDir}`;
+  } else if (exists && !fileRegular) {
+    summary = `Database path is not a regular file: ${dbPath}`;
+  } else if (exists && !fileAccessible) {
+    summary = `Database file is not readable and writable: ${dbPath}`;
+  } else {
+    summary = `${dbPath} (${exists ? 'exists' : 'will be created'}, ${owner ? `owned by PID ${owner.pid}` : 'no active lock'})`;
+  }
+
   return {
     id: 'database',
-    status: writable ? 'pass' : 'fail',
-    summary: writable
-      ? `${dbPath} (${exists ? 'exists' : 'will be created'}, ${owner ? `owned by PID ${owner.pid}` : 'no active lock'})`
-      : `Database directory is not writable: ${checkDir}`,
+    status: ok ? 'pass' : 'fail',
+    summary,
     details: {
       db_path: dbPath,
       exists,
-      writable,
+      writable: ok,
+      dir_writable: dirWritable,
+      file_regular: fileRegular,
+      file_accessible: fileAccessible,
       checked_dir: checkDir,
       active_owner_pid: owner?.pid ?? null,
     },
@@ -110,14 +156,18 @@ function checkDatabase(env: NodeJS.ProcessEnv, cwd: string, installRoot: string)
 
 function checkBundledAssets(pkgRoot: string): DoctorCheck {
   const frontendIndex = path.join(pkgRoot, 'frontend', 'dist', 'index.html');
-  const distPricing = path.join(pkgRoot, 'dist', 'pricing', 'data', 'claude.json');
-  const srcPricing = path.join(pkgRoot, 'src', 'pricing', 'data', 'claude.json');
+  const distPricingDir = path.join(pkgRoot, 'dist', 'pricing', 'data');
   const hasFrontend = fs.existsSync(frontendIndex);
-  const hasPricing = fs.existsSync(distPricing) || fs.existsSync(srcPricing);
+  const missingPricingTables = REQUIRED_PRICING_TABLES.filter(
+    file => !fs.existsSync(path.join(distPricingDir, file)),
+  );
+  const hasPricing = missingPricingTables.length === 0;
   const ok = hasFrontend && hasPricing;
   const missing: string[] = [];
   if (!hasFrontend) missing.push('frontend/dist/index.html');
-  if (!hasPricing) missing.push('pricing tables');
+  for (const file of missingPricingTables) {
+    missing.push(`dist/pricing/data/${file}`);
+  }
   return {
     id: 'bundled_assets',
     status: ok ? 'pass' : 'fail',
@@ -127,6 +177,8 @@ function checkBundledAssets(pkgRoot: string): DoctorCheck {
     details: {
       frontend_index_exists: hasFrontend,
       pricing_tables_exists: hasPricing,
+      pricing_dir: distPricingDir,
+      missing_pricing_tables: missingPricingTables,
     },
   };
 }
@@ -138,9 +190,9 @@ function resolveUserPath(value: string, cwd: string, home: string): string {
 
 function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
   const home = env.HOME?.trim() || os.homedir();
-  const claudeEnv = env.AGENTMONITOR_CLAUDE_DIR?.trim() || env.CLAUDE_CONFIG_DIR?.trim();
-  const claudeRoot = claudeEnv
-    ? resolveUserPath(claudeEnv, cwd, home)
+  // WHY: Match src/config.ts resolveClaudeDir so doctor inspects the same directory the importer reads.
+  const claudeRoot = env.AGENTMONITOR_CLAUDE_DIR?.trim()
+    ? resolveUserPath(env.AGENTMONITOR_CLAUDE_DIR.trim(), cwd, home)
     : path.join(home, '.claude');
   const codexRoot = env.CODEX_HOME?.trim()
     ? resolveUserPath(env.CODEX_HOME.trim(), cwd, home)
@@ -155,13 +207,24 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
     antigravity: { path: antigravityRoot, exists: fs.existsSync(antigravityRoot) },
   };
   const found = Object.entries(roots).filter(([, info]) => info.exists).map(([name]) => name);
+  const claudeConfigDir = env.CLAUDE_CONFIG_DIR?.trim()
+    ? resolveUserPath(env.CLAUDE_CONFIG_DIR.trim(), cwd, home)
+    : null;
+  const claudeDirMismatch = Boolean(
+    claudeConfigDir && !env.AGENTMONITOR_CLAUDE_DIR?.trim() && claudeConfigDir !== claudeRoot,
+  );
   return {
     id: 'agent_history',
     status: found.length > 0 ? 'pass' : 'warn',
     summary: found.length > 0
       ? `Found local history roots: ${found.join(', ')}`
-      : 'No local Claude, Codex, or Antigravity history roots found yet',
-    details: roots,
+      : claudeDirMismatch
+        ? `No history at ${claudeRoot}; set AGENTMONITOR_CLAUDE_DIR=${claudeConfigDir} to import from CLAUDE_CONFIG_DIR`
+        : 'No local Claude, Codex, or Antigravity history roots found yet',
+    details: {
+      ...roots,
+      ...(claudeDirMismatch ? { claude_config_dir_unset_hint: claudeConfigDir } : {}),
+    },
   };
 }
 

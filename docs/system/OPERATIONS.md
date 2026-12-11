@@ -19,7 +19,7 @@ runs the built CLI in place, which needs no global install:
 
 ```bash
 pnpm build
-node dist/cli.js serve --no-portless   # http://127.0.0.1:3141/app/
+node dist/cli.js serve                 # http://127.0.0.1:3141/app/
 ```
 
 `pnpm add -g .` (pnpm 11 removed `pnpm link --global`) puts the same entrypoint on `PATH` as `amon` and `agentmonitor`.
@@ -31,17 +31,18 @@ database file when you select one with `--db-path` or `AGENTMONITOR_DB_PATH`. A 
 file produces exit code 4 and a diagnostic on stderr. An initialized empty store
 returns a successful, empty session list.
 
-`amon serve` runs Express on the fixed `127.0.0.1:3141` backend and normally uses
-the pinned package-local Portless CLI to expose
-`https://agentmonitor.localhost`. Portless is an AgentMonitor dependency, so no
-global Portless install is required. Its first run generates a local certificate
-authority, adds it to the system trust store, and binds port 443, elevating with
-`sudo` on macOS and Linux. `pnpm exec portless doctor` inspects that state. Both
-roots redirect to `/app/`. Hooks, OTLP exporters, and direct API clients remain on
-`:3141`.
+`amon serve` runs Express directly on `http://127.0.0.1:3141` by default (redirecting
+`/` to `/app/`). Pass `--portless` (or set `AGENTMONITOR_PORTLESS=1`) to also expose
+`https://agentmonitor.localhost` through the optional `portless` dependency. Its first
+run generates a local certificate authority, adds it to the system trust store, and
+binds port 443, elevating with `sudo` on macOS and Linux. `pnpm exec portless doctor`
+inspects that state. `--no-portless` remains accepted as an explicit override of
+`AGENTMONITOR_PORTLESS=1`. Hooks, OTLP exporters, and direct API clients remain on
+`:3141`. Ctrl-C shuts down the runtime and removes any Portless route.
 
-`amon serve --no-portless` starts the direct backend without the named HTTPS
-origin. Ctrl-C shuts down the runtime and removes its Portless route.
+`amon doctor [--url <url>] [--json]` runs read-only checks covering the Node.js runtime,
+`better-sqlite3`, database path and file permissions, built frontend and pricing assets,
+local agent history roots, optional live hooks/OTEL integrations, and server health.
 
 The server opens its HTTP listener after schema initialization. `GET /api/health`
 returns HTTP 200 with `status: "ok"` during warmup and after a warmup failure.
