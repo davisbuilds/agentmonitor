@@ -8,10 +8,10 @@ fi
 
 scratch_dir=$(mktemp -d)
 trap 'rm -rf -- "$scratch_dir"' EXIT
-archive="$scratch_dir/go1.27.5.linux-amd64.tar.gz"
+archive="$scratch_dir/go.tar.gz"
 curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 \
-  --output "$archive" "https://go.dev/dl/${archive##*/}"
+  --output "$archive" https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
 printf '%s  %s\n' '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91' "$archive" \
   | sha256sum --check
 tar -xzf "$archive" -C "$scratch_dir"
