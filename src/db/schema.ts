@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
+import { suspendModelUseRollup } from './model-use-rollup.js';
 import { writeRollbackCopy } from './backup.js';
 import { forgetPendingCostIndex } from './pending-cost-index.js';
 import { stripInlineImages } from '../util/inline-images.js';
@@ -1318,6 +1319,7 @@ function dateStoredQuotaWindows(db: Database): void {
 export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VERSION): void {
   const observedVersion = (db.pragma('user_version', { simple: true }) as number) ?? 0;
   if (observedVersion >= target) return;
+  suspendModelUseRollup(db);
 
   // WHY: Another connection may advance the version while this one waits, and the first correction
   // is non-idempotent.

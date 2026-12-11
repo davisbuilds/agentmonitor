@@ -6,6 +6,7 @@ import { CODEX_STREAM_EVENT_NAMES, isCodexStreamFragmentKind } from '../otel/par
 import { recountProjectedSummaryMessages, restoreProjectedSessionBounds } from '../live/projector.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
+import { suspendModelUseRollup } from './model-use-rollup.js';
 
 export interface CodexFragmentPruneResult {
   /** Stored fragment events the inventory found (and, when applied, removed). */
@@ -107,6 +108,7 @@ export function pruneCodexStreamFragments(options: { dbPath: string; expectDiges
       throw new Error('The open database is not the one whose ownership was taken');
     }
     const run = db.transaction(() => {
+      suspendModelUseRollup(db);
       const plan = inventory(db);
       if (plan.digest !== options.expectDigest) throw new Error('Fragment inventory changed; preview again');
       const turnsFor = db.prepare('SELECT id FROM session_turns WHERE session_id = ? AND source_turn_id = ?');

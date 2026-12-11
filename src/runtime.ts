@@ -31,6 +31,8 @@ import {
 } from './trace-quality/summary.js';
 import { recalculateEventCosts } from './pricing/recalc.js';
 import { startSearchIndexMaintenance, type SearchIndexMaintenance } from './db/storage.js';
+import { advanceModelUseRollup } from './db/model-use-rollup.js';
+import { coalesceRuns } from './util/coalesce-runs.js';
 import { startReadPool, stopReadPool } from './analytics/read-pool.js';
 
 export interface RuntimeOptions {
@@ -61,7 +63,18 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
   let cancelWarmupYield: (() => void) | undefined;
   let warmupPromise: Promise<void> | undefined;
   let closePromise: Promise<void> | undefined;
+  let rollupTimer: ReturnType<typeof setInterval> | undefined;
   resetStartupStatus(options.noWatch);
+
+  const modelUseRollup = coalesceRuns(async () => {
+    while (!closing) {
+      const progress = advanceModelUseRollup(getDb());
+      if (progress.reset) console.log('[analytics] rebuilding the model-use rollup');
+      if (progress.done) return;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  });
+  const catchUpModelUseRollup = (): Promise<void> => (closing ? Promise.resolve() : modelUseRollup.run());
 
   function yieldTurn(): Promise<void> {
     if (closing) return Promise.resolve();
@@ -152,6 +165,13 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
 
     await yieldTurn();
     await attemptWarmupPhase('Stats cache', () => { getStatsForBroadcast(); });
+    await attemptWarmupPhase('Model use rollup', async () => {
+      await catchUpModelUseRollup();
+      if (closing) return;
+      rollupTimer = setInterval(() => {
+        void catchUpModelUseRollup().catch(error => console.error('[analytics] model-use rollup failed:', error));
+      }, 60_000);
+    });
     await attemptWarmupPhase('Hook spool drain', startHookSpoolDrain);
     if (!options.noWatch) {
       await attemptWarmupPhase('Watcher sync', async () => {
@@ -201,6 +221,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       if (sessionChecker) clearInterval(sessionChecker);
       stopSessionSweepBroadcast();
       if (autoImportTimer) clearInterval(autoImportTimer);
+      if (rollupTimer) clearInterval(rollupTimer);
       if (autoImportDelay) clearTimeout(autoImportDelay);
       autoImportController?.abort();
 
@@ -222,6 +243,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       await attempt(stopWatcher);
       await attempt(() => activeAutoImport);
       await attempt(() => warmupPromise);
+      await attempt(() => modelUseRollup.current());
       if (!options.noQuotaPolling) await attempt(stopProviderQuotaPolling);
       await attempt(stopGitActivityPolling);
       await attempt(() => searchIndexMaintenance?.stop());

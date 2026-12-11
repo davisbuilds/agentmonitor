@@ -138,7 +138,7 @@ import {
 } from '../git/attribution.js';
 import { normalizeAuthorEmail } from '../git/author-identity.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
-import { CODEX_AUTO_REVIEW_MODEL } from '../parser/session-title.js';
+import { modelUseBuckets } from './model-use-rollup.js';
 import { browserAgentName, eventAgentType } from '../util/agent-identity.js';
 import {
   dateParamLowerBound,
@@ -3821,16 +3821,7 @@ export function getAnalyticsChangeMarkers(params: AnalyticsParams = {}): Analyti
 
   // WHY: A UTC quarter hour stays within the same local reporting bucket for the supported time-zone
   // offsets.
-  const uses = db.prepare(`
-    SELECT agent_type, model, strftime('%Y-%m-%dT%H:%M:%fZ', MIN(jd)) AS first_at
-    FROM (
-      SELECT agent_type, model, julianday(COALESCE(client_timestamp, created_at)) AS jd
-      FROM events
-      WHERE model IS NOT NULL AND model NOT IN ('', ?, ?) AND source != 'benchmark'
-    )
-    WHERE jd IS NOT NULL
-    GROUP BY agent_type, model, CAST((jd - 2440587.5) * 86400000 + 0.5 AS INTEGER) / 900000
-  `).all(CODEX_AUTO_REVIEW_MODEL, CLAUDE_SYNTHETIC_MODEL) as Array<{ agent_type: string; model: string; first_at: string }>;
+  const uses = modelUseBuckets(db);
   const models = new Map<string, { agent_type: string; model: string; first_at: string; days: Set<string> }>();
   for (const use of uses) {
     const key = `${use.agent_type}\0${use.model}`;
@@ -3875,15 +3866,13 @@ export function getAnalyticsChangeMarkers(params: AnalyticsParams = {}): Analyti
   }
   for (const marker of byProjectDay.values()) marker.files.sort();
 
-  markers.sort((a, b) => a.at.localeCompare(b.at) || a.kind.localeCompare(b.kind));
+  const tieBreak = (marker: ChangeMarker) => marker.kind === 'model' ? `${marker.agent}\0${marker.model}` : '';
+  markers.sort((a, b) => a.at.localeCompare(b.at) || a.kind.localeCompare(b.kind) || tieBreak(a).localeCompare(tieBreak(b)));
   return { markers };
 }
 
 /** A model used on fewer days than this was tried, not taken up. */
 const MODEL_ADOPTION_DAYS = 3;
-
-/** The model Claude Code records on notices it writes itself, such as errors and rate limits. */
-const CLAUDE_SYNTHETIC_MODEL = '<synthetic>';
 
 export function getSessionFriction(sessionId: string): FrictionSignal[] {
   const row = getDb().prepare('SELECT id FROM browsing_sessions WHERE id = ?')
