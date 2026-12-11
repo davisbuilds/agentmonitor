@@ -345,20 +345,6 @@ credential fields.
 
 ### Reliability And Observability
 
-#### A parser re-parse replaces the schema migration's rollback copy
-- **What**: a start that both migrates the schema (v38 link repair, v39 result
-  column removal) and finds files under an older parser version writes
-  `rollback.db` twice. `ensureParserUpgradeRollback` keeps an existing copy only
-  when the sweep is resuming, so the second write replaces the pre-migration
-  copy with one taken after the migration, and a build older than the new
-  schema can no longer be restored from it.
-- **Why or evidence**: noted 2026-12-10 while moving the result column removal
-  onto v39. Read from `src/watcher/index.ts` and `writeRollbackCopy`; not yet
-  reproduced in a test.
-- **Next**: have the parser guard keep a copy the same process wrote during
-  schema migration (or name both upgrades in one copy), with a test that runs a
-  schema upgrade and a parser bump in one start.
-
 #### A failed operational insert fails the request after usage is stored
 - **What**: the OTLP metrics route stores usage events before operational
   points; if the operational insert throws, the request returns 500 after the

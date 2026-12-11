@@ -1701,11 +1701,17 @@ runs; the filled links then stay, and a v37 build reads them like any other link
 Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
 `amon import` finds session files recorded under an older watcher or import
 parser version, `ensureParserUpgradeRollback` first writes and validates
-`data/backups/rollback.db`, then re-parses. It logs the copy on stderr. A sweep
-that was interrupted and resumes—or spans both watcher and import parser upgrades—keeps
-an existing copy from its first run, and writes a new one if none is left. Files
-that are gone or failed to parse do not count. After the sweep, check
-`/api/health` and the re-parsed sessions, then delete `rollback.db`.
+`data/backups/rollback.db` before re-parsing unless a usable older-schema
+rollback copy is already present. The older copy preserves the store before
+the schema migration, including when the process restarts before any parser
+upgrade progress is recorded. A sweep that resumes or spans watcher and import
+parser upgrades also keeps an existing copy from its first run. A fresh
+parser-only sweep replaces an earlier copy at the current schema version.
+If the existing copy cannot be inspected or an older copy fails validation, a
+fresh sweep stops and leaves the file in place for review.
+Files that are gone or failed to parse do not count. New copies are logged on
+stderr. After the sweep, check `/api/health`, the migrated data, and the re-parsed
+sessions, then delete `rollback.db`.
 
 Schema version 35 converts transcript-backed live items into reference rows
 the first time the server starts with that build.

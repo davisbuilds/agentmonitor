@@ -122,6 +122,13 @@ function resolveOutput(source: string, requested: string): string {
   return output;
 }
 
+function assertBackupIntegrity(backup: Database.Database): void {
+  const integrity = backup.pragma('integrity_check', { simple: true });
+  if (integrity !== 'ok') throw new Error('Exported database failed PRAGMA integrity_check.');
+  const foreignKeyViolations = (backup.pragma('foreign_key_check') as unknown[]).length;
+  if (foreignKeyViolations > 0) throw new Error('Exported database failed PRAGMA foreign_key_check.');
+}
+
 function validateClosedBackup(
   filename: string,
 ): Pick<DatabaseBackupResult, 'journal_mode' | 'integrity_check' | 'foreign_key_violations'> {
@@ -129,14 +136,11 @@ function validateClosedBackup(
   try {
     const journalMode = backup.pragma('journal_mode = DELETE', { simple: true });
     if (journalMode !== 'delete') throw new Error('Exported database could not enter closed journal mode.');
-    const integrity = backup.pragma('integrity_check', { simple: true });
-    if (integrity !== 'ok') throw new Error('Exported database failed PRAGMA integrity_check.');
-    const foreignKeyViolations = (backup.pragma('foreign_key_check') as unknown[]).length;
-    if (foreignKeyViolations > 0) throw new Error('Exported database failed PRAGMA foreign_key_check.');
+    assertBackupIntegrity(backup);
     return {
       journal_mode: 'delete',
       integrity_check: 'ok',
-      foreign_key_violations: foreignKeyViolations,
+      foreign_key_violations: 0,
     };
   } finally {
     backup.close();
@@ -236,6 +240,46 @@ function createValidatedDatabaseBackupSync(
 
 export function rollbackCopyPath(sourceDb: Database.Database): string {
   return path.join(path.dirname(fs.realpathSync(sourceDb.name)), 'backups', 'rollback.db');
+}
+
+function assertClosedRollbackFormat(output: string): void {
+  const descriptor = fs.openSync(output, 'r');
+  try {
+    // WHY: Even a read-only SQLite connection can create WAL sidecars. Check the file's
+    // read and write format bytes before opening it.
+    const format = Buffer.alloc(2);
+    if (fs.readSync(descriptor, format, 0, format.length, 18) !== format.length || format[0] !== 1 || format[1] !== 1) {
+      policyFailure('Expected a closed SQLite rollback copy in DELETE journal mode.');
+    }
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+export function hasPreSchemaRollbackCopy(sourceDb: Database.Database): boolean {
+  const candidate = rollbackCopyPath(sourceDb);
+  if (!fs.existsSync(candidate)) return false;
+  const liveVersion = Number(sourceDb.pragma('user_version', { simple: true }));
+  try {
+    const output = resolveOutput(resolveSource(sourceDb.name), candidate);
+    if (!inspectExistingOutput(output, true)) return false;
+    assertNoSidecars(output);
+    assertClosedRollbackFormat(output);
+    const copy = new Database(output, { readonly: true, fileMustExist: true, timeout: 0 });
+    try {
+      const copyVersion = Number(copy.pragma('user_version', { simple: true }));
+      if (copyVersion >= liveVersion) return false;
+      assertBackupIntegrity(copy);
+      return true;
+    } finally {
+      copy.close();
+    }
+  } catch (error) {
+    throw new Error(
+      `Cannot verify the existing rollback copy at ${candidate}. Preserve it and review it before retrying the parser upgrade. ${String(error)}`,
+      { cause: error },
+    );
+  }
 }
 
 export function writeRollbackCopy(sourceDb: Database.Database): DatabaseBackupResult {

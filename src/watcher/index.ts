@@ -33,7 +33,7 @@ import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile } from '../util/transcrip
 import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
 import { setSessionMode, type EventRow } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
-import { rollbackCopyPath, writeRollbackCopy, type DatabaseBackupResult } from '../db/backup.js';
+import { hasPreSchemaRollbackCopy, rollbackCopyPath, writeRollbackCopy, type DatabaseBackupResult } from '../db/backup.js';
 import { hasCurrentCodexContextEvidence } from '../skills/codex-evidence-version.js';
 import {
   codexRolloutDependencyStamp,
@@ -352,6 +352,7 @@ export function ensureParserUpgradeRollback(
   // replacing rollback.db then would discard the copy its first run made of the original store.
   const resuming = states.some(state => state.stale > 0 && state.current > 0);
   if (resuming && fs.existsSync(rollbackCopyPath(db))) return null;
+  if (hasPreSchemaRollbackCopy(db)) return null;
   const backup = writeRollbackCopy(db);
   console.error(
     `[watcher] created validated rollback backup at ${backup.output} (${backup.bytes} bytes) before re-parsing `

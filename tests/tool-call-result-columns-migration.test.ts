@@ -11,6 +11,7 @@ process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'unused.db');
 const { initSchema, ensureSchemaForRead } = await import('../src/db/schema.js');
 const { DATA_SCHEMA_VERSION } = await import('../src/db/schema-version.js');
 const { readRuntimeOwner } = await import('../src/runtime-ownership.js');
+const { ensureParserUpgradeRollback } = await import('../src/watcher/index.js');
 
 after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -49,7 +50,7 @@ function withV38Store(name: string, verify: (db: Database.Database, backupPath: 
     assert.equal(db.prepare('SELECT result_content FROM tool_calls').pluck().get(), 'old output');
     verify(db, path.join(dir, 'backups', 'rollback.db'));
   } finally {
-    db.close();
+    if (db.open) db.close();
   }
 }
 
@@ -98,6 +99,49 @@ test('v38 upgrade removes the result columns and keeps a validated pre-upgrade b
     }
   });
 });
+
+for (const restart of [false, true]) {
+  test(`a parser upgrade ${restart ? 'after reopening the store' : 'during the same start'} retains the pre-v39 rollback`, () => {
+    withV38Store(restart ? 'parser-restart' : 'parser-same-start', (db, backupPath) => {
+      const file = '/rollouts/session.jsonl';
+      db.prepare("INSERT INTO watched_files (file_path, file_hash, parser_version) VALUES (?, 'hash', 1)").run(file);
+      db.prepare(`
+        INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version)
+        VALUES (?, 'hash', 100, 'codex', 1, 1)
+      `).run(file);
+      initSchema(db);
+      assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+      assert.deepEqual(resultColumnNames(db), []);
+
+      if (restart) db.close();
+      const active = restart ? new Database(db.name, { fileMustExist: true }) : db;
+      try {
+        initSchema(active);
+        const scope = {
+          files: [file],
+          parserVersion: 2,
+          importFiles: [file],
+          importParserVersion: 2,
+        };
+        ensureParserUpgradeRollback(active, [{ ...scope, importUpgradeActive: false }]);
+        ensureParserUpgradeRollback(active, [{ ...scope, watchUpgradeActive: false }]);
+
+        const backup = new Database(backupPath, { readonly: true, fileMustExist: true });
+        try {
+          assert.equal(backup.pragma('user_version', { simple: true }), 38);
+          assert.equal(backup.pragma('integrity_check', { simple: true }), 'ok');
+          assert.equal(backup.prepare('SELECT result_content FROM tool_calls').pluck().get(), 'old output');
+          assert.equal(backup.prepare('SELECT parser_version FROM watched_files').pluck().get(), 1);
+          assert.equal(backup.prepare('SELECT parser_version FROM import_state').pluck().get(), 1);
+        } finally {
+          backup.close();
+        }
+      } finally {
+        if (restart) active.close();
+      }
+    });
+  });
+}
 
 test('a running service prevents another process from taking a backup or migrating the store', () => {
   withV38Store('owned', (db, backupPath) => {
