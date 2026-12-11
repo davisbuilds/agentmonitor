@@ -430,6 +430,27 @@ describe('amon service (launchd)', () => {
     const packaged = buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb });
     assert.equal(packaged.dbPath, path.join(host.home, '.local', 'state', 'agentmonitor', 'agentmonitor.db'));
 
+    const withRelativeXdg = buildServiceSpec({
+      host,
+      nodePath: 'node',
+      entryScript,
+      cwd: root,
+      env: { ...withoutDb, XDG_STATE_HOME: 'relative/state' },
+    });
+    assert.equal(withRelativeXdg.environment.XDG_STATE_HOME, undefined);
+    assert.equal(withRelativeXdg.dbPath, path.join(host.home, '.local', 'state', 'agentmonitor', 'agentmonitor.db'));
+
+    const absXdg = path.join(root, 'custom-xdg');
+    const withAbsXdg = buildServiceSpec({
+      host,
+      nodePath: 'node',
+      entryScript,
+      cwd: root,
+      env: { ...withoutDb, XDG_STATE_HOME: absXdg },
+    });
+    assert.equal(withAbsXdg.environment.XDG_STATE_HOME, absXdg);
+    assert.equal(withAbsXdg.dbPath, path.join(absXdg, 'agentmonitor', 'agentmonitor.db'));
+
     fs.mkdirSync(path.join(install, '.git'));
     const checkout = buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb });
     assert.equal(checkout.dbPath, path.join(fs.realpathSync(install), 'data', 'agentmonitor.db'));

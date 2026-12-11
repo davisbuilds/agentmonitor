@@ -75,7 +75,6 @@ export const PATH_SETTINGS = new Set([
   'AGENTMONITOR_USAGE_BUDGETS_PATH',
   'AGENTMONITOR_TRACE_QUALITY_FINDINGS_PATH',
   'CODEX_HOME',
-  'XDG_STATE_HOME',
 ]);
 export const PATH_LIST_SETTINGS = new Set(['AGENTMONITOR_SKILL_CATALOG_DIRS', 'AGENTMONITOR_GIT_EXCLUDE_DIRS']);
 
@@ -120,6 +119,11 @@ export function buildServiceSpec(input: {
     if (value === undefined || value === '' || !recordedName(name)) continue;
     if (SECRET_NAME.test(name)) {
       skippedSecrets.push(name);
+      continue;
+    }
+    if (name === 'XDG_STATE_HOME') {
+      const trimmed = value.trim();
+      if (path.isAbsolute(trimmed)) environment[name] = trimmed;
       continue;
     }
     if (PATH_SETTINGS.has(name)) {
