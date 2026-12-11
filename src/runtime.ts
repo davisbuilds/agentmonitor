@@ -32,6 +32,7 @@ import {
 import { recalculateEventCosts } from './pricing/recalc.js';
 import { startSearchIndexMaintenance, type SearchIndexMaintenance } from './db/storage.js';
 import { advanceModelUseRollup } from './db/model-use-rollup.js';
+import { coalesceRuns } from './util/coalesce-runs.js';
 import { startReadPool, stopReadPool } from './analytics/read-pool.js';
 
 export interface RuntimeOptions {
@@ -63,25 +64,17 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
   let warmupPromise: Promise<void> | undefined;
   let closePromise: Promise<void> | undefined;
   let rollupTimer: ReturnType<typeof setInterval> | undefined;
-  let activeRollup: Promise<void> | undefined;
   resetStartupStatus(options.noWatch);
 
-  function catchUpModelUseRollup(): Promise<void> {
-    if (closing) return Promise.resolve();
-    activeRollup ??= (async () => {
-      try {
-        while (!closing) {
-          const progress = advanceModelUseRollup(getDb());
-          if (progress.reset) console.log('[analytics] rebuilding the model-use rollup');
-          if (progress.done) return;
-          await new Promise<void>(resolve => setImmediate(resolve));
-        }
-      } finally {
-        activeRollup = undefined;
-      }
-    })();
-    return activeRollup;
-  }
+  const modelUseRollup = coalesceRuns(async () => {
+    while (!closing) {
+      const progress = advanceModelUseRollup(getDb());
+      if (progress.reset) console.log('[analytics] rebuilding the model-use rollup');
+      if (progress.done) return;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  });
+  const catchUpModelUseRollup = (): Promise<void> => (closing ? Promise.resolve() : modelUseRollup.run());
 
   function yieldTurn(): Promise<void> {
     if (closing) return Promise.resolve();
@@ -250,7 +243,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       await attempt(stopWatcher);
       await attempt(() => activeAutoImport);
       await attempt(() => warmupPromise);
-      await attempt(() => activeRollup);
+      await attempt(() => modelUseRollup.current());
       if (!options.noQuotaPolling) await attempt(stopProviderQuotaPolling);
       await attempt(stopGitActivityPolling);
       await attempt(() => searchIndexMaintenance?.stop());
