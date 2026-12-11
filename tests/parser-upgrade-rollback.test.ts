@@ -9,6 +9,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-parser-rollb
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'unused.db');
 
 const { initSchema } = await import('../src/db/schema.js');
+const { writeRollbackCopy } = await import('../src/db/backup.js');
 const { ensureParserUpgradeRollback } = await import('../src/watcher/index.js');
 
 const handles: Database.Database[] = [];
@@ -41,6 +42,58 @@ test('the first sweep under a new parser version writes a rollback copy of the s
   handles.push(copy);
   assert.equal(copy.prepare('SELECT COUNT(*) FROM pinned_messages').pluck().get(), 1, 'pins are in the copy');
   assert.deepEqual(copy.prepare('SELECT parser_version FROM watched_files ORDER BY file_path').pluck().all(), [2, 3, 3]);
+});
+
+test('a fresh parser-only upgrade replaces a retained copy at the same schema version', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 3]]);
+  writeRollbackCopy(db);
+  db.prepare("INSERT INTO pinned_messages (session_id, message_id, message_ordinal) VALUES ('new-pin', 2, 0)").run();
+
+  const backup = ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]);
+  assert.equal(backup?.replaced, true);
+  const copy = new Database(rollback, { readonly: true, fileMustExist: true });
+  handles.push(copy);
+  assert.deepEqual(copy.prepare('SELECT session_id FROM pinned_messages ORDER BY session_id').pluck().all(), ['new-pin', 'pinned']);
+});
+
+test('a fresh parser upgrade stops and preserves an older copy that fails validation', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 3]]);
+  writeRollbackCopy(db);
+  const damaged = new Database(rollback, { fileMustExist: true });
+  handles.push(damaged);
+  damaged.exec(`
+    PRAGMA user_version = 38;
+    PRAGMA foreign_keys = OFF;
+    CREATE TABLE parent (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (parent_id INTEGER REFERENCES parent(id));
+    INSERT INTO child VALUES (1);
+  `);
+  assert.equal(damaged.pragma('foreign_key_check').length, 1);
+  damaged.close();
+
+  const before = fs.readFileSync(rollback);
+  assert.throws(
+    () => ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]),
+    /Cannot verify the existing rollback copy.*foreign_key_check/,
+  );
+  assert.deepEqual(fs.readFileSync(rollback), before);
+});
+
+test('checking a rollback in WAL mode stops the parser upgrade without creating sidecars', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 3]]);
+  writeRollbackCopy(db);
+  const copy = new Database(rollback, { fileMustExist: true });
+  handles.push(copy);
+  assert.equal(copy.pragma('journal_mode = WAL', { simple: true }), 'wal');
+  copy.pragma('user_version = 38');
+  copy.close();
+
+  assert.deepEqual(fs.readdirSync(path.dirname(rollback)), ['rollback.db']);
+  assert.throws(
+    () => ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]),
+    /Cannot verify the existing rollback copy.*DELETE journal mode/,
+  );
+  assert.deepEqual(fs.readdirSync(path.dirname(rollback)), ['rollback.db']);
 });
 
 test('a sweep that already started under the new version keeps the rollback copy from its first run', () => {
