@@ -10,10 +10,57 @@ read_hook_input() {
   HOOK_INPUT="$(cat)"
 }
 
+# WHY: Shell hooks may run on machines without jq; node or python3 preserves full JSON parsing for safety checks and metadata.
+_extract_path_node() {
+  local path="$1" raw_mode="$2"
+  printf '%s' "$HOOK_INPUT" | node -e '
+    const fs = require("node:fs");
+    try {
+      let cur = JSON.parse(fs.readFileSync(0, "utf8"));
+      for (const key of process.argv[1].split(".")) {
+        if (cur == null || typeof cur !== "object") { cur = undefined; break; }
+        cur = cur[key];
+      }
+      if (process.argv[2] === "json") {
+        process.stdout.write(cur === undefined ? "null" : JSON.stringify(cur));
+      } else if (cur !== undefined && cur !== null) {
+        process.stdout.write(typeof cur === "string" ? cur : JSON.stringify(cur));
+      }
+    } catch {
+      if (process.argv[2] === "json") process.stdout.write("null");
+    }
+  ' "$path" "$raw_mode" 2>/dev/null || true
+}
+
+_extract_path_python() {
+  local path="$1" raw_mode="$2"
+  printf '%s' "$HOOK_INPUT" | python3 -c '
+import json, sys
+try:
+    cur = json.load(sys.stdin)
+    for key in sys.argv[1].split("."):
+        if not isinstance(cur, dict):
+            cur = None
+            break
+        cur = cur.get(key)
+    if sys.argv[2] == "json":
+        sys.stdout.write("null" if cur is None else json.dumps(cur, separators=(",", ":")))
+    elif cur is not None:
+        sys.stdout.write(cur if isinstance(cur, str) else json.dumps(cur, separators=(",", ":")))
+except Exception:
+    if sys.argv[2] == "json":
+        sys.stdout.write("null")
+' "$path" "$raw_mode" 2>/dev/null || true
+}
+
 extract_field() {
   local field="$1"
   if command -v jq &>/dev/null; then
     echo "$HOOK_INPUT" | jq -r ".$field // empty" 2>/dev/null
+  elif command -v node &>/dev/null; then
+    _extract_path_node "$field" "raw"
+  elif command -v python3 &>/dev/null; then
+    _extract_path_python "$field" "raw"
   else
     echo "$HOOK_INPUT" |
       grep -o "\"$field\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" |
@@ -27,16 +74,24 @@ extract_nested() {
   local path="$1"
   if command -v jq &>/dev/null; then
     echo "$HOOK_INPUT" | jq -r ".$path // empty" 2>/dev/null
+  elif command -v node &>/dev/null; then
+    _extract_path_node "$path" "raw"
+  elif command -v python3 &>/dev/null; then
+    _extract_path_python "$path" "raw"
   else
     echo ""
   fi
 }
 
-# WHY: Without jq, guessing at nested JSON could send malformed tool metadata.
+# WHY: Without a real JSON parser, guessing at nested JSON could send malformed tool metadata.
 extract_json_field() {
   local field="$1"
   if command -v jq &>/dev/null; then
     echo "$HOOK_INPUT" | jq -c --arg field "$field" '.[$field] // null' 2>/dev/null
+  elif command -v node &>/dev/null; then
+    _extract_path_node "$field" "json"
+  elif command -v python3 &>/dev/null; then
+    _extract_path_python "$field" "json"
   else
     echo "null"
   fi
