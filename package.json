@@ -68,7 +68,7 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@11.28.6",
+  "packageManager": "pnpm@11.29.1+sha512.c13adfdbf6ba9addb9714ca4dc9538819d49c16ed3f142ff1d509c259df825378f6884aa6c673b0c67ded5d08e7ca5e052393a4d638f72ef3981472989836c73",
   "dependencies": {
     "better-sqlite3": "^13.2.0",
     "chokidar": "^6.0.0",
@@ -76,16 +76,16 @@
   },
   "optionalDependencies": {
     "pg": "^8.23.1",
-    "portless": "0.18.1"
+    "portless": "0.19.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.7",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.74.0"
