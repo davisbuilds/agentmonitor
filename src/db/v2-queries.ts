@@ -120,6 +120,7 @@ import { selectSkillInvocationOccurrences } from '../skills/invocation-ledger.js
 import { getSkillConsultationAnalytics } from '../skills/consultation-analytics.js';
 import {
   attributeCommit,
+  createAttributionMemo,
   COMMIT_CALL_WINDOW_MS,
   mergedPullRequestNumber,
   pollsProcess,
@@ -2635,6 +2636,7 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
         AND source = 'otel'
         AND +event_type = 'tool_use'
         AND status IN ('success', 'error')
+        AND instr(metadata, 'codex.tool_result') > 0
         AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
       ORDER BY +id
     `).all(...chunk) as Array<{
@@ -2926,11 +2928,13 @@ function gitToolCalls(
 ): { commits: GitToolCall[]; pullRequests: GitToolCall[] } {
   const from = new Date(fromMs).toISOString();
   const to = new Date(toMs).toISOString();
+  // WHY: SQLite otherwise scans every tool call in history for the LIKE patterns, or, with ANALYZE
+  // stats from a small store, scans tool_calls once per session; seek each span session's calls.
   const rows = db.prepare(`
     SELECT tc.session_id, b.agent, b.cwd, b.title, substr(b.first_message, 1, 500) AS first_message,
       m.timestamp, tc.tool_name, tc.input_json, tc.tool_use_id
     FROM browsing_sessions b
-    JOIN tool_calls tc ON tc.session_id = b.id
+    CROSS JOIN tool_calls tc INDEXED BY idx_tc_session_id ON tc.session_id = b.id
     JOIN messages m ON m.id = tc.message_id
     WHERE ${sessionId ? 'b.id = @session' : `(b.started_at IS NULL OR julianday(b.started_at) <= julianday(@to))
       AND (COALESCE(b.last_item_at, b.ended_at) IS NULL OR julianday(COALESCE(b.last_item_at, b.ended_at)) >= julianday(@from))`}
@@ -2941,19 +2945,23 @@ function gitToolCalls(
     timestamp: string; tool_name: string; input_json: string | null; tool_use_id: string | null;
   }>;
   const resolvedBlocks: ResolvedBlockCache = new Map();
+  // WHY: Without the hint SQLite seeks by session and sorts its whole item list for every call.
   const result = db.prepare(`
-    SELECT session_id, status, payload_json, ${ITEM_REFERENCE_SELECT} FROM session_items
+    SELECT session_id, status, payload_json, ${ITEM_REFERENCE_SELECT} FROM session_items INDEXED BY idx_si_source_item_id
     WHERE kind = 'tool_result' AND source_item_id IN (?, ?) AND session_id = ?
     ORDER BY ordinal DESC, id DESC
     LIMIT 1
   `);
   // WHY: +event_type and ORDER BY +id keep SQLite on idx_events_session_reconcile instead of scanning idx_events_event_type.
+  // The instr() check skips parsing the JSON of every other Codex tool event; metadata is always
+  // serialized without escaping ASCII, so it never rejects a match.
   const codexEventResultsForSession = db.prepare(`
     SELECT status, metadata, json_extract(metadata, '$.call_id') AS call_id FROM events
     WHERE session_id = ?
       AND agent_type = 'codex'
       AND source = 'otel'
       AND +event_type = 'tool_use'
+      AND instr(metadata, 'codex.tool_result') > 0
       AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
     ORDER BY +id DESC
   `);
@@ -3005,6 +3013,9 @@ function gitToolCalls(
     const stored = result.get(toolUseId, `${toolUseId}:result`, sessionId) as { session_id: string; status: string | null; payload_json: string } | undefined;
     const row = stored ? resolveItemRows(db, [stored], undefined, resolvedBlocks)[0] : undefined;
     if (agent === 'codex') {
+      if (row && row.status !== 'completed' && hasPayloadText(row.payload_json)) {
+        return { status: row.status, payload: row.payload_json };
+      }
       const eventRow = codexEventResultOf(sessionId, toolUseId);
       const eventPayload = eventRow?.metadata ? extractCodexEventResultPayload(eventRow.metadata) : '';
       if (row) {
@@ -3109,14 +3120,29 @@ function sessionInputReader(db: Database = getDb()): (sessionId: string, fromMs:
     WHERE tc.session_id = ? AND m.timestamp IS NOT NULL
   `);
   const bySession = new Map<string, Array<{ at: number; input: string }>>();
+  const firstAtOrAfter = (inputs: Array<{ at: number }>, ms: number): number => {
+    let low = 0;
+    let high = inputs.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (inputs[middle].at < ms) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
   return (sessionId, fromMs, toMs) => {
     let inputs = bySession.get(sessionId);
     if (!inputs) {
       inputs = (statement.all(sessionId) as Array<{ timestamp: string; input_json: string | null }>)
-        .map(row => ({ at: Date.parse(row.timestamp), input: row.input_json ?? '' }));
+        .map(row => ({ at: Date.parse(row.timestamp), input: row.input_json ?? '' }))
+        .filter(row => !Number.isNaN(row.at))
+        .sort((x, y) => x.at - y.at);
       bySession.set(sessionId, inputs);
     }
-    return inputs.filter(row => row.at >= fromMs && row.at <= toMs).map(row => row.input);
+    const start = firstAtOrAfter(inputs, fromMs);
+    const results: string[] = [];
+    for (let index = start; index < inputs.length && inputs[index].at <= toMs; index++) results.push(inputs[index].input);
+    return results;
   };
 }
 
@@ -3177,6 +3203,7 @@ function repositoryProject(root: string): string {
 
 function attributedCommits(commits: CommitRow[], calls: GitToolCall[], db: Database = getDb()): AttributedCommit[] {
   const sessionInputsBetween = sessionInputReader(db);
+  const memo = createAttributionMemo();
   return commits.map(row => {
     const project = repositoryProject(row.repo_root);
     const fact = {
@@ -3195,7 +3222,7 @@ function attributedCommits(commits: CommitRow[], calls: GitToolCall[], db: Datab
       author_email: row.author_email,
       project,
       co_authors: parseJsonString(row.co_authors_json) as string[] ?? [],
-      attribution: attributeCommit(fact, calls, sessionInputsBetween),
+      attribution: attributeCommit(fact, calls, sessionInputsBetween, memo),
     };
   });
 }
@@ -3899,6 +3926,7 @@ function frictionSignals(targetIds: string[]): Map<string, FrictionSignal[]> {
         AND source = 'otel'
         AND +event_type = 'tool_use'
         AND status IN ('success', 'error')
+        AND instr(metadata, 'codex.tool_result') > 0
         AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
       ORDER BY COALESCE(client_timestamp, created_at, ''), +id
     `).all(...ids) as Array<{

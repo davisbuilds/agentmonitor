@@ -250,6 +250,24 @@ credential fields.
   transcript-only coverage. Require linkage to `call_id` and keep unknown
   outcomes explicit. The preview can help a human investigate a call.
 
+#### Antigravity conversations re-parse on every resync without changing
+- **What**: the watcher re-parses Antigravity conversations whose files have not
+  changed, at every 15-minute resync and on file events. Each check also reads
+  the whole conversation database to hash it.
+- **Why or evidence**: 2026-12-11, MacBook login service. Antigravity re-parses
+  made up over half of the recent service log lines, and each resync re-parsed
+  between a third and a half of the Antigravity conversations. A conversation
+  untouched for two weeks was re-parsed at every resync. Its stored watcher and
+  import hashes agreed with each other, but `hashAntigravityConversation` run
+  outside the service returned a different, stable value twice in a row, so the
+  service is computing a hash that does not match on the next check. Which
+  input differs under launchd (summary read, transcript files, sidecars) is a
+  **hypothesis, unmeasured**. The repeated reads and row rewrites may also evict
+  the store's pages and slow cold Analytics reads (**hypothesis, unmeasured**).
+- **Next**: log each hash component inside the service for one unchanged
+  conversation across two checks, drop or stabilize the volatile one, and add a
+  test that an unchanged conversation is skipped on the second sync.
+
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
   token change. A Codex import row that spans several requests can therefore
@@ -682,6 +700,34 @@ Follow-ups deferred from skill trigger health's first phase.
   exact overview parity, bounded write/storage cost, and explicit rebuild/recovery;
   keep source events authoritative. When evaluating the design, compare a
   rebuildable sibling database with rollups maintained in the primary store.
+
+#### The Git view computes commit attribution once per card
+- **What**: `/analytics/git-activity`, `/analytics/outcomes` and
+  `/analytics/outcome-comparison` each read the range's git tool calls and
+  attribute every commit; outcomes and the comparison compute identical
+  attribution when no agent filter is set. The view requests all three at once,
+  so the single-threaded server runs that work three times in a row.
+- **Why or evidence**: 2026-12-11 snapshot, 30-day window, warm, after the
+  plan fixes in this change: about 0.7 s, 1.2 s and 1.2 s. Events arrive about
+  every second during active sessions, so a memo keyed on database changes would
+  rarely survive between the three requests.
+- **Decision needed**: whether a few seconds of staleness is acceptable on this
+  view. If so, a short-lived memo keyed on the request parameters would answer
+  the second and third card from the first. Otherwise serve the view from one
+  request, which changes the API.
+
+#### History-wide reads on the Overview
+- **What**: change markers scan every event with a model to find each model's
+  first use and active days (about 0.6 s warm, 1.4-1.9 s cold on the
+  2026-12-11 snapshot). The headlines' Codex tool outcomes read each Codex OTEL
+  tool event's metadata (most of headlines' cold time).
+- **Why or evidence**: measured 2026-12-11 on a snapshot. A covering partial
+  index on `events(model, agent_type, source, client_timestamp, created_at)`
+  took the marker read from about 590 ms to 330 ms warm, for about 2% more
+  database size and one more index write per event.
+- **Revisit when**: Overview cold loads remain slow after the Antigravity
+  re-parse fix, or a rollup store is built for these reads (see the usage
+  overview entry above).
 
 #### Monitor session list parses every event of the listed sessions
 - **What**: `listMonitorSessions` pages the sessions cheaply, then aggregates
