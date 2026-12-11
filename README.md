@@ -40,7 +40,7 @@ Open your coding agent and paste this:
 Set up AgentMonitor for me: https://github.com/davisbuilds/agentmonitor
 
 Read its README first. Clone it if I don't already have a checkout. Using
-Node.js 24.24.0 and pnpm 11.28.6, run `pnpm install` and `pnpm build` in the
+Node.js 24.24.0 and pnpm 11.29.1, run `pnpm install` and `pnpm build` in the
 checkout. Start it with `node dist/cli.js serve --no-portless` and keep it
 running. Give me the link http://127.0.0.1:3141/app/ once the server answers.
 It reads my existing history during warmup. Check `node dist/cli.js health --json`
@@ -64,7 +64,7 @@ changes your agents or your system. Prefer the terminal? Follow the
 
 You need macOS or Linux, Git, [Node.js](https://nodejs.org/) 24.24.0 (pinned in
 `.nvmrc`, so `nvm use` selects it), and [pnpm](https://pnpm.io/installation)
-11.28.6. AgentMonitor runs with no Claude Code or Codex history, but then it has
+11.29.1. AgentMonitor runs with no Claude Code or Codex history, but then it has
 nothing to show.
 
 ```bash
