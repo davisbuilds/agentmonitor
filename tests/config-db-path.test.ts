@@ -63,6 +63,10 @@ describe('config: default database path', () => {
       resolveDbPath({ XDG_STATE_HOME: xdgState }, packagedRoot),
       path.join(xdgState, 'agentmonitor', 'agentmonitor.db'),
     );
+    assert.equal(
+      defaultDbPath(packagedRoot, { XDG_STATE_HOME: 'relative/state', HOME: fakeHome }),
+      path.join(fakeHome, '.local', 'state', 'agentmonitor', 'agentmonitor.db'),
+    );
   });
 
   test('an explicit AGENTMONITOR_DB_PATH still wins', () => {
@@ -81,10 +85,10 @@ describe('config: default database path', () => {
     assert.equal(resolveDbPath(env), createConfig(env, '/anywhere').dbPath);
   });
 
-  test('hookSpoolDir honors XDG_STATE_HOME when set', () => {
+  test('hookSpoolDir stays aligned with hook writers even when XDG_STATE_HOME is set', () => {
     const xdgState = path.join(tempDir, 'spool-xdg');
     const cfg = createConfig({ XDG_STATE_HOME: xdgState }, '/anywhere');
-    assert.equal(cfg.hookSpoolDir, path.join(xdgState, 'agentmonitor', 'hook-spool'));
+    assert.equal(cfg.hookSpoolDir, path.join(os.homedir(), '.local', 'state', 'agentmonitor', 'hook-spool'));
   });
 });
 

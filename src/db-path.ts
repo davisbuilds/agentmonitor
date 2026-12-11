@@ -16,11 +16,11 @@ import { fileURLToPath } from 'node:url';
 
 const packageRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export function userStateDir(env: NodeJS.ProcessEnv = process.env): string {
+function userStateDir(env: NodeJS.ProcessEnv = process.env): string {
   const home = env.HOME?.trim() || os.homedir();
   const xdgState = env.XDG_STATE_HOME?.trim();
-  const stateRoot = xdgState
-    ? path.resolve(home, xdgState)
+  const stateRoot = xdgState && path.isAbsolute(xdgState)
+    ? xdgState
     : path.join(home, '.local', 'state');
   return path.join(stateRoot, 'agentmonitor');
 }

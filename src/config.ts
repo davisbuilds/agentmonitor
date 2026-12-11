@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveDbPath, userStateDir } from './db-path.js';
+import { resolveDbPath } from './db-path.js';
 import { isAgentMonitorPackageManifest } from './cli/package.js';
 import { resolveReportingTimeZone } from './util/time-zone.js';
 
@@ -276,7 +276,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     claudeDir: resolveClaudeDir(env, cwd),
     hookSpoolDir: env.AGENTMONITOR_HOOK_SPOOL_DIR
       ? path.resolve(cwd, expandTilde(env.AGENTMONITOR_HOOK_SPOOL_DIR))
-      : path.join(userStateDir(env), 'hook-spool'),
+      : path.join(os.homedir(), '.local', 'state', 'agentmonitor', 'hook-spool'),
     executionSpoolDir: env.AGENTMONITOR_EXECUTIONS_DIR
       ? path.resolve(cwd, expandTilde(env.AGENTMONITOR_EXECUTIONS_DIR)) : undefined,
     quotas: parseQuotaConfig(env),
