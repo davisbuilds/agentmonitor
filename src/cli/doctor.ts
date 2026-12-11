@@ -79,29 +79,64 @@ async function checkNativeSqlite(): Promise<DoctorCheck> {
   }
 }
 
+const REQUIRED_PRICING_TABLES = ['claude.json', 'codex.json', 'gemini.json', 'openrouter.json'] as const;
+
 function checkDatabase(env: NodeJS.ProcessEnv, cwd: string, installRoot: string): DoctorCheck {
   const dbPath = path.resolve(cwd, resolveDbPath(env, installRoot));
   const exists = fs.existsSync(dbPath);
   const parentDir = path.dirname(dbPath);
   const checkDir = nearestExistingDir(parentDir);
-  let writable: boolean;
+  let dirWritable: boolean;
   try {
     fs.accessSync(checkDir, fs.constants.W_OK);
-    writable = true;
+    dirWritable = true;
   } catch {
-    writable = false;
+    dirWritable = false;
   }
-  const owner = readRuntimeOwner(dbPath);
+
+  let fileRegular = true;
+  let fileAccessible = true;
+  if (exists) {
+    try {
+      fileRegular = fs.statSync(dbPath).isFile();
+    } catch {
+      fileRegular = false;
+    }
+    if (fileRegular) {
+      try {
+        fs.accessSync(dbPath, fs.constants.R_OK | fs.constants.W_OK);
+      } catch {
+        fileAccessible = false;
+      }
+    } else {
+      fileAccessible = false;
+    }
+  }
+
+  const ok = dirWritable && fileRegular && fileAccessible;
+  const owner = exists && fileRegular ? readRuntimeOwner(dbPath) : null;
+  let summary: string;
+  if (!dirWritable) {
+    summary = `Database directory is not writable: ${checkDir}`;
+  } else if (exists && !fileRegular) {
+    summary = `Database path is not a regular file: ${dbPath}`;
+  } else if (exists && !fileAccessible) {
+    summary = `Database file is not readable and writable: ${dbPath}`;
+  } else {
+    summary = `${dbPath} (${exists ? 'exists' : 'will be created'}, ${owner ? `owned by PID ${owner.pid}` : 'no active lock'})`;
+  }
+
   return {
     id: 'database',
-    status: writable ? 'pass' : 'fail',
-    summary: writable
-      ? `${dbPath} (${exists ? 'exists' : 'will be created'}, ${owner ? `owned by PID ${owner.pid}` : 'no active lock'})`
-      : `Database directory is not writable: ${checkDir}`,
+    status: ok ? 'pass' : 'fail',
+    summary,
     details: {
       db_path: dbPath,
       exists,
-      writable,
+      writable: ok,
+      dir_writable: dirWritable,
+      file_regular: fileRegular,
+      file_accessible: fileAccessible,
       checked_dir: checkDir,
       active_owner_pid: owner?.pid ?? null,
     },
@@ -110,14 +145,18 @@ function checkDatabase(env: NodeJS.ProcessEnv, cwd: string, installRoot: string)
 
 function checkBundledAssets(pkgRoot: string): DoctorCheck {
   const frontendIndex = path.join(pkgRoot, 'frontend', 'dist', 'index.html');
-  const distPricing = path.join(pkgRoot, 'dist', 'pricing', 'data', 'claude.json');
-  const srcPricing = path.join(pkgRoot, 'src', 'pricing', 'data', 'claude.json');
+  const distPricingDir = path.join(pkgRoot, 'dist', 'pricing', 'data');
   const hasFrontend = fs.existsSync(frontendIndex);
-  const hasPricing = fs.existsSync(distPricing) || fs.existsSync(srcPricing);
+  const missingPricingTables = REQUIRED_PRICING_TABLES.filter(
+    file => !fs.existsSync(path.join(distPricingDir, file)),
+  );
+  const hasPricing = missingPricingTables.length === 0;
   const ok = hasFrontend && hasPricing;
   const missing: string[] = [];
   if (!hasFrontend) missing.push('frontend/dist/index.html');
-  if (!hasPricing) missing.push('pricing tables');
+  for (const file of missingPricingTables) {
+    missing.push(`dist/pricing/data/${file}`);
+  }
   return {
     id: 'bundled_assets',
     status: ok ? 'pass' : 'fail',
@@ -127,6 +166,8 @@ function checkBundledAssets(pkgRoot: string): DoctorCheck {
     details: {
       frontend_index_exists: hasFrontend,
       pricing_tables_exists: hasPricing,
+      pricing_dir: distPricingDir,
+      missing_pricing_tables: missingPricingTables,
     },
   };
 }
