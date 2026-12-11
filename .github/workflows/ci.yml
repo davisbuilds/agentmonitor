@@ -190,6 +190,14 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
+      - name: Remove job browser
+        if: ${{ always() }}
+        run: |
+          if [[ -n "${CHROME_FOR_TESTING_DIR:-}" ]]; then
+            [[ "$(dirname -- "$CHROME_FOR_TESTING_DIR")" == "$RUNNER_TEMP" && "$(basename -- "$CHROME_FOR_TESTING_DIR")" == chrome-for-testing.* ]] || exit 1
+            rm -rf -- "$CHROME_FOR_TESTING_DIR"
+          fi
+
   verify:
     name: Verification scenarios
     runs-on: ubuntu-24.04
@@ -232,6 +240,14 @@ jobs:
       # and restores it, so nothing else in this job reads dist.
       - name: Run verification scenarios
         run: pnpm test:verify
+
+      - name: Remove job browser
+        if: ${{ always() }}
+        run: |
+          if [[ -n "${CHROME_FOR_TESTING_DIR:-}" ]]; then
+            [[ "$(dirname -- "$CHROME_FOR_TESTING_DIR")" == "$RUNNER_TEMP" && "$(basename -- "$CHROME_FOR_TESTING_DIR")" == chrome-for-testing.* ]] || exit 1
+            rm -rf -- "$CHROME_FOR_TESTING_DIR"
+          fi
 
   # Required check: branch protection and scripts/github/protect-main.sh name
   # it. It fails unless both jobs passed, including when one was cancelled.

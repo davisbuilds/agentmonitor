@@ -1912,13 +1912,27 @@ be committed.
 macOS Chromium projects use installed Google Chrome with a separate temporary
 Playwright profile and Chromium sandbox. Run `pnpm test:browser-runtime` to
 exercise the actual root configuration and version guard. The global setup
-rejects versions older than 156.0.8078.79 (CVE-2026-76024) before loading pages.
+rejects versions older than 159.0.8154.58 before loading pages. This floor tracks
+[Google's December 8, 2026 security release](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01009249016.html),
+including the fixes absent from Playwright 1.65.2's bundled 159.0.8154.6.
 Project names and snapshot paths remain `chromium`.
 
-Hosted Ubuntu x64 CI installs Chromium from the locked Playwright 1.65.0 graph
-into a fresh runner-temporary cache and exports its full browser path through
-`PLAYWRIGHT_CHROME_EXECUTABLE_PATH`. This retires the separate Chrome-for-Testing
-archive pin. Explicit executable overrides pass the same actual-version guard;
-there is no silent fallback. Self-hosted macOS checks the existing app without
-overwriting a shared browser. The version floor addresses the named CVE, not
-all future browser advisories.
+Hosted Ubuntu x64 CI downloads official Chrome for Testing 159.0.8154.59 from
+Google's versioned storage URL into a fresh runner-temporary directory. It
+verifies the archive SHA-256 before extraction or execution, then exports the
+executable through `PLAYWRIGHT_CHROME_EXECUTABLE_PATH`. Both browser jobs remove
+their own directory after the final consumer, including on failure. The pinned
+hash was recorded from the official HTTPS artifact; it is byte-integrity
+verification, not a publisher signature or attestation. The recent release is
+selected for the December security fixes rather than waiting for a routine
+seven-day update window.
+
+Explicit executable overrides pass the same actual-version guard; there is no
+silent fallback. macOS uses the existing installed app without overwriting a
+shared browser, and its sandbox policy is unchanged. Refresh the archive pin,
+hash, floor, guard boundary tests and verification prerequisite together after
+reviewing official releases; an exact pin or historical floor does not establish
+coverage of future advisories.
+Review this early-release exception by December 18, 2026. CI maintainers own
+renewal; return to Playwright's bundled browser once its actual version covers
+the reviewed security floor and the same browser/verification suites pass.

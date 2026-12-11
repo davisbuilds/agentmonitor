@@ -3,9 +3,19 @@ set -euo pipefail
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || { echo 'Expected Linux x64 hosted runner' >&2; exit 1; }
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
 : "${GITHUB_ENV:?GITHUB_ENV is required}"
-export PLAYWRIGHT_BROWSERS_PATH
-PLAYWRIGHT_BROWSERS_PATH=$(mktemp -d "$RUNNER_TEMP/playwright-browser.XXXXXX")
-pnpm exec playwright install chromium
-browser=$(node -e "console.log(require('@playwright/test').chromium.executablePath())")
-printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_CHROME_EXECUTABLE_PATH=%s\n' "$PLAYWRIGHT_BROWSERS_PATH" "$browser" >> "$GITHUB_ENV"
+version=159.0.8154.59
+digest=90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423
+destination=$(mktemp -d "$RUNNER_TEMP/chrome-for-testing.XXXXXX")
+trap 'rm -rf -- "$destination"' EXIT
+archive="$destination/chrome-linux64.zip"
+curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+  --connect-timeout 15 --max-time 180 --output "$archive" \
+  "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-linux64.zip"
+printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check --status
+unzip -q "$archive" -d "$destination"
+browser="$destination/chrome-linux64/chrome"
+[[ -f "$browser" && -x "$browser" ]] || { echo 'Chrome executable missing from archive' >&2; exit 1; }
+rm -- "$archive"
 "$browser" --version
+printf 'CHROME_FOR_TESTING_DIR=%s\nPLAYWRIGHT_CHROME_EXECUTABLE_PATH=%s\n' "$destination" "$browser" >> "$GITHUB_ENV"
+trap - EXIT
