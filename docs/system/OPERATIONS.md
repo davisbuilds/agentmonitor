@@ -1936,3 +1936,30 @@ coverage of future advisories.
 Review this early-release exception by December 18, 2026. CI maintainers own
 renewal; return to Playwright's bundled browser once its actual version covers
 the reviewed security floor and the same browser/verification suites pass.
+
+## CI secret scanner
+
+The Gitleaks job scans the full Git history with redaction enabled. Its
+`.github/security-tools/scan-git.sh` entry point builds Gitleaks 8.30.1 using
+an exact Go 1.27.5 Linux amd64 archive and the checked-in `go.mod`/`go.sum`
+graph, verifies the resulting executable's SHA-256, then starts the scan.
+The official 8.30.1 image and release binary retain older Go runtimes and
+dependency graphs; an immutable image digest alone would preserve those inputs.
+
+The locked build updates Brotli to 1.2.7 and `klauspost/compress` to 1.20.2 to
+cover the reviewed decoder advisories. Dependency checksum verification and the
+expected executable hash prevent silent graph or compiler changes; they do not
+establish that every reachable behavior is vulnerability-free. Archive scanning
+keeps Gitleaks' default depth zero. Enabling archive traversal needs separate
+qualification. The reviewed `x/crypto` advisory concerns OpenPGP packages absent
+from the compiled imports; a package-level advisory match alone does not show
+that the scanner invokes the affected code.
+
+CI maintainers own this build and its renewal. Review by December 18, 2026,
+including the early adoption of Go 1.27.5 for its security fixes. Keep the
+compiler archive, module locks, expected executable hash, synthetic-secret and
+clean-history checks consistent. Return to a supported publisher artifact with
+an immutable digest once its embedded runtime and dependencies cover these
+fixes and the same scanner controls pass. Compiler downloads, module caches,
+build output and the scanner are temporary job data; the script removes its
+owned directory on success or failure.
