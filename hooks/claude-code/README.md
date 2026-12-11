@@ -325,6 +325,6 @@ token and cost lead.
 
 ## Requirements
 
-- **Shell scripts**: `bash`, `curl`. Optional: `jq` (for richer field extraction; falls back to grep without it).
+- **Shell scripts**: `bash`, `curl`, plus `jq`, `node`, or `python3` for JSON field extraction and safety checks.
 - **Python scripts**: Python 3.6+ (stdlib only).
-- **Install script**: `jq` (required for JSON manipulation of settings.json).
+- **Standalone shell installer (`install.sh`)**: `jq` (not needed when installing via `amon hooks install claude`).

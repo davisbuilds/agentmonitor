@@ -24,20 +24,18 @@ BRANCH_ESC="$(json_escape "$BRANCH")"
 
 LINES_ADDED=""
 LINES_REMOVED=""
-if command -v jq &>/dev/null; then
-  case "$TOOL_NAME" in
-    Edit|MultiEdit)
-      OLD_STR="$(echo "$HOOK_INPUT" | jq -r '.tool_input.old_string // empty' 2>/dev/null)"
-      NEW_STR="$(echo "$HOOK_INPUT" | jq -r '.tool_input.new_string // empty' 2>/dev/null)"
-      [ -n "$OLD_STR" ] && LINES_REMOVED="$(printf '%s' "$OLD_STR" | wc -l | tr -d ' ')"
-      [ -n "$NEW_STR" ] && LINES_ADDED="$(printf '%s' "$NEW_STR" | wc -l | tr -d ' ')"
-      ;;
-    Write)
-      CONTENT="$(echo "$HOOK_INPUT" | jq -r '.tool_input.content // empty' 2>/dev/null)"
-      [ -n "$CONTENT" ] && LINES_ADDED="$(printf '%s' "$CONTENT" | wc -l | tr -d ' ')"
-      ;;
-  esac
-fi
+case "$TOOL_NAME" in
+  Edit|MultiEdit)
+    OLD_STR="$(extract_nested tool_input.old_string)"
+    NEW_STR="$(extract_nested tool_input.new_string)"
+    [ -n "$OLD_STR" ] && LINES_REMOVED="$(printf '%s' "$OLD_STR" | wc -l | tr -d ' ')"
+    [ -n "$NEW_STR" ] && LINES_ADDED="$(printf '%s' "$NEW_STR" | wc -l | tr -d ' ')"
+    ;;
+  Write)
+    CONTENT="$(extract_nested tool_input.content)"
+    [ -n "$CONTENT" ] && LINES_ADDED="$(printf '%s' "$CONTENT" | wc -l | tr -d ' ')"
+    ;;
+esac
 
 TOOL_USE_ID_ESC="$(json_escape "$(extract_field tool_use_id)")"
 META="{\"tool_use_id\": \"$TOOL_USE_ID_ESC\""

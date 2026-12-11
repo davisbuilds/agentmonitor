@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -240,6 +241,51 @@ describe('upgrade-safe Node hook and Codex installers', () => {
     assert.equal(fs.statSync(settingsPath).mode & 0o777, 0o600);
     assert.ok(claudeRes.backup_path);
     assert.equal(fs.statSync(claudeRes.backup_path).mode & 0o777, 0o600);
+  });
+
+  test('staged pre_tool_use.sh still blocks destructive commands when jq is not on PATH', () => {
+    const { root, env } = mkFixture('amon-hook-nojq-');
+    const installed = installClaudeHooks({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:1', env });
+    const binDir = path.join(root, 'bin-no-jq');
+    fs.mkdirSync(binDir, { recursive: true });
+    for (const tool of ['bash', 'awk', 'sed', 'grep', 'cat', 'dirname', 'basename', 'mkdir', 'mv', 'rm', 'date']) {
+      const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+      if (found) fs.symlinkSync(found, path.join(binDir, tool));
+    }
+    fs.symlinkSync(process.execPath, path.join(binDir, 'node'));
+
+    const hookPath = path.join(installed.hooks_dir, 'pre_tool_use.sh');
+    const hookEnv = {
+      PATH: binDir,
+      HOME: env.HOME,
+      AGENTMONITOR_URL: 'http://127.0.0.1:1',
+      AGENTMONITOR_HOOK_SPOOL_DIR: path.join(root, 'spool'),
+    };
+    const dangerous = spawnSync('bash', [hookPath], {
+      input: JSON.stringify({
+        session_id: 'no-jq-test',
+        tool_name: 'Bash',
+        cwd: root,
+        tool_input: { command: 'rm -rf /' },
+      }),
+      env: hookEnv,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(dangerous.status, 2, dangerous.stderr);
+
+    const safe = spawnSync('bash', [hookPath], {
+      input: JSON.stringify({
+        session_id: 'no-jq-test',
+        tool_name: 'Bash',
+        cwd: root,
+        tool_input: { command: 'ls -la' },
+      }),
+      env: hookEnv,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(safe.status, 0, safe.stderr);
   });
 
   test('CLI wires hooks install codex and claude-statusline with --dry-run and --no-input guard', async () => {
