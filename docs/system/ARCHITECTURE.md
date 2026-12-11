@@ -56,7 +56,8 @@ The Analytics and Usage routes run their reads on a pool of worker threads
 opens its own query-only connection, a WAL reader beside the main thread's writer,
 and runs the named reads in `src/analytics/read-tasks.ts`. A page's parallel
 requests therefore run side by side, and ingestion on the main thread does not
-wait behind them. A read task must not write: the worker's connection rejects
+wait behind them. Workers start on demand and exit after ten idle minutes,
+returning their memory (each warm worker holds a few hundred MB). A read task must not write: the worker's connection rejects
 it, so the one write these routes need, the skill catalog snapshot refresh,
 runs on the main thread before dispatch. Without a running pool (tests, CLI, or
 `AGENTMONITOR_READ_WORKERS=0`) the same tasks run inline.

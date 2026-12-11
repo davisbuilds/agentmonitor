@@ -147,3 +147,21 @@ test('a read task sees one snapshot even when ingestion commits while it runs', 
     getDb().prepare("DELETE FROM events WHERE session_id = 'mid-read'").run();
   }
 });
+
+test('an idle worker exits to return its memory, and the next read spawns a fresh one', async () => {
+  const pool = new ReadPool(2, { idleMs: 40 });
+  try {
+    const reads = [pool.run('analytics.summary', [range]), pool.run('analytics.summary', [range])];
+    assert.equal(pool.stats().workers, 2);
+    await Promise.all(reads);
+    const deadline = Date.now() + 5_000;
+    while (pool.stats().workers > 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(pool.stats().workers, 0, 'idle workers exit');
+    assert.equal(pool.stats().restarts, 0, 'an idle exit is not a crash');
+    assert.deepEqual(await pool.run('analytics.summary', [range]), READ_TASKS['analytics.summary'](range));
+    assert.equal(pool.stats().workers, 1);
+    assert.equal(pool.stats().failed, 0);
+  } finally {
+    await pool.close();
+  }
+});
