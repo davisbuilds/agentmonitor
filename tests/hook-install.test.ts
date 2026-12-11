@@ -200,11 +200,46 @@ describe('upgrade-safe Node hook and Codex installers', () => {
     assert.equal(fs.readFileSync(configPath, 'utf8'), 'model = "gpt-5.4"\n');
     assert.equal(installCodexOtelConfig({ url: 'http://127.0.0.1:4141', uninstall: true, env }).action, 'noop');
 
-    fs.writeFileSync(configPath, 'model = "gpt-5.4"\n\n[otel]\nlog_user_prompt = false\n');
-    assert.throws(
-      () => installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env }),
-      /Existing \[otel\] configuration/,
-    );
+    for (const conflict of [
+      'model = "gpt-5.4"\n\n[otel]\nlog_user_prompt = false\n',
+      'model = "gpt-5.4"\n\n[otel ]\nlog_user_prompt = false\n',
+      'model = "gpt-5.4"\n\n[ "otel" ]\nlog_user_prompt = false\n',
+      "model = \"gpt-5.4\"\n\n['otel'.exporter]\n",
+      'model = "gpt-5.4"\n\n[[otel.exporters]]\n',
+      'otel.log_user_prompt = false\n',
+      '"otel" = { log_user_prompt = false }\n',
+    ]) {
+      fs.writeFileSync(configPath, conflict);
+      assert.throws(
+        () => installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env }),
+        /Existing \[otel\] configuration/,
+        conflict,
+      );
+    }
+
+    fs.writeFileSync(configPath, '# [otel]\nnote = """\n[otel]\n"""\nmodel = "gpt-5.4"\n');
+    assert.equal(installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env }).action, 'install');
+  });
+
+  test('preserves restrictive 0600 permissions on config.toml, settings.json, and backups', () => {
+    if (process.getuid?.() === 0) return;
+    const { claudeDir, codexHome, env } = mkFixture('amon-hook-perms-');
+    const configPath = path.join(codexHome, 'config.toml');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    fs.writeFileSync(configPath, 'model = "gpt-5.4"\n', { mode: 0o600 });
+    fs.chmodSync(configPath, 0o600);
+    fs.writeFileSync(settingsPath, '{"theme":"dark"}\n', { mode: 0o600 });
+    fs.chmodSync(settingsPath, 0o600);
+
+    const codexRes = installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env });
+    assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+    assert.ok(codexRes.backup_path);
+    assert.equal(fs.statSync(codexRes.backup_path).mode & 0o777, 0o600);
+
+    const claudeRes = installClaudeHooks({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', env });
+    assert.equal(fs.statSync(settingsPath).mode & 0o777, 0o600);
+    assert.ok(claudeRes.backup_path);
+    assert.equal(fs.statSync(claudeRes.backup_path).mode & 0o777, 0o600);
   });
 
   test('CLI wires hooks install codex and claude-statusline with --dry-run and --no-input guard', async () => {

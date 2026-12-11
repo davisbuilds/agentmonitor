@@ -163,22 +163,38 @@ function timestampSuffix(now: Date = new Date()): string {
 }
 
 function backupFile(filePath: string): string {
+  const sourceMode = fs.statSync(filePath).mode & 0o777;
+  const content = fs.readFileSync(filePath);
   const base = `${filePath}.bak.${timestampSuffix()}`;
   let candidate = base;
   let suffix = 1;
-  // WHY: Back-to-back installs in the same second must not overwrite the original backup.
-  while (fs.existsSync(candidate)) {
-    candidate = `${base}.${suffix}`;
-    suffix += 1;
+  // WHY: Back-to-back installs in the same second must not overwrite the original backup, and
+  // creating with 0o600 avoids briefly exposing private config files under a permissive umask.
+  while (true) {
+    try {
+      const fd = fs.openSync(candidate, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, content);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.chmodSync(candidate, sourceMode);
+      return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      candidate = `${base}.${suffix}`;
+      suffix += 1;
+    }
   }
-  fs.copyFileSync(filePath, candidate);
-  return candidate;
 }
 
 function atomicWrite(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const targetMode = fs.existsSync(filePath) ? (fs.statSync(filePath).mode & 0o777) : 0o600;
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tempPath, content, 'utf8');
+  // WHY: Create temporary config files with 0o600 so private credentials are never briefly exposed.
+  fs.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(tempPath, targetMode);
   fs.renameSync(tempPath, filePath);
 }
 
@@ -268,7 +284,7 @@ export function installClaudeHooks(options: ClaudeHookInstallOptions): ClaudeHoo
   fs.mkdirSync(claudeDir, { recursive: true });
   const settings = readClaudeSettings(settingsPath);
   if (!fs.existsSync(settingsPath)) {
-    fs.writeFileSync(settingsPath, '{}\n', 'utf8');
+    fs.writeFileSync(settingsPath, '{}\n', { encoding: 'utf8', mode: 0o600 });
   }
   const backupPath = backupFile(settingsPath);
 
@@ -529,8 +545,136 @@ function findManagedBlockRange(content: string): { start: number; end: number } 
   return { start, end: endMarker + CODEX_BLOCK_END.length };
 }
 
+function parseFirstTomlKey(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('"')) {
+    let key = '';
+    for (let i = 1; i < trimmed.length; i += 1) {
+      const ch = trimmed[i] as string;
+      if (ch === '\\' && i + 1 < trimmed.length) {
+        key += trimmed[i + 1] as string;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') return key;
+      key += ch;
+    }
+    return null;
+  }
+  if (trimmed.startsWith("'")) {
+    const close = trimmed.indexOf("'", 1);
+    return close === -1 ? null : trimmed.slice(1, close);
+  }
+  const match = trimmed.match(/^([A-Za-z0-9_-]+)/);
+  return match?.[1] ?? null;
+}
+
+function stripTomlLineComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i] as string;
+    if (quote === '"') {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function stripMultilineTomlStrings(content: string): string {
+  let out = '';
+  let i = 0;
+  let multiline: '"""' | "'''" | null = null;
+  let singleLine: '"' | "'" | null = null;
+  while (i < content.length) {
+    if (multiline) {
+      if (multiline === '"""' && content[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (content.startsWith(multiline, i)) {
+        multiline = null;
+        i += 3;
+        continue;
+      }
+      if (content[i] === '\n') out += '\n';
+      i += 1;
+      continue;
+    }
+    const ch = content[i] as string;
+    if (singleLine) {
+      out += ch;
+      if (singleLine === '"' && ch === '\\' && i + 1 < content.length) {
+        out += content[i + 1] as string;
+        i += 2;
+        continue;
+      }
+      if (ch === singleLine || ch === '\n') singleLine = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '#') {
+      const nl = content.indexOf('\n', i);
+      if (nl === -1) break;
+      out += '\n';
+      i = nl + 1;
+      continue;
+    }
+    if (content.startsWith('"""', i)) {
+      multiline = '"""';
+      out += '""';
+      i += 3;
+      continue;
+    }
+    if (content.startsWith("'''", i)) {
+      multiline = "'''";
+      out += "''";
+      i += 3;
+      continue;
+    }
+    if (ch === '"' || ch === "'") singleLine = ch;
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 function hasUnmanagedOtelTable(contentWithoutManagedBlock: string): boolean {
-  return /^\s*\[otel(?:\.|\])/m.test(contentWithoutManagedBlock);
+  const cleaned = stripMultilineTomlStrings(contentWithoutManagedBlock);
+  let inRootTable = true;
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const line = stripTomlLineComment(rawLine).trim();
+    if (!line) continue;
+    if (line.startsWith('[')) {
+      inRootTable = false;
+      const inner = line.startsWith('[[') && line.endsWith(']]')
+        ? line.slice(2, -2)
+        : line.endsWith(']')
+          ? line.slice(1, -1)
+          : '';
+      if (parseFirstTomlKey(inner) === 'otel') return true;
+      continue;
+    }
+    if (inRootTable) {
+      const eq = line.indexOf('=');
+      if (eq > 0 && parseFirstTomlKey(line.slice(0, eq)) === 'otel') return true;
+    }
+  }
+  return false;
 }
 
 export function installCodexOtelConfig(options: CodexOtelInstallOptions): CodexOtelInstallResult {
