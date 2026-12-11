@@ -688,22 +688,13 @@ Follow-ups deferred from skill trigger health's first phase.
   per session and keyed on that session's revision) over one global counter.
 
 #### History-wide reads on the Overview
-- **What**: change markers scan every event with a model to find each model's
-  first use and active days (about 0.6 s warm, 1.4-1.9 s cold on the
-  2026-12-11 snapshot). The headlines' Codex tool outcomes read each Codex OTEL
-  tool event's metadata (most of headlines' cold time).
-- **Why or evidence**: measured 2026-12-11 on a snapshot. A covering partial
-  index on `events(model, agent_type, source, client_timestamp, created_at)`
-  took the marker read from about 590 ms to 330 ms warm, for about 2% more
-  database size and one more index write per event.
-- **Next**, in order of expected value:
-  - A grow-only rollup for change markers, `(agent_type, model, UTC quarter
-    hour)`, advanced by an insertion-order watermark (`events.id`) so late or
-    out-of-order events still fold in; deletes and pricing or zone changes
-    rebuild it. agentsview keeps such rollups in a sibling cache database
-    whose file can simply be deleted to rebuild (`usage_cache_schema.go`,
-    `usage_rollup.go`). Expected: the marker read from 0.6 s to milliseconds
-    (**hypothesis, unmeasured**).
+- **What**: the headlines' Codex tool outcomes read each Codex OTEL tool
+  event's metadata (most of headlines' cold time); since the model-use rollup,
+  headlines is the Overview's slowest card. Change markers read the rollup
+  (see ARCHITECTURE, Storage Ownership).
+- **Why or evidence**: measured 2026-12-11 on a snapshot: headlines about
+  0.6 s warm, 1.0 s on a fresh process.
+- **Next**:
   - A partial index on the Codex OTEL tool-result fields the headlines and
     the Git view filter on (`call_id`, `otel_event_name`), or typed columns
     filled at ingest, so those reads stop parsing metadata JSON. It costs an

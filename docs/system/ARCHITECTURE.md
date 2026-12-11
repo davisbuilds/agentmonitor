@@ -150,6 +150,18 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   demand; the removed trace/observation/score/prompt warehouse is not recreated.
 - **Persisted insight output:** generated insights retain the scope and coverage
   evidence used to create them.
+- **Model-use rollup:** `model_use_quarter_hours` holds each agent's first use of
+  each model per UTC quarter hour, the input to the change markers, folded from
+  `events` up to the id recorded in `analytics_rollup_state`
+  (`src/db/model-use-rollup.ts`). A read adds the events after that id, so it is
+  exact between folds. Triggers on `events` mark it dirty when a folded event that
+  counts is deleted, or its agent, model, source or time changes; inserts never
+  fire them, because `AUTOINCREMENT` ids always land after the folded range. A
+  dirty rollup, a changed definition or a missing trigger makes reads scan every
+  event, and the writer's next fold (startup warmup, then every minute) discards
+  and rebuilds it in short chunks. Bulk rewrites (data migrations, fragment
+  pruning) drop the triggers first with `suspendModelUseRollup`, since any
+  trigger on `events` makes each deleted row cost about five times as much.
 
 Source events and parsed session rows remain authoritative. Derived summaries must
 be rebuildable and must never silently replace their inputs.
