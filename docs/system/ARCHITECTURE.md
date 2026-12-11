@@ -48,8 +48,18 @@ concurrently. The runtime initializes the schema before binding HTTP, then runs
 warmup after the listener opens. It yields between trace backfill batches and
 watcher sweep files, and attaches live watchers before the initial sweep. Health
 reports warmup progress independently of HTTP liveness. Bind failure and shutdown
-stop listeners, timers, SSE clients, watchers, quota work, and SQLite before
-releasing ownership.
+stop listeners, timers, SSE clients, watchers, quota work, read workers, and
+SQLite before releasing ownership.
+
+The Analytics and Usage routes run their reads on a pool of worker threads
+(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 3). Each worker
+opens its own query-only connection, a WAL reader beside the main thread's writer,
+and runs the named reads in `src/analytics/read-tasks.ts`. A page's parallel
+requests therefore run side by side, and ingestion on the main thread does not
+wait behind them. A read task must not write: the worker's connection rejects
+it, so the one write these routes need, the skill catalog snapshot refresh,
+runs on the main thread before dispatch. Without a running pool (tests, CLI, or
+`AGENTMONITOR_READ_WORKERS=0`) the same tasks run inline.
 
 ## API And CLI Boundaries
 

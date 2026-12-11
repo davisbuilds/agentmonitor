@@ -687,16 +687,19 @@ Follow-ups deferred from skill trigger health's first phase.
 - **What**: `/analytics/git-activity`, `/analytics/outcomes` and
   `/analytics/outcome-comparison` each read the range's git tool calls and
   attribute every commit; outcomes and the comparison compute identical
-  attribution when no agent filter is set. The view requests all three at once,
-  so the single-threaded server runs that work three times in a row.
-- **Why or evidence**: 2026-12-11 snapshot, 30-day window, warm, after the
-  plan fixes in this change: about 0.7 s, 1.2 s and 1.2 s. Events arrive about
-  every second during active sessions, so a memo keyed on database changes would
-  rarely survive between the three requests.
-- **Decision needed**: whether a few seconds of staleness is acceptable on this
-  view. If so, a short-lived memo keyed on the request parameters would answer
-  the second and third card from the first. Otherwise serve the view from one
-  request, which changes the API.
+  attribution when no agent filter is set. Since the read workers they run side
+  by side, so the view takes about as long as its slowest card (about 1.2 s
+  warm on the 2026-12-11 snapshot) rather than the sum.
+- **Why or evidence**: caching the attribution exactly would need change
+  counters (agentsview's `internal/db/usage_changes.go` pattern) on every input it
+  reads: tool calls, tool results, messages and session spans, Codex OTEL
+  result events, and the git tables. On 2026-12-11 a new tool call landed in
+  about a third of all minutes over six hours, so such a cache would often be
+  invalid while agents work, and a missed input would show stale attribution
+  without any error. Decided 2026-12-11: skip it for now.
+- **Revisit when**: the Git view's first load or revisits feel slow again. Then
+  prefer agentsview's per-session memo (`activityreport_memo.go`: results kept
+  per session and keyed on that session's revision) over one global counter.
 
 #### History-wide reads on the Overview
 - **What**: change markers scan every event with a model to find each model's
@@ -707,8 +710,60 @@ Follow-ups deferred from skill trigger health's first phase.
   index on `events(model, agent_type, source, client_timestamp, created_at)`
   took the marker read from about 590 ms to 330 ms warm, for about 2% more
   database size and one more index write per event.
+- **Next**, in order of expected value:
+  - A grow-only rollup for change markers, `(agent_type, model, UTC quarter
+    hour)`, advanced by an insertion-order watermark (`events.id`) so late or
+    out-of-order events still fold in; deletes and pricing or zone changes
+    rebuild it. agentsview keeps such rollups in a sibling cache database
+    whose file can simply be deleted to rebuild (`usage_cache_schema.go`,
+    `usage_rollup.go`). Expected: the marker read from 0.6 s to milliseconds
+    (**hypothesis, unmeasured**).
+  - A partial index on the Codex OTEL tool-result fields the headlines and
+    the Git view filter on (`call_id`, `otel_event_name`), or typed columns
+    filled at ingest, so those reads stop parsing metadata JSON. It costs an
+    index write only on Codex OTEL tool rows. Check the plan with
+    `verify probe plans`: the `+event_type` hint may keep SQLite off it, and a
+    stored column must survive the `events_migrated` rebuild.
 - **Revisit when**: Overview cold loads become a recurring problem, or a rollup
   store is built for these reads (see the usage overview entry above).
+
+#### Read workers: quick-read lane, cancellation and warming
+- **What**: three follow-ups to the Analytics read workers.
+  - Keep one worker for quick reads: agentsview keeps one of four reader
+    connections out of bulk work (`internal/db/db.go`, `bulkReadSlots`), so a
+    few slow reads cannot hold every worker. Today three slow Git or Overview
+    reads can briefly queue a fast one behind them.
+  - Cancel superseded reads: a filter change starts new reads while the old ones
+    run to completion.
+  - Warm the store after startup or a long idle by running the Overview reads
+    once on the pool. agentsview prepares daily usage totals after each sync.
+    First loads after a while are 2-4x slower than repeats because pages come
+    off disk.
+- **Why or evidence**: measured 2026-12-11. A cold first load is 2-4x a warm one.
+  The quick-read lane and cancellation are **hypotheses, unmeasured** for this
+  workload.
+- **Next**: measure a first load after an idle hour with and without warming on
+  the live service before adding it, and the queueing of a fast read behind
+  three slow ones before reserving a worker.
+
+#### Analytics read wide event rows and filter on wrapped timestamps
+- **What**: two structural costs behind cold reads.
+  - `events.metadata` (JSON, sometimes large) is stored before the columns
+    analytics reads (`model`, `cost_usd`, the cache columns, `source`). A row
+    whose payload spills onto overflow pages makes reading those later columns
+    walk the overflow chain. Moving the payload to its own table would shrink
+    the pages analytics touches.
+  - Several range filters wrap the column in `julianday()` (`gitToolCalls`,
+    change markers), so no index can narrow the range. An epoch-millisecond
+    column normalized at ingest would let one.
+- **Why or evidence**: SQLite's file format places a column after an
+  overflowing value on its overflow chain (https://www.sqlite.org/fileformat2.html).
+  Langfuse moved off row storage for scan-heavy traces for the same reason. The
+  effect on this store is a **hypothesis, unmeasured**.
+- **Next**: on a snapshot, count rows with `length(metadata) > 4000` and the
+  overflow pages `dbstat` reports for `events`, then decide. The payload split
+  rewrites the whole database and touches every reader of `metadata`; check the
+  epoch column against the open entry on unresolved historical timestamps.
 
 #### Monitor session list parses every event of the listed sessions
 - **What**: `listMonitorSessions` pages the sessions cheaply, then aggregates

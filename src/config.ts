@@ -269,6 +269,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     sessionTimeoutMinutes: parseEnvInt(env.AGENTMONITOR_SESSION_TIMEOUT, 5, 1),
     statsIntervalMs: parseEnvInt(env.AGENTMONITOR_STATS_INTERVAL, 5000, 250),
     maxSseClients: parseEnvInt(env.AGENTMONITOR_MAX_SSE_CLIENTS, 50, 1),
+    readWorkers: parseEnvInt(env.AGENTMONITOR_READ_WORKERS, 3, 0),
     sseHeartbeatMs: parseEnvInt(env.AGENTMONITOR_SSE_HEARTBEAT_MS, 30000, 1000),
     autoImportIntervalMinutes: parseEnvInt(env.AGENTMONITOR_AUTO_IMPORT_MINUTES, 10, 0),
     importThrottleSeconds: parseEnvInt(env.AGENTMONITOR_IMPORT_THROTTLE_SECONDS, 30, 1),
