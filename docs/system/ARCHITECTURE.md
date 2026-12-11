@@ -320,10 +320,12 @@ deleting rows or bumping stored `parser_version`.
 
 Antigravity importer and watcher share one read-only SQLite snapshot
 reader with bounded `SQLITE_BUSY` retries (`src/import/antigravity/snapshot.ts`)
-and one WAL-aware hash token folding `.db`, `.db-wal`, `.db-shm`,
-`conversation_summaries.db` (+ `-wal`), and `transcript_full.jsonl` /
+and one WAL-aware hash token folding `.db`, committed `.db-wal` frames, the
+conversation's `conversation_summaries.db` row, and `transcript_full.jsonl` /
 `transcript.jsonl`, so WAL-only writes update both browser and event/usage
-projections without waiting for a checkpoint, while keeping
+projections without waiting for a checkpoint. The token leaves out `.db-shm` and
+an empty `.db-wal`: any reader, the sync included, creates them, and counting
+them re-parsed unchanged conversations. It also keeps
 `watched_files.parser_version` and `import_state.parser_version` independent so
 each pipeline can upgrade without forcing a full re-parse of the other. Antigravity generation events key
 by stable identity (`messageId`, then `providerAssignedMessageId`, then

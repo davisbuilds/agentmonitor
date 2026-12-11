@@ -148,9 +148,10 @@ function loadPreferredTranscript(
     ?? parseAntigravityTranscript(compactPath, sessionId, parseOptions);
 }
 
-function hashOptionalBytes(hash: crypto.Hash, label: string, candidatePath: string): void {
+function hashOptionalBytes(hash: crypto.Hash, label: string, candidatePath: string, skipEmpty = false): void {
   try {
     const bytes = fs.readFileSync(candidatePath);
+    if (skipEmpty && bytes.length === 0) return;
     hash.update(label);
     hash.update(bytes);
   } catch (err) {
@@ -167,9 +168,10 @@ export function hashAntigravityConversation(
 ): string {
   const hash = crypto.createHash('sha256');
   hash.update(fs.readFileSync(filePath));
-  for (const suffix of ['-wal', '-shm']) {
-    hashOptionalBytes(hash, suffix, `${filePath}${suffix}`);
-  }
+  // WHY: Any reader of a WAL-mode database, this one included, leaves an empty -wal and a -shm whose
+  // read marks change per connection; hashing them made every read look like a change. Committed
+  // WAL frames are content.
+  hashOptionalBytes(hash, '-wal', `${filePath}-wal`, true);
 
   const sessionId = path.basename(filePath, '.db');
   const summary = readAntigravityConversationSummary(filePath, sessionId, {
