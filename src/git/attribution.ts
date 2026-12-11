@@ -65,10 +65,14 @@ const MARK = '\0';
  * quoted or escaped, and ending where the subject ends (a quote, an escape
  * such as `\n`, a newline, or the end), not the opening of a longer one.
  */
-function mentionsSubject(text: string, subject: string): boolean {
+function mentionsSubject(text: string, subject: string, memo: AttributionMemo): boolean {
   const probe = subject.replace(QUOTING, MARK).replace(/^\0+|\0+$/g, '');
   if (!probe.trim()) return false;
-  const haystack = text.replace(QUOTING, MARK);
+  let haystack = memo.haystacks.get(text);
+  if (haystack === undefined) {
+    haystack = text.replace(QUOTING, MARK);
+    memo.haystacks.set(text, haystack);
+  }
   for (let from = 0; ;) {
     const index = haystack.indexOf(probe, from);
     if (index === -1) return false;
@@ -83,10 +87,25 @@ function mentionsSubject(text: string, subject: string): boolean {
  * path ending in its name, or one of its worktrees (`worktrees/<name>-…`), as
  * a session started in a folder of projects names the one it commits in.
  */
-function namesRepository(text: string, commit: CommitFact): boolean {
+function namesRepository(text: string, commit: CommitFact, memo: AttributionMemo): boolean {
   if (text.includes(commit.repo_root)) return true;
-  const name = commit.project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`/${name}(?![\\w.-])|worktrees/${name}-`).test(text);
+  let pattern = memo.repositoryPatterns.get(commit.project);
+  if (!pattern) {
+    const name = commit.project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    pattern = new RegExp(`/${name}(?![\\w.-])|worktrees/${name}-`);
+    memo.repositoryPatterns.set(commit.project, pattern);
+  }
+  return pattern.test(text);
+}
+
+/** Work shared across the commits of one range: each call text normalized once, each repository's pattern compiled once. */
+export interface AttributionMemo {
+  haystacks: Map<string, string>;
+  repositoryPatterns: Map<string, RegExp>;
+}
+
+export function createAttributionMemo(): AttributionMemo {
+  return { haystacks: new Map(), repositoryPatterns: new Map() };
 }
 
 /**
@@ -110,6 +129,7 @@ export function attributeCommit(
   commit: CommitFact,
   calls: CommitCall[],
   earlierInputs: (sessionId: string, from: number, to: number) => string[],
+  memo: AttributionMemo = createAttributionMemo(),
 ): CommitAttribution {
   // WHY: Rebase changes committer dates; attribution may need the original author date.
   const times = [...new Set([commit.at, commit.committed_at])];
@@ -136,17 +156,17 @@ export function attributeCommit(
       found = candidates.some(call => call.session_id === sessionId && (
         (call.cwd !== null && (call.cwd === commit.repo_root || call.cwd.startsWith(`${commit.repo_root}/`)))
         || (call.project !== null && call.project === commit.project)
-        || namesRepository(call.input, commit)))
-        || earlierInputs(sessionId, 0, end).some(input => namesRepository(input, commit));
+        || namesRepository(call.input, commit, memo)))
+        || earlierInputs(sessionId, 0, end).some(input => namesRepository(input, commit, memo));
       reached.set(sessionId, found);
     }
     return found;
   };
-  const bySubject = verdict(sessionsOf(candidates.filter(call => mentionsSubject(call.input, commit.subject) && reaches(call.session_id))), 'subject');
+  const bySubject = verdict(sessionsOf(candidates.filter(call => mentionsSubject(call.input, commit.subject, memo) && reaches(call.session_id))), 'subject');
   if (bySubject) return bySubject;
 
   const wrote = [...sessionsOf(candidates)].filter(([sessionId]) =>
-    times.some(time => earlierInputs(sessionId, time - MESSAGE_LEAD_MS, time + COMMIT_CALL_WINDOW_MS).some(input => mentionsSubject(input, commit.subject)))
+    times.some(time => earlierInputs(sessionId, time - MESSAGE_LEAD_MS, time + COMMIT_CALL_WINDOW_MS).some(input => mentionsSubject(input, commit.subject, memo)))
     && reaches(sessionId))
     .map(([session_id, agent]) => ({ session_id, agent }));
   return verdict(sessionsOf(wrote), 'subject') ?? { kind: 'time_only' };
