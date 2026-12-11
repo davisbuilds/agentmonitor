@@ -132,9 +132,10 @@ Animate `transform`/`opacity` only. Default duration 140ms, `ease-out`
 
 ## Brand assets
 
-The mark is a flat signal line that rises into a peak shaped like an A, with a
-crossbar. Earlier activity reads as fainter, smaller spikes. It uses only the
-canvas, surface, line, text, and accent tokens. The accent is the one hue, as in the app.
+The mark is five symmetric pill-capped vertical bars rising to a bright cyan
+center bar inside a dark rounded tile, representing parallel agent streams held
+in balance. It uses only the canvas, surface, line, text, and accent tokens.
+The accent is the one hue, as in the app.
 
 | File | Use |
 | --- | --- |
@@ -146,16 +147,17 @@ canvas, surface, line, text, and accent tokens. The accent is the one hue, as in
   hex rather than `oklch()`. When a token changes, update the hex values here and
   in the asset comments. Check them against Chromium's own conversion of the
   token, for example by filling a canvas and reading the pixel back.
-- **Keep the mark's geometry shared.** The header's A and the favicon's A use the
-  same leg slope (8:17) and crossbar height. Change both together.
+- **Keep the mark's geometry shared.** The header mark and `favicon.svg` use the
+  same five-bar `32×32` coordinate grid (bar centers at `x = 6, 11, 16, 21, 26`).
+  Change both together.
 - **Keep words in Markdown.** The header carries only the wordmark and `amon`. Copy
   that explains the product belongs in the README, where it stays readable when
   GitHub scales the image to a phone's width. The wordmark sets `textLength` so
   that system font fallbacks cannot overflow it.
 - **Rebuild the ICO after editing `favicon.svg`.** Render it at exactly 16×16 and
   32×32 with a transparent background, for example with Playwright's Chromium.
-  Check the 16 px render at 8× zoom; the A's counter must stay open. Then pack both
-  PNGs into `favicon.ico`.
+  Check the 16 px render at 8× zoom; all five bars must stay clearly separated.
+  Then pack both PNGs into `favicon.ico`.
 - **Wiring.** `frontend/index.html` links `/favicon.ico` (`sizes="16x16 32x32"`) and
   `/favicon.svg` (`sizes="any"`). Vite copies `frontend/public/` into the build and prefixes these
   root-relative URLs with the `/app/` base. Browsers with SVG favicon support

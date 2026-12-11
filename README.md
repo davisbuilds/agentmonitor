@@ -1,36 +1,39 @@
 <p align="center">
-  <img src="docs/assets/amon-header.svg" width="880" alt="AgentMonitor (amon): on an instrument screen, a signal trace passes two faint earlier spikes and rises into a bright peak shaped like the letter A, beside the AgentMonitor wordmark." />
+  <img src="docs/assets/amon-header.svg" width="880" alt="AgentMonitor (amon): five symmetric vertical bars rising to a bright cyan center bar inside a dark rounded tile, beside the AgentMonitor wordmark and amon command label." />
 </p>
 
 # AgentMonitor
 
-A local dashboard for the AI coding agents you run. AgentMonitor reads the session
-history that Claude Code and Codex already keep on your machine. You can see what
-your agents are doing now, search what they did before, and follow token usage and
-estimated cost across projects. It runs entirely on your computer, and its
-command-line tool is called `amon`.
+A local observability console for the AI coding agents you run. AgentMonitor reads the
+session history that Claude Code, Codex, and Antigravity CLI already keep on your
+machine so you can watch active work, search past sessions, track token usage and
+estimated cost across projects, and compare agent cost per delivered outcome. Everything
+runs locally on your computer, and its CLI is called `amon`.
 
-It's for developers who use Claude Code or Codex daily, often in several projects
-at once, and want one place to look. It's built for single-user local use.
+Built for single-user local use by developers running multiple coding agents across
+projects.
 
 ## What it does
 
-- **Monitor** shows active sessions as cards with their recent events, cost for
-  today and the last 30 days, context-window use, and remaining plan quota where the
-  provider reports it.
-- **Sessions** lets you browse and full-text search past conversations, including
-  tool calls and subagents, and pin moments you want to find again.
-- **Analytics** charts activity, projects, tools, token usage and cost by model and
-  project, alongside skill activity from your sessions.
-- **The `amon` CLI** returns the same data as JSON, so an agent can look up its own
-  history.
-- **Optional extras:** written insights generated with your own OpenAI, Anthropic,
-  or Gemini key; Claude Code hooks and Codex telemetry for live activity; benchmark
-  imports; database backups; and a macOS login service.
+- **Monitor** tracks active sessions as live cards with recent tool activity, today and
+  30-day spend, context-window fill, and remaining provider plan quota where available.
+- **Sessions** browses and full-text searches past transcripts — including thinking
+  blocks, tool calls, subagent trees, and pinned messages.
+- **Analytics & Usage** charts session activity, projects, tool mix, skill usage, and
+  token/cost breakdowns by model and project.
+- **Git Outcomes & Cost-per-Outcome** attributes local commits and merged PRs back to
+  sessions and compares Claude Code vs. Codex (and Antigravity) cost per delivered unit
+  within controlled `(project, size_bucket)` cells.
+- **The `amon` CLI** exposes every read as structured JSON so your agents can query
+  their own history, run diagnostics (`amon doctor`), or manage background services.
+- **Optional extras:** LLM-written insights (using your own OpenAI, Anthropic, or Gemini
+  key), live Claude Code hooks & statusline quota bridge, Codex OTLP telemetry,
+  benchmark imports, live SQLite backups, Postgres warehouse export, and macOS
+  (`launchd`) / Linux (`systemd --user`) login services.
 
-Claude Code sessions get the most detail. Codex live activity is a summary (requests,
-tools, tokens, cost), and full Codex transcripts come from its session files.
-Antigravity CLI history is imported at summary level.
+Claude Code and Codex both import full transcripts from local session files; Codex live
+OTEL adds real-time summary activity while a session is running, and Antigravity CLI
+history imports at summary level.
 
 ## Agent setup
 
@@ -40,150 +43,148 @@ Open your coding agent and paste this:
 Set up AgentMonitor for me: https://github.com/davisbuilds/agentmonitor
 
 Read its README first. Clone it if I don't already have a checkout. Using
-Node.js 24.24.0 and pnpm 11.29.1, run `pnpm install` and `pnpm build` in the
-checkout. Start it with `node dist/cli.js serve` and keep it
-running. Give me the link http://127.0.0.1:3141/app/ once the server answers.
-It reads my existing history during warmup. Check `node dist/cli.js health --json`
-until `startup.ready` is true or `startup.error` has a message. On success, use
-`node dist/cli.js sessions list --agent claude` and `--agent codex` to tell me
-which of my agents' history it found. If warmup fails or the server exits,
-report the error.
+Node.js >=22.22 (24.24.0 is pinned in .nvmrc) and pnpm 11.29.1, run `pnpm install`
+and `pnpm build` in the checkout. Run `node dist/cli.js doctor --json` to verify the
+environment, then start it with `node dist/cli.js serve` and keep it running. Give me
+the link http://127.0.0.1:3141/app/ once the server answers.
+
+Wait for warmup by checking `node dist/cli.js health --json` until `startup.ready` is
+true or `startup.error` has a message. On success, check `node dist/cli.js sessions list
+--agent claude` and `--agent codex` to tell me which history it found.
 
 Ask me before anything that changes my system or my agents' settings:
 installing Claude Code hooks, editing my Codex config, linking `amon` globally,
-installing the login service, or using the HTTPS address (it installs a local
-certificate and may ask for my password). Don't set up insights or any API keys
-unless I ask.
+installing the login service, or enabling `--portless` (it installs a local HTTPS
+certificate and may ask for my password). Don't configure insights or API keys unless I
+ask.
 ```
 
-Your agent handles the install and first check, and asks before anything that
-changes your agents or your system. Prefer the terminal? Follow the
-[quick start](#quick-start).
+Prefer running commands yourself? Follow the [quick start](#quick-start).
 
 ## Quick start
 
-You need macOS or Linux, Git, [Node.js](https://nodejs.org/) 24.24.0 (pinned in
-`.nvmrc`, so `nvm use` selects it), and [pnpm](https://pnpm.io/installation)
-11.29.1. AgentMonitor runs with no Claude Code or Codex history, but then it has
-nothing to show.
+You need macOS or Linux, Git, [Node.js](https://nodejs.org/) `>=22.22.0` (`24.24.0` is
+pinned in `.nvmrc` for `nvm use`), and [pnpm](https://pnpm.io/installation) `11.29.1`.
+AgentMonitor runs even with no prior agent history, though there will be nothing to
+display until you run a session.
 
 ```bash
 git clone https://github.com/davisbuilds/agentmonitor.git
 cd agentmonitor
 pnpm install
 pnpm build
+node dist/cli.js doctor
 node dist/cli.js serve
 ```
 
-Then open <http://127.0.0.1:3141/app/>. Press Ctrl-C in that terminal to stop it.
+Open <http://127.0.0.1:3141/app/>. Press Ctrl-C in that terminal to stop the server.
 
 ### What success looks like
 
-The terminal prints:
+`node dist/cli.js serve` prints:
 
 ```text
 AgentMonitor listening on http://127.0.0.1:3141
 Dashboard: http://localhost:3141/app/
 ```
 
-The page can load while AgentMonitor reads your existing Claude Code, Codex, and
-Antigravity history. Check `startup.ready` in `node dist/cli.js health --json` to
-see when warmup succeeds. If a warmup phase fails, `startup.error` reports it.
-**Sessions** lists the history AgentMonitor found. Use the Agent filter to check
-each source, or run these commands from a second terminal in the same folder:
+The UI loads immediately while AgentMonitor warms up and scans existing Claude Code,
+Codex, and Antigravity history in the background. From a second terminal:
 
 ```bash
+node dist/cli.js doctor
 node dist/cli.js health --json
-node dist/cli.js sessions list --agent claude  # repeat with --agent codex
+node dist/cli.js sessions list --agent claude   # repeat with --agent codex
 ```
 
-With auto-import enabled, about five seconds after warmup attempts finish, AgentMonitor
-starts importing history for token usage and cost. A large import can delay
-requests. **Analytics → Usage** shows tokens and estimated cost by model and
-project once that finishes. **Monitor** fills in while your agents run.
-AgentMonitor watches for file changes and rescans history every 15 minutes.
+`startup.ready: true` in `health --json` confirms warmup succeeded (if a phase fails,
+`startup.error` reports it). Watchers attach before the initial sweep and rescan history
+every 15 minutes; auto-import fills token usage and estimated cost alongside watcher
+passes and on a 10-minute fallback cadence.
 
-To follow progress in the terminal, `[watcher] Initial sync complete: …` covers
-Claude Code only. Codex and Antigravity each print their own `[watcher] Codex sync: …`
-or `[watcher] Antigravity sync: …` line when they find history.
-`[watcher] Watching … for changes` reports watcher attachment before the sweep.
+### Put `amon` on your `PATH`
 
-For a first session, finish a short Claude Code or Codex conversation in one of
-your projects: ask "Summarize this project and suggest a small next step."
-Return to **Sessions**, open that conversation, and try searching for
-"small next step". This also gives a new installation with no history something
-to show.
+From here on, commands are written `amon …`. To install `amon` globally from your
+checkout:
 
-### Optional: the named HTTPS address
+```bash
+pnpm add -g .
+```
 
-`node dist/cli.js serve` listens directly on `http://127.0.0.1:3141` by default.
-Pass `--portless` (or set `AGENTMONITOR_PORTLESS=1`) to also serve the app at
-<https://agentmonitor.localhost> through [Portless](https://github.com/vercel-labs/portless),
-an optional dependency of AgentMonitor. On its first run, Portless creates a local
-certificate authority, adds it to your system's trusted certificates, and listens
-on port 443. That can prompt for your password. Hooks and Codex telemetry keep
-using `http://127.0.0.1:3141` either way.
+Make sure pnpm's global bin directory is on `PATH` (`pnpm setup` adds it). Without a
+global install, `node dist/cli.js …` from the checkout is the exact same CLI.
 
-### The `amon` command
+### Optional: named HTTPS address (`--portless`)
 
-From here on, commands are written `amon …`. To put `amon` on your `PATH`, run
-`pnpm add -g .` in the checkout; pnpm's global bin directory must be on `PATH`
-(`pnpm setup` adds it). Without that, run `node dist/cli.js …` from the checkout
-instead. It is the same CLI.
+`amon serve` listens directly on `http://127.0.0.1:3141` by default. Pass `--portless`
+(or set `AGENTMONITOR_PORTLESS=1`) to also serve the dashboard at
+<https://agentmonitor.localhost> through [Portless](https://github.com/vercel-labs/portless)
+(an optional dependency). On first run, Portless creates a local certificate authority,
+adds it to your system trust store, and binds port 443, which may prompt for your
+password. Hooks and Codex OTEL always post directly to `http://127.0.0.1:3141`.
 
 ## Connect your agents
 
-History shows up without changing your agents. To see activity as it happens,
-start AgentMonitor first, then:
+Transcript history imports automatically without touching your agents' settings. To add
+live event streaming while sessions are running, start AgentMonitor first, then:
 
-- **Claude Code:** preview the hook install, then run it and confirm when asked.
-  It adds hooks to `~/.claude/settings.json`. Restart Claude Code afterwards.
+- **Claude Code hooks** (zero `jq` dependency; stages scripts into user state so updates
+  never invalidate paths, and backs up `~/.claude/settings.json`):
 
   ```bash
   amon hooks install claude --dry-run
   amon hooks install claude
   ```
 
-  The hooks post events only to your local AgentMonitor. One of them also blocks a
-  few obviously destructive `rm` commands as a best-effort check. It isn't a
-  security control, and `AGENTMONITOR_SAFETY=0` turns it off. See the
-  [Claude Code hook guide](hooks/claude-code/README.md) for details and the
-  optional statusline bridge for Claude plan quota and session cost totals.
+  Restart Claude Code afterwards. Pass `--python` for Python hooks or `--uninstall` to
+  remove them. Hooks also include a best-effort `PreToolUse` guard against obviously
+  destructive `rm` commands (`AGENTMONITOR_SAFETY=0` disables it). To wrap an existing
+  Claude statusline for fallback quota and running-cost readings, run
+  `amon hooks install claude-statusline`. See the
+  [Claude Code hook guide](hooks/claude-code/README.md).
 
-- **Codex:** print the telemetry settings and add them to `~/.codex/config.toml`,
-  then restart your Codex sessions. The block includes `log_user_prompt = true`,
-  which sends prompt text to your local AgentMonitor. See the
-  [Codex guide](hooks/codex/README.md).
+- **Codex OTEL telemetry** (manages a delimited block in `~/.codex/config.toml` with a
+  backup; refuses to overwrite an existing unmanaged `[otel]` table):
 
   ```bash
-  amon hooks print-codex-config
+  amon hooks install codex --dry-run
+  amon hooks install codex
   ```
 
-Both commands use the address of the server AgentMonitor would start with your
-current settings. Run them in the same environment as `serve`.
+  Restart your Codex sessions afterwards. Use `amon hooks print-codex-config` if you
+  prefer to merge into an existing `[otel]` section manually, and `--uninstall` to
+  remove the managed block. Note that `log_user_prompt = true` sends prompt text to your
+  local AgentMonitor. See the [Codex guide](hooks/codex/README.md).
+
+Both installers target the URL resolved from your current environment (`--url` or
+`AGENTMONITOR_PORT`), so run them with the same port settings as `amon serve`.
 
 ## Everyday use
 
-- **Keep it running (macOS).** `amon service install` starts AgentMonitor
-  at login and restarts it after a crash. Use `service status`, `service restart`,
-  `service stop`, and `service uninstall` with the same prefix. The service serves
-  <http://127.0.0.1:3141/app/>. It records the `AGENTMONITOR_*` settings set when
-  you install it, but deliberately leaves out API keys, so insights aren't available
-  under it. Rerun the install after changing a setting.
-- **Update.** Run `git pull`, `pnpm install`, and `pnpm build`, then restart the
-  server: press Ctrl-C and start it again, or run `amon service restart`.
-  Until you restart, the app shows **Restart needed**.
-- **Let agents query it.** Finite read commands accept `--json`:
+- **Run as a login service (macOS & Linux).** `amon service install` registers a user
+  login service — `launchd` on macOS, `systemd --user` on Linux — that starts at login
+  and restarts after crashes. Control it with `amon service status`, `start`, `restart`,
+  `stop`, and `uninstall`. The service records active `AGENTMONITOR_*` settings while
+  deliberately omitting secret-named variables (API keys, tokens, DSNs). Rerun
+  `amon service install` after changing settings.
+- **Diagnose issues.** Run `amon doctor` (or `amon doctor --json`) to check Node.js
+  version, native `better-sqlite3`, database path and file permissions, built frontend
+  and pricing tables, discovered agent history roots, live integrations, and server
+  health.
+- **Update.** Run `git pull`, `pnpm install`, and `pnpm build`, then restart the server
+  (`amon service restart` or Ctrl-C + `amon serve`). Until you restart, the app header
+  shows **Restart needed**.
+- **Query from agents or scripts.** Read commands emit clean JSON with `--json`:
 
   ```bash
   amon sessions search "rate limit" --json
   amon usage summary --json
+  amon analytics outcome-comparison --json
   amon monitor stats --json
-  amon --help          # everything else
+  amon --help
   ```
 
-- **Back up.** This writes a checked copy while the server keeps running. The
-  destination folder must be private to you:
+- **Back up safely while running.** The destination directory must be private (`0700`):
 
   ```bash
   mkdir -p -m 700 ~/agentmonitor-backups
@@ -192,110 +193,87 @@ current settings. Run them in the same environment as `serve`.
 
 ## Your data and privacy
 
-- **Where it's kept.** Everything goes into one SQLite database, by default
-  `data/agentmonitor.db` inside the checkout. This file is ignored by Git. Set
-  `AGENTMONITOR_DB_PATH` to keep it elsewhere.
-- **What it reads.** It reads Claude Code history under `~/.claude/projects`,
-  Codex history under `~/.codex/sessions`, and Antigravity CLI history in
-  `~/.gemini/antigravity-cli`. To change roots, set `AGENTMONITOR_CLAUDE_DIR` to
-  the directory containing `projects/`, or `CODEX_HOME` to the one containing
-  `sessions/`. It
-  copies conversation text, tool calls, and token counts into the database so you
-  can search them, and never changes the original files. Images inside
-  conversations are recorded only by fingerprint and size.
-- **Leaving things out.** `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` takes comma-separated
-  glob patterns that skip matching folders or files, for example
-  `*client-project*`. Claude Code names each project folder after its path, so a
-  pattern can match a project by name. In the live stream, setting
-  `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `…_REASONING`, or `…_TOOL_ARGUMENTS` to
-  `false` replaces that content with a redaction marker. These settings don't
-  change what Sessions imports from history files.
-- **Network.** By default the server listens on `127.0.0.1`, and refuses changes requested
-  by web pages from other sites.
+- **Storage.** Everything lives in one SQLite database: `data/agentmonitor.db` inside a
+  Git checkout (ignored by Git), or
+  `${XDG_STATE_HOME:-~/.local/state}/agentmonitor/agentmonitor.db` for packaged installs.
+  Set `AGENTMONITOR_DB_PATH` to override.
+- **What it reads.** Claude Code history under `~/.claude/projects`, Codex history under
+  `~/.codex/sessions`, and Antigravity CLI history under `~/.gemini/antigravity-cli`.
+  Override roots with `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, or
+  `AGENTMONITOR_ANTIGRAVITY_DIR`. Source files are never modified; embedded images are
+  recorded only by fingerprint and size.
+- **Exclusions & redaction.** `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` skips matching
+  folders/files (comma-separated globs, e.g. `*client-project*`). For the live stream,
+  setting `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `…_REASONING`, or `…_TOOL_ARGUMENTS` to
+  `false` redacts those fields in live items.
+- **Network.** Listens on `127.0.0.1` by default and rejects cross-origin mutation
+  requests.
 - **What can leave your machine:**
-  - **Insights**, only if you set a provider key and generate one. AgentMonitor
-    sends that provider the chosen period's activity and usage summaries. These
-    include project, model, and tool names, plus selected top-session titles and
-    opening prompts.
-  - **Claude quota.** On macOS, AgentMonitor uses Claude Code's existing
-    Keychain sign-in to ask Anthropic for your remaining plan quota about every
-    five minutes. Set `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` to turn that
-    request off.
-  - **Codex quota.** If the Codex CLI is installed, AgentMonitor runs
-    `codex app-server` about once a minute to read your remaining plan quota. Codex
-    makes that request with its own sign-in.
-  - **Warehouse export**, only when you run `amon warehouse publish` with a
-    Postgres address. It sends content-free session summaries.
-  - **Pull request lookups**, only if you set `AGENTMONITOR_GITHUB_LOOKUPS=1`.
-    AgentMonitor then asks GitHub, through the GitHub CLI (`gh`) and its
-    sign-in, whether the pull requests your sessions opened have merged, and
-    searches the pull requests you merged in the last year for their size and
-    commits. Requests name only repositories, pull request numbers and merge
-    dates. Without it, merged counts and pull requests' commits come from
-    merge commits in your local repositories.
+  - **Insights** — only when you configure a provider API key and click generate; sends
+    period activity/usage summaries plus selected top-session titles and opening prompts.
+  - **Claude quota** — on macOS, reads Claude Code's existing Keychain token to query
+    Anthropic's usage endpoint about every 5 minutes
+    (`AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` disables it).
+  - **Codex & Antigravity quota** — polls `codex app-server` (every minute) and
+    `agy usage --json` (every 5 minutes) if those CLIs are installed
+    (`AGENTMONITOR_CODEX_QUOTA_POLL_ENABLED=false` /
+    `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED=false` disable them).
+  - **Warehouse export** — only when you run `amon warehouse publish` with a Postgres
+    DSN (`pg` optional dependency); sends content-free session summaries.
+  - **GitHub PR lookups** — off by default; only runs if you set
+    `AGENTMONITOR_GITHUB_LOOKUPS=1` (queries `gh` for repo/PR numbers and merge dates).
 
 ## Configuration
 
-AgentMonitor works without any settings. Settings are environment variables. It
-does **not** read a `.env` file by itself. Either export variables in your shell, or
-copy the example file and pass it to Node:
-
-```bash
-cp .env.example .env    # then edit
-node --env-file=.env dist/cli.js serve
-```
-
-Variables already set in your shell take priority over the file. The ones people
-change most:
+AgentMonitor works out of the box with no configuration. Settings are read from
+environment variables (it does **not** load `.env` automatically; pass
+`node --env-file=.env dist/cli.js serve` if you use one):
 
 | Setting | Purpose |
 | --- | --- |
-| `AGENTMONITOR_DB_PATH` | Database file location |
-| `AGENTMONITOR_PORT` | Server port (default `3141`; hooks and Codex need the same one) |
-| `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME` | Roots containing Claude's `projects/` and Codex's `sessions/` |
-| `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` | History to skip |
-| `AGENTMONITOR_TIMEZONE` | The time zone days are counted in (default: this computer's) |
-| `AGENTMONITOR_INSIGHTS_PROVIDER` | `openai` (default), `anthropic`, or `gemini`, with that provider's key in `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` |
+| `AGENTMONITOR_DB_PATH` | SQLite database file path |
+| `AGENTMONITOR_PORT` | HTTP server port (default `3141`; hooks and Codex must match) |
+| `AGENTMONITOR_PORTLESS` | Set to `1` to enable Portless HTTPS proxy (`https://agentmonitor.localhost`) |
+| `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME` | Roots containing Claude `projects/` and Codex `sessions/` |
+| `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` | Comma-separated globs to skip during history sync |
+| `AGENTMONITOR_TIMEZONE` | Time zone for daily rollups (default: host local time) |
+| `AGENTMONITOR_INSIGHTS_PROVIDER` | `openai` (default), `anthropic`, or `gemini`, paired with its API key env var |
 
-The Insights view appears under Analytics once a key is set.
-[Operations](docs/system/OPERATIONS.md#common-configuration) groups the rest, and
-[`src/config.ts`](src/config.ts) is the complete list.
+See [Operations](docs/system/OPERATIONS.md#common-configuration) for more and
+[`src/config.ts`](src/config.ts) for the complete list.
 
 ## Troubleshooting
 
-| What you see | What to do |
-| --- | --- |
-| `Database is already owned by AgentMonitor runtime PID …` | Another AgentMonitor (often the login service) is already using this database. Check `amon service status`, then use that one or stop it with `amon service stop`. Don't delete the lock file while that process runs. |
-| Port 3141 is in use | Start with `--port <n>`. Then rerun the hook install and update your Codex config with `AGENTMONITOR_PORT` set to the same port. |
-| Right after starting, the page won't load or `status` says unavailable | Check the terminal for `AgentMonitor listening` or a startup error. If `node dist/cli.js health --json` answers with `startup.ready: false`, check `startup.error` for a warmup failure. |
-| Sessions is empty | Finish a first agent conversation, then run `amon sync sessions --source all --dry-run`. If you have history but no files are found, check `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, and your exclude patterns. |
-| The app shows **Restart needed** | The build changed since the server started. Restart it. |
-| The app names **unpriced models** | Cost totals leave those models out until their prices are available. Once an update includes their prices, rebuilding and restarting fills in the missing costs. |
-| Codex live activity stopped updating | Make sure `~/.codex/config.toml` points at `127.0.0.1:3141` (or your port), then restart Codex sessions. |
-| No Insights view | Set a provider key (see [Configuration](#configuration)) and restart. Under the login service, keys aren't passed through. |
-| Claude quota shows as unavailable | On macOS, check that Claude Code is signed in to a supported plan and that [quota polling](docs/system/OPERATIONS.md#provider-quota-polling) is enabled. The [statusline bridge](hooks/claude-code/README.md#claude-statusline-quota-bridge) can supply fallback readings. |
-| `pnpm install` fails building `better-sqlite3` | Switch to Node.js 24.24.0 (`nvm use`) and install again. |
-| Certificate warning or password prompt | That's Portless setting up the HTTPS address when `--portless` or `AGENTMONITOR_PORTLESS=1` is used. Omit `--portless` (or pass `--no-portless`), or check its state with `pnpm exec portless doctor`. |
+Start with `amon doctor` — it checks Node.js version, native SQLite, database
+permissions, built assets, history roots, integrations, and server health in one pass.
 
-Deeper recovery procedures, such as rebuilding session history or repairing
-imported costs, are in [Operations](docs/system/OPERATIONS.md).
+| Symptom | Fix |
+| --- | --- |
+| `Database is already owned by AgentMonitor runtime PID …` | Another server (often the login service) owns this DB. Check `amon service status`, then reuse it or stop it with `amon service stop`. Don't delete `.runtime.lock` while its PID is alive. |
+| Port 3141 is in use | Start with `--port <n>`, then rerun `amon hooks install claude` / `codex` with `AGENTMONITOR_PORT=<n>`. |
+| Sessions is empty | Run `amon doctor` and `amon sync sessions --source all --dry-run`. Check `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, and exclude patterns. |
+| App shows **Restart needed** | The build on disk changed since startup; run `amon service restart` or restart `amon serve`. |
+| App lists **unpriced models** | Cost totals omit models without pricing entries until an update adds them, rebuilds, and restarts. |
+| Certificate or password prompt on `serve` | Only happens when `--portless` / `AGENTMONITOR_PORTLESS=1` is enabled. Run bare `amon serve` for direct HTTP, or inspect with `pnpm exec portless doctor`. |
+| Missing `portless` or `pg` optional dependency | Both are optional; install them (or run `pnpm install` without `--no-optional`) when using `--portless` or `amon warehouse publish`. |
+
+Deeper recovery procedures live in [Operations](docs/system/OPERATIONS.md).
 
 ## Documentation
 
-- [Features](docs/system/FEATURES.md): what each view shows and the limits of its data.
-- [Operations](docs/system/OPERATIONS.md): setup options, the login service, imports, backups, and recovery.
-- [Architecture](docs/system/ARCHITECTURE.md): how data flows and which part owns what.
-- [API docs](docs/api/README.md): the event-ingest contract and read APIs.
-- [Vision](docs/project/VISION.md), [Roadmap](docs/project/ROADMAP.md), and [Backlog](docs/project/BACKLOG.md): direction and open work.
-- [Full docs index](docs/README.md).
+- [Features](docs/system/FEATURES.md) — views, analytics, and data boundaries
+- [Operations](docs/system/OPERATIONS.md) — runtime, services, hooks, imports, backups, and recovery
+- [Architecture](docs/system/ARCHITECTURE.md) — data flow, storage, and module ownership
+- [Design](docs/system/DESIGN.md) — UI tokens and brand assets
+- [API docs](docs/api/README.md) — ingest and read contracts
+- [Vision](docs/project/VISION.md), [Roadmap](docs/project/ROADMAP.md), and [Backlog](docs/project/BACKLOG.md)
+- [Full docs index](docs/README.md)
 
-## Work on AgentMonitor
+## Contributing
 
 Focused fixes and documentation improvements are welcome. Start with
-[Contributing](CONTRIBUTING.md), [development setup](docs/system/OPERATIONS.md#source-development),
-and the [required checks](AGENTS.md#testing). [Architecture](docs/system/ARCHITECTURE.md#source-layout)
-maps the code. Optional CLI linking and service setup live in
-[Operations](docs/system/OPERATIONS.md#built-product).
+[Contributing](CONTRIBUTING.md), [source development](docs/system/OPERATIONS.md#source-development),
+and the [required checks](AGENTS.md#testing).
 
 ## License
 
