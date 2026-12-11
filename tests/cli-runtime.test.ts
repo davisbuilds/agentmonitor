@@ -458,13 +458,13 @@ test('a failed HTTP bind releases database ownership for a later startup', async
   }
 });
 
-test('serve launches the runtime through Portless by default', async () => {
+test('serve runs direct HTTP by default without invoking Portless, and opts in via --portless', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-portless-runtime-'));
   const dbPath = path.join(tempDir, 'runtime.db');
   const markerPath = path.join(tempDir, 'portless-args.json');
   const portlessCli = writeFakePortless(tempDir);
-  const port = await allocatePort();
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const directPort = await allocatePort();
+  const portlessPort = await allocatePort();
   const env = {
     ...process.env,
     AGENTMONITOR_DB_PATH: dbPath,
@@ -475,12 +475,38 @@ test('serve launches the runtime through Portless by default', async () => {
     // developer’s host.
     PATH: '/usr/bin:/bin',
   };
-  const child = spawn(process.execPath, cliInvocation([
+
+  const directChild = spawn(process.execPath, cliInvocation([
     'serve',
     '--host',
     '127.0.0.1',
     '--port',
-    String(port),
+    String(directPort),
+    '--no-import',
+    '--no-watch',
+  ]), {
+    cwd: process.cwd(),
+    env,
+    stdio: 'pipe',
+  });
+  try {
+    await waitForHealth(`http://127.0.0.1:${directPort}`, directChild);
+    assert.equal(fs.existsSync(markerPath), false, 'bare serve must not invoke Portless by default');
+  } finally {
+    await stopChild(directChild);
+  }
+
+  const conflicting = runCli(['serve', '--portless', '--no-portless']);
+  assert.equal(conflicting.status, 2);
+  assert.match(conflicting.stderr, /Cannot pass both --portless and --no-portless/);
+
+  const child = spawn(process.execPath, cliInvocation([
+    'serve',
+    '--portless',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(portlessPort),
     '--no-import',
     '--no-watch',
   ]), {
@@ -492,16 +518,17 @@ test('serve launches the runtime through Portless by default', async () => {
   child.stdout.on('data', chunk => { stdout += chunk.toString(); });
 
   try {
-    await waitForHealth(baseUrl, child);
+    await waitForHealth(`http://127.0.0.1:${portlessPort}`, child);
     assert.equal(fs.existsSync(markerPath), true, 'Portless wrapper was not invoked');
     const portlessArgs = JSON.parse(fs.readFileSync(markerPath, 'utf8')) as string[];
     assert.deepEqual(portlessArgs.slice(0, 4), [
       '--name',
       'agentmonitor',
       '--app-port',
-      String(port),
+      String(portlessPort),
     ]);
     assert.equal(portlessArgs.includes('--no-portless'), true);
+    assert.equal(portlessArgs.includes('--portless'), false);
   } finally {
     await stopChild(child);
     fs.rmSync(tempDir, { recursive: true, force: true });

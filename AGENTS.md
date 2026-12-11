@@ -27,8 +27,9 @@ remote settings. These references hold intent, boundaries, and procedures:
   The unversioned `/api/*` routes are ingestion (`POST /api/events`, `/batch`,
   `/api/otel/*`), provider quota bridges, `GET /api/health`, and the shared SSE
   stream (`GET /api/stream`); the v1 read routes were retired.
-- Keep Portless at the human-facing `amon serve` boundary
-  (`https://agentmonitor.localhost`). Hook and OTEL ingestion stay on the fixed
+- `amon serve` listens directly on `http://127.0.0.1:3141` by default; Portless
+  (`https://agentmonitor.localhost`) is opt-in via `--portless` or
+  `AGENTMONITOR_PORTLESS=1`. Hook and OTEL ingestion stay on the fixed
   `127.0.0.1:3141` backend.
 - Never mix `performance.now()` (monotonic, from process start) with `Date.now()`
   (epoch) in deadline math; the mix produces instant timeouts.
