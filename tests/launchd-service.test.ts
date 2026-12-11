@@ -424,26 +424,63 @@ describe('amon service (launchd)', () => {
     }
   });
 
-  test('with no database configured, the spec names the default under the install it will run, not under the running CLI', () => {
+  test('with no database configured, a git checkout names the default under the install while a packaged install names user state', () => {
     const { host, entryScript, env, root, install } = fixture();
     const { AGENTMONITOR_DB_PATH: _recorded, ...withoutDb } = env;
-    const built = buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb });
-    assert.equal(built.dbPath, path.join(fs.realpathSync(install), 'data', 'agentmonitor.db'));
+    const packaged = buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb });
+    assert.equal(packaged.dbPath, path.join(host.home, '.local', 'state', 'agentmonitor', 'agentmonitor.db'));
+
+    const withRelativeXdg = buildServiceSpec({
+      host,
+      nodePath: 'node',
+      entryScript,
+      cwd: root,
+      env: { ...withoutDb, XDG_STATE_HOME: 'relative/state' },
+    });
+    assert.equal(withRelativeXdg.environment.XDG_STATE_HOME, undefined);
+    assert.equal(withRelativeXdg.dbPath, path.join(host.home, '.local', 'state', 'agentmonitor', 'agentmonitor.db'));
+
+    const absXdg = path.join(root, 'custom-xdg');
+    const withAbsXdg = buildServiceSpec({
+      host,
+      nodePath: 'node',
+      entryScript,
+      cwd: root,
+      env: { ...withoutDb, XDG_STATE_HOME: absXdg },
+    });
+    assert.equal(withAbsXdg.environment.XDG_STATE_HOME, absXdg);
+    assert.equal(withAbsXdg.dbPath, path.join(absXdg, 'agentmonitor', 'agentmonitor.db'));
+
+    fs.mkdirSync(path.join(install, '.git'));
+    const checkout = buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb });
+    assert.equal(checkout.dbPath, path.join(fs.realpathSync(install), 'data', 'agentmonitor.db'));
   });
 
-  test('restart of a stopped service checks the default database under the install when none is recorded', async () => {
+  test('restart of a stopped service checks the default database under the install or user state when none is recorded', async () => {
     const { host, entryScript, env, root, install, calls } = fixture();
     const { AGENTMONITOR_DB_PATH: _recorded, ...withoutDb } = env;
     await installService(host, buildServiceSpec({ host, nodePath: 'node', entryScript, cwd: root, env: withoutDb }));
     await stopService(host);
-    fs.mkdirSync(path.join(install, 'data'));
-    const owner = acquireRuntimeOwnership(path.join(install, 'data', 'agentmonitor.db'));
+    const packagedDb = path.join(host.home, '.local', 'state', 'agentmonitor', 'agentmonitor.db');
+    fs.mkdirSync(path.dirname(packagedDb), { recursive: true });
+    const packagedOwner = acquireRuntimeOwnership(packagedDb);
     try {
       calls.length = 0;
       assert.throws(() => restartService(host), /already serves/);
       assert.ok(!calls.some(call => call[1] === 'bootstrap'));
     } finally {
-      owner.release();
+      packagedOwner.release();
+    }
+
+    fs.mkdirSync(path.join(install, '.git'));
+    fs.mkdirSync(path.join(install, 'data'));
+    const checkoutOwner = acquireRuntimeOwnership(path.join(install, 'data', 'agentmonitor.db'));
+    try {
+      calls.length = 0;
+      assert.throws(() => restartService(host), /already serves/);
+      assert.ok(!calls.some(call => call[1] === 'bootstrap'));
+    } finally {
+      checkoutOwner.release();
     }
   });
 

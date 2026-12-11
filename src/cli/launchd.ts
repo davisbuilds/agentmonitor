@@ -84,7 +84,7 @@ function absolutePath(value: string, cwd: string, home: string): string {
 }
 
 function recordedName(name: string): boolean {
-  if (name === 'PATH' || name === 'CODEX_HOME') return true;
+  if (name === 'PATH' || name === 'CODEX_HOME' || name === 'XDG_STATE_HOME') return true;
   return name.startsWith('AGENTMONITOR_') && !name.startsWith('AGENTMONITOR_TEST_') && !TEST_ONLY.has(name);
 }
 
@@ -121,6 +121,11 @@ export function buildServiceSpec(input: {
       skippedSecrets.push(name);
       continue;
     }
+    if (name === 'XDG_STATE_HOME') {
+      const trimmed = value.trim();
+      if (path.isAbsolute(trimmed)) environment[name] = trimmed;
+      continue;
+    }
     if (PATH_SETTINGS.has(name)) {
       environment[name] = absolutePath(value.trim(), input.cwd, input.host.home);
     } else if (PATH_LIST_SETTINGS.has(name)) {
@@ -134,6 +139,7 @@ export function buildServiceSpec(input: {
   // WHY: Service operations must use the database belonging to the installed build, even when
   // invoked from another checkout.
   const workingDirectory = path.dirname(path.dirname(entry));
+  const resolvedEnv: NodeJS.ProcessEnv = { HOME: input.host.home, ...input.env };
   return {
     label: SERVICE_LABEL,
     plistPath: plistPath(input.host),
@@ -142,7 +148,7 @@ export function buildServiceSpec(input: {
     workingDirectory,
     environment,
     skippedSecrets,
-    dbPath: path.resolve(input.cwd, resolveDbPath(input.env, workingDirectory)),
+    dbPath: path.resolve(input.cwd, resolveDbPath(resolvedEnv, workingDirectory)),
   };
 }
 
@@ -335,7 +341,7 @@ function bootstrapStoppedService(host: LaunchdHost, commandName: StartCommand): 
 function ensureNoConflictingOwner(host: LaunchdHost, file: string, commandName: StartCommand): void {
   const plist = readPlist(host, file);
   if (!plist) throw notInstalled();
-  const dbPath = installedDbPath(plist);
+  const dbPath = installedDbPath(plist, host.home);
   if (!dbPath && commandName === 'amon service start') {
     throw new CliError("Cannot determine the installed service's database path. Run `amon service install` to refresh the installation.");
   }
@@ -369,11 +375,17 @@ function readPlist(host: LaunchdHost, file: string): InstalledPlist | null {
  * install pins it absolute), else the default under the install root, which is
  * the agent's working directory.
  */
-function installedDbPath(plist: InstalledPlist): string | null {
+function installedDbPath(plist: InstalledPlist, homeDir: string): string | null {
   const environment = plist.EnvironmentVariables as Record<string, unknown> | undefined;
   const configured = environment?.AGENTMONITOR_DB_PATH;
   if (typeof configured === 'string' && configured.trim()) return configured.trim();
-  return typeof plist.WorkingDirectory === 'string' ? defaultDbPath(plist.WorkingDirectory) : null;
+  const env: NodeJS.ProcessEnv = { HOME: homeDir };
+  if (environment) {
+    for (const [key, value] of Object.entries(environment)) {
+      if (typeof value === 'string') env[key] = value;
+    }
+  }
+  return typeof plist.WorkingDirectory === 'string' ? defaultDbPath(plist.WorkingDirectory, env) : null;
 }
 
 export interface ServiceStatus {

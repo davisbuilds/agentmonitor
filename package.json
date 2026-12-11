@@ -1,19 +1,34 @@
 {
-  "name": "agentmonitor",
+  "name": "@davisbuilds/agentmonitor",
   "version": "0.5.0",
   "description": "Real-time localhost dashboard for monitoring AI agent activity",
   "author": "davisbuilds",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/davisbuilds/agentmonitor.git"
+  },
+  "homepage": "https://github.com/davisbuilds/agentmonitor#readme",
+  "bugs": {
+    "url": "https://github.com/davisbuilds/agentmonitor/issues"
+  },
   "type": "module",
   "main": "dist/server.js",
   "bin": {
     "amon": "./dist/cli.js",
     "agentmonitor": "./dist/cli.js"
   },
+  "files": [
+    "dist",
+    "frontend/dist",
+    "hooks",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "cli": "tsx src/cli.ts",
     "dev": "tsx watch src/server.ts",
     "build": "tsc && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\" && rm -rf dist/pricing/data && cp -r src/pricing/data dist/pricing/data && node scripts/check-pricing-dist.mjs && pnpm run frontend:build",
-    "prepack": "pnpm build",
+    "prepublishOnly": "pnpm build",
     "start": "node dist/server.js",
     "lint": "eslint 'src/**/*.ts' 'tests/**/*.ts' 'scripts/**/*.ts'",
     "test": "node scripts/test/run-node-tests.mjs tests/*.test.ts tests/codebase/*.test.ts",
@@ -40,6 +55,7 @@
     "verify": "tsx scripts/verify/cli.ts",
     "verify:check": "tsc --noEmit -p tsconfig.verify.json",
     "test:verify": "pnpm verify:check && node --import tsx --test --test-concurrency=1 scripts/verify/integration.test.ts scripts/verify/probe.integration.test.ts scripts/verify/codex-accounting.integration.test.ts",
+    "test:pack": "node scripts/test/pack-smoke.mjs",
     "test:browser-runtime": "node --test scripts/browser-runtime.test.mjs && playwright test --config scripts/browser-smoke.config.ts"
   },
   "keywords": [
@@ -50,8 +66,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": "24.24.0",
-    "pnpm": "11.29.1"
+    "node": ">=24"
   },
   "packageManager": "pnpm@11.29.1+sha512.c13adfdbf6ba9addb9714ca4dc9538819d49c16ed3f142ff1d509c259df825378f6884aa6c673b0c67ded5d08e7ca5e052393a4d638f72ef3981472989836c73",
   "dependencies": {

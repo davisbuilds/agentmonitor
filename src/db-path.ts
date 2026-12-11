@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,22 +16,33 @@ import { fileURLToPath } from 'node:url';
 
 const packageRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+function userStateDir(env: NodeJS.ProcessEnv = process.env): string {
+  const home = env.HOME?.trim() || os.homedir();
+  const xdgState = env.XDG_STATE_HOME?.trim();
+  const stateRoot = xdgState && path.isAbsolute(xdgState)
+    ? xdgState
+    : path.join(home, '.local', 'state');
+  return path.join(stateRoot, 'agentmonitor');
+}
+
+function isCheckoutInstall(installRoot: string): boolean {
+  return fs.existsSync(path.join(installRoot, '.git'));
+}
+
 /**
- * The default database lives with the install, not with the shell.
- *
- * This was `./data/agentmonitor.db` — resolved against the working directory —
- * so `amon serve` from anywhere but the repo root did not fail. It created an
- * empty database there and the auto-importer began filling it, producing a
- * dashboard that looked plausible and was simply about someone else's data.
- * An explicit AGENTMONITOR_DB_PATH is still honored as given.
+ * The default database lives with the checkout when run from git, or in user
+ * state when installed as a package — never relative to the shell's working
+ * directory. An explicit AGENTMONITOR_DB_PATH is always honored as given.
  */
 export function resolveDbPath(env: NodeJS.ProcessEnv = process.env, installRoot: string = packageRoot): string {
   const configured = env.AGENTMONITOR_DB_PATH?.trim();
   if (configured) return configured;
-  return defaultDbPath(installRoot);
+  return defaultDbPath(installRoot, env);
 }
 
 /** The database an install opens when none is configured. */
-export function defaultDbPath(installRoot: string): string {
-  return path.join(installRoot, 'data', 'agentmonitor.db');
+export function defaultDbPath(installRoot: string, env: NodeJS.ProcessEnv = process.env): string {
+  const checkoutDb = path.join(installRoot, 'data', 'agentmonitor.db');
+  if (isCheckoutInstall(installRoot) || fs.existsSync(checkoutDb)) return checkoutDb;
+  return path.join(userStateDir(env), 'agentmonitor.db');
 }

@@ -61,6 +61,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Pack smoke test
+        run: pnpm test:pack
+
   # The node suite is CPU-bound, so it is split by file across two runners;
   # each uses all four of its vCPUs (Node's default leaves one idle).
   node-tests:
