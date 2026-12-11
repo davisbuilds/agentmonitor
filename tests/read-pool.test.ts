@@ -12,7 +12,8 @@ process.env.AGENTMONITOR_TIMEZONE = 'UTC';
 const { getDb, closeDb } = await import('../src/db/connection.js');
 const { initSchema } = await import('../src/db/schema.js');
 const { insertEvent } = await import('../src/db/queries.js');
-const { READ_TASKS } = await import('../src/analytics/read-tasks.js');
+const { READ_TASKS, executeReadTask } = await import('../src/analytics/read-tasks.js');
+const Database = (await import('better-sqlite3')).default;
 const { ReadPool, runRead, startReadPool, stopReadPool, readPoolStats } = await import('../src/analytics/read-pool.js');
 
 initSchema();
@@ -122,4 +123,27 @@ test('a read worker connection cannot write', async () => {
   assert.equal(message.readonly, true);
   assert.match(message.wrote, /readonly|read-only/i);
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events WHERE session_id = 'w'").get() as { n: number }).n, 0);
+});
+
+test('a read task sees one snapshot even when ingestion commits while it runs', () => {
+  const tasks = READ_TASKS as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const count = () => (getDb().prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n;
+  tasks['test.countAroundCommit'] = () => {
+    const before = count();
+    const ingest = new Database(process.env.AGENTMONITOR_DB_PATH!);
+    try {
+      ingest.prepare("INSERT INTO events (session_id, agent_type, event_type, status) VALUES ('mid-read', 'codex', 'llm_response', 'success')").run();
+    } finally {
+      ingest.close();
+    }
+    return { before, after: count() };
+  };
+  try {
+    const seen = executeReadTask('test.countAroundCommit' as never, []) as { before: number; after: number };
+    assert.equal(seen.after, seen.before, 'a commit landing mid-task must not change what the task reads');
+    assert.equal(count(), seen.before + 1, 'the commit itself landed');
+  } finally {
+    delete tasks['test.countAroundCommit'];
+    getDb().prepare("DELETE FROM events WHERE session_id = 'mid-read'").run();
+  }
 });

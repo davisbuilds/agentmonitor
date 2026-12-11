@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads';
-import { READ_TASKS, type ReadTaskName, type ReadTasks } from './read-tasks.js';
+import { executeReadTask, type ReadTaskName, type ReadTasks } from './read-tasks.js';
 import type { ReadReply, ReadRequest } from './read-worker.js';
 
 interface Job {
@@ -167,6 +167,5 @@ export function runRead<K extends ReadTaskName>(
   ...args: Parameters<ReadTasks[K]>
 ): Promise<ReturnType<ReadTasks[K]>> {
   if (pool) return pool.run(name, args) as Promise<ReturnType<ReadTasks[K]>>;
-  const task = READ_TASKS[name] as (...taskArgs: Parameters<ReadTasks[K]>) => ReturnType<ReadTasks[K]>;
-  return new Promise(resolve => resolve(task(...args)));
+  return new Promise(resolve => resolve(executeReadTask(name, args) as ReturnType<ReadTasks[K]>));
 }

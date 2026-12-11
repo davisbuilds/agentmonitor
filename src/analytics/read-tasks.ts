@@ -36,6 +36,7 @@ import {
 import { getUsageBudgets } from '../usage/budgets.js';
 import { getUsageTierFeedback } from '../usage/tier-feedback.js';
 import type { AnalyticsParams } from '../api/v2/types.js';
+import { getDb } from '../db/connection.js';
 
 type UsageRows = ReturnType<typeof getUsageRows>;
 
@@ -88,3 +89,15 @@ export const READ_TASKS = {
 
 export type ReadTasks = typeof READ_TASKS;
 export type ReadTaskName = keyof ReadTasks;
+
+/**
+ * Run a task inside one read transaction. A worker reads beside the writer, so
+ * without it ingestion could commit between a task's statements, for example
+ * between its usage rows and their coverage, and the response would mix two
+ * states of the store.
+ */
+export function executeReadTask(name: ReadTaskName, args: unknown[]): unknown {
+  const task = READ_TASKS[name] as (...taskArgs: unknown[]) => unknown;
+  if (typeof task !== 'function') throw new Error(`Unknown read task: ${String(name)}`);
+  return getDb().transaction(() => task(...args))();
+}
