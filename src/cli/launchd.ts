@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { defaultDbPath, resolveDbPath } from '../db-path.js';
+import { defaultDbPath } from '../db-path.js';
 import { readRuntimeOwner } from '../runtime-ownership.js';
 import { CliError, notFound, unavailable } from './errors.js';
+import { buildServiceBase, PATH_LIST_SETTINGS, PATH_SETTINGS } from './service-env.js';
 
 import { SERVICE_LABEL } from '../util/service-context.js';
+
+export { PATH_LIST_SETTINGS, PATH_SETTINGS };
 
 export interface CommandResult {
   status: number | null;
@@ -20,6 +23,7 @@ export interface LaunchdHost {
   platform: NodeJS.Platform;
   uid: number;
   home: string;
+  xdgConfigHome?: string;
   run: (command: string, args: string[]) => CommandResult;
   isAlive: (pid: number) => boolean;
   /** How long to wait for a stopped server to exit. */
@@ -31,6 +35,7 @@ export function currentLaunchdHost(): LaunchdHost {
     platform: process.platform,
     uid: process.getuid?.() ?? -1,
     home: os.homedir(),
+    xdgConfigHome: process.env.XDG_CONFIG_HOME,
     run: (command, args) => {
       const result = spawnSync(command, args, { encoding: 'utf8' });
       if (result.error) return { status: null, stdout: '', stderr: result.error.message };
@@ -60,34 +65,6 @@ export interface ServiceSpec {
   dbPath: string;
 }
 
-// WHY: launchd stores this plist in plaintext. A warehouse DSN may contain a password.
-const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|DSN/;
-const TEST_ONLY = new Set(['AGENTMONITOR_PORTLESS_CLI']);
-
-// WHY: launchd starts in the install directory; relative paths from the invoking checkout would
-// resolve differently.
-export const PATH_SETTINGS = new Set([
-  'AGENTMONITOR_DB_PATH',
-  'AGENTMONITOR_PROJECTS_DIR',
-  'AGENTMONITOR_CLAUDE_DIR',
-  'AGENTMONITOR_EXECUTIONS_DIR',
-  'AGENTMONITOR_HOOK_SPOOL_DIR',
-  'AGENTMONITOR_USAGE_BUDGETS_PATH',
-  'AGENTMONITOR_TRACE_QUALITY_FINDINGS_PATH',
-  'CODEX_HOME',
-]);
-export const PATH_LIST_SETTINGS = new Set(['AGENTMONITOR_SKILL_CATALOG_DIRS', 'AGENTMONITOR_GIT_EXCLUDE_DIRS']);
-
-function absolutePath(value: string, cwd: string, home: string): string {
-  const expanded = value === '~' ? home : value.startsWith('~/') ? path.join(home, value.slice(2)) : value;
-  return path.resolve(cwd, expanded);
-}
-
-function recordedName(name: string): boolean {
-  if (name === 'PATH' || name === 'CODEX_HOME') return true;
-  return name.startsWith('AGENTMONITOR_') && !name.startsWith('AGENTMONITOR_TEST_') && !TEST_ONLY.has(name);
-}
-
 /**
  * What `amon service install` would write, from the CLI that runs it.
  *
@@ -104,45 +81,22 @@ export function buildServiceSpec(input: {
   env: NodeJS.ProcessEnv;
   cwd: string;
 }): ServiceSpec {
-  const entry = fs.realpathSync(input.entryScript);
-  if (path.basename(path.dirname(entry)) !== 'dist') {
-    throw new CliError(
-      `The service runs the built CLI, but this command is running ${entry}. `
-      + 'Run `pnpm build`, then `amon service install` (or `node dist/cli.js service install`).',
-    );
-  }
-
-  const environment: Record<string, string> = {};
-  const skippedSecrets: string[] = [];
-  for (const name of Object.keys(input.env).sort()) {
-    const value = input.env[name];
-    if (value === undefined || value === '' || !recordedName(name)) continue;
-    if (SECRET_NAME.test(name)) {
-      skippedSecrets.push(name);
-      continue;
-    }
-    if (PATH_SETTINGS.has(name)) {
-      environment[name] = absolutePath(value.trim(), input.cwd, input.host.home);
-    } else if (PATH_LIST_SETTINGS.has(name)) {
-      environment[name] = value.split(path.delimiter).map(item => item.trim()).filter(Boolean)
-        .map(item => absolutePath(item, input.cwd, input.host.home)).join(path.delimiter);
-    } else {
-      environment[name] = value;
-    }
-  }
-
-  // WHY: Service operations must use the database belonging to the installed build, even when
-  // invoked from another checkout.
-  const workingDirectory = path.dirname(path.dirname(entry));
+  const base = buildServiceBase({
+    home: input.host.home,
+    nodePath: input.nodePath,
+    entryScript: input.entryScript,
+    env: input.env,
+    cwd: input.cwd,
+  });
   return {
     label: SERVICE_LABEL,
     plistPath: plistPath(input.host),
     logPath: path.join(input.host.home, 'Library', 'Logs', 'agentmonitor', 'serve.log'),
-    programArguments: [input.nodePath, entry, 'serve', '--no-portless'],
-    workingDirectory,
-    environment,
-    skippedSecrets,
-    dbPath: path.resolve(input.cwd, resolveDbPath(input.env, workingDirectory)),
+    programArguments: base.programArguments,
+    workingDirectory: base.workingDirectory,
+    environment: base.environment,
+    skippedSecrets: base.skippedSecrets,
+    dbPath: base.dbPath,
   };
 }
 
@@ -335,7 +289,7 @@ function bootstrapStoppedService(host: LaunchdHost, commandName: StartCommand): 
 function ensureNoConflictingOwner(host: LaunchdHost, file: string, commandName: StartCommand): void {
   const plist = readPlist(host, file);
   if (!plist) throw notInstalled();
-  const dbPath = installedDbPath(plist);
+  const dbPath = installedDbPath(plist, host.home);
   if (!dbPath && commandName === 'amon service start') {
     throw new CliError("Cannot determine the installed service's database path. Run `amon service install` to refresh the installation.");
   }
@@ -369,11 +323,17 @@ function readPlist(host: LaunchdHost, file: string): InstalledPlist | null {
  * install pins it absolute), else the default under the install root, which is
  * the agent's working directory.
  */
-function installedDbPath(plist: InstalledPlist): string | null {
+function installedDbPath(plist: InstalledPlist, homeDir: string): string | null {
   const environment = plist.EnvironmentVariables as Record<string, unknown> | undefined;
   const configured = environment?.AGENTMONITOR_DB_PATH;
   if (typeof configured === 'string' && configured.trim()) return configured.trim();
-  return typeof plist.WorkingDirectory === 'string' ? defaultDbPath(plist.WorkingDirectory) : null;
+  const env: NodeJS.ProcessEnv = { HOME: homeDir };
+  if (environment) {
+    for (const [key, value] of Object.entries(environment)) {
+      if (typeof value === 'string') env[key] = value;
+    }
+  }
+  return typeof plist.WorkingDirectory === 'string' ? defaultDbPath(plist.WorkingDirectory, env) : null;
 }
 
 export interface ServiceStatus {
@@ -383,6 +343,8 @@ export interface ServiceStatus {
   pid: number | null;
   last_exit_code: string | null;
   plist_path: string;
+  unit_path?: string;
+  manager?: 'launchd' | 'systemd';
   installed: boolean;
   program_arguments: string[] | null;
   /** False when the recorded CLI is gone, e.g. the checkout moved. */

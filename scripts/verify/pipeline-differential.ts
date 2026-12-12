@@ -564,8 +564,6 @@ function dumpModeTables(
       row.tool_name ?? null,
       row.category ?? null,
       row.input_json ?? null,
-      row.result_content ?? null,
-      row.result_content_length ?? null,
       row.subagent_session_id ?? null,
       row.subagent_handle ?? null,
     ])).slice(0, 12);

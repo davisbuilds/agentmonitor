@@ -14,6 +14,8 @@ const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
 const { insertEvent } = await import('../src/db/queries.js');
 const { runImport, runImportAsync } = await import('../src/import/index.js');
+const { claudeHarnessAdapter } = await import('../src/harnesses/claude.js');
+const { codexHarnessAdapter } = await import('../src/harnesses/codex.js');
 const { fileSourceKey } = await import('../src/import/source-ref.js');
 const {
   clearParseCheckpoints,
@@ -215,7 +217,7 @@ test('v31 -> v32 migration is additive, adds zero indexes on events, passes fast
       db.pragma('busy_timeout = 30000');
     }
 
-    const imp = runImport({ source: 'claude-code', claudeDir }, db);
+    const imp = runImport({ source: 'claude-code', claudeDir, parserVersion: 1 }, db);
     assert.equal(imp.skippedFiles, 1);
     assert.equal(imp.parserUpgrades, 0);
     assert.equal(imp.totalEventsImported, 0);
@@ -288,7 +290,8 @@ test('Claude import persists compact source_ref and reconciles in place on parse
     VALUES ('import-ccu-stale', ?, 'claude_code', 'response', 'success', 0, 0, 'import', ?, '{}')
   `).run(sessionId, `cc:${fileSourceKey(filePath)}:L999`);
 
-  const second = runImport({ source: 'claude-code', claudeDir, parserVersion: 2 });
+  const nextVersion = claudeHarnessAdapter.importParserVersion + 1;
+  const second = runImport({ source: 'claude-code', claudeDir, parserVersion: nextVersion });
   assert.equal(second.skippedFiles, 0);
   assert.equal(second.parserUpgrades, 1);
   assert.equal(second.totalEventsRefreshed, 1);
@@ -310,7 +313,7 @@ test('Claude import persists compact source_ref and reconciles in place on parse
 
   const state = db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?')
     .get(filePath) as { parser_version: number };
-  assert.equal(state.parser_version, 2);
+  assert.equal(state.parser_version, nextVersion);
 });
 
 test('Claude parent and agent-* child transcripts isolate reconciliation and guard resumed-transcript event_id collisions', () => {
@@ -377,7 +380,7 @@ test('Claude parent and agent-* child transcripts isolate reconciliation and gua
     VALUES ('import-ccu-resumed-rename-collision', 'resumed-session', 'claude_code', 'llm_response', 'success', 0, 0, 'import', ?, '{}')
   `).run(`cc:${resumedKey}:u:parent-uuid-1`);
 
-  const second = runImport({ source: 'claude-code', claudeDir, parserVersion: 2 });
+  const second = runImport({ source: 'claude-code', claudeDir, parserVersion: claudeHarnessAdapter.importParserVersion + 1 });
   assert.equal(second.parserUpgrades, 3);
   assert.equal(second.totalEventsRemoved, 1);
 
@@ -416,26 +419,28 @@ test('date-scoped and malformed Claude imports never delete rows or bump stored 
     VALUES ('import-ccu-keep-on-guard', 'guard-sess', 'claude_code', 'response', 'success', 0, 0, 'import', ?, '{}')
   `).run(staleRef);
 
+  const initialVersion = claudeHarnessAdapter.importParserVersion;
+  const nextVersion = initialVersion + 1;
   const dateScoped = runImport({
     source: 'claude-code',
     claudeDir,
     from: new Date('2026-11-20T00:00:00Z'),
-    parserVersion: 2,
+    parserVersion: nextVersion,
   });
   assert.equal(dateScoped.totalEventsRemoved, 0);
   assert.ok(db.prepare('SELECT 1 FROM events WHERE event_id = ?').get('import-ccu-keep-on-guard'));
   assert.equal(
     (db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(filePath) as { parser_version: number }).parser_version,
-    1,
+    initialVersion,
   );
 
   fs.writeFileSync(filePath, `${line}\n{truncated-json`);
-  const malformed = runImport({ source: 'claude-code', claudeDir, parserVersion: 2 });
+  const malformed = runImport({ source: 'claude-code', claudeDir, parserVersion: nextVersion });
   assert.equal(malformed.totalEventsRemoved, 0);
   assert.ok(db.prepare('SELECT 1 FROM events WHERE event_id = ?').get('import-ccu-keep-on-guard'));
   assert.equal(
     (db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(filePath) as { parser_version: number }).parser_version,
-    1,
+    initialVersion,
   );
 });
 
@@ -492,7 +497,8 @@ test('Codex import persists compact source_ref, updates canonical event_id renam
     VALUES ('import-cdx-stale-row', ?, 'codex', 'llm_response', 'success', 1, 1, 'import', ?, '{}')
   `).run(sessionId, `cdx:${key}:L999`);
 
-  const second = runImport({ source: 'codex', codexDir, parserVersion: 2 });
+  const nextVersion = codexHarnessAdapter.importParserVersion + 1;
+  const second = runImport({ source: 'codex', codexDir, parserVersion: nextVersion });
   assert.equal(second.parserUpgrades, 1);
   assert.equal(second.totalEventsRefreshed, 1);
   assert.equal(second.totalEventsRemoved, 1);
@@ -507,15 +513,15 @@ test('Codex import persists compact source_ref, updates canonical event_id renam
   assert.ok(db.prepare('SELECT 1 FROM events WHERE event_id = ?').get('codex-otel-keep'));
   assert.equal(
     (db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(path.resolve(rolloutPath)) as { parser_version: number }).parser_version,
-    2,
+    nextVersion,
   );
 
   fs.appendFileSync(rolloutPath, '{broken-codex-json\n');
-  const malformed = runImport({ source: 'codex', codexDir, parserVersion: 3 });
+  const malformed = runImport({ source: 'codex', codexDir, parserVersion: nextVersion + 1 });
   assert.equal(malformed.totalEventsRemoved, 0);
   assert.equal(
     (db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(path.resolve(rolloutPath)) as { parser_version: number }).parser_version,
-    2,
+    nextVersion,
   );
 });
 

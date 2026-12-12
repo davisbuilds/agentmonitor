@@ -50,7 +50,7 @@ import type {
  * changes; the startup guard re-backfills every row whose stored version
  * differs, so derivation changes propagate without a manual reset.
  */
-const SESSION_TRACE_SUMMARY_VERSION = 'sts:v7';
+const SESSION_TRACE_SUMMARY_VERSION = 'sts:v8';
 
 /**
  * Stable, deterministic trace id for a session. The lean view presents one trace

@@ -35,7 +35,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 11.28.6
+          version: 11.29.1
 
       - name: Audit production dependencies
         run: pnpm audit --prod --audit-level high

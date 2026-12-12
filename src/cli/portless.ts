@@ -9,8 +9,14 @@ function resolvePortlessCli(): string {
   const override = process.env.AGENTMONITOR_PORTLESS_CLI?.trim();
   if (override) return override;
 
-  const packageEntry = import.meta.resolve('portless');
-  return fileURLToPath(new URL('./cli.js', packageEntry));
+  try {
+    const packageEntry = import.meta.resolve('portless');
+    return fileURLToPath(new URL('./cli.js', packageEntry));
+  } catch {
+    throw new CliError(
+      'Portless is not installed (optional dependency). Run `amon serve` without --portless for direct HTTP, or install `portless` on Node >= 24.',
+    );
+  }
 }
 
 function currentCliCommand(): string[] {
@@ -21,6 +27,7 @@ function currentCliCommand(): string[] {
 
 export async function runPortlessServe(port: number, serveArgs: string[]): Promise<void> {
   const portlessCli = resolvePortlessCli();
+  const childArgs = serveArgs.filter(arg => arg !== '--portless' && arg !== '--no-portless');
   const child = spawn(process.execPath, [
     portlessCli,
     '--name',
@@ -29,7 +36,7 @@ export async function runPortlessServe(port: number, serveArgs: string[]): Promi
     String(port),
     ...currentCliCommand(),
     'serve',
-    ...serveArgs,
+    ...childArgs,
     '--no-portless',
   ], {
     cwd: process.cwd(),

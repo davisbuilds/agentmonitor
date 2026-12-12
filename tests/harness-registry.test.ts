@@ -61,7 +61,7 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.equal(getHarnessAdapter('claude-code'), claude);
   assert.equal(claude.eventAgentType, 'claude_code');
   assert.equal(claude.importSource, 'claude-code');
-  assert.equal(claude.importParserVersion, 1);
+  assert.equal(claude.importParserVersion, 3);
   assert.equal(claude.watcherParserVersion, 2);
   assert.equal(claude.defaultIntegrationMode, 'claude-jsonl');
   assert.equal(claude.defaultFidelity, 'full');
@@ -70,7 +70,8 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.ok(codex);
   assert.equal(codex.eventAgentType, 'codex');
   assert.equal(codex.importSource, 'codex');
-  assert.equal(codex.watcherParserVersion, 4);
+  assert.equal(codex.importParserVersion, 2);
+  assert.equal(codex.watcherParserVersion, 5);
   assert.equal(codex.defaultIntegrationMode, 'codex-jsonl');
   assert.equal(codex.defaultFidelity, 'full');
 

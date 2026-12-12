@@ -1,6 +1,5 @@
 import type Database from 'better-sqlite3';
 import { stripInlineImages } from '../util/inline-images.js';
-import { claudeInvocationMode } from '../util/invocation-mode.js';
 import { config } from '../config.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import {
@@ -9,8 +8,14 @@ import {
   type SessionContextObservation,
 } from '../skills/context-observations.js';
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
-import { projectNameFromCwd } from '../util/project-identity.js';
 import { promptTitleFromTexts } from './session-title.js';
+import {
+  decodeClaudeChildAgent,
+  observeClaudeModeLine,
+  resolveClaudeMode,
+  resolveClaudeProject,
+  type ClaudeModeState,
+} from './shared-decoders.js';
 import { claudeSpawnedAgentId, SUBAGENT_SPAWN_TOOLS } from './subagent-spawn-tools.js';
 
 const CATEGORY_MAP: Record<string, string> = {
@@ -73,6 +78,7 @@ interface ClaudeCodeLine {
   type?: string;
   parentUuid?: string | null;
   sessionId?: string;
+  agentId?: string;
   aiTitle?: string;
   customTitle?: string;
   isSidechain?: boolean;
@@ -179,30 +185,6 @@ function previewTextFromBlocks(blocks: ContentBlock[], isMeta: boolean): string 
   )));
 }
 
-
-function projectFromPath(filePath: string): string | null {
-  const parts = filePath.split('/');
-  const projectsIdx = parts.indexOf('projects');
-  if (projectsIdx >= 0 && projectsIdx + 1 < parts.length) {
-    const encodedDir = parts[projectsIdx + 1];
-    // WHY: A hyphen in a Claude project directory can represent a separator or a literal part of a
-    // name.
-
-    const match = encodedDir.match(/^-(?:Users|home)-[^-]+-(.+)$/);
-    if (match) {
-      const remainder = match[1];
-      const knownDirs = ['Dev', 'Documents', 'Projects', 'repos', 'code', 'src', 'work', 'projects', 'workspace', 'git'];
-      for (const dir of knownDirs) {
-        const dirIdx = remainder.indexOf(dir + '-');
-        if (dirIdx >= 0) {
-          return remainder.slice(dirIdx + dir.length + 1);
-        }
-      }
-      return remainder;
-    }
-  }
-  return null;
-}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
@@ -425,6 +407,7 @@ export interface ClaudeParseState {
   title: string | null;
   customTitle?: string;
   parentSessionId: string | null;
+  explicitAgentHandle?: string;
   startedAt: string | null;
   endedAt: string | null;
   userMessageCount: number;
@@ -479,12 +462,15 @@ export function parseSessionChunk(
   let userMessageCount = state?.userMessageCount ?? 0;
   // WHY: Subagent files report their parent's session ID; a different ID on one line is insufficient
   // to identify a child.
-  const isSubagentFile = sessionId.startsWith('agent-');
+  const isSubagentFile = decodeClaudeChildAgent(sessionId) !== null;
   let parentSessionId: string | null = state?.parentSessionId ?? null;
+  let explicitAgentHandle: string | undefined = state?.explicitAgentHandle;
   let relationshipType: string | null = null;
   let sawSidechain = state?.sawSidechain ?? false;
-  let entrypoint: string | undefined = state?.entrypoint;
-  let promptSource: string | undefined = state?.promptSource;
+  const modeState: ClaudeModeState = {
+    entrypoint: state?.entrypoint,
+    promptSource: state?.promptSource,
+  };
   let contextUsedTokens: number | undefined = state?.contextUsedTokens;
   let latestModel: string | undefined = state?.latestModel;
   // WHY: Child-agent transcripts can consist entirely of sidechain turns, while a mixed file also
@@ -538,6 +524,9 @@ export function parseSessionChunk(
       && typeof line.sessionId === 'string' && line.sessionId && line.sessionId !== sessionId) {
       parentSessionId = line.sessionId;
     }
+    if (isSubagentFile && explicitAgentHandle === undefined && typeof line.agentId === 'string' && line.agentId.trim()) {
+      explicitAgentHandle = line.agentId.trim();
+    }
 
     if (lineType === 'ai-title') {
       const aiTitle = typeof line.aiTitle === 'string' ? cleanPreviewText(line.aiTitle) : '';
@@ -556,8 +545,7 @@ export function parseSessionChunk(
       sawSidechain = true;
     }
 
-    if (entrypoint === undefined && typeof line.entrypoint === 'string') entrypoint = line.entrypoint;
-    if (promptSource === undefined && typeof line.promptSource === 'string') promptSource = line.promptSource;
+    observeClaudeModeLine(modeState, line);
 
     if (lineType !== 'user' && lineType !== 'assistant') continue;
 
@@ -699,8 +687,9 @@ export function parseSessionChunk(
 
   // WHY: The recorded cwd distinguishes hyphens inside a directory name from path separators in its
   // encoded name.
-  const project = firstCwd ? projectNameFromCwd(firstCwd) : (filePath ? projectFromPath(filePath) : null);
-  if (sessionId.startsWith('agent-')) {
+  const project = resolveClaudeProject(firstCwd, filePath);
+  const childAgent = decodeClaudeChildAgent(sessionId, explicitAgentHandle);
+  if (childAgent) {
     relationshipType = 'subagent';
   } else if (sawSidechain) {
     relationshipType = 'sidechain';
@@ -723,8 +712,8 @@ export function parseSessionChunk(
       user_message_count: userMessageCount,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
-      agent_handle: sessionId.startsWith('agent-') ? sessionId.slice('agent-'.length) : null,
-      mode: claudeInvocationMode(entrypoint, promptSource),
+      agent_handle: childAgent?.handle ?? null,
+      mode: resolveClaudeMode(modeState),
       context_used_tokens: contextUsedTokens ?? sidechainContextUsedTokens,
       model: latestModel ?? sidechainLatestModel,
     },
@@ -758,12 +747,13 @@ export function parseSessionChunk(
       title,
       customTitle,
       parentSessionId,
+      explicitAgentHandle,
       startedAt,
       endedAt,
       userMessageCount,
       sawSidechain,
-      entrypoint,
-      promptSource,
+      entrypoint: modeState.entrypoint,
+      promptSource: modeState.promptSource,
       contextUsedTokens,
       latestModel,
       sidechainContextUsedTokens,

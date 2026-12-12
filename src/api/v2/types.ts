@@ -1,6 +1,6 @@
 import type { ProjectionCapabilities } from '../../live/projector.js';
 import type { MonitorAgentUsage } from '../../db/queries.js';
-import type { OutcomeClass, SizeBucket } from '../../analytics/outcomes.js';
+import type { OutcomeClass, OutcomeComparisonReport, SizeBucket } from '../../analytics/outcomes.js';
 import type { CodexCatalogSource } from '../../skills/context-observations.js';
 import type {
   TraceQualityCoverage,
@@ -119,8 +119,6 @@ export interface ToolCallRow {
   category: string | null;
   tool_use_id: string | null;
   input_json: string | null;
-  result_content: string | null;
-  result_content_length: number | null;
   subagent_session_id: string | null;
 }
 
@@ -474,6 +472,8 @@ export interface AnalyticsOutcomes {
   projects: OutcomeProject[];
   coverage: OutcomeCoverage;
 }
+
+export type AnalyticsOutcomeComparison = OutcomeComparisonReport;
 
 export interface ProjectBreakdown {
   project: string;

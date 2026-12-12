@@ -28,54 +28,24 @@ import {
   getMonitorFilterOptions,
   getMonitorSessionWithEvents,
   getMonitorSessionTranscript,
-  getUsageSummary,
-  getUsageCoverage,
-  getUsageRows,
-  getUsageDaily,
-  getUsageProjects,
-  getUsageModels,
-  getUsageModelsDaily,
-  getUsageOverview,
-  getUsageFacets,
-  getUsageTiers,
-  getUsageAgents,
-  getUsageTopSessions,
   getInsight,
   deleteInsight,
   getDistinctProjects,
   getDistinctAgents,
   getBenchmarkStudies,
   getBenchmarkStudy,
+  refreshSkillCatalogSnapshots,
 } from '../../db/v2-queries.js';
-import {
-  getAnalyticsActivityResponse,
-  getAnalyticsAgentsResponse,
-  getAnalyticsHeadlinesResponse,
-  getAnalyticsSessionDepthResponse,
-  getAnalyticsDelegationResponse,
-  getAnalyticsFrictionResponse,
-  getAnalyticsGitActivityResponse,
-  getAnalyticsChangeMarkersResponse,
-  getAnalyticsOutcomesResponse,
-  getAnalyticsHourOfWeekResponse,
-  getAnalyticsProjectsResponse,
-  getAnalyticsSkillHealthResponse,
-  getAnalyticsSkillsDailyResponse,
-  getAnalyticsSummaryResponse,
-  getAnalyticsToolsResponse,
-  getAnalyticsTopSessionsResponse,
-  getAnalyticsVelocityResponse,
-} from '../../analytics/responses.js';
 import {
   getSessionTraceDetail,
   listSessionObservations,
   listSessionTraces,
 } from '../../trace-quality/on-demand.js';
 import { liveStreamRouter } from './live-stream.js';
+import { browserAgentName } from '../../util/agent-identity.js';
 import { generateInsight } from '../../insights/service.js';
 import { getInsightsListResponse } from '../../insights/responses.js';
-import { getUsageBudgets } from '../../usage/budgets.js';
-import { getUsageTierFeedback } from '../../usage/tier-feedback.js';
+import { runRead } from '../../analytics/read-pool.js';
 import { getDb } from '../../db/connection.js';
 import {
   associateExpectedRealization,
@@ -710,40 +680,40 @@ function isInsightProvider(value: unknown): value is 'openai' | 'anthropic' | 'g
   return value === 'openai' || value === 'anthropic' || value === 'gemini';
 }
 
-v2Router.get('/analytics/summary', (req: Request, res: Response) => {
+v2Router.get('/analytics/summary', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsSummaryResponse(params));
+    res.json(await runRead('analytics.summary', params));
   } catch (err) {
     console.error('[v2/analytics/summary] Error:', err);
     res.status(500).json({ error: 'Failed to get analytics summary' });
   }
 });
 
-v2Router.get('/analytics/activity', (req: Request, res: Response) => {
+v2Router.get('/analytics/activity', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsActivityResponse(params));
+    res.json(await runRead('analytics.activity', params));
   } catch (err) {
     console.error('[v2/analytics/activity] Error:', err);
     res.status(500).json({ error: 'Failed to get activity data' });
   }
 });
 
-v2Router.get('/analytics/projects', (req: Request, res: Response) => {
+v2Router.get('/analytics/projects', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsProjectsResponse(params));
+    res.json(await runRead('analytics.projects', params));
   } catch (err) {
     console.error('[v2/analytics/projects] Error:', err);
     res.status(500).json({ error: 'Failed to get project data' });
   }
 });
 
-v2Router.get('/analytics/tools', (req: Request, res: Response) => {
+v2Router.get('/analytics/tools', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsToolsResponse(params));
+    res.json(await runRead('analytics.tools', params));
   } catch (err) {
     console.error('[v2/analytics/tools] Error:', err);
     res.status(500).json({ error: 'Failed to get tool data' });
@@ -856,103 +826,141 @@ v2Router.get('/monitor/sessions/:id', (req: Request, res: Response) => {
   }
 });
 
-v2Router.get('/analytics/skills/daily', (req: Request, res: Response) => {
+v2Router.get('/analytics/skills/daily', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsSkillsDailyResponse(params));
+    res.json(await runRead('analytics.skills.daily', params));
   } catch (err) {
     console.error('[v2/analytics/skills/daily] Error:', err);
     res.status(500).json({ error: 'Failed to get skill analytics' });
   }
 });
 
-v2Router.get('/analytics/skills/health', (req: Request, res: Response) => {
+v2Router.get('/analytics/skills/health', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsSkillHealthResponse(params));
+    res.json(await runRead('analytics.skills.health', params, refreshSkillCatalogSnapshots()));
   } catch (err) {
     console.error('[v2/analytics/skills/health] Error:', err);
     res.status(500).json({ error: 'Failed to get skill health' });
   }
 });
 
-v2Router.get('/analytics/hour-of-week', (req: Request, res: Response) => {
+v2Router.get('/analytics/hour-of-week', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsHourOfWeekResponse(params));
+    res.json(await runRead('analytics.hourOfWeek', params));
   } catch (err) {
     console.error('[v2/analytics/hour-of-week] Error:', err);
     res.status(500).json({ error: 'Failed to get hour-of-week analytics' });
   }
 });
 
-v2Router.get('/analytics/top-sessions', (req: Request, res: Response) => {
+v2Router.get('/analytics/top-sessions', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsTopSessionsResponse(params));
+    res.json(await runRead('analytics.topSessions', params));
   } catch (err) {
     console.error('[v2/analytics/top-sessions] Error:', err);
     res.status(500).json({ error: 'Failed to get top sessions analytics' });
   }
 });
 
-v2Router.get('/analytics/headlines', (req: Request, res: Response) => {
+v2Router.get('/analytics/headlines', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsHeadlinesResponse(params));
+    res.json(await runRead('analytics.headlines', params));
   } catch (err) {
     console.error('[v2/analytics/headlines] Error:', err);
     res.status(500).json({ error: 'Failed to get analytics headlines' });
   }
 });
 
-v2Router.get('/analytics/session-depth', (req: Request, res: Response) => {
+v2Router.get('/analytics/session-depth', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsSessionDepthResponse(params));
+    res.json(await runRead('analytics.sessionDepth', params));
   } catch (err) {
     console.error('[v2/analytics/session-depth] Error:', err);
     res.status(500).json({ error: 'Failed to get session depth' });
   }
 });
 
-v2Router.get('/analytics/delegation', (req: Request, res: Response) => {
+v2Router.get('/analytics/delegation', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsDelegationResponse(params));
+    res.json(await runRead('analytics.delegation', params));
   } catch (err) {
     console.error('[v2/analytics/delegation] Error:', err);
     res.status(500).json({ error: 'Failed to get delegated work' });
   }
 });
 
-v2Router.get('/analytics/friction', (req: Request, res: Response) => {
+v2Router.get('/analytics/friction', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsFrictionResponse(params));
+    res.json(await runRead('analytics.friction', params));
   } catch (err) {
     console.error('[v2/analytics/friction] Error:', err);
     res.status(500).json({ error: 'Failed to get session friction' });
   }
 });
 
-v2Router.get('/analytics/change-markers', (req: Request, res: Response) => {
+v2Router.get('/analytics/change-markers', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsChangeMarkersResponse(params));
+    res.json(await runRead('analytics.changeMarkers', params));
   } catch (err) {
     console.error('[v2/analytics/change-markers] Error:', err);
     res.status(500).json({ error: 'Failed to get change markers' });
   }
 });
 
-v2Router.get('/analytics/outcomes', (req: Request, res: Response) => {
+v2Router.get('/analytics/outcomes', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsOutcomesResponse(params));
+    res.json(await runRead('analytics.outcomes', params));
   } catch (err) {
     console.error('[v2/analytics/outcomes] Error:', err);
     res.status(500).json({ error: 'Failed to get cost per outcome' });
+  }
+});
+
+v2Router.get('/analytics/outcome-comparison', async (req: Request, res: Response) => {
+  const rawMin = typeof req.query.min_cell_prs === 'string' ? req.query.min_cell_prs.trim() : undefined;
+  let minCellPrs: number | undefined;
+  if (rawMin !== undefined) {
+    if (!/^\d+$/.test(rawMin) || Number(rawMin) < 1) {
+      res.status(400).json({ error: 'min_cell_prs must be a positive integer', code: 'invalid_query' });
+      return;
+    }
+    minCellPrs = Number(rawMin);
+  }
+  const rawBaseline = typeof req.query.baseline === 'string' ? req.query.baseline.trim() : undefined;
+  const rawComparison = typeof req.query.comparison === 'string' ? req.query.comparison.trim() : undefined;
+  if (rawBaseline === '' || rawComparison === '') {
+    res.status(400).json({ error: 'baseline and comparison must be non-empty agent names', code: 'invalid_query' });
+    return;
+  }
+  const baseline = rawBaseline ? browserAgentName(rawBaseline) : 'claude';
+  const comparison = rawComparison ? browserAgentName(rawComparison) : 'codex';
+  if (baseline === comparison) {
+    res.status(400).json({ error: 'baseline and comparison must name two distinct agents', code: 'invalid_query' });
+    return;
+  }
+  try {
+    const params = readAnalyticsParams(req);
+    res.json(await runRead('analytics.outcomeComparison', {
+      date_from: params.date_from,
+      date_to: params.date_to,
+      project: params.project,
+      baseline,
+      comparison,
+      minCellPrs,
+    }));
+  } catch (err) {
+    console.error('[v2/analytics/outcome-comparison] Error:', err);
+    res.status(500).json({ error: 'Failed to get outcome comparison' });
   }
 });
 
@@ -966,45 +974,45 @@ v2Router.get('/analytics/git-activity', async (req: Request, res: Response) => {
     const params = readAnalyticsParams(req);
     const commitAuthorEmails: Promise<ReadonlySet<string>> = req.app.locals.commitAuthorEmails;
     const authors = scope === 'mine' ? await commitAuthorEmails : undefined;
-    res.json(getAnalyticsGitActivityResponse(params, authors));
+    res.json(await runRead('analytics.gitActivity', params, authors));
   } catch (err) {
     console.error('[v2/analytics/git-activity] Error:', err);
     res.status(500).json({ error: 'Failed to get git activity' });
   }
 });
 
-v2Router.get('/analytics/velocity', (req: Request, res: Response) => {
+v2Router.get('/analytics/velocity', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsVelocityResponse(params));
+    res.json(await runRead('analytics.velocity', params));
   } catch (err) {
     console.error('[v2/analytics/velocity] Error:', err);
     res.status(500).json({ error: 'Failed to get velocity analytics' });
   }
 });
 
-v2Router.get('/analytics/agents', (req: Request, res: Response) => {
+v2Router.get('/analytics/agents', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getAnalyticsAgentsResponse(params));
+    res.json(await runRead('analytics.agents', params));
   } catch (err) {
     console.error('[v2/analytics/agents] Error:', err);
     res.status(500).json({ error: 'Failed to get agent analytics' });
   }
 });
 
-v2Router.get('/usage/overview', (req: Request, res: Response) => {
+v2Router.get('/usage/overview', async (req: Request, res: Response) => {
   try {
-    res.json(getUsageOverview(readAnalyticsParams(req)));
+    res.json(await runRead('usage.overview', readAnalyticsParams(req)));
   } catch (err) {
     console.error('[v2/usage/overview] Error:', err);
     res.status(500).json({ error: 'Failed to get usage overview' });
   }
 });
 
-v2Router.get('/usage/facets', (req: Request, res: Response) => {
+v2Router.get('/usage/facets', async (req: Request, res: Response) => {
   try {
-    res.json(getUsageFacets(readAnalyticsParams(req)));
+    res.json(await runRead('usage.facets', readAnalyticsParams(req)));
   } catch (err) {
     console.error('[v2/usage/facets] Error:', err);
     res.status(500).json({ error: 'Failed to get usage facets' });
@@ -1034,127 +1042,99 @@ v2Router.get('/benchmarks/:studyId', (req: Request, res: Response) => {
   }
 });
 
-v2Router.get('/usage/summary', (req: Request, res: Response) => {
+v2Router.get('/usage/summary', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getUsageSummary(params));
+    res.json(await runRead('usage.summary', params));
   } catch (err) {
     console.error('[v2/usage/summary] Error:', err);
     res.status(500).json({ error: 'Failed to get usage summary' });
   }
 });
 
-v2Router.get('/usage/daily', (req: Request, res: Response) => {
+v2Router.get('/usage/daily', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    const usageRows = getUsageRows(params);
-    res.json({
-      data: getUsageDaily(params, usageRows),
-      coverage: getUsageCoverage(params, usageRows),
-    });
+    res.json(await runRead('usage.daily', params));
   } catch (err) {
     console.error('[v2/usage/daily] Error:', err);
     res.status(500).json({ error: 'Failed to get daily usage' });
   }
 });
 
-v2Router.get('/usage/projects', (req: Request, res: Response) => {
+v2Router.get('/usage/projects', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    const usageRows = getUsageRows(params);
-    res.json({
-      data: getUsageProjects(params, usageRows),
-      coverage: getUsageCoverage(params, usageRows),
-    });
+    res.json(await runRead('usage.projects', params));
   } catch (err) {
     console.error('[v2/usage/projects] Error:', err);
     res.status(500).json({ error: 'Failed to get usage by project' });
   }
 });
 
-v2Router.get('/usage/models', (req: Request, res: Response) => {
+v2Router.get('/usage/models', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    const usageRows = getUsageRows(params);
-    res.json({
-      data: getUsageModels(params, usageRows),
-      coverage: getUsageCoverage(params, usageRows),
-    });
+    res.json(await runRead('usage.models', params));
   } catch (err) {
     console.error('[v2/usage/models] Error:', err);
     res.status(500).json({ error: 'Failed to get usage by model' });
   }
 });
 
-v2Router.get('/usage/models/daily', (req: Request, res: Response) => {
+v2Router.get('/usage/models/daily', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    const usageRows = getUsageRows(params);
-    res.json({
-      data: getUsageModelsDaily(params, usageRows),
-      coverage: getUsageCoverage(params, usageRows),
-    });
+    res.json(await runRead('usage.modelsDaily', params));
   } catch (err) {
     console.error('[v2/usage/models/daily] Error:', err);
     res.status(500).json({ error: 'Failed to get daily usage by model' });
   }
 });
 
-v2Router.get('/usage/tiers', (req: Request, res: Response) => {
+v2Router.get('/usage/tiers', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    const usageRows = getUsageRows(params);
-    res.json({
-      data: getUsageTiers(params, usageRows),
-      coverage: getUsageCoverage(params, usageRows),
-    });
+    res.json(await runRead('usage.tiers', params));
   } catch (err) {
     console.error('[v2/usage/tiers] Error:', err);
     res.status(500).json({ error: 'Failed to get usage by tier' });
   }
 });
 
-v2Router.get('/usage/agents', (req: Request, res: Response) => {
+v2Router.get('/usage/agents', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    const usageRows = getUsageRows(params);
-    res.json({
-      data: getUsageAgents(params, usageRows),
-      coverage: getUsageCoverage(params, usageRows),
-    });
+    res.json(await runRead('usage.agents', params));
   } catch (err) {
     console.error('[v2/usage/agents] Error:', err);
     res.status(500).json({ error: 'Failed to get usage by agent' });
   }
 });
 
-v2Router.get('/usage/top-sessions', (req: Request, res: Response) => {
+v2Router.get('/usage/top-sessions', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    const usageRows = getUsageRows(params);
-    res.json({
-      data: getUsageTopSessions(params, usageRows),
-      coverage: getUsageCoverage(params, usageRows),
-    });
+    res.json(await runRead('usage.topSessions', params));
   } catch (err) {
     console.error('[v2/usage/top-sessions] Error:', err);
     res.status(500).json({ error: 'Failed to get top usage sessions' });
   }
 });
 
-v2Router.get('/usage/budgets', (_req: Request, res: Response) => {
+v2Router.get('/usage/budgets', async (_req: Request, res: Response) => {
   try {
-    res.json(getUsageBudgets());
+    res.json(await runRead('usage.budgets'));
   } catch (err) {
     console.error('[v2/usage/budgets] Error:', err);
     res.status(500).json({ error: 'Failed to get usage budgets' });
   }
 });
 
-v2Router.get('/usage/tier-feedback', (req: Request, res: Response) => {
+v2Router.get('/usage/tier-feedback', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);
-    res.json(getUsageTierFeedback(params));
+    res.json(await runRead('usage.tierFeedback', params));
   } catch (err) {
     console.error('[v2/usage/tier-feedback] Error:', err);
     res.status(500).json({ error: 'Failed to get usage tier feedback' });

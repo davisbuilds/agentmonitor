@@ -219,3 +219,40 @@ test('a pull request a GitHub tool created counts by the URL it returned, not li
   result.run('x-tool', 'call_app_pr', JSON.stringify({ content: `Wall time: 1.5 seconds\nOutput:\n${JSON.stringify(created)}` }));
   assert.deepEqual(queries.getSessionGitActivity('x-tool').pull_requests.map(pr => pr.number), [15]);
 });
+
+test('git call reads seek sessions in the span and each result by its call id, not every tool call or session item', () => {
+  db.exec('ANALYZE');
+  const prepare = db.prepare;
+  const plans = new Map<string, string>();
+  Object.defineProperty(db, 'prepare', {
+    configurable: true,
+    value: (sql: string) => {
+      const statement = prepare.call(db, sql);
+      const name = sql.includes("tc.tool_name LIKE '%create_pull_request'") ? 'calls'
+        : sql.includes('source_item_id IN (?, ?)') ? 'result' : null;
+      if (name) {
+        for (const method of ['all', 'get'] as const) {
+          const original = statement[method].bind(statement);
+          Object.defineProperty(statement, method, {
+            value: (...args: unknown[]) => {
+              plans.set(name, (prepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args) as Array<{ detail: string }>)
+                .map(row => row.detail).join(' | '));
+              return original(...args);
+            },
+          });
+        }
+      }
+      return statement;
+    },
+  });
+  try {
+    queries.getAnalyticsGitActivity(range);
+  } finally {
+    Object.defineProperty(db, 'prepare', { value: prepare, configurable: true });
+  }
+  const calls = plans.get('calls') ?? '';
+  assert.match(calls, /SEARCH tc USING INDEX idx_tc_session_id/, calls);
+  assert.doesNotMatch(calls, /SCAN tc/, calls);
+  const lookup = plans.get('result') ?? '';
+  assert.match(lookup, /SEARCH session_items USING INDEX idx_si_source_item_id/, lookup);
+});

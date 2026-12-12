@@ -226,8 +226,8 @@ test('tool_calls table exists with correct columns', () => {
   assert.ok(colNames.includes('category'), 'should have category column');
   assert.ok(colNames.includes('tool_use_id'), 'should have tool_use_id column');
   assert.ok(colNames.includes('input_json'), 'should have input_json column');
-  assert.ok(colNames.includes('result_content'), 'should have result_content column');
-  assert.ok(colNames.includes('result_content_length'), 'should have result_content_length column');
+  assert.ok(!colNames.includes('result_content'), 'should omit the duplicate result content column');
+  assert.ok(!colNames.includes('result_content_length'), 'should omit the duplicate result length column');
   assert.ok(colNames.includes('subagent_session_id'), 'should have subagent_session_id column');
 });
 

@@ -19,7 +19,7 @@ runs the built CLI in place, which needs no global install:
 
 ```bash
 pnpm build
-node dist/cli.js serve --no-portless   # http://127.0.0.1:3141/app/
+node dist/cli.js serve                 # http://127.0.0.1:3141/app/
 ```
 
 `pnpm add -g .` (pnpm 11 removed `pnpm link --global`) puts the same entrypoint on `PATH` as `amon` and `agentmonitor`.
@@ -31,17 +31,18 @@ database file when you select one with `--db-path` or `AGENTMONITOR_DB_PATH`. A 
 file produces exit code 4 and a diagnostic on stderr. An initialized empty store
 returns a successful, empty session list.
 
-`amon serve` runs Express on the fixed `127.0.0.1:3141` backend and normally uses
-the pinned package-local Portless CLI to expose
-`https://agentmonitor.localhost`. Portless is an AgentMonitor dependency, so no
-global Portless install is required. Its first run generates a local certificate
-authority, adds it to the system trust store, and binds port 443, elevating with
-`sudo` on macOS and Linux. `pnpm exec portless doctor` inspects that state. Both
-roots redirect to `/app/`. Hooks, OTLP exporters, and direct API clients remain on
-`:3141`.
+`amon serve` runs Express directly on `http://127.0.0.1:3141` by default (redirecting
+`/` to `/app/`). Pass `--portless` (or set `AGENTMONITOR_PORTLESS=1`) to also expose
+`https://agentmonitor.localhost` through the optional `portless` dependency. Its first
+run generates a local certificate authority, adds it to the system trust store, and
+binds port 443, elevating with `sudo` on macOS and Linux. `pnpm exec portless doctor`
+inspects that state. `--no-portless` remains accepted as an explicit override of
+`AGENTMONITOR_PORTLESS=1`. Hooks, OTLP exporters, and direct API clients remain on
+`:3141`. Ctrl-C shuts down the runtime and removes any Portless route.
 
-`amon serve --no-portless` starts the direct backend without the named HTTPS
-origin. Ctrl-C shuts down the runtime and removes its Portless route.
+`amon doctor [--url <url>] [--json]` runs read-only checks covering the Node.js runtime,
+`better-sqlite3`, database path and file permissions, built frontend and pricing assets,
+local agent history roots, optional live hooks/OTEL integrations, and server health.
 
 The server opens its HTTP listener after schema initialization. `GET /api/health`
 returns HTTP 200 with `status: "ok"` during warmup and after a warmup failure.
@@ -140,32 +141,36 @@ legacy samples also preserve all changes and collection gaps. Existing history
 is neither rewritten nor backfilled with inferred continuity. New history will
 need coverage and forecast evaluation before supporting a depletion estimate.
 
-### Login Service (macOS)
+### Login Service (macOS and Linux)
 
 ```bash
-pnpm build
 amon service install     # or: node dist/cli.js service install
 amon service status
 amon service start       # start an installed service if it has no running PID
-amon service restart     # after every rebuild; also starts a stopped service
+amon service restart     # after every rebuild or update; also starts a stopped service
 amon service stop        # stays installed; starts again on demand or at login
 amon service uninstall
 ```
 
-`amon service install` writes the launchd agent
-`~/Library/LaunchAgents/dev.agentmonitor.serve.plist` and starts it. The agent
-runs the build the installing CLI belongs to (`node <install>/dist/cli.js serve
+On macOS, `amon service install` writes the launchd agent
+`~/Library/LaunchAgents/dev.agentmonitor.serve.plist` and starts it (logs go to
+`~/Library/Logs/agentmonitor/serve.log`, which nothing rotates). On Linux, it
+writes the `systemd --user` unit
+`${XDG_CONFIG_HOME:-~/.config}/systemd/user/agentmonitor.service`, reloads the
+user daemon, and enables + starts it (logs are read via
+`journalctl --user -u agentmonitor.service`).
+
+The service runs the build the installing CLI belongs to (`node <install>/dist/cli.js serve
 --no-portless`) from the install root, starts at login, and restarts the server
 when it exits with an error. A server that was stopped (`amon service stop`,
-`amon service uninstall`) exits cleanly and stays stopped: `stop` unloads the
-agent but keeps its plist, waits for the server to exit, and leaves it stopped
-until `amon service start` or the next login. `amon service start` uses the
-database from the installed plist and refuses to launch while another process
-owns it. If launchd already reports a PID, `start` leaves that process running.
+`amon service uninstall`) exits cleanly and stays stopped: `stop` unloads/stops the
+service while keeping its definition file, waits for the server to exit, and leaves it stopped
+until `amon service start` or the next login. `amon service start` reads the
+database path from the installed plist/unit and refuses to launch while another process
+owns it. If the service manager already reports a running PID, `start` leaves that process running.
 `amon service start --json` reports `{"outcome":"started"}` or
 `{"outcome":"already-running"}`. Use `amon service status` to check whether the
-server responds after a start. Output goes to
-`~/Library/Logs/agentmonitor/serve.log`, which nothing rotates.
+server responds after a start.
 
 The service also records the installing Node executable. After upgrading Node,
 run `service install` with the new Node and the existing service settings in
@@ -293,6 +298,7 @@ instead. Common controls include:
 | Concern | Variables |
 | --- | --- |
 | Listener and database | `AGENTMONITOR_HOST`, `AGENTMONITOR_PORT`, `AGENTMONITOR_DB_PATH` |
+| Analytics reads | `AGENTMONITOR_READ_WORKERS` (default 3; worker threads that serve Analytics and Usage reads on their own read-only connections; `0` serves them on the main thread) |
 | Event/SSE limits | `AGENTMONITOR_MAX_PAYLOAD_KB`, `AGENTMONITOR_SESSION_TIMEOUT`, `AGENTMONITOR_STATS_INTERVAL`, `AGENTMONITOR_MAX_SSE_CLIENTS`, `AGENTMONITOR_SSE_HEARTBEAT_MS` |
 | Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
@@ -324,9 +330,17 @@ changes more frequently than the monitoring runtime.
 ### Claude Code
 
 ```bash
-pnpm cli -- hooks install claude --dry-run
-pnpm cli -- hooks install claude --force
+amon hooks install claude --dry-run
+amon hooks install claude --force
 ```
+
+`amon hooks install claude` stages the hook scripts into user state
+(`${XDG_STATE_HOME:-~/.local/state}/agentmonitor/hooks/claude-code`) and merges
+`~/.claude/settings.json` natively in Node (no `jq` required, with a timestamped
+backup), so package upgrades or `npx` cache cleanups never break installed hooks.
+Pass `--python` for Python hooks or `--uninstall` to remove them. To wrap an
+existing Claude statusline for fallback quota and running-cost telemetry, run
+`amon hooks install claude-statusline --dry-run` followed by `--force`.
 
 Restart Claude Code after installation. The hook emits asynchronous, content-free
 instruction-load metadata in addition to lifecycle and tool events. It never reads
@@ -336,8 +350,15 @@ names and payload details.
 ### Codex
 
 ```bash
-pnpm cli -- hooks print-codex-config
+amon hooks install codex --dry-run
+amon hooks install codex --force
 ```
+
+`amon hooks install codex` manages a delimited `# >>> agentmonitor otel >>>` block
+in `~/.codex/config.toml` (creating a timestamped backup and refusing to overwrite
+unmanaged `[otel]` tables; pass `--uninstall` to remove the managed block). Use
+`amon hooks print-codex-config` when merging into an existing custom `[otel]`
+section by hand.
 
 The generated `~/.codex/config.toml` snippet points JSON OTLP logs and metrics to
 the direct backend. Start AgentMonitor before the Codex session. If Codex terminal
@@ -503,6 +524,32 @@ database backup` still copies such a store.
 A raw forensic snapshot must keep the database, WAL, and SHM together. Copying a
 live main database alone is incomplete. Tests refuse to open the install database,
 but maintenance commands may mutate an explicitly selected database.
+
+### Tool-call output column removal
+
+Schema version 39 removes the unused tool-call output and output-length columns.
+Before upgrading a file-backed store that still has these columns, startup claims
+runtime ownership, then writes and validates `data/backups/rollback.db` beside
+the database. A store still below v38 gets one copy, taken before the v38 link
+repair, that covers both upgrades. The migration runs
+`ALTER TABLE tool_calls DROP COLUMN result_content` and
+`ALTER TABLE tool_calls DROP COLUMN result_content_length` in the schema
+transaction, after the v36 and v38 data migrations; a failed drop rolls back the
+whole upgrade, including the version marker. Retained tool-call fields and other
+tables are unchanged; result payloads remain in messages and live items. The v2
+TypeScript tool-call row type omits the two removed fields; trace-quality reads
+expose the derived result hash, summary and status instead.
+
+- **CLI commands meanwhile.** A CLI write command that finds the removal pending
+  while a server owns the store refuses with exit status 3 and asks for
+  `amon service restart`, as the v35 conversion does.
+- **Afterwards.** Rehearse on a disposable copy first. After upgrading, verify
+  health, tool-call counts and retained fields, and error/success observations
+  with `amon quality observations <trace-id> --json`, then delete the rollback
+  copy.
+- **Rolling back.** Stop all writers and restore the validated pre-upgrade
+  `rollback.db` before running the previous build. Restoring discards writes
+  made since that backup. A v38 build refuses the upgraded store.
 
 ### Manual Backup Retention
 
@@ -1323,8 +1370,9 @@ probes may read it and the rules they follow.
 ```bash
 pnpm build
 pnpm --silent verify probe health --json                     # build/staleness, listener, DB and WAL sizes
-pnpm --silent verify probe ingestion --json                  # import/watcher state of discoverable transcripts
+pnpm --silent verify probe ingestion --json                  # import/watcher state of discoverable conversations
 pnpm --silent verify probe monitor-stats --agent codex --json # per-statement timing and query plan
+pnpm --silent verify probe outcome-comparison --json          # controlled (project, size) cost-per-outcome comparison
 pnpm --silent verify probe quota-forecast --json             # quota coverage and conditional pace backtests
 pnpm --silent verify probe snapshot --json                   # disposable copy for probes that write
 pnpm --silent verify probe resync <transcript.jsonl> [--db <snapshot>] --json
@@ -1601,6 +1649,21 @@ rather than raw `coverage`, which also counts spawns the store never received.
 pnpm --silent verify probe subagent-links --db <snapshot-file> --json
 ```
 
+`outcome-comparison` runs a read-only controlled cost-per-outcome comparison
+over merged pull requests using the same session-timeline attribution and
+`SIZE_BUCKETS` (`<200`, `200-499`, `500-999`, `1000+`) as
+`getAnalyticsOutcomes`. It groups single-agent merged pull requests into
+`(project, size_bucket)` cells, separates mixed-agent and unknown-size pull
+requests, and computes both combined-count and overlap-weighted controlled
+differences exclusively across cells where both agents meet `--min-cell-prs`
+(default `3`). Non-overlapping and under-powered cells are reported separately
+so thin overlap is never mistaken for a controlled result.
+
+```bash
+pnpm --silent verify probe outcome-comparison --json
+pnpm --silent verify probe outcome-comparison --from 2026-09-01 --to 2026-12-01 --min-cell-prs 3 --pair claude,codex --json
+```
+
 Schema version 36 adds `browsing_sessions.agent_handle` and
 `tool_calls.subagent_handle`, which link spawn calls to the subagent sessions
 they started. It also clears links on tools that never start a subagent. The
@@ -1635,13 +1698,20 @@ and a few linked subagents, then delete the copy. To hand the store back to a
 v37 build, restore that copy, or set `PRAGMA user_version = 37` while no server
 runs; the filled links then stay, and a v37 build reads them like any other link.
 
-Whenever a start or `amon sync sessions` finds session files recorded under an
-older parser version, it first writes and validates
-`data/backups/rollback.db`, then re-parses. It logs the copy on stderr. A sweep
-that was interrupted and resumes keeps an existing copy from its first run, and
-writes a new one if none is left. Files that are gone or failed to parse do not
-count. After the sweep, check
-`/api/health` and the re-parsed sessions, then delete `rollback.db`.
+Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
+`amon import` finds session files recorded under an older watcher or import
+parser version, `ensureParserUpgradeRollback` first writes and validates
+`data/backups/rollback.db` before re-parsing unless a usable older-schema
+rollback copy is already present. The older copy preserves the store before
+the schema migration, including when the process restarts before any parser
+upgrade progress is recorded. A sweep that resumes or spans watcher and import
+parser upgrades also keeps an existing copy from its first run. A fresh
+parser-only sweep replaces an earlier copy at the current schema version.
+If the existing copy cannot be inspected or an older copy fails validation, a
+fresh sweep stops and leaves the file in place for review.
+Files that are gone or failed to parse do not count. New copies are logged on
+stderr. After the sweep, check `/api/health`, the migrated data, and the re-parsed
+sessions, then delete `rollback.db`.
 
 Schema version 35 converts transcript-backed live items into reference rows
 the first time the server starts with that build.
@@ -1689,16 +1759,26 @@ Health reports `database_size_matches` as a size comparison only;
 `target_matches_running_server` stays `unknown`. Equal sizes do not identify the
 server's database.
 
-Ingestion resolves `--claude-dir` and `--codex-home` first, then the caller's
-`AGENTMONITOR_CLAUDE_DIR` / `CODEX_HOME`, then home-directory defaults. Repeat
-`--exclude PATTERN` to override `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS`; `--exclude
-""` clears exclusions. Relative roots resolve against the invocation directory.
-The result records the resolved roots and exclusions in `observations.discovery`.
-These are the probe's settings, not verified settings of the running server;
-provide the service's scope when investigating its ingestion state.
+Ingestion resolves `--claude-dir`, `--codex-home`, and `--antigravity-dir` first,
+then the caller's `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, and
+`AGENTMONITOR_ANTIGRAVITY_DIR`, then home-directory defaults. Repeat
+`--exclude PATTERN` to override `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS`. Use
+`--exclude ""` to clear exclusions. Relative roots resolve against the
+invocation directory. `observations.discovery` records the probe's resolved
+settings with the running service's scope marked `unknown`.
 
-Each source's `record_types` tallies the lines of every discovered transcript
-against `src/parser/record-types.ts`, in three buckets:
+`observations.antigravity` counts conversation databases using the Antigravity
+watcher's discovery scope. It compares each imported database's stored importer
+fingerprint with the current fingerprint, which includes WAL, SHM, and related
+summary and transcript data. Antigravity stores a null import mtime by design.
+`fingerprint_unavailable` counts databases whose fingerprint read failed. These
+are observations of live files that can change during the scan. For all three
+providers, `missing_browser_projection` counts files marked parsed by the
+watcher that lack a browsing session. An Antigravity database can be parsed
+successfully with zero browsable messages.
+
+For Claude and Codex, `record_types` tallies the lines of each discovered transcript
+against `src/parser/record-types.ts` in three buckets:
 - `read`: types a parser or check consumes;
 - `known_unused`: types skipped on purpose, each with a stated reason;
 - `unknown`: types that are neither.
@@ -1729,7 +1809,12 @@ out of public issues and commits.
 
 `pnpm test:verify` type-checks the driver and exercises lifecycle isolation,
 interruption, real browser workflows, missing prerequisites, explicit timing
-failure, and a wrong-but-plausible compiled aggregation mutation. It also replays
+failure, and a wrong-but-plausible compiled aggregation mutation. The ingestion
+probe fixture syncs disposable Antigravity databases with the built CLI and
+checks current, WAL-only changed, unseen and excluded databases, and a missing
+browser projection. Run it after building with `node --import tsx --test
+--test-name-pattern='ingestion reports Antigravity' scripts/verify/probe.integration.test.ts`.
+The suite also replays
 the same four synthetic Codex requests as a single rollout and as a resumed session
 with reverted work and a copied prefix. The compiled importer runs against a fresh
 fixture database for each layout. The usage API must report the native totals and
@@ -1739,7 +1824,9 @@ just that check after building with
 The full verification suite temporarily
 modifies a local `dist` file and restores it; run it serially without concurrent
 builds or other verification against that checkout. Its probe tests run against
-fixture databases from the disposable host, never the installed one. The normal
+fixture databases from the disposable host, never the installed one. The deadline
+test observes the SQL recorder in its own worker's process group and checks that
+no living group members remain. Other recorders can run alongside it. The normal
 tests do not require Chromium or a built app; they cover the probes' read-only
 opener and target guards. CI runs it in its own `Verification scenarios` job,
 which the `E2E (Playwright)` check requires; locally, run it in a worktree, never
@@ -1825,13 +1912,55 @@ be committed.
 macOS Chromium projects use installed Google Chrome with a separate temporary
 Playwright profile and Chromium sandbox. Run `pnpm test:browser-runtime` to
 exercise the actual root configuration and version guard. The global setup
-rejects versions older than 156.0.8078.79 (CVE-2026-76024) before loading pages.
+rejects versions older than 159.0.8154.58 before loading pages. This floor tracks
+[Google's December 8, 2026 security release](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01009249016.html),
+including the fixes absent from Playwright 1.65.2's bundled 159.0.8154.6.
 Project names and snapshot paths remain `chromium`.
 
-Hosted Ubuntu x64 CI installs Chromium from the locked Playwright 1.65.0 graph
-into a fresh runner-temporary cache and exports its full browser path through
-`PLAYWRIGHT_CHROME_EXECUTABLE_PATH`. This retires the separate Chrome-for-Testing
-archive pin. Explicit executable overrides pass the same actual-version guard;
-there is no silent fallback. Self-hosted macOS checks the existing app without
-overwriting a shared browser. The version floor addresses the named CVE, not
-all future browser advisories.
+Hosted Ubuntu x64 CI downloads official Chrome for Testing 159.0.8154.59 from
+Google's versioned storage URL into a fresh runner-temporary directory. It
+verifies the archive SHA-256 before extraction or execution, then exports the
+executable through `PLAYWRIGHT_CHROME_EXECUTABLE_PATH`. Both browser jobs remove
+their own directory after the final consumer, including on failure. The pinned
+hash was recorded from the official HTTPS artifact; it is byte-integrity
+verification, not a publisher signature or attestation. The recent release is
+selected for the December security fixes rather than waiting for a routine
+seven-day update window.
+
+Explicit executable overrides pass the same actual-version guard; there is no
+silent fallback. macOS uses the existing installed app without overwriting a
+shared browser, and its sandbox policy is unchanged. Refresh the archive pin,
+hash, floor, guard boundary tests and verification prerequisite together after
+reviewing official releases; an exact pin or historical floor does not establish
+coverage of future advisories.
+Review this early-release exception by December 18, 2026. CI maintainers own
+renewal; return to Playwright's bundled browser once its actual version covers
+the reviewed security floor and the same browser/verification suites pass.
+
+## CI secret scanner
+
+The Gitleaks job scans the full Git history with redaction enabled. Its
+`.github/security-tools/scan-git.sh` entry point builds Gitleaks 8.30.1 using
+an exact Go 1.27.5 Linux amd64 archive and the checked-in `go.mod`/`go.sum`
+graph, verifies the resulting executable's SHA-256, then starts the scan.
+The official 8.30.1 image and release binary retain older Go runtimes and
+dependency graphs; an immutable image digest alone would preserve those inputs.
+
+The locked build updates Brotli to 1.2.7 and `klauspost/compress` to 1.20.2 to
+cover the reviewed decoder advisories. Dependency checksum verification and the
+expected executable hash prevent silent graph or compiler changes; they do not
+establish that every reachable behavior is vulnerability-free. Archive scanning
+keeps Gitleaks' default depth zero. Enabling archive traversal needs separate
+qualification. The reviewed `x/crypto` advisory concerns OpenPGP packages absent
+from the compiled imports; a package-level advisory match alone does not show
+that the scanner invokes the affected code.
+
+CI maintainers own this build and its renewal. Review by December 18, 2026,
+including the early adoption of Go 1.27.5 for its security fixes. Keep the
+compiler archive, module locks, expected executable hash, synthetic-secret and
+clean-history checks consistent. Return to a supported publisher artifact with
+an immutable digest once its embedded runtime and dependencies cover these
+fixes and the same scanner controls pass. Compiler downloads, module caches,
+build output and the scanner are temporary job data; the script removes its
+owned directory on success or failure. The job has a ten-minute timeout to allow
+the bounded compiler download retries and a cold module build.

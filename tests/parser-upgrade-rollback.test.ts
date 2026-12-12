@@ -9,6 +9,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-parser-rollb
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'unused.db');
 
 const { initSchema } = await import('../src/db/schema.js');
+const { writeRollbackCopy } = await import('../src/db/backup.js');
 const { ensureParserUpgradeRollback } = await import('../src/watcher/index.js');
 
 const handles: Database.Database[] = [];
@@ -41,6 +42,58 @@ test('the first sweep under a new parser version writes a rollback copy of the s
   handles.push(copy);
   assert.equal(copy.prepare('SELECT COUNT(*) FROM pinned_messages').pluck().get(), 1, 'pins are in the copy');
   assert.deepEqual(copy.prepare('SELECT parser_version FROM watched_files ORDER BY file_path').pluck().all(), [2, 3, 3]);
+});
+
+test('a fresh parser-only upgrade replaces a retained copy at the same schema version', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 3]]);
+  writeRollbackCopy(db);
+  db.prepare("INSERT INTO pinned_messages (session_id, message_id, message_ordinal) VALUES ('new-pin', 2, 0)").run();
+
+  const backup = ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]);
+  assert.equal(backup?.replaced, true);
+  const copy = new Database(rollback, { readonly: true, fileMustExist: true });
+  handles.push(copy);
+  assert.deepEqual(copy.prepare('SELECT session_id FROM pinned_messages ORDER BY session_id').pluck().all(), ['new-pin', 'pinned']);
+});
+
+test('a fresh parser upgrade stops and preserves an older copy that fails validation', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 3]]);
+  writeRollbackCopy(db);
+  const damaged = new Database(rollback, { fileMustExist: true });
+  handles.push(damaged);
+  damaged.exec(`
+    PRAGMA user_version = 38;
+    PRAGMA foreign_keys = OFF;
+    CREATE TABLE parent (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (parent_id INTEGER REFERENCES parent(id));
+    INSERT INTO child VALUES (1);
+  `);
+  assert.equal(damaged.pragma('foreign_key_check').length, 1);
+  damaged.close();
+
+  const before = fs.readFileSync(rollback);
+  assert.throws(
+    () => ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]),
+    /Cannot verify the existing rollback copy.*foreign_key_check/,
+  );
+  assert.deepEqual(fs.readFileSync(rollback), before);
+});
+
+test('checking a rollback in WAL mode stops the parser upgrade without creating sidecars', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 3]]);
+  writeRollbackCopy(db);
+  const copy = new Database(rollback, { fileMustExist: true });
+  handles.push(copy);
+  assert.equal(copy.pragma('journal_mode = WAL', { simple: true }), 'wal');
+  copy.pragma('user_version = 38');
+  copy.close();
+
+  assert.deepEqual(fs.readdirSync(path.dirname(rollback)), ['rollback.db']);
+  assert.throws(
+    () => ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]),
+    /Cannot verify the existing rollback copy.*DELETE journal mode/,
+  );
+  assert.deepEqual(fs.readdirSync(path.dirname(rollback)), ['rollback.db']);
 });
 
 test('a sweep that already started under the new version keeps the rollback copy from its first run', () => {
@@ -77,4 +130,72 @@ test('an in-memory store gets no copy', () => {
   initSchema(db);
   db.prepare("INSERT INTO watched_files (file_path, file_hash, parser_version) VALUES ('/r/a.jsonl', 'h', 3)").run();
   assert.equal(ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl'])]), null);
+});
+
+test('an import_state parser-version bump writes a rollback copy even when watched_files is current, and preserves it while resuming', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 5], ['/r/b.jsonl', 5]]);
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/b.jsonl');
+
+  const backup = ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl', '/r/b.jsonl'],
+    parserVersion: 5,
+    importFiles: ['/r/a.jsonl', '/r/b.jsonl'],
+    importParserVersion: 2,
+  }]);
+  assert.equal(backup?.output, fs.realpathSync(rollback));
+
+  db.prepare("UPDATE import_state SET parser_version = 2 WHERE file_path = '/r/a.jsonl'").run();
+  fs.writeFileSync(rollback, 'first import run');
+  assert.equal(ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl', '/r/b.jsonl'],
+    parserVersion: 5,
+    importFiles: ['/r/a.jsonl', '/r/b.jsonl'],
+    importParserVersion: 2,
+  }]), null);
+  assert.equal(fs.readFileSync(rollback, 'utf8'), 'first import run');
+});
+
+test('preserves rollback copy when watcher upgrade finished all files before queued import upgrade began', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 5]]);
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
+  fs.mkdirSync(path.dirname(rollback), { mode: 0o700 });
+  fs.writeFileSync(rollback, 'pre-upgrade store');
+
+  assert.equal(ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl'],
+    parserVersion: 5,
+    importFiles: ['/r/a.jsonl'],
+    importParserVersion: 2,
+  }]), null);
+  assert.equal(fs.readFileSync(rollback, 'utf8'), 'pre-upgrade store');
+});
+
+test('inactive phase progress preserves rollback copy without triggering a backup when only the inactive phase is stale', () => {
+  const { db, rollback } = store([['/r/a.jsonl', 5]]);
+  db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
+  fs.mkdirSync(path.dirname(rollback), { mode: 0o700 });
+  fs.writeFileSync(rollback, 'pre-upgrade store');
+
+  assert.equal(ensureParserUpgradeRollback(db, [{
+    files: ['/r/a.jsonl'],
+    parserVersion: 5,
+    watchUpgradeActive: false,
+    importFiles: ['/r/a.jsonl'],
+    importParserVersion: 2,
+    importUpgradeActive: true,
+  }]), null);
+  assert.equal(fs.readFileSync(rollback, 'utf8'), 'pre-upgrade store');
+
+  const noOpStore = store([['/r/b.jsonl', 4]]);
+  noOpStore.db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 2)").run('/r/b.jsonl');
+  assert.equal(ensureParserUpgradeRollback(noOpStore.db, [{
+    files: ['/r/b.jsonl'],
+    parserVersion: 5,
+    watchUpgradeActive: false,
+    importFiles: ['/r/b.jsonl'],
+    importParserVersion: 2,
+    importUpgradeActive: true,
+  }]), null);
+  assert.equal(fs.existsSync(noOpStore.rollback), false);
 });

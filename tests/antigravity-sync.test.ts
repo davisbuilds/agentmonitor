@@ -101,7 +101,7 @@ test('syncAllAntigravityFiles: projects a browsable, trace-quality-visible sessi
   assert.deepEqual(itemlessTurns, []);
 });
 
-test('hashAntigravityDb: change token folds in WAL/SHM sidecars (catches committed-in-WAL steps)', () => {
+test('hashAntigravityDb: committed WAL frames change the token; SQLite bookkeeping sidecars do not', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agr-hash-'));
   const dbPath = path.join(dir, 'conv.db');
   fs.writeFileSync(dbPath, Buffer.from('main-db-page-bytes'));
@@ -109,18 +109,52 @@ test('hashAntigravityDb: change token folds in WAL/SHM sidecars (catches committ
   const base = hashAntigravityDb(dbPath);
   assert.equal(hashAntigravityDb(dbPath), base, 'stable when nothing changes');
 
+  fs.writeFileSync(dbPath + '-wal', Buffer.alloc(0));
+  fs.writeFileSync(dbPath + '-shm', Buffer.from('shm-index'));
+  assert.equal(hashAntigravityDb(dbPath), base, 'an empty WAL and the shared-memory index are left by any reader');
+
+  fs.writeFileSync(dbPath + '-shm', Buffer.from('shm-index-after-another-reader'));
+  assert.equal(hashAntigravityDb(dbPath), base, 'read marks in the shared-memory index are not content');
+
   fs.writeFileSync(dbPath + '-wal', Buffer.from('wal-frame-1'));
   const withWal = hashAntigravityDb(dbPath);
   assert.notEqual(withWal, base, 'a new/changed WAL flips the token even though main .db is identical');
 
   fs.writeFileSync(dbPath + '-wal', Buffer.from('wal-frame-1+2'));
-  const grownWal = hashAntigravityDb(dbPath);
-  assert.notEqual(grownWal, withWal, 'more committed WAL frames flip the token again');
-
-  fs.writeFileSync(dbPath + '-shm', Buffer.from('shm-index'));
-  assert.notEqual(hashAntigravityDb(dbPath), grownWal, 'SHM state also participates');
+  assert.notEqual(hashAntigravityDb(dbPath), withWal, 'more committed WAL frames flip the token again');
 
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('syncAllAntigravityFiles: a WAL-mode conversation is not re-parsed because it was opened, only when it changes', () => {
+  const walHome = path.join(tempDir, 'antigravity-wal');
+  const dbPath = buildFixture(walHome, '11111111-2222-3333-4444-555555555555');
+  const writer = new Database(dbPath);
+  writer.pragma('journal_mode = WAL');
+  writer.close();
+  const db = getDb();
+
+  assert.equal(syncAllAntigravityFiles(db, walHome, {}).parsed, 1);
+  assert.equal(syncAllAntigravityFiles(db, walHome, {}).parsed, 0, 'the first sync opened the conversation; that is no change');
+
+  const reader = new Database(dbPath, { readonly: true });
+  try {
+    reader.prepare('SELECT COUNT(*) FROM steps').get();
+    assert.equal(syncAllAntigravityFiles(db, walHome, {}).parsed, 0, 'another reader holding it open is no change');
+  } finally {
+    reader.close();
+  }
+  assert.equal(syncAllAntigravityFiles(db, walHome, {}).parsed, 0, 'nor is that reader closing');
+
+  const appender = new Database(dbPath);
+  try {
+    appender.pragma('wal_autocheckpoint = 0');
+    appender.prepare('INSERT INTO steps(idx,step_type,status,step_payload,metadata) VALUES (?,?,?,?,?)')
+      .run(3, 14, 3, step(14, 19), meta(1782000020));
+    assert.equal(syncAllAntigravityFiles(db, walHome, {}).parsed, 1, 'a step committed only to the WAL is a change');
+  } finally {
+    appender.close();
+  }
 });
 
 test('syncAllAntigravityFiles: is idempotent (hash-guarded via watched_files)', () => {

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { isRedactedPayload } from '../util/payload-redaction.js';
+import { createToolCallResultLookup, type ToolCallResult } from '../db/tool-call-results.js';
 import type {
   TraceQualityCostCoverage,
   TraceQualityCostProvenance,
@@ -105,8 +107,6 @@ export interface ToolCallProjectionSource {
   category: string | null;
   tool_use_id: string | null;
   input_json: string | null;
-  result_content: string | null;
-  result_content_length: number | null;
   subagent_session_id: string | null;
 }
 
@@ -439,12 +439,8 @@ function severityFromStatus(status: string | null | undefined): TraceQualitySeve
   return 'info';
 }
 
-function isRedactedPayload(payload: Record<string, unknown> | undefined): boolean {
-  if (!payload) return false;
-  if (payload.redacted === true || payload.input_redacted === true) return true;
-  if (typeof payload.reason === 'string' && payload.reason.includes('capture_disabled')) return true;
-  const input = asRecord(payload.input);
-  return input?.redacted === true;
+function hasRawToolResult(result: ToolCallResult | null): boolean {
+  return result !== null && !isRedactedPayload(result.payload);
 }
 
 function payloadPolicyForPayload(payload: Record<string, unknown> | undefined): TraceQualityPayloadPolicy {
@@ -623,6 +619,7 @@ function projectSessionItemObservation(
   traceId: string,
   item: SessionItemProjectionSource,
   parentObservationId: string | null,
+  result: ToolCallResult | null,
 ): ProjectedTraceQualityObservation {
   const payload = parseJsonRecord(item.payload_json);
   const payloadHash = stableHash({
@@ -631,7 +628,12 @@ function projectSessionItemObservation(
     payload: item.payload_json,
   });
   const inputSummary = itemInputSummary(item, payload);
-  const outputSummary = itemOutputSummary(item, payload);
+  const outputSummary = item.kind === 'tool_call'
+    ? (isRedactedPayload(result?.payload) ? null : summarizeText(result?.text))
+    : itemOutputSummary(item, payload);
+  const status = item.kind === 'tool_call' && result && result.outcome !== 'unrecorded'
+    ? (result.isError ? 'error' : 'success')
+    : item.status;
 
   return buildObservation({
     id: stableId('tq-obs', ['session_item', item.id]),
@@ -643,18 +645,20 @@ function projectSessionItemObservation(
     sourceItemId: item.source_item_id,
     observationType: itemObservationType(item),
     name: itemName(item, payload),
-    status: item.status,
+    status,
     statusMessage: payloadStatusMessage(payload, item.status),
-    severity: severityFromStatus(item.status),
+    severity: severityFromStatus(status),
     toolName: toolNameFromPayload(payload),
     startedAt: item.created_at,
     endedAt: item.created_at,
     durationMs: null,
     inputHash: inputSummary ? payloadHash : null,
-    outputHash: outputSummary ? payloadHash : null,
+    outputHash: item.kind === 'tool_call'
+      ? (result?.text != null ? stableHash(result.text) : null)
+      : outputSummary ? payloadHash : null,
     inputSummary,
     outputSummary,
-    payloadPolicy: payloadPolicyForPayload(payload),
+    payloadPolicy: item.kind === 'tool_call' && isRedactedPayload(result?.payload) ? 'hash_only' : payloadPolicyForPayload(payload),
     metadata: {
       source_table: 'session_items',
       item_kind: item.kind,
@@ -701,7 +705,7 @@ function projectMessageObservation(traceId: string, message: MessageProjectionSo
   });
 }
 
-function projectToolCallObservation(traceId: string, toolCall: ToolCallProjectionSource): ProjectedTraceQualityObservation {
+function projectToolCallObservation(traceId: string, toolCall: ToolCallProjectionSource, result: ToolCallResult | null): ProjectedTraceQualityObservation {
   const input = parseJsonValue(toolCall.input_json);
   const inputRecord = asRecord(input);
   const inputHash = stableHash({
@@ -719,14 +723,14 @@ function projectToolCallObservation(traceId: string, toolCall: ToolCallProjectio
     sourceItemId: toolCall.tool_use_id,
     observationType: 'tool',
     name: `Tool: ${toolCall.tool_name}`,
-    status: 'success',
-    severity: 'info',
+    status: result?.isError ? 'error' : 'success',
+    severity: severityFromStatus(result?.isError ? 'error' : 'success'),
     toolName: toolCall.tool_name,
     inputHash: toolCall.input_json ? inputHash : null,
-    outputHash: toolCall.result_content ? stableHash(toolCall.result_content) : null,
+    outputHash: result?.text != null ? stableHash(result.text) : null,
     inputSummary: inputRecord ? summarizeRecord(inputRecord) : stringifySummaryValue(input),
-    outputSummary: summarizeText(toolCall.result_content ?? undefined),
-    payloadPolicy: 'source_ref',
+    outputSummary: isRedactedPayload(result?.payload) ? null : summarizeText(result?.text),
+    payloadPolicy: payloadPolicyForPayload(result?.payload),
     metadata: {
       source_table: 'tool_calls',
       message_id: toolCall.message_id,
@@ -1103,6 +1107,7 @@ function coverageForItems(
   browsingSession: BrowsingSessionProjectionSource | null | undefined,
   source: 'session_turns' | 'browsing_session',
   items: readonly SessionItemProjectionSource[],
+  lookupResult: ReturnType<typeof createToolCallResultLookup>,
 ): TraceQualityCoverage {
   const parsedPayloads = items.map(item => ({ item, payload: parseJsonRecord(item.payload_json) }));
   const hasToolDetails = items.some(item => item.kind === 'tool_call' || item.kind === 'tool_result' || item.kind === 'command_execution');
@@ -1119,7 +1124,8 @@ function coverageForItems(
   const hasRawOutput = parsedPayloads.some(({ item, payload }) =>
     (item.kind === 'assistant_message' || item.kind === 'tool_result')
     && !isRedactedPayload(payload),
-  );
+  ) || items.some(item => item.kind === 'tool_call'
+    && hasRawToolResult(lookupResult({ session_id: item.session_id, tool_use_id: item.source_item_id })));
   const hasReasoning = parsedPayloads.some(({ item, payload }) =>
     item.kind === 'reasoning' && !isRedactedPayload(payload),
   );
@@ -1167,6 +1173,7 @@ function coverageForMessages(
   browsingSession: BrowsingSessionProjectionSource | null | undefined,
   messages: readonly MessageProjectionSource[],
   toolCalls: readonly ToolCallProjectionSource[],
+  lookupResult: ReturnType<typeof createToolCallResultLookup>,
 ): TraceQualityCoverage {
   const confidence = confidenceForBrowsingSession(browsingSession);
   let recordedOutcomes = 0;
@@ -1191,7 +1198,7 @@ function coverageForMessages(
     has_cost: false,
     has_parent_child_structure: false,
     has_raw_input: messages.some(message => message.role === 'user') || toolCalls.some(toolCall => Boolean(toolCall.input_json)),
-    has_raw_output: messages.some(message => message.role === 'assistant') || toolCalls.some(toolCall => Boolean(toolCall.result_content)),
+    has_raw_output: messages.some(message => message.role === 'assistant') || toolCalls.some(toolCall => hasRawToolResult(lookupResult(toolCall))),
     has_reasoning: messages.some(message => message.has_thinking === 1),
     has_prompt_refs: false,
     usage_coverage: 'unavailable',
@@ -1208,7 +1215,11 @@ function coverageForMessages(
   };
 }
 
-function projectItemsForTrace(traceId: string, items: readonly SessionItemProjectionSource[]): {
+function projectItemsForTrace(
+  traceId: string,
+  items: readonly SessionItemProjectionSource[],
+  lookupResult: ReturnType<typeof createToolCallResultLookup>,
+): {
   observations: ProjectedTraceQualityObservation[];
   warnings: string[];
 } {
@@ -1220,7 +1231,10 @@ function projectItemsForTrace(traceId: string, items: readonly SessionItemProjec
     const parentObservationId = item.kind === 'tool_result' && item.source_item_id
       ? toolCallObservationBySourceItemId.get(item.source_item_id) ?? null
       : null;
-    const observation = projectSessionItemObservation(traceId, item, parentObservationId);
+    const result = item.kind === 'tool_call'
+      ? lookupResult({ session_id: item.session_id, tool_use_id: item.source_item_id })
+      : null;
+    const observation = projectSessionItemObservation(traceId, item, parentObservationId, result);
     observations.push(observation);
 
     if ((item.kind === 'tool_call' || item.kind === 'command_execution') && item.source_item_id) {
@@ -1272,7 +1286,12 @@ function projectEventTraces(input: TraceQualityProjectionInput, events: readonly
   return { traces, observations, warnings };
 }
 
-function projectTurnTraces(input: TraceQualityProjectionInput, turns: readonly SessionTurnProjectionSource[], items: readonly SessionItemProjectionSource[]): TraceQualityProjectionResult {
+function projectTurnTraces(
+  input: TraceQualityProjectionInput,
+  turns: readonly SessionTurnProjectionSource[],
+  items: readonly SessionItemProjectionSource[],
+  lookupResult: ReturnType<typeof createToolCallResultLookup>,
+): TraceQualityProjectionResult {
   const agentType = normalizeAgentType(input);
   const project = normalizeProject(input);
   const branch = normalizeBranch(input);
@@ -1303,9 +1322,9 @@ function projectTurnTraces(input: TraceQualityProjectionInput, turns: readonly S
         source_turn_id: turn.source_turn_id,
       },
       tags: ['session_turns'],
-      coverage: coverageForItems(input.browsingSession, 'session_turns', turnItems),
+      coverage: coverageForItems(input.browsingSession, 'session_turns', turnItems, lookupResult),
     }));
-    const projectedItems = projectItemsForTrace(traceId, turnItems);
+    const projectedItems = projectItemsForTrace(traceId, turnItems, lookupResult);
     observations.push(...projectedItems.observations);
     warnings.push(...projectedItems.warnings);
   }
@@ -1314,7 +1333,7 @@ function projectTurnTraces(input: TraceQualityProjectionInput, turns: readonly S
   const unassignedItems = sortedItems(items.filter(item => item.turn_id == null || !turnIds.has(item.turn_id)));
   if (unassignedItems.length > 0) {
     warnings.push(`${unassignedItems.length} session_items were not attached to a known turn`);
-    const fallback = projectBrowsingSessionTrace(input, unassignedItems, [], []);
+    const fallback = projectBrowsingSessionTrace(input, unassignedItems, [], [], lookupResult);
     traces.push(...fallback.traces);
     observations.push(...fallback.observations);
     warnings.push(...fallback.warnings);
@@ -1328,6 +1347,7 @@ function projectBrowsingSessionTrace(
   items: readonly SessionItemProjectionSource[],
   messages: readonly MessageProjectionSource[],
   toolCalls: readonly ToolCallProjectionSource[],
+  lookupResult: ReturnType<typeof createToolCallResultLookup>,
 ): TraceQualityProjectionResult {
   const agentType = normalizeAgentType(input);
   const project = normalizeProject(input);
@@ -1358,21 +1378,21 @@ function projectBrowsingSessionTrace(
     },
     tags: hasItems ? ['session_items'] : ['browsing_session'],
     coverage: hasItems
-      ? coverageForItems(input.browsingSession, 'browsing_session', items)
-      : coverageForMessages(input.browsingSession, messages, toolCalls),
+      ? coverageForItems(input.browsingSession, 'browsing_session', items, lookupResult)
+      : coverageForMessages(input.browsingSession, messages, toolCalls, lookupResult),
   })];
 
   const warnings: string[] = [];
   const observations: ProjectedTraceQualityObservation[] = [];
 
   if (hasItems) {
-    const projectedItems = projectItemsForTrace(traceId, items);
+    const projectedItems = projectItemsForTrace(traceId, items, lookupResult);
     observations.push(...projectedItems.observations);
     warnings.push(...projectedItems.warnings);
   } else {
     observations.push(...sortedMessages(messages).map(message => projectMessageObservation(traceId, message)));
     for (const toolCall of sortedToolCalls(toolCalls)) {
-      observations.push(projectToolCallObservation(traceId, toolCall));
+      observations.push(projectToolCallObservation(traceId, toolCall, lookupResult(toolCall)));
     }
   }
 
@@ -1386,16 +1406,22 @@ export function projectTraceQuality(input: TraceQualityProjectionInput): TraceQu
   const messages = sortedMessages(input.messages ?? []);
   const toolCalls = sortedToolCalls(input.toolCalls ?? []);
 
+  const findResult = createToolCallResultLookup(items, messages);
+  const callsBySource = new Map(toolCalls.map(call => [JSON.stringify([call.session_id, call.tool_use_id]), call]));
+  const lookupResult: ReturnType<typeof createToolCallResultLookup> = call => findResult(
+    call.message_id == null ? callsBySource.get(JSON.stringify([call.session_id, call.tool_use_id])) ?? call : call,
+  );
+
   if (turns.length > 0) {
-    return projectTurnTraces(input, turns, items);
+    return projectTurnTraces(input, turns, items, lookupResult);
   }
 
   if (items.length > 0) {
-    return projectBrowsingSessionTrace(input, items, [], []);
+    return projectBrowsingSessionTrace(input, items, [], [], lookupResult);
   }
 
   if (messages.length > 0 || toolCalls.length > 0 || input.browsingSession) {
-    return projectBrowsingSessionTrace(input, [], messages, toolCalls);
+    return projectBrowsingSessionTrace(input, [], messages, toolCalls, lookupResult);
   }
 
   if (events.length > 0) {

@@ -9,7 +9,9 @@ import {
   getAnalyticsGitActivity,
   getAnalyticsChangeMarkers,
   getAnalyticsOutcomes,
+  getOutcomeComparison,
   getAnalyticsHourOfWeek,
+  type OutcomeComparisonQueryParams,
   getAnalyticsProjects,
   getAnalyticsSkillHealthParts,
   getAnalyticsSkillsDaily,
@@ -32,6 +34,7 @@ import type {
   AnalyticsGitActivity,
   AnalyticsChangeMarkers,
   AnalyticsOutcomes,
+  AnalyticsOutcomeComparison,
   AnalyticsOverview,
   AnalyticsParams,
   AnalyticsSummary,
@@ -102,7 +105,14 @@ function buildAnalyticsSkillHealthResponse(
 }
 
 export function getAnalyticsSkillHealthResponse(params: AnalyticsParams = {}): SkillHealthResponse {
-  const catalog = refreshSkillCatalogSnapshots();
+  return getAnalyticsSkillHealthForCatalog(params, refreshSkillCatalogSnapshots());
+}
+
+/** The read half of skill health, for a catalog already refreshed by the writer. */
+export function getAnalyticsSkillHealthForCatalog(
+  params: AnalyticsParams,
+  catalog: ReturnType<typeof refreshSkillCatalogSnapshots>,
+): SkillHealthResponse {
   return buildAnalyticsSkillHealthResponse(
     params,
     getAnalyticsCoverage(params, 'all_sessions'),
@@ -150,6 +160,12 @@ export function getAnalyticsChangeMarkersResponse(params: AnalyticsParams = {}):
 
 export function getAnalyticsOutcomesResponse(params: AnalyticsParams = {}): AnalyticsOutcomes {
   return getDb().transaction(() => getAnalyticsOutcomes(params))();
+}
+
+export function getAnalyticsOutcomeComparisonResponse(
+  params: OutcomeComparisonQueryParams = {},
+): AnalyticsOutcomeComparison {
+  return getDb().transaction(() => getOutcomeComparison(params))();
 }
 
 export function getAnalyticsGitActivityResponse(params: AnalyticsParams = {}, authorEmails?: ReadonlySet<string>): AnalyticsGitActivity {

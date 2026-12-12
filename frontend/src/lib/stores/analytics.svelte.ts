@@ -7,6 +7,7 @@ import {
   fetchAnalyticsChangeMarkers,
   fetchAnalyticsGitActivity,
   fetchAnalyticsOutcomes,
+  fetchAnalyticsOutcomeComparison,
   fetchAnalyticsActivity,
   fetchAnalyticsProjects,
   fetchAnalyticsTools,
@@ -24,6 +25,7 @@ import {
   type AnalyticsGitActivity,
   type GitCommitScope,
   type AnalyticsOutcomes,
+  type AnalyticsOutcomeComparison,
   type AnalyticsCoverage,
   type ActivityDataPoint,
   type ProjectBreakdown,
@@ -51,6 +53,7 @@ type PanelKey =
   | 'markers'
   | 'git'
   | 'outcomes'
+  | 'outcomeComparison'
   | 'activity'
   | 'projects'
   | 'tools'
@@ -60,6 +63,10 @@ type PanelKey =
   | 'velocity'
   | 'agents';
 
+const overviewExportPanels = ['summary', 'velocity', 'activity', 'projects', 'tools', 'agents'] as const;
+const skillsExportPanels = ['skills', 'skillConsultations'] as const;
+type ExportPanel = (typeof overviewExportPanels | typeof skillsExportPanels)[number];
+
 type FiltersSnapshot = {
   from: string;
   to: string;
@@ -68,24 +75,29 @@ type FiltersSnapshot = {
 };
 
 class AnalyticsStore {
-  private readonly versions: Record<Exclude<PanelKey, 'git'>, number> = {
-    summary: 0,
+  private readonly versions: Record<Exclude<PanelKey, 'git' | 'outcomeComparison' | ExportPanel>, number> = {
     headlines: 0,
     depth: 0,
     delegation: 0,
     friction: 0,
     markers: 0,
     outcomes: 0,
-    activity: 0,
-    projects: 0,
-    tools: 0,
-    skills: 0,
-    skillConsultations: 0,
     hourOfWeek: 0,
-    velocity: 0,
-    agents: 0,
   };
+  private readonly exportRequests: Record<ExportPanel, ReturnType<typeof latestRequest>> = {
+    summary: latestRequest(),
+    velocity: latestRequest(),
+    activity: latestRequest(),
+    projects: latestRequest(),
+    tools: latestRequest(),
+    agents: latestRequest(),
+    skills: latestRequest(),
+    skillConsultations: latestRequest(),
+  };
+  private exportSlices = $state<Partial<Record<ExportPanel, string>>>({});
   private readonly gitRequests = latestRequest();
+  private readonly outcomeComparisonRequests = latestRequest();
+  private outcomeComparisonSlice: string | null = null;
   private unsubscribe: (() => void) | null = null;
   private subscriptionMode: 'overview' | 'skills' | 'git' | null = null;
 
@@ -108,6 +120,8 @@ class AnalyticsStore {
   gitActivity = $state<AnalyticsGitActivity | null>(null);
   gitCommitScope = $state<GitCommitScope>('mine');
   outcomes = $state<AnalyticsOutcomes | null>(null);
+  outcomeComparison = $state<AnalyticsOutcomeComparison | null>(null);
+  outcomeComparisonPair = $state<[string, string]>(['claude', 'codex']);
   activity = $state<ActivityDataPoint[]>([]);
   projectBreakdowns = $state<ProjectBreakdown[]>([]);
   toolUsage = $state<ToolUsageStat[]>([]);
@@ -126,6 +140,7 @@ class AnalyticsStore {
     markers: null,
     git: null,
     outcomes: null,
+    outcomeComparison: null,
     activity: null,
     projects: null,
     tools: null,
@@ -145,6 +160,7 @@ class AnalyticsStore {
     markers: false,
     git: false,
     outcomes: false,
+    outcomeComparison: false,
     activity: false,
     projects: false,
     tools: false,
@@ -164,6 +180,7 @@ class AnalyticsStore {
     markers: null,
     git: null,
     outcomes: null,
+    outcomeComparison: null,
     activity: null,
     projects: null,
     tools: null,
@@ -260,20 +277,22 @@ class AnalyticsStore {
   }
 
   async fetchSummary(): Promise<void> {
-    const version = ++this.versions.summary;
+    const isCurrent = this.exportRequests.summary.begin();
+    const params = this.queryParams;
     this.loading.summary = true;
     this.errors.summary = null;
     try {
-      const result = await fetchAnalyticsSummary(this.queryParams);
-      if (version !== this.versions.summary) return;
+      const result = await fetchAnalyticsSummary(params);
+      if (!isCurrent()) return;
       this.summary = result;
       this.coverage.summary = result.coverage;
+      this.exportSlices.summary = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.summary) return;
+      if (!isCurrent()) return;
       console.error('Failed to load analytics summary:', err);
       this.errors.summary = 'Failed to load analytics summary.';
     } finally {
-      if (version === this.versions.summary) {
+      if (isCurrent()) {
         this.loading.summary = false;
       }
     }
@@ -338,7 +357,51 @@ class AnalyticsStore {
 
   /** Everything the Git sub-view shows: commits and pull requests, and what the spend produced. */
   async fetchGitView(): Promise<void> {
-    await Promise.all([this.fetchGitActivity(), this.fetchOutcomes()]);
+    await Promise.all([this.fetchGitActivity(), this.fetchOutcomes(), this.fetchOutcomeComparison()]);
+  }
+
+  async fetchOutcomeComparison(): Promise<void> {
+    if (this.agent) {
+      this.outcomeComparisonRequests.invalidate();
+      this.outcomeComparison = null;
+      this.outcomeComparisonSlice = null;
+      this.loading.outcomeComparison = false;
+      this.errors.outcomeComparison = null;
+      return;
+    }
+    const isCurrent = this.outcomeComparisonRequests.begin();
+    const [baseline, comparison] = this.outcomeComparisonPair;
+    const params: Record<string, string> = {
+      date_from: this.from,
+      date_to: this.to,
+      baseline,
+      comparison,
+    };
+    if (this.project) params.project = this.project;
+    const slice = JSON.stringify(params);
+    if (slice !== this.outcomeComparisonSlice) this.outcomeComparison = null;
+    this.loading.outcomeComparison = true;
+    this.errors.outcomeComparison = null;
+    try {
+      const result = await fetchAnalyticsOutcomeComparison(params);
+      if (!isCurrent()) return;
+      this.outcomeComparison = result;
+      this.outcomeComparisonSlice = slice;
+    } catch (err) {
+      if (!isCurrent()) return;
+      console.error('Failed to load controlled outcome comparison:', err);
+      this.errors.outcomeComparison = 'Failed to load agent outcome comparison.';
+    } finally {
+      if (isCurrent()) {
+        this.loading.outcomeComparison = false;
+      }
+    }
+  }
+
+  async setOutcomeComparisonPair(baseline: string, comparison: string): Promise<void> {
+    if (this.outcomeComparisonPair[0] === baseline && this.outcomeComparisonPair[1] === comparison) return;
+    this.outcomeComparisonPair = [baseline, comparison];
+    await this.fetchOutcomeComparison();
   }
 
   async fetchOutcomes(): Promise<void> {
@@ -431,87 +494,96 @@ class AnalyticsStore {
   }
 
   async fetchActivity(): Promise<void> {
-    const version = ++this.versions.activity;
+    const isCurrent = this.exportRequests.activity.begin();
+    const params = this.queryParams;
     this.loading.activity = true;
     this.errors.activity = null;
     try {
-      const result = await fetchAnalyticsActivity(this.queryParams);
-      if (version !== this.versions.activity) return;
+      const result = await fetchAnalyticsActivity(params);
+      if (!isCurrent()) return;
       this.activity = result.data;
       this.coverage.activity = result.coverage;
+      this.exportSlices.activity = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.activity) return;
+      if (!isCurrent()) return;
       console.error('Failed to load analytics activity:', err);
       this.errors.activity = 'Failed to load activity.';
     } finally {
-      if (version === this.versions.activity) {
+      if (isCurrent()) {
         this.loading.activity = false;
       }
     }
   }
 
   async fetchProjects(): Promise<void> {
-    const version = ++this.versions.projects;
+    const isCurrent = this.exportRequests.projects.begin();
+    const params = this.queryParams;
     this.loading.projects = true;
     this.errors.projects = null;
     try {
-      const result = await fetchAnalyticsProjects(this.queryParams);
-      if (version !== this.versions.projects) return;
+      const result = await fetchAnalyticsProjects(params);
+      if (!isCurrent()) return;
       this.projectBreakdowns = result.data;
       this.coverage.projects = result.coverage;
+      this.exportSlices.projects = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.projects) return;
+      if (!isCurrent()) return;
       console.error('Failed to load analytics projects:', err);
       this.errors.projects = 'Failed to load project breakdown.';
     } finally {
-      if (version === this.versions.projects) {
+      if (isCurrent()) {
         this.loading.projects = false;
       }
     }
   }
 
   async fetchTools(): Promise<void> {
-    const version = ++this.versions.tools;
+    const isCurrent = this.exportRequests.tools.begin();
+    const params = this.queryParams;
     this.loading.tools = true;
     this.errors.tools = null;
     try {
-      const result = await fetchAnalyticsTools(this.queryParams);
-      if (version !== this.versions.tools) return;
+      const result = await fetchAnalyticsTools(params);
+      if (!isCurrent()) return;
       this.toolUsage = result.data;
       this.coverage.tools = result.coverage;
+      this.exportSlices.tools = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.tools) return;
+      if (!isCurrent()) return;
       console.error('Failed to load analytics tools:', err);
       this.errors.tools = 'Failed to load tool usage.';
     } finally {
-      if (version === this.versions.tools) {
+      if (isCurrent()) {
         this.loading.tools = false;
       }
     }
   }
 
   async fetchSkills(): Promise<void> {
-    const version = ++this.versions.skills;
+    const isCurrent = this.exportRequests.skills.begin();
+    const params = this.queryParams;
     this.loading.skills = true;
     this.errors.skills = null;
     try {
-      const result = await fetchAnalyticsSkillsDaily(this.queryParams);
-      if (version !== this.versions.skills) return;
+      const result = await fetchAnalyticsSkillsDaily(params);
+      if (!isCurrent()) return;
       this.skillUsageDaily = result.data;
       this.coverage.skills = result.coverage;
+      this.exportSlices.skills = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.skills) return;
+      if (!isCurrent()) return;
       console.error('Failed to load skill analytics:', err);
       this.errors.skills = 'Failed to load skill analytics.';
     } finally {
-      if (version === this.versions.skills) {
+      if (isCurrent()) {
         this.loading.skills = false;
       }
     }
   }
 
   async fetchSkillConsultations(): Promise<void> {
-    const version = ++this.versions.skillConsultations;
+    const isCurrent = this.exportRequests.skillConsultations.begin();
+    const params = this.queryParams;
     this.loading.skillConsultations = true;
     this.errors.skillConsultations = null;
     // WHY: Consultation rows include their filter denominator. Clear them when a new slice starts so a
@@ -519,16 +591,17 @@ class AnalyticsStore {
     this.skillConsultations = null;
     this.coverage.skillConsultations = null;
     try {
-      const result = await fetchAnalyticsSkillsHealth(this.queryParams);
-      if (version !== this.versions.skillConsultations) return;
+      const result = await fetchAnalyticsSkillsHealth(params);
+      if (!isCurrent()) return;
       this.skillConsultations = result.consultations;
       this.coverage.skillConsultations = result.coverage;
+      this.exportSlices.skillConsultations = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.skillConsultations) return;
+      if (!isCurrent()) return;
       console.error('Failed to load skill consultation analytics:', err);
       this.errors.skillConsultations = 'Failed to load skill consultation evidence.';
     } finally {
-      if (version === this.versions.skillConsultations) {
+      if (isCurrent()) {
         this.loading.skillConsultations = false;
       }
     }
@@ -555,40 +628,44 @@ class AnalyticsStore {
   }
 
   async fetchVelocity(): Promise<void> {
-    const version = ++this.versions.velocity;
+    const isCurrent = this.exportRequests.velocity.begin();
+    const params = this.queryParams;
     this.loading.velocity = true;
     this.errors.velocity = null;
     try {
-      const result = await fetchAnalyticsVelocity(this.queryParams);
-      if (version !== this.versions.velocity) return;
+      const result = await fetchAnalyticsVelocity(params);
+      if (!isCurrent()) return;
       this.velocity = result;
       this.coverage.velocity = result.coverage;
+      this.exportSlices.velocity = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.velocity) return;
+      if (!isCurrent()) return;
       console.error('Failed to load analytics velocity:', err);
       this.errors.velocity = 'Failed to load velocity metrics.';
     } finally {
-      if (version === this.versions.velocity) {
+      if (isCurrent()) {
         this.loading.velocity = false;
       }
     }
   }
 
   async fetchAgents(): Promise<void> {
-    const version = ++this.versions.agents;
+    const isCurrent = this.exportRequests.agents.begin();
+    const params = this.queryParams;
     this.loading.agents = true;
     this.errors.agents = null;
     try {
-      const result = await fetchAnalyticsAgents(this.queryParams);
-      if (version !== this.versions.agents) return;
+      const result = await fetchAnalyticsAgents(params);
+      if (!isCurrent()) return;
       this.agentComparison = result.data;
       this.coverage.agents = result.coverage;
+      this.exportSlices.agents = JSON.stringify(params);
     } catch (err) {
-      if (version !== this.versions.agents) return;
+      if (!isCurrent()) return;
       console.error('Failed to load agent comparison:', err);
       this.errors.agents = 'Failed to load agent comparison.';
     } finally {
-      if (version === this.versions.agents) {
+      if (isCurrent()) {
         this.loading.agents = false;
       }
     }
@@ -634,7 +711,21 @@ class AnalyticsStore {
     else navigateToSessionMessage(sessionId, ordinal);
   }
 
+  get canExportOverview(): boolean {
+    return this.canExport(overviewExportPanels);
+  }
+
+  get canExportSkills(): boolean {
+    return this.canExport(skillsExportPanels);
+  }
+
+  private canExport(panels: readonly ExportPanel[]): boolean {
+    const slice = JSON.stringify(this.queryParams);
+    return panels.every(panel => this.exportSlices[panel] === slice && !this.loading[panel] && !this.errors[panel]);
+  }
+
   exportCsv(): void {
+    if (!this.canExportOverview) return;
     const csv = buildAnalyticsCsv({
       generatedAt: new Date().toISOString(),
       filters: this.filters,
@@ -650,6 +741,7 @@ class AnalyticsStore {
 
   /** The Skills sub-view's export: daily invocation volume and consultation evidence. */
   exportSkillsCsv(): void {
+    if (!this.canExportSkills) return;
     const csv = buildAnalyticsCsv({
       generatedAt: new Date().toISOString(),
       filters: this.filters,

@@ -48,8 +48,19 @@ concurrently. The runtime initializes the schema before binding HTTP, then runs
 warmup after the listener opens. It yields between trace backfill batches and
 watcher sweep files, and attaches live watchers before the initial sweep. Health
 reports warmup progress independently of HTTP liveness. Bind failure and shutdown
-stop listeners, timers, SSE clients, watchers, quota work, and SQLite before
-releasing ownership.
+stop listeners, timers, SSE clients, watchers, quota work, read workers, and
+SQLite before releasing ownership.
+
+The Analytics and Usage routes run their reads on a pool of worker threads
+(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 3). Each worker
+opens its own query-only connection, a WAL reader beside the main thread's writer,
+and runs the named reads in `src/analytics/read-tasks.ts`. A page's parallel
+requests therefore run side by side, and ingestion on the main thread does not
+wait behind them. Workers start on demand and exit after ten idle minutes,
+returning their memory (each warm worker holds a few hundred MB). A read task must not write: the worker's connection rejects
+it, so the one write these routes need, the skill catalog snapshot refresh,
+runs on the main thread before dispatch. Without a running pool (tests, CLI, or
+`AGENTMONITOR_READ_WORKERS=0`) the same tasks run inline.
 
 ## API And CLI Boundaries
 
@@ -139,6 +150,18 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   demand; the removed trace/observation/score/prompt warehouse is not recreated.
 - **Persisted insight output:** generated insights retain the scope and coverage
   evidence used to create them.
+- **Model-use rollup:** `model_use_quarter_hours` holds each agent's first use of
+  each model per UTC quarter hour, the input to the change markers, folded from
+  `events` up to the id recorded in `analytics_rollup_state`
+  (`src/db/model-use-rollup.ts`). A read adds the events after that id, so it is
+  exact between folds. Triggers on `events` mark it dirty when a folded event that
+  counts is deleted, or its agent, model, source or time changes; inserts never
+  fire them, because `AUTOINCREMENT` ids always land after the folded range. A
+  dirty rollup, a changed definition or a missing trigger makes reads scan every
+  event, and the writer's next fold (startup warmup, then every minute) discards
+  and rebuilds it in short chunks. Bulk rewrites (data migrations, fragment
+  pruning) drop the triggers first with `suspendModelUseRollup`, since any
+  trigger on `events` makes each deleted row cost about five times as much.
 
 Source events and parsed session rows remain authoritative. Derived summaries must
 be rebuildable and must never silently replace their inputs.
@@ -280,7 +303,11 @@ size, nanosecond mtime, and `parser_version` match the recorded state is skipped
 without a read; a cleared hash or a `parser_version` mismatch forces a full
 re-parse (bypassing in-memory watcher checkpoints and forcing live
 `session_turns`/`session_items` rebuilds even when `messages.content` is
-unchanged). During runtime, the Claude and Codex watcher passes check
+unchanged). Shared decoders in `src/parser/shared-decoders.ts` and
+`src/parser/codex-subagent-boundary.ts` share transcript record interpretation (inherited-history boundary, Codex `token_count`
+envelope, paginated-family detection, Codex session-id derivation, and Claude
+child-agent identity, project derivation, and mode aggregation) across both `src/parser/`
+and `src/import/`. During runtime, the Claude and Codex watcher passes check
 `import_state` staleness on every file pass and trigger a throttled per-file
 event import via `src/watcher/import-scheduler.ts` (`AGENTMONITOR_IMPORT_THROTTLE_SECONDS`,
 default 30s), reusing the bytes or per-member read cache already read by the
@@ -316,10 +343,12 @@ deleting rows or bumping stored `parser_version`.
 
 Antigravity importer and watcher share one read-only SQLite snapshot
 reader with bounded `SQLITE_BUSY` retries (`src/import/antigravity/snapshot.ts`)
-and one WAL-aware hash token folding `.db`, `.db-wal`, `.db-shm`,
-`conversation_summaries.db` (+ `-wal`), and `transcript_full.jsonl` /
+and one WAL-aware hash token folding `.db`, committed `.db-wal` frames, the
+conversation's `conversation_summaries.db` row, and `transcript_full.jsonl` /
 `transcript.jsonl`, so WAL-only writes update both browser and event/usage
-projections without waiting for a checkpoint, while keeping
+projections without waiting for a checkpoint. The token leaves out `.db-shm` and
+an empty `.db-wal`: any reader, the sync included, creates them, and counting
+them re-parsed unchanged conversations. It also keeps
 `watched_files.parser_version` and `import_state.parser_version` independent so
 each pipeline can upgrade without forcing a full re-parse of the other. Antigravity generation events key
 by stable identity (`messageId`, then `providerAssignedMessageId`, then

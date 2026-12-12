@@ -5,10 +5,11 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { startSession, stopSession } from './session.js';
 import { zstdCompressSync } from 'node:zlib';
-import { runProbe, snapshotPrefix } from './probe.js';
+import { runProbe, snapshotPrefix, SUITE_TMP } from './probe.js';
 import { compareReaders } from './reader-differential.js';
 import { comparePipelines, PIPELINES_COPY_DIR, PIPELINES_DIR, PIPELINES_MODES, PIPELINES_TABLES } from './pipeline-differential.js';
 
@@ -50,6 +51,99 @@ function keep<T extends { directory?: string; session?: string | null }>(result:
 }
 const removeCreated = () => { for (const dir of created) fs.rmSync(dir, { recursive: true, force: true }); };
 const probe = (...args: Parameters<typeof runProbe>) => runProbe(...args).then(keep);
+
+test('ingestion reports Antigravity SQLite coverage and detects a WAL-only change', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-antigravity-ingestion-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const antigravityDir = path.join(home, 'antigravity');
+  const conversations = path.join(antigravityDir, 'conversations');
+  const target = path.join(home, 'agentmonitor.db');
+  const sessionIds = ['11111111', '22222222', '33333333', '44444444'].map(prefix => `${prefix}-0000-0000-0000-000000000000`);
+  const [currentId, missingId, unseenId, excludedId] = sessionIds;
+  const prompt = 'Synthetic Antigravity probe message';
+  fs.mkdirSync(conversations, { recursive: true });
+  const createConversation = (id: string, directory = conversations) => {
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, `${id}.db`);
+    const db = new Database(file);
+    db.exec('CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB)');
+    db.prepare('INSERT INTO steps VALUES (0, 14, 3, ?, NULL)').run(Buffer.from('080e20032a0208019a01020801', 'hex'));
+    db.close();
+    const logs = path.join(antigravityDir, 'brain', id, '.system_generated', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, 'transcript_full.jsonl'), JSON.stringify({
+      step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE',
+      created_at: '2026-11-26T04:00:00Z', content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>`,
+    }) + '\n');
+    return file;
+  };
+  const currentFile = createConversation(currentId);
+  createConversation(missingId);
+  const source = new Database(currentFile);
+  try {
+    source.pragma('journal_mode = WAL');
+    source.pragma('wal_autocheckpoint = 0');
+    assert.equal(source.prepare('SELECT count(*) FROM steps').pluck().get(), 1);
+    const env = { PATH: process.env.PATH, HOME: home, AGENTMONITOR_DB_PATH: target };
+    execFileSync(process.execPath, [
+      'dist/cli.js', '--db-path', target, 'sync', 'sessions', '--source', 'antigravity', '--antigravity-dir', antigravityDir, '--json',
+    ], { env, encoding: 'utf8' });
+    const db = new Database(target, { fileMustExist: true });
+    try {
+      assert.equal(db.prepare('SELECT count(*) FROM import_state WHERE source = ? AND file_mtime IS NULL').pluck().get('antigravity'), 2);
+      assert.equal(db.prepare('SELECT count(*) FROM browsing_sessions WHERE agent = ?').pluck().get('antigravity'), 2);
+      assert.equal(db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(missingId).changes, 1);
+    } finally { db.close(); }
+    createConversation(unseenId);
+    createConversation(excludedId, path.join(conversations, 'excluded'));
+
+    const claudeDir = path.join(home, 'claude');
+    const codexHome = path.join(home, 'codex');
+    const before = digest(target);
+    const invoke = (args: string[], root: string) => {
+      const run = spawnSync(process.execPath, [
+        '--import', 'tsx', 'scripts/verify/cli.ts', 'probe', 'ingestion', '--db', target,
+        '--claude-dir', claudeDir, '--codex-home', codexHome, ...args, '--json',
+      ], { encoding: 'utf8', env: { ...env, AGENTMONITOR_ANTIGRAVITY_DIR: root, AGENTMONITOR_SYNC_EXCLUDE_PATTERNS: 'excluded' } });
+      assert.ifError(run.error);
+      const result = JSON.parse(run.stdout) as Awaited<ReturnType<typeof runProbe>>;
+      if (result.directory) t.after(() => fs.rmSync(result.directory, { recursive: true, force: true }));
+      assert.equal(run.status, 0, result.errors?.join(' ') ?? run.stderr);
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      for (const privateValue of [...sessionIds, prompt]) assert.ok(!run.stdout.includes(privateValue));
+      return result.observations;
+    };
+    const current = invoke([], antigravityDir);
+    assert.deepEqual(current.antigravity, {
+      discovered: 3,
+      import_state: { unchanged: 2, changed_since_import: 0, invalidated: 0, never_imported: 1, fingerprint_unavailable: 0 },
+      watcher: { parsed: 2, skipped: 0, error: 0, unwatched: 1 },
+      missing_browser_projection: 1,
+    });
+    assert.deepEqual(current.discovery, {
+      claude_dir: claudeDir, codex_home: codexHome, antigravity_dir: antigravityDir,
+      exclude_patterns: ['excluded'], matches_running_service: 'unknown',
+    });
+
+    const stamp = fs.statSync(currentFile, { bigint: true });
+    source.exec('INSERT INTO steps SELECT 1, step_type, status, step_payload, metadata FROM steps WHERE idx = 0');
+    const changedStamp = fs.statSync(currentFile, { bigint: true });
+    assert.equal(changedStamp.mtimeNs, stamp.mtimeNs);
+    assert.equal(changedStamp.size, stamp.size);
+    const wal = `${currentFile}-wal`;
+    assert.ok(fs.statSync(wal).size > 0);
+    const walBefore = digest(wal);
+    const changed = invoke(['--antigravity-dir', path.relative(process.cwd(), antigravityDir), '--exclude', ''], path.join(home, 'empty'));
+    assert.deepEqual(changed.antigravity, {
+      discovered: 4,
+      import_state: { unchanged: 1, changed_since_import: 1, invalidated: 0, never_imported: 2, fingerprint_unavailable: 0 },
+      watcher: { parsed: 2, skipped: 0, error: 0, unwatched: 2 },
+      missing_browser_projection: 1,
+    });
+    assert.equal(digest(wal), walBefore);
+    assert.equal(digest(target), before);
+  } finally { source.close(); }
+});
 
 test('probes report observations a wrong answer would contradict', { timeout: 240_000 }, async t => {
   t.after(removeCreated);
@@ -147,27 +241,52 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
 
   await t.test('the deadline also kills what the worker started', async () => {
     // WHY: Killing only the worker would leave its child test suite running.
-    const recorder = /^\S*node\s.*--import \.\/scripts\/verify\/record-sql\.ts/;
-    const running = () => execFileSync('ps', ['-A', '-o', 'args='], { encoding: 'utf8' }).split('\n').filter(line => recorder.test(line.trim()));
-    assert.deepEqual(running(), [], 'no recorder run before the test');
-    const started = (async () => {
-      for (let i = 0; i < 200 && !running().length; i++) await new Promise(resolve => setTimeout(resolve, 50));
-      return running().length > 0;
-    })();
-    const result = await probe('index-audit', { db: fixture, timeoutMs: 6_000 });
-    assert.equal(await started, true, 'the suite must have started before the deadline');
+    const recorderImport = ' --import ./scripts/verify/record-sql.ts ';
+    const running = () => {
+      const output = execFileSync('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'args='], { encoding: 'utf8' });
+      return Array.from(output.matchAll(/^ *([0-9]+) +([0-9]+) +([0-9]+) +(\S+) *(.*)$/gm),
+        ([, pid, parent, group, status, args]) => ({ pid: Number(pid), parent: Number(parent), group: Number(group), status, args }))
+        .filter(({ status }) => !status.startsWith('Z'));
+    };
+    let worker: ReturnType<typeof running>[number] | undefined;
+    let sawRecorder = false;
+    let finished = false;
+    const pending = probe('index-audit', { db: fixture, timeoutMs: 6_000 }).finally(() => { finished = true; });
+    let result: Awaited<typeof pending>;
+    try {
+      while (!finished) {
+        const processes = running();
+        worker ??= processes.find(({ parent, args }) => parent === process.pid && args.includes('/scripts/verify/probe-worker.ts '));
+        sawRecorder = processes.some(({ group, args }) => group === worker?.group && args.includes(recorderImport));
+        if (sawRecorder) break;
+        await delay(50);
+      }
+    } finally { result = await pending; }
+
+    assert.ok(worker, 'the probe started a worker');
+    assert.ok(worker.args.endsWith(' ' + path.join(result.directory, 'request.json')), 'the observed worker belongs to this probe');
+    assert.equal(worker.group, worker.pid, 'the worker is its group leader');
+    assert.equal(sawRecorder, true, 'the recorder must start in the worker group before the deadline');
     assert.equal(result.status, 'blocked');
     assert.match(result.errors.join(' '), /deadline/);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    assert.deepEqual(running(), [], 'the test suite died with the worker');
+    const workerGroup = worker.group;
+    const members = () => running().filter(({ group }) => group === workerGroup);
+    let remaining = members();
+    for (let i = 0; remaining.length && i < 10; i++) {
+      await delay(50);
+      remaining = members();
+    }
+    assert.deepEqual(remaining.map(({ pid }) => pid), [], 'the worker group has no living processes after the deadline');
     assert.equal(result.cleanup, 'complete');
-    assert.equal(fs.existsSync(path.join(result.directory, 'suite-tmp')), false, 'the killed suite leaves no temp files');
+    assert.equal(fs.existsSync(path.join(result.directory, SUITE_TMP)), false, 'the killed suite leaves no temp files');
   });
 
   await t.test('ingestion classifies each transcript against import and watcher state', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-probe-home-'));
     const previous = process.env.AGENTMONITOR_CLAUDE_DIR;
+    const previousAntigravity = process.env.AGENTMONITOR_ANTIGRAVITY_DIR;
     const previousExcludes = process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS;
+    const antigravityDir = path.join(home, 'antigravity');
     try {
       const projects = path.join(home, '.claude', 'projects', 'proj');
       fs.mkdirSync(projects, { recursive: true });
@@ -196,6 +315,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       db.close();
 
       process.env.AGENTMONITOR_CLAUDE_DIR = path.join(home, '.claude');
+      process.env.AGENTMONITOR_ANTIGRAVITY_DIR = antigravityDir;
       process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS = 'excluded';
       fs.mkdirSync(path.join(projects, 'excluded'));
       fs.writeFileSync(path.join(projects, 'excluded', 'hidden.jsonl'), '{}\n');
@@ -212,7 +332,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.deepEqual(types(result.observations.codex).read, { session_meta: 2 });
       assert.deepEqual(result.observations.discovery, {
         claude_dir: path.join(home, '.claude'), codex_home: path.join(home, '.codex'),
-        exclude_patterns: ['excluded'], matches_running_service: 'unknown',
+        antigravity_dir: antigravityDir, exclude_patterns: ['excluded'], matches_running_service: 'unknown',
       });
       const override = await probe('ingestion', {
         db: copy, claudeDir: path.join(home, '.claude'), codexHome: path.join(home, '.codex'), excludePatterns: [],
@@ -235,6 +355,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
 
     } finally {
       if (previous === undefined) delete process.env.AGENTMONITOR_CLAUDE_DIR; else process.env.AGENTMONITOR_CLAUDE_DIR = previous;
+      if (previousAntigravity === undefined) delete process.env.AGENTMONITOR_ANTIGRAVITY_DIR; else process.env.AGENTMONITOR_ANTIGRAVITY_DIR = previousAntigravity;
       if (previousExcludes === undefined) delete process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS; else process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS = previousExcludes;
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -650,6 +771,101 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(claude.spawn_calls_named_share, 0.5);
       assert.equal(digest(source), before, 'a read probe must not modify the database');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  await t.test('outcome-comparison reports controlled cells, rejects invalid flags, and never writes the database', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-outcome-comparison-cli-'));
+    const evidence: string[] = [];
+    try {
+      const source = path.join(dir, 'source.db');
+      fs.copyFileSync(fixture, source);
+      const db = new Database(source);
+      const at = (day: number, hour: number, minute = 0, second = 0) => new Date(Date.UTC(2026, 5, day, hour, minute, second)).toISOString();
+      const alpha = path.join(dir, 'alpha');
+      db.prepare('INSERT INTO git_repos (root, last_scanned_at, github_repo) VALUES (?, ?, ?)').run(alpha, at(20, 0), 'owner/alpha');
+      const commitRow = db.prepare(`INSERT INTO git_commits (repo_root, sha, authored_at, committed_at, author_name, author_email, subject, landing)
+        VALUES (?, ?, ?, ?, 'Dev', 'dev@example.com', ?, 'merged')`);
+      const session = db.prepare(`INSERT INTO browsing_sessions (id, agent, integration_mode, cwd, title, started_at, ended_at, message_count, user_message_count)
+        VALUES (?, ?, ?, ?, 'work', ?, ?, 10, 1)`);
+      let ordinal = 100;
+      const message = db.prepare("INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES (?, ?, 'assistant', '[]', ?)");
+      const call = db.prepare('INSERT INTO tool_calls (message_id, session_id, tool_name, tool_use_id, input_json) VALUES (?, ?, ?, ?, ?)');
+      const resultItem = db.prepare("INSERT INTO session_items (session_id, ordinal, source_item_id, kind, status, payload_json) VALUES (?, 0, ?, 'tool_result', 'success', ?)");
+      const usage = db.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, project, tokens_in, tokens_out, cost_usd, client_timestamp, source)
+        VALUES (?, ?, 'llm_response', 'claude-opus-5-5', 'alpha', ?, 0, ?, ?, 'import')`);
+      const pr = db.prepare(`INSERT INTO github_pull_requests (repo, number, state, merged_at, created_at, checked_at, additions, deletions, changed_files, commit_count, author_is_bot, details_at)
+        VALUES ('owner/alpha', ?, 'MERGED', ?, ?, ?, ?, 0, 1, 1, 0, ?)`);
+      const member = db.prepare("INSERT INTO github_pull_request_commits (repo, number, sha, source) VALUES ('owner/alpha', ?, ?, 'github')");
+
+      for (const [num, usd, hour] of [[1, 6, 8], [2, 8, 10]] as const) {
+        const sid = `cmp-c-${num}`;
+        const sha = `aaaa11110${num}`;
+        session.run(sid, 'claude', 'claude-jsonl', alpha, at(10, hour), at(10, hour + 1));
+        usage.run(sid, 'claude_code', usd * 1000, usd, at(10, hour, 5));
+        const msgId = Number(message.run(sid, ordinal++, at(10, hour, 10)).lastInsertRowid);
+        call.run(msgId, sid, 'Bash', `toolu_${sha}`, JSON.stringify({ command: `git commit -m "feat: ${num}"` }));
+        commitRow.run(alpha, sha, at(10, hour, 10, 20), at(10, hour, 10, 20), `feat: ${num}`);
+        pr.run(num, at(10, hour + 1), at(10, hour, 15), at(20, 0), 100, at(20, 0));
+        member.run(num, sha);
+      }
+      for (const [num, usd, hour] of [[3, 3, 12], [4, 5, 14]] as const) {
+        const sid = `01990000-0000-7000-8000-00000000100${num}`;
+        const sha = `cccc11110${num}`;
+        session.run(sid, 'codex', 'codex-jsonl', alpha, at(10, hour), at(10, hour + 1));
+        usage.run(sid, 'codex', usd * 1000, usd, at(10, hour, 5));
+        const msgId = Number(message.run(sid, ordinal++, at(10, hour, 10)).lastInsertRowid);
+        call.run(msgId, sid, 'exec_command', `call_${sha}`, JSON.stringify({ cmd: 'git commit -F msg.txt' }));
+        resultItem.run(sid, `call_${sha}:result`, JSON.stringify({ output: `[feat/${num} ${sha}] feat: ${num}` }));
+        commitRow.run(alpha, sha, at(10, hour, 10, 20), at(10, hour, 10, 20), `feat: ${num}`);
+        pr.run(num, at(10, hour + 1), at(10, hour, 15), at(20, 0), 100, at(20, 0));
+        member.run(num, sha);
+      }
+      db.pragma('wal_checkpoint(TRUNCATE)');
+      db.close();
+
+      const before = digest(source);
+      const invoke = (...args: string[]) => {
+        const child = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args, '--json'], {
+          encoding: 'utf8',
+          env: { ...process.env, AGENTMONITOR_TIMEZONE: 'UTC' },
+        });
+        const output = JSON.parse(child.stdout);
+        if (output.directory) evidence.push(output.directory);
+        return { exit: child.status, output };
+      };
+
+      const strict = invoke('probe', 'outcome-comparison', '--db', source, '--from', '2026-06-10', '--to', '2026-06-10');
+      assert.equal(strict.exit, 0, JSON.stringify(strict.output.errors));
+      assert.equal(strict.output.measurements.summary.status, 'insufficient_overlap');
+      assert.equal(strict.output.measurements.insufficient_cells.length, 1);
+
+      const compared = invoke(
+        'probe', 'outcome-comparison', '--db', source,
+        '--from', '2026-06-10', '--to', '2026-06-10', '--min-cell-prs', '2', '--pair', 'claude_code,codex',
+      );
+      assert.equal(compared.exit, 0, JSON.stringify(compared.output.errors));
+      assert.equal(compared.output.measurements.summary.status, 'comparable');
+      assert.equal(compared.output.measurements.summary.controlled.weighted_diff_usd, -3);
+      assert.deepEqual(compared.output.measurements.pair, { baseline: 'claude', comparison: 'codex' });
+
+      for (const args of [
+        ['probe', 'outcome-comparison', '--from', '2026-02-30'],
+        ['probe', 'outcome-comparison', '--from', '2026-06-12', '--to', '2026-06-10'],
+        ['probe', 'outcome-comparison', '--min-cell-prs', '0'],
+        ['probe', 'outcome-comparison', '--pair', 'claude_code,claude'],
+        ['probe', 'health', '--from', '2026-06-10'],
+        ['list', '--min-cell-prs', '2'],
+      ]) {
+        const rejected = invoke(...args);
+        assert.equal(rejected.exit, 2);
+        assert.equal(rejected.output.status, 'blocked');
+      }
+
+      assert.equal(digest(source), before, 'outcome-comparison must never modify the database');
+    } finally {
+      for (const directory of evidence) fs.rmSync(directory, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('readers digests every item from a copy, matches itself, and names a one-byte change', async () => {

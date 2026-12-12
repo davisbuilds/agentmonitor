@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { provenance, repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
+import { defaultDbPath } from '../../src/db-path.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -40,11 +41,12 @@ export const probes = [
   {
     id: 'ingestion',
     target: 'installed',
-    description: 'Import and watcher state against the transcripts discoverable now: unstamped, pending, unwatched, missing browser projections, and record types the parsers do not know',
+    description: 'Import state, watcher state, and missing browser projections for discoverable Claude and Codex transcripts and Antigravity SQLite conversations',
     limits: [
       'Counts and resolved discovery scope only; no transcript content or individual file paths',
-      'Claude and Codex transcripts; Antigravity is not inspected',
-      'Record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
+      'Claude and Codex record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
+      'Antigravity compares the importer fingerprint, including WAL, SHM, and related summary and transcript data; live inputs can change during the scan',
+      'Missing browser projections count files the watcher marked parsed; Antigravity can parse a conversation with no browsable messages',
     ],
     deadline_ms: 60_000,
   },
@@ -56,6 +58,17 @@ export const probes = [
       'Times the product statements on a separate read-only connection, not through the HTTP server',
       'Omits the idle-session update the endpoint performs before reading',
       'Row counts only; result values are not recorded',
+    ],
+    deadline_ms: 120_000,
+  },
+  {
+    id: 'outcome-comparison',
+    target: 'installed',
+    description: 'Controlled cost-per-outcome comparison across agents within (project, size_bucket) cells, reporting mix-weighted vs uncontrolled medians, overlap coverage, mixed-agent PRs, unknown-size PRs, and cells too small to compare',
+    limits: [
+      'Read-only connection; no session IDs, pull request numbers, commit SHAs, or transcript content are recorded',
+      'Uses getAnalyticsOutcomes attribution and SIZE_BUCKETS over merged pull requests; mixed-agent and unknown-size PRs are separated rather than forced into single-agent cells',
+      'Controlled differences cover only (project, size_bucket) cells where both agents meet --min-cell-prs (default 3); non-overlapping cells are reported separately',
     ],
     deadline_ms: 120_000,
   },
@@ -184,6 +197,11 @@ export interface ProbeOptions {
   url?: string;
   agent?: string;
   since?: string;
+  from?: string;
+  to?: string;
+  project?: string;
+  minCellPrs?: number;
+  pair?: [string, string];
   runs?: number;
   appendLines?: number;
   transcript?: string;
@@ -195,6 +213,7 @@ export interface ProbeOptions {
   retainTranscripts?: boolean;
   claudeDir?: string;
   codexHome?: string;
+  antigravityDir?: string;
   excludePatterns?: string[];
   convertCopy?: string;
   signal?: AbortSignal;
@@ -229,8 +248,8 @@ export function installedDatabase(): DatabaseTarget {
     cli = fs.realpathSync(absolute ?? path.join(path.dirname(binary), relative!));
   }
   const root = path.dirname(path.dirname(cli));
-  const file = path.join(root, 'data', 'agentmonitor.db');
-  if (!fs.existsSync(file)) throw new Error(`Installed amon at ${root} has no data/agentmonitor.db`);
+  const file = defaultDbPath(root);
+  if (!fs.existsSync(file)) throw new Error(`Installed amon at ${root} has no database at ${file}`);
   return { kind: 'installed', path: fs.realpathSync(file), resolved_by: `which amon -> ${cli}` };
 }
 
@@ -315,6 +334,7 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     ...options,
     claudeDir: absolute(options.claudeDir ?? (process.env.AGENTMONITOR_CLAUDE_DIR?.trim() || path.join(os.homedir(), '.claude'))),
     codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
+    antigravityDir: absolute(options.antigravityDir ?? (process.env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim() || path.join(os.homedir(), '.gemini', 'antigravity-cli'))),
   };
   const result = {
     schema_version: 1,

@@ -521,6 +521,110 @@ export interface AnalyticsOutcomes {
   coverage: OutcomeCoverage;
 }
 
+export interface AgentOutcomeStats {
+  prs: number;
+  median_usd: number | null;
+  p25_usd: number | null;
+  p75_usd: number | null;
+  mean_usd: number | null;
+  total_usd: number;
+  median_tokens: number | null;
+  usd_per_mtok: number | null;
+  zero_cost_prs: number;
+}
+
+export interface AgentOverallOutcomeSummary extends AgentOutcomeStats {
+  agent: string;
+  sized_prs: number;
+  unknown_size_prs: number;
+}
+
+export interface ComparableOutcomeCell {
+  project: string;
+  size_bucket: SizeBucket;
+  baseline: AgentOutcomeStats;
+  comparison: AgentOutcomeStats;
+  median_diff_usd: number;
+  median_ratio: number | null;
+  combined_prs: number;
+  combined_weight: number;
+  overlap_weight: number;
+}
+
+export interface InsufficientOutcomeCell {
+  project: string;
+  size_bucket: SizeBucket;
+  reason: 'below_min_cell_prs';
+  baseline: AgentOutcomeStats;
+  comparison: AgentOutcomeStats;
+}
+
+export interface SingleAgentOutcomeCell {
+  project: string;
+  size_bucket: SizeBucket;
+  present_agent: string;
+  stats: AgentOutcomeStats;
+}
+
+export interface AnalyticsOutcomeComparison {
+  pair: { baseline: string; comparison: string };
+  min_cell_prs: number;
+  total_attributed_merged_prs: number;
+  single_agent_prs: number;
+  mixed_agent: {
+    prs: number;
+    share: number | null;
+    median_usd: number | null;
+    total_usd: number;
+    by_agent_set: Array<{ agents: string[]; prs: number; median_usd: number | null }>;
+  };
+  unknown_size: {
+    prs: number;
+    share: number | null;
+    median_usd: number | null;
+    by_agent: Record<string, { prs: number; median_usd: number | null }>;
+  };
+  agents: AgentOverallOutcomeSummary[];
+  summary: {
+    status: 'comparable' | 'insufficient_overlap';
+    reason: string | null;
+    comparable_cells: number;
+    comparable_prs: { baseline: number; comparison: number; total: number };
+    coverage: {
+      comparable_share_of_baseline_prs: number | null;
+      comparable_share_of_comparison_prs: number | null;
+      comparable_share_of_pair_prs: number | null;
+    };
+    controlled: {
+      weighted_baseline_median_usd: number | null;
+      weighted_comparison_median_usd: number | null;
+      weighted_diff_usd: number | null;
+      weighted_ratio: number | null;
+      overlap_weighted_baseline_median_usd: number | null;
+      overlap_weighted_comparison_median_usd: number | null;
+      overlap_weighted_diff_usd: number | null;
+      overlap_weighted_ratio: number | null;
+    };
+    raw_uncontrolled: {
+      baseline_median_usd: number | null;
+      comparison_median_usd: number | null;
+      diff_usd: number | null;
+      ratio: number | null;
+    };
+  };
+  comparable_cells: ComparableOutcomeCell[];
+  insufficient_cells: InsufficientOutcomeCell[];
+  single_agent_cells: SingleAgentOutcomeCell[];
+  filter: { date_from: string | null; date_to: string | null; project: string | null };
+  coverage: {
+    observable_share: number | null;
+    github_merged: number | null;
+    github_linked: number | null;
+    truncated_commit_lists: number;
+    membership: { github: number; local: number; none: number };
+  };
+}
+
 export interface AnalyticsChangeMarkers {
   markers: ChangeMarker[];
 }
@@ -1328,6 +1432,13 @@ export async function fetchSessionGitActivity(sessionId: string): Promise<Sessio
 export async function fetchAnalyticsOutcomes(params: Record<string, string | number | undefined> = {}): Promise<AnalyticsOutcomes> {
   const res = await fetch(`/api/v2/analytics/outcomes${qs(params)}`);
   return checkedJson(res, 'fetchAnalyticsOutcomes');
+}
+
+export async function fetchAnalyticsOutcomeComparison(
+  params: Record<string, string | number | undefined> = {},
+): Promise<AnalyticsOutcomeComparison> {
+  const res = await fetch(`/api/v2/analytics/outcome-comparison${qs(params)}`);
+  return checkedJson(res, 'fetchAnalyticsOutcomeComparison');
 }
 
 export async function fetchAnalyticsChangeMarkers(params: Record<string, string | number | undefined> = {}): Promise<AnalyticsChangeMarkers> {

@@ -297,6 +297,45 @@ test('the shared project filter scopes the skill volume chart on Skills', async 
   await expect(page).toHaveURL(/view=skills/);
 });
 
+const csvViews = [
+  { view: 'overview', file: 'analytics', endpoint: '/api/v2/analytics/projects', error: 'Failed to load project breakdown.' },
+  { view: 'skills', file: 'skills', endpoint: '/api/v2/analytics/skills/daily', error: 'Failed to load skill analytics.' },
+  { view: 'usage', file: 'usage', endpoint: '/api/v2/usage/overview', error: 'Failed to load usage data.' },
+];
+
+for (const { view, file, endpoint, error } of csvViews) {
+  test(`${view} CSV waits for the selected range and recovers after a failed load`, async ({ page }) => {
+    await page.goto(`${baseUrl}/app/#analytics?view=${view}`);
+    const exportButton = page.getByRole('button', { name: 'Export CSV' });
+    await expect(exportButton).toBeEnabled();
+
+    const requestedFrom = Promise.withResolvers<string>();
+    const unblock = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === endpoint, async route => {
+      requestedFrom.resolve(new URL(route.request().url()).searchParams.get('date_from')!);
+      await unblock.promise;
+      await route.fulfill({ status: 500, json: { error: 'fixture error' } });
+    }, { times: 1 });
+
+    await page.getByRole('button', { name: '7D', exact: true }).click();
+    const from = await requestedFrom.promise;
+    try {
+      await expect(exportButton).toBeDisabled();
+    } finally {
+      unblock.resolve();
+    }
+    await expect(page.getByText(error, { exact: true }).first()).toBeVisible();
+    await expect(exportButton).toBeDisabled();
+
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(exportButton).toBeEnabled();
+    const [download] = await Promise.all([page.waitForEvent('download'), exportButton.click()]);
+    expect(download.suggestedFilename()).toMatch(new RegExp(`^agentmonitor-${file}-${from}-to-.*\\.csv$`));
+    const csv = await fs.promises.readFile(await download.path(), 'utf8');
+    expect(csv).toContain(`Filters,From,${from}\n`);
+  });
+}
+
 test('Git shows where the spend went, and what that rests on', async ({ page }) => {
   // WHY: Seed spending without stored calls so the chart exercises a meaningful unmatched total.
   const usage = getDb().prepare(`INSERT INTO events (session_id, agent_type, event_type, model, project, tokens_in, cost_usd, client_timestamp, source)
@@ -338,4 +377,100 @@ test('Git keeps merged pull requests\' figures when their spend came before the 
   await expect(section.getByTestId('outcome-segment')).toHaveCount(0);
   await expect(section.getByRole('list', { name: 'Median cost by pull request size' })).toBeVisible();
   await expect(section.getByText('all spend over')).toHaveCount(0);
+});
+
+test('Git shows controlled agent comparison cells, switches pairs, and reports insufficient overlap honestly', async ({ page }) => {
+  await page.route('**/api/v2/analytics/outcomes*', route => route.fulfill({ json: {
+    total_usd: 120,
+    spend: [{ outcome: 'merged_pr', usd: 120, share: 1 }],
+    merged_prs: { prs: 10, median_usd: 7.5, p25_usd: 4, p75_usd: 11, p90_usd: 15, all_in_usd: 12 },
+    weeks: [],
+    sizes: [{ bucket: '<200', prs: 10, median_usd: 7.5 }],
+    unknown_size: 0,
+    projects: [{ project: 'alpha', prs: 10, median_usd: 7.5, pooled_usd: 7.5 }],
+    coverage: { observable_share: 1, lookups: true, github_merged: 10, github_linked: 10, truncated_commit_lists: 0, membership: { github: 10, local: 0, none: 0 } },
+  } }));
+  await page.route('**/api/v2/analytics/outcome-comparison*', route => {
+    const url = new URL(route.request().url());
+    const baseline = url.searchParams.get('baseline') ?? 'claude';
+    const comparison = url.searchParams.get('comparison') ?? 'codex';
+    const agents = [
+      { agent: 'claude', sized_prs: 5, unknown_size_prs: 0, prs: 5, median_usd: 8, p25_usd: 6, p75_usd: 10, mean_usd: 8, total_usd: 40, median_tokens: 10000, usd_per_mtok: 800, zero_cost_prs: 0 },
+      { agent: 'codex', sized_prs: 4, unknown_size_prs: 0, prs: 4, median_usd: 5, p25_usd: 4, p75_usd: 6, mean_usd: 5, total_usd: 20, median_tokens: 8000, usd_per_mtok: 625, zero_cost_prs: 0 },
+      { agent: 'antigravity', sized_prs: 2, unknown_size_prs: 0, prs: 2, median_usd: 4, p25_usd: 3, p75_usd: 5, mean_usd: 4, total_usd: 8, median_tokens: 9000, usd_per_mtok: 444, zero_cost_prs: 0 },
+    ];
+    if (comparison === 'antigravity') {
+      return route.fulfill({ json: {
+        pair: { baseline, comparison },
+        min_cell_prs: 3,
+        total_attributed_merged_prs: 12,
+        single_agent_prs: 11,
+        mixed_agent: { prs: 1, share: 0.0833, median_usd: 19, total_usd: 19, by_agent_set: [{ agents: ['claude', 'codex'], prs: 1, median_usd: 19 }] },
+        unknown_size: { prs: 0, share: 0, median_usd: null, by_agent: {} },
+        agents,
+        summary: {
+          status: 'insufficient_overlap',
+          reason: 'No (project, size_bucket) cell has at least 3 single-agent merged PRs for both claude and antigravity',
+          comparable_cells: 0,
+          comparable_prs: { baseline: 0, comparison: 0, total: 0 },
+          coverage: { comparable_share_of_baseline_prs: 0, comparable_share_of_comparison_prs: 0, comparable_share_of_pair_prs: 0 },
+          controlled: { weighted_baseline_median_usd: null, weighted_comparison_median_usd: null, weighted_diff_usd: null, weighted_ratio: null, overlap_weighted_baseline_median_usd: null, overlap_weighted_comparison_median_usd: null, overlap_weighted_diff_usd: null, overlap_weighted_ratio: null },
+          raw_uncontrolled: { baseline_median_usd: 8, comparison_median_usd: 4, diff_usd: -4, ratio: 0.5 },
+        },
+        comparable_cells: [],
+        insufficient_cells: [{
+          project: 'alpha',
+          size_bucket: '<200',
+          reason: 'below_min_cell_prs',
+          baseline: agents[0],
+          comparison: agents[2],
+        }],
+        single_agent_cells: [],
+        filter: { date_from: null, date_to: null, project: null },
+        coverage: { observable_share: 1, github_merged: 12, github_linked: 12, truncated_commit_lists: 0, membership: { github: 12, local: 0, none: 0 } },
+      } });
+    }
+    return route.fulfill({ json: {
+      pair: { baseline, comparison },
+      min_cell_prs: 3,
+      total_attributed_merged_prs: 12,
+      single_agent_prs: 11,
+      mixed_agent: { prs: 1, share: 0.0833, median_usd: 19, total_usd: 19, by_agent_set: [{ agents: ['claude', 'codex'], prs: 1, median_usd: 19 }] },
+      unknown_size: { prs: 0, share: 0, median_usd: null, by_agent: {} },
+      agents,
+      summary: {
+        status: 'comparable',
+        reason: null,
+        comparable_cells: 1,
+        comparable_prs: { baseline: 5, comparison: 4, total: 9 },
+        coverage: { comparable_share_of_baseline_prs: 1, comparable_share_of_comparison_prs: 1, comparable_share_of_pair_prs: 1 },
+        controlled: { weighted_baseline_median_usd: 8, weighted_comparison_median_usd: 5, weighted_diff_usd: -3, weighted_ratio: 0.625, overlap_weighted_baseline_median_usd: 8, overlap_weighted_comparison_median_usd: 5, overlap_weighted_diff_usd: -3, overlap_weighted_ratio: 0.625 },
+        raw_uncontrolled: { baseline_median_usd: 8, comparison_median_usd: 5, diff_usd: -3, ratio: 0.625 },
+      },
+      comparable_cells: [{
+        project: 'alpha',
+        size_bucket: '<200',
+        baseline: agents[0],
+        comparison: agents[1],
+        median_diff_usd: -3,
+        median_ratio: 0.625,
+        combined_prs: 9,
+        combined_weight: 1,
+        overlap_weight: 1,
+      }],
+      insufficient_cells: [],
+      single_agent_cells: [],
+      filter: { date_from: null, date_to: null, project: null },
+      coverage: { observable_share: 1, github_merged: 12, github_linked: 12, truncated_commit_lists: 0, membership: { github: 12, local: 0, none: 0 } },
+    } });
+  });
+
+  await page.goto(`${baseUrl}/app/#analytics?view=git`);
+  const panel = page.getByTestId('outcome-comparison');
+  await expect(panel.getByRole('group', { name: 'Controlled agent comparison headlines' })).toContainText('0.63×');
+  await expect(panel.getByRole('table', { name: 'Comparable project and size cells' })).toContainText('alpha');
+  await expect(panel).toContainText('1 mixed-agent PR');
+
+  await panel.getByRole('button', { name: 'Claude vs Antigravity' }).click();
+  await expect(panel.getByTestId('outcome-comparison-insufficient')).toContainText('at least 3 single-agent merged PRs');
 });

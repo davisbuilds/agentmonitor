@@ -43,9 +43,8 @@ possibilities.
   Codex sessions archived before their first import, and Codex app jobs told
   apart by their recorded `originator` rather than prompt text (Backlog: Codex
   archived rollout discovery, Codex thread names and app-job detection).
-- Extend trustworthy skill-context evidence: the
-  [Codex evidence contract](../specs/2026-11-27-codex-context-evidence-spec.md)
-  is implemented; native Claude attachments have a
+- Extend trustworthy skill-context evidence: Codex context evidence is
+  implemented; native Claude attachments have a
   [separate contract](../specs/2026-11-27-claude-native-context-attachments-spec.md)
   for a subsequent implementation.
 - Bring Antigravity telemetry and analytics up to par with Claude and Codex,
@@ -53,10 +52,6 @@ possibilities.
   are implemented. Investigate the IDE's persistence and validate whether the
   per-pool quota evidence supports plan comparisons (Backlog: Antigravity parity
   with Claude and Codex).
-- Start the harness, model and plan cost comparison with its first slice: a
-  read-only Claude vs Codex cost-per-outcome probe that controls for project and
-  pull request size and reports whether the two agents overlap enough to compare
-  (Backlog: Claude vs Codex cost per outcome).
 - Fix the small reliability defects the backlog records, mostly from the
   2026-11-11 state-machine audit: CLI repairs that fail as locked beside the
   server, the operational insert that fails a request after usage is stored,
@@ -125,8 +120,6 @@ possibilities.
 - Session identity: define persisted provider-native and child-agent identity,
   with a migration plan for stored aliases that preserves links and pins. The
   migration itself needs the maintainer's approval.
-- Build the cost-per-outcome comparison's API and UI if the first slice shows
-  enough overlap to compare.
 - Show the operational metrics that `amon ops metrics` already reads in the app.
 
 ## Later

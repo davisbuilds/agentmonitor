@@ -16,6 +16,26 @@ below 200K.
 **Revisit when:** an ingested source exposes an authoritative numeric window or
 200K-versus-1M plan identity.
 
+## Serve Analytics reads from worker threads (2026-12-11)
+
+**Decision:** run the Analytics and Usage reads on a pool of `worker_threads`
+readers, each with its own query-only SQLite connection, instead of on the main
+thread's single connection. Writes stay on the main thread.
+
+**Evidence:** on a 2026-12-11 snapshot of the local store, each Analytics tab
+fires its requests together, and the single-threaded server answered them one
+after another, so a tab waited for the sum of its reads, and hook and OTLP
+ingestion waited behind them (health checks stalled up to 2.3 s during a tab
+load). With three workers, under the browser's six-connection limit: Overview
+1.6-2.6 s to 0.8 s, Git 2.7-2.9 s to 1.2 s, Skills 1.1 s to 0.6 s, Usage 1.5-1.7 s
+to 0.7 s, and health checks during a load stayed under 25 ms. Responses were
+identical apart from timestamps. Running the same build with the pool off
+reproduced the baseline.
+
+**Revisit when:** a read must write, reads need results the main thread holds in
+memory, or worker memory (one connection cache and module set per worker)
+becomes a constraint.
+
 ## Do not batch the Analytics Overview fetches (2026-07-14)
 
 **Decision:** do not add an `/api/v2/analytics/overview` endpoint solely to batch

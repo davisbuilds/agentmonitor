@@ -118,35 +118,6 @@ so later readers know what still needs checking.
   nested transcripts over duplicate audit records. Do not claim full desktop
   coverage from local coding samples alone.
 
-### Share Stage B transcript record decoders between watcher and import
-
-- **What** — Extract one shared implementation for each of the seven duplicated
-  Claude and Codex record interpretations left after Stage A converged the
-  transcript-read trigger (`SC-08`):
-  1. Codex inherited-history boundary (`src/parser/codex-subagent-boundary.ts`,
-     `src/import/codex.ts`, `src/parser/codex-sessions.ts`);
-  2. Codex `token_count` envelope decoder (shared `{ total, last,
-     modelContextWindow }` decoding while preserving cumulative billing deltas
-     vs single-turn context occupancy);
-  3. Codex paginated-family detection across watcher and import;
-  4. Claude child-agent identity and handle;
-  5. Claude project source derivation;
-  6. Claude mode aggregation (first-vs-last `entrypoint`/`promptSource`);
-  7. Codex session-id derivation (including fixing the latent filename-fallback
-     ordering bug in `src/import/codex.ts`).
-- **Why or evidence** — Stage A converged live reads onto the watcher pass with
-  throttled per-file imports, `import_state`-keyed interval fallback, and
-  exclusive CLI `amon import` ownership, leaving output identical to baseline.
-  Duplicated decoders remain a drift surface between `events`/`sessions` and
-  `browsing_sessions`/`session_items`; see the
-  [convergence spec](../specs/2026-12-09-provider-write-path-convergence-spec.md)
-  and [implementation plan](../plans/2026-12-09-provider-write-path-convergence-plan.md).
-- **Next** — Execute Task 7 of the plan one PR per decoder, proven by
-  `verify pipelines-compare` with declared ratios and extending
-  `ensureParserUpgradeRollback` to cover `import_state.parser_version` in the
-  first PR that bumps an import parser version. A single unified parser needs a
-  separate decision.
-
 ### Guard emptied or truncated transcripts against deleting imported events
 
 - **What** — An emptied (0-byte) or truncated transcript still reconciles to
@@ -229,6 +200,16 @@ so later readers know what still needs checking.
   Decide whether forked skills should get a synthetic link from their launch
   record.
 
+### Provider quota readings can't be refreshed on demand
+
+A local consumer that gates work on quota can only wait for the next poll, and a
+Claude reading stays stale while the Keychain token is expired, because the poller
+skips silently and never renews it. **Next:** add
+`POST /api/provider-quotas/:provider/refresh` (and an `amon` command) that runs the
+provider's poll now and answers `refreshed` or `skipped` with a reason code
+(`credential-expired`, `credential-missing`, `provider-error`, `timeout`), never
+credential fields.
+
 ### Quota burn rate
 
 - **What**: project when each provider's 5-hour and weekly windows run out at
@@ -268,19 +249,6 @@ so later readers know what still needs checking.
 - **Next** — Recheck current rollouts for structured outcomes before expanding
   transcript-only coverage. Require linkage to `call_id` and keep unknown
   outcomes explicit. The preview can help a human investigate a call.
-
-#### `tool_calls` result columns are never written
-- **What**: `tool_calls.result_content` and `result_content_length` exist since
-  the Phase 1 session-browser schema but no parser writes them. Trace quality
-  still reads `result_content` for a tool call's output hash, output summary,
-  and `has_raw_output`, so those are always empty from tool calls.
-- **Why or evidence**: NULL in every row of one store's snapshot on 2026-12-03;
-  `git log -S result_content` shows no writer ever landed. Tool output is read
-  elsewhere: the skill invocation ledger takes it from the item payload, then
-  the message's `tool_result` block.
-- **Next**: decide whether trace quality should hash tool output from the
-  message `tool_result` block (a content-free summary change) or stop claiming
-  the field; then drop the two columns in a schema migration.
 
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
@@ -401,35 +369,6 @@ so later readers know what still needs checking.
 - **Next** — Build Codex operational observability into the console using the
   existing metrics read (name×attrs → occurrences/last-seen). Noted 2026-09-04.
 
-#### Add Antigravity to the installed-store ingestion probe
-
-- **What** — `verify probe ingestion` reports discovery, import state, watcher
-  state and missing browser projections for Claude and Codex only. Antigravity
-  import, watcher and session sync already exist.
-- **Why or evidence** — As of 2026-12-09, `scripts/verify/probe-worker.ts` builds
-  those diagnostics from two hard-coded filesystem inventories. An operator
-  investigating missing Antigravity sessions has no equivalent report to tell
-  undiscovered databases, unstamped imports and missing projections apart.
-- **Next** — Use the Antigravity adapter's SQLite discovery and snapshot metadata
-  to report the same coverage states. Exercise an imported database, a discovered
-  database with no projection and an excluded path in a disposable fixture. Keep
-  provider-specific record diagnostics explicit.
-
-#### Probe deadline test scans every process on the machine
-
-- **What**: `the deadline also kills what the worker started` in
-  `scripts/verify/probe.integration.test.ts` lists all processes with `ps` and
-  expects no recorder process, so an unrelated recorder from a parallel run on
-  the same machine can fail it.
-- **Why or evidence**: it failed on the process check once during Wave C
-  (2026-12-07, MacBook). Its other failure, `cleanup` reporting `failed`, was
-  an `ENOTEMPTY` race: the killed suite still wrote into `suite-tmp` while the
-  probe removed it. It failed 3 of 3 runs under `pnpm test:verify` on
-  2026-12-09 and passed 2 of 2 once the removal retried.
-- **Next**: scope the process check to the probe's own process group or
-  evidence directory, then confirm it still fails when the deadline does not
-  kill the child.
-
 #### CLI repairs that read before they write can fail as locked beside the server
 - **What**: a deferred transaction that has read cannot wait for another
   writer: SQLite fails its first write as "database is locked" at once,
@@ -447,14 +386,16 @@ so later readers know what still needs checking.
 - **Next** — Exercise the remaining write paths with a child writer. Establish
   whether each command should wait for a writer or require exclusive ownership.
   Verify that writes and summary updates use the caller's database handle and
-  roll back together on failure. Claude and Codex import coordination already
-  has acceptance criteria in the
-  [convergence spec](../specs/2026-12-09-provider-write-path-convergence-spec.md).
+  roll back together on failure. Claude and Codex import coordination shipped
+  in Stage A (`amon import` acquires exclusive runtime ownership and refuses
+  while a server owns the store).
 
 ### Cost per outcome
 
-Cost per outcome counts a pull request once it lands on main. The maintainer
-selected the controlled Claude vs Codex comparison on 2026-11-20.
+Cost per outcome counts a pull request once it lands on main. The controlled
+agent comparison (`verify probe outcome-comparison`,
+`GET /api/v2/analytics/outcome-comparison`, `amon analytics outcome-comparison`,
+and the Git sub-view panel) is implemented.
 [Revert detection](#whether-merged-work-stayed-merged) remains deferred.
 
 #### Harness, model and plan cost comparison
@@ -475,33 +416,12 @@ selected the controlled Claude vs Codex comparison on 2026-11-20.
   the joins: quota deltas per window against usage in the same window, per
   model and plan. Account for sampling gaps, resets, identity changes and
   models sharing a pool. Once observed windows and attribution support it,
-  compare quota consumed per outcome alongside API-equivalent cost. The
-  [Claude vs Codex probe](#claude-vs-codex-cost-per-outcome) establishes the
-  outcome comparison first.
+  compare quota consumed per outcome alongside API-equivalent cost, building on
+  the controlled outcome comparison already shipped.
 - **Done when** (design and investigation) — Record the reusable approaches
   with license and provenance, and describe the quota-to-usage join and the
   window, identity and pool conditions it needs to attribute usage by model
   and plan.
-
-#### Claude vs Codex cost per outcome
-- **What**: the agent filter narrows the section to one agent, but no view
-  compares the two side by side.
-- **Decision**: wanted (maintainer, 2026-11-20; deferred on 2026-11-03), as a
-  controlled comparison rather than raw medians side by side.
-- **Why or evidence** — The November 2026 review found Codex's share of merged
-  pull requests rose from 0.17 to 0.42 from June to October. Control for project
-  mix and pull request size before comparing agents. Current overlap is unknown.
-- **Next**: a first slice is a read-only `verify probe` on the installed store,
-  before any API or UI. For merged pull requests in a range, group by agent
-  within each (project, size bucket) cell, using the attribution and
-  `SIZE_BUCKETS` that `getAnalyticsOutcomes` already applies, and report per
-  cell each agent's count and median allocated cost, plus a mix-weighted
-  difference over only the cells both agents have. Report separately the pull
-  requests whose milestones came from both agents' sessions, and the cells too
-  small to compare.
-- **Done when** (probe) — The output shows which project and size cells support
-  a comparison, or shows that overlap is insufficient. Use that result to
-  decide the API and UI shape in a later slice.
 
 ### Implicit state machines (audit 2026-11-11)
 
@@ -552,16 +472,13 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 - **What**:
   - **Sessions list:** shows the old filter's rows next to a load error, and its
     Retry reloads from the first page.
-  - **Analytics overview, Skills and Usage CSV exports** can pair retained
-    figures with the current filters while a fetch is in flight or after it fails.
   - **Insights:** one `error` field is shared by load, generate and delete.
   - **SSE connection state:** `sse.ts` and `live-sse.ts` duplicate the
     connection state and the backoff.
   - **Smaller races:** collapsing a subagent row while it loads can re-expand
     it when the request resolves. `pins.loadAll` has no request guard.
-  - **Hand-rolled counters:** the stores with their own latest-request counter
-    (analytics, usage, insights, search, benchmarks, session list) are correct
-    today.
+  - **Hand-rolled counters:** parts of Analytics, Usage facets, Insights, Search,
+    Benchmarks, and the sessions list still use their own latest-request counters.
 - **Next**: tag each slice's data with the query that produced it, as
   `analytics.changeMarkersSlice` does. Move a store's counter to
   `latestRequest()` when the store is next changed for another reason.
@@ -752,6 +669,79 @@ Follow-ups deferred from skill trigger health's first phase.
   keep source events authoritative. When evaluating the design, compare a
   rebuildable sibling database with rollups maintained in the primary store.
 
+#### The Git view computes commit attribution once per card
+- **What**: `/analytics/git-activity`, `/analytics/outcomes` and
+  `/analytics/outcome-comparison` each read the range's git tool calls and
+  attribute every commit; outcomes and the comparison compute identical
+  attribution when no agent filter is set. Since the read workers they run side
+  by side, so the view takes about as long as its slowest card (about 1.2 s
+  warm on the 2026-12-11 snapshot) rather than the sum.
+- **Why or evidence**: caching the attribution exactly would need change
+  counters (agentsview's `internal/db/usage_changes.go` pattern) on every input it
+  reads: tool calls, tool results, messages and session spans, Codex OTEL
+  result events, and the git tables. On 2026-12-11 a new tool call landed in
+  about a third of all minutes over six hours, so such a cache would often be
+  invalid while agents work, and a missed input would show stale attribution
+  without any error. Decided 2026-12-11: skip it for now.
+- **Revisit when**: the Git view's first load or revisits feel slow again. Then
+  prefer agentsview's per-session memo (`activityreport_memo.go`: results kept
+  per session and keyed on that session's revision) over one global counter.
+
+#### History-wide reads on the Overview
+- **What**: the headlines' Codex tool outcomes read each Codex OTEL tool
+  event's metadata (most of headlines' cold time); since the model-use rollup,
+  headlines is the Overview's slowest card. Change markers read the rollup
+  (see ARCHITECTURE, Storage Ownership).
+- **Why or evidence**: measured 2026-12-11 on a snapshot: headlines about
+  0.6 s warm, 1.0 s on a fresh process.
+- **Next**:
+  - A partial index on the Codex OTEL tool-result fields the headlines and
+    the Git view filter on (`call_id`, `otel_event_name`), or typed columns
+    filled at ingest, so those reads stop parsing metadata JSON. It costs an
+    index write only on Codex OTEL tool rows. Check the plan with
+    `verify probe plans`: the `+event_type` hint may keep SQLite off it, and a
+    stored column must survive the `events_migrated` rebuild.
+- **Revisit when**: Overview cold loads become a recurring problem, or a rollup
+  store is built for these reads (see the usage overview entry above).
+
+#### Read workers: quick-read lane, cancellation and warming
+- **What**: three follow-ups to the Analytics read workers.
+  - Keep one worker for quick reads: agentsview keeps one of four reader
+    connections out of bulk work (`internal/db/db.go`, `bulkReadSlots`), so a
+    few slow reads cannot hold every worker. Today three slow Git or Overview
+    reads can briefly queue a fast one behind them.
+  - Cancel superseded reads: a filter change starts new reads while the old ones
+    run to completion.
+  - Warm the store after startup or a long idle by running the Overview reads
+    once on the pool. agentsview prepares daily usage totals after each sync.
+    First loads after a while are 2-4x slower than repeats because pages come
+    off disk.
+- **Why or evidence**: measured 2026-12-11. A cold first load is 2-4x a warm one.
+  The quick-read lane and cancellation are **hypotheses, unmeasured** for this
+  workload.
+- **Next**: measure a first load after an idle hour with and without warming on
+  the live service before adding it, and the queueing of a fast read behind
+  three slow ones before reserving a worker.
+
+#### Analytics read wide event rows and filter on wrapped timestamps
+- **What**: two structural costs behind cold reads.
+  - `events.metadata` (JSON, sometimes large) is stored before the columns
+    analytics reads (`model`, `cost_usd`, the cache columns, `source`). A row
+    whose payload spills onto overflow pages makes reading those later columns
+    walk the overflow chain. Moving the payload to its own table would shrink
+    the pages analytics touches.
+  - Several range filters wrap the column in `julianday()` (`gitToolCalls`,
+    change markers), so no index can narrow the range. An epoch-millisecond
+    column normalized at ingest would let one.
+- **Why or evidence**: SQLite's file format places a column after an
+  overflowing value on its overflow chain (https://www.sqlite.org/fileformat2.html).
+  Langfuse moved off row storage for scan-heavy traces for the same reason. The
+  effect on this store is a **hypothesis, unmeasured**.
+- **Next**: on a snapshot, count rows with `length(metadata) > 4000` and the
+  overflow pages `dbstat` reports for `events`, then decide. The payload split
+  rewrites the whole database and touches every reader of `metadata`; check the
+  epoch column against the open entry on unresolved historical timestamps.
+
 #### Monitor session list parses every event of the listed sessions
 - **What**: `listMonitorSessions` pages the sessions cheaply, then aggregates
   every event of those sessions, including `json_extract` over `metadata` for
@@ -879,6 +869,11 @@ reproduction.
   event for the new file, so the sync path never ran. The PR #330 branch failed
   3 of 10 runs while the host was busy, then 0 of 15. Whether fsevents drops
   or delays the event is **hypothesis, unmeasured**.
+- **Recurrence (2026-12-11):** the browser/scanner CI qualification hit the
+  same initial-sweep assertion once in the full local Node suite after two
+  successful full runs. The watcher source was unchanged. Its isolated suite
+  was rerun without changing the polling limit; this does not establish a
+  cause or resolve the missed-event risk.
 - **Revisit when** — The failure recurs. Log chokidar's raw events and the
   time from write to event before lengthening the poll.
 
