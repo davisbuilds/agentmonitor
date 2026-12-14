@@ -82,8 +82,10 @@ seconds after warmup attempts finish and every
 `AGENTMONITOR_AUTO_IMPORT_MINUTES` (default 10), keyed strictly on
 `import_state` stamps so current files are skipped without reading disk.
 `--no-import` or an interval of `0` disables both the watcher-triggered import
-scheduler and the periodic fallback. Event import runs synchronously per file
-and a very large transcript can briefly delay requests.
+scheduler and the periodic fallback. The Antigravity watcher imports its own
+events whatever these settings, so it still re-imports after an Antigravity
+import parser upgrade. Event import runs synchronously per file and a very
+large transcript can briefly delay requests.
 
 ### Provider Quota Polling
 
@@ -1721,18 +1723,40 @@ runs; the filled links then stay, and a v37 build reads them like any other link
 
 Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
 `amon import` finds session files recorded under an older watcher or import
-parser version, `ensureParserUpgradeRollback` first writes and validates
-`data/backups/rollback.db` before re-parsing unless a usable older-schema
-rollback copy is already present. The older copy preserves the store before
-the schema migration, including when the process restarts before any parser
-upgrade progress is recorded. A sweep that resumes or spans watcher and import
-parser upgrades also keeps an existing copy from its first run. A fresh
-parser-only sweep replaces an earlier copy at the current schema version.
-If the existing copy cannot be inspected or an older copy fails validation, a
-fresh sweep stops and leaves the file in place for review.
-Files that are gone or failed to parse do not count. New copies are logged on
-stderr. After the sweep, check `/api/health`, the migrated data, and the re-parsed
-sessions, then delete `rollback.db`.
+parser version that the run will re-parse, `ensureParserUpgradeRollback` first
+makes sure `data/backups/rollback.db` holds the store as it was before that
+upgrade. An import upgrade counts when auto-import is on and for `amon import`.
+For Antigravity it always counts, because its watcher and `amon sync sessions`
+import its events themselves. An existing copy is kept in two cases:
+
+- **It predates a schema migration** (its `PRAGMA user_version` is older than
+  the store's), and no file waiting for the parser upgrade was parsed after it
+  was taken. This keeps the pre-migration copy when the same release also
+  raises a parser version, including when the process restarts before the
+  sweep records progress.
+- **The sweep is resuming.** Some files are already re-parsed under the new
+  version, and every file still waiting is unchanged since the copy. This
+  covers an interrupted sweep and one that spans watcher and import parser
+  upgrades.
+
+Any other copy is replaced. A copy that an older parser kept writing after,
+such as one left from an earlier upgrade and never deleted, is replaced with a
+`replacing the rollback copy` line on stderr. A fresh parser-only sweep replaces
+an earlier copy at the current schema version. If the existing copy cannot be
+inspected, or a copy the sweep would keep fails validation, the sweep stops and
+leaves the file in place for review. Files that are gone or failed to parse do
+not count. New copies are logged on stderr. After the sweep, check
+`/api/health`, the migrated data, and the re-parsed sessions, then delete
+`rollback.db`.
+
+A schema upgrade that takes a rollback copy (v33, v35, v38 and v39) keeps an
+existing `rollback.db` when it is the copy of a parser upgrade that stopped
+partway, by the resuming rule above with every harness and both parser phases
+counted. That copy predates both upgrades, and the upgrade logs `kept the
+existing rollback copy` on stderr. Restoring it discards the partial re-parse
+and the migration together. Otherwise the schema upgrade replaces any existing
+copy. The server and the CLI write commands apply this rule; verification
+tooling, which works on disposable stores, does not.
 
 Schema version 35 converts transcript-backed live items into reference rows
 the first time the server starts with that build.

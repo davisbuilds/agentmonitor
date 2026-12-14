@@ -189,6 +189,9 @@ be rebuildable and must never silently replace their inputs.
   - The v35 upgrade converts existing items the same way, inside the
     migration transaction. It runs only in the process that owns the store:
     `initSchema` claims runtime ownership before it writes the rollback backup.
+    The runtime and `initWriteDb` pass `keepRollbackCopy`, which keeps a
+    `rollback.db` that still holds the store from before an unfinished parser
+    upgrade instead of replacing it.
     A process that finds another owner refuses with
     `ReferenceConversionPendingError`, while CLI reads stay on the
     read-compatible v34 and never convert.
