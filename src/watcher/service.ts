@@ -257,7 +257,7 @@ export async function startWatcher(
     watchUpgradeActive: true,
     importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
     importParserVersion: adapter.importParserVersion,
-    importUpgradeActive: schedulerEnabled,
+    importUpgradeActive: schedulerEnabled || adapter.watcherImportsEvents,
   })));
   sweepController = new AbortController();
   const { signal } = sweepController;

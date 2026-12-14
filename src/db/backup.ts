@@ -122,7 +122,7 @@ function resolveOutput(source: string, requested: string): string {
   return output;
 }
 
-function assertBackupIntegrity(backup: Database.Database): void {
+export function assertBackupIntegrity(backup: Database.Database): void {
   const integrity = backup.pragma('integrity_check', { simple: true });
   if (integrity !== 'ok') throw new Error('Exported database failed PRAGMA integrity_check.');
   const foreignKeyViolations = (backup.pragma('foreign_key_check') as unknown[]).length;
@@ -256,27 +256,26 @@ function assertClosedRollbackFormat(output: string): void {
   }
 }
 
-export function hasPreSchemaRollbackCopy(sourceDb: Database.Database): boolean {
+export function inspectRollbackCopy<T>(
+  sourceDb: Database.Database,
+  inspect: (copy: Database.Database) => T,
+): T | undefined {
   const candidate = rollbackCopyPath(sourceDb);
-  if (!fs.existsSync(candidate)) return false;
-  const liveVersion = Number(sourceDb.pragma('user_version', { simple: true }));
+  if (!fs.existsSync(candidate)) return undefined;
   try {
     const output = resolveOutput(resolveSource(sourceDb.name), candidate);
-    if (!inspectExistingOutput(output, true)) return false;
+    if (!inspectExistingOutput(output, true)) return undefined;
     assertNoSidecars(output);
     assertClosedRollbackFormat(output);
     const copy = new Database(output, { readonly: true, fileMustExist: true, timeout: 0 });
     try {
-      const copyVersion = Number(copy.pragma('user_version', { simple: true }));
-      if (copyVersion >= liveVersion) return false;
-      assertBackupIntegrity(copy);
-      return true;
+      return inspect(copy);
     } finally {
       copy.close();
     }
   } catch (error) {
     throw new Error(
-      `Cannot verify the existing rollback copy at ${candidate}. Preserve it and review it before retrying the parser upgrade. ${String(error)}`,
+      `Cannot verify the existing rollback copy at ${candidate}. Preserve it and review it before retrying the upgrade. ${String(error)}`,
       { cause: error },
     );
   }

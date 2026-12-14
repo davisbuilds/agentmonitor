@@ -1,8 +1,9 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
 import { suspendModelUseRollup } from './model-use-rollup.js';
-import { writeRollbackCopy } from './backup.js';
+import { rollbackCopyPath, writeRollbackCopy } from './backup.js';
 import { forgetPendingCostIndex } from './pending-cost-index.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
@@ -1117,7 +1118,13 @@ function claimMigration(db: Database, pending?: string): RuntimeOwnershipHandle 
   return acquireRuntimeOwnership(db.name);
 }
 
-function ensureRollbackBackup(db: Database, conversionPending: boolean, resultRemovalPending: boolean, target: number): void {
+function ensureRollbackBackup(
+  db: Database,
+  conversionPending: boolean,
+  resultRemovalPending: boolean,
+  target: number,
+  keepRollbackCopy?: (db: Database) => boolean,
+): void {
   const current = Number(db.pragma('user_version', { simple: true })) || 0;
   if (!hasFileStore(db)) return;
   const identityPending = current < 33 && hasCodexIdentityRowsToMigrate(db);
@@ -1130,6 +1137,15 @@ function ensureRollbackBackup(db: Database, conversionPending: boolean, resultRe
     : identityPending ? 33
       : spawnRepairPending ? 38
         : TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION;
+  // WHY: rollback.db may hold the store from before a parser upgrade that stopped partway; it predates
+  // this upgrade too, and replacing it would leave only a copy of the half re-parsed store.
+  if (fs.existsSync(rollbackCopyPath(db)) && keepRollbackCopy?.(db)) {
+    console.error(
+      `[migration] kept the existing rollback copy at ${rollbackCopyPath(db)} for the pre-v${before} upgrade: it holds the store `
+      + 'from before an unfinished parser upgrade; remove it after verifying service health, migrated data and re-parsed sessions',
+    );
+    return;
+  }
   const backup = writeRollbackCopy(db);
   console.error(
     `[migration] created validated pre-v${before} rollback backup at ${backup.output} (${backup.bytes} bytes); `
@@ -1142,7 +1158,12 @@ function ensureRollbackBackup(db: Database, conversionPending: boolean, resultRe
  * full structural guard pass. This prevents concurrent processes from both
  * observing an additive column as absent and issuing the same ALTER TABLE.
  */
-export function initSchema(db = getDb(), options: { targetVersion?: number } = {}): void {
+export interface InitSchemaOptions {
+  targetVersion?: number;
+  keepRollbackCopy?: (db: Database) => boolean;
+}
+
+export function initSchema(db = getDb(), options: InitSchemaOptions = {}): void {
   assertSchemaVersionSupported(db);
   if (db.readonly) throw new Error('Cannot initialize the schema on a read-only database');
   const target = options.targetVersion ?? DATA_SCHEMA_VERSION;
@@ -1159,7 +1180,7 @@ export function initSchema(db = getDb(), options: { targetVersion?: number } = {
     : null;
   try {
     // WHY: VACUUM INTO cannot run inside a transaction; snapshot and validate rollback.db before rows change.
-    ensureRollbackBackup(db, conversionPending, resultRemovalPending, target);
+    ensureRollbackBackup(db, conversionPending, resultRemovalPending, target, options.keepRollbackCopy);
     db.transaction(() => {
       if (!hasCurrentSchema(db, target)) initSchemaLocked(db, target);
     }).immediate();

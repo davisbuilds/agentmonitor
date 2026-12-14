@@ -291,6 +291,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   importSource: 'antigravity',
   importParserVersion: 1,
   watcherParserVersion: 2,
+  watcherImportsEvents: true,
   defaultIntegrationMode: 'antigravity-sqlite',
   defaultFidelity: 'summary',
 

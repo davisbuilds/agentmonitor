@@ -97,11 +97,12 @@ test('checking a rollback in WAL mode stops the parser upgrade without creating 
 });
 
 test('a sweep that already started under the new version keeps the rollback copy from its first run', () => {
-  const { db, rollback } = store([['/r/a.jsonl', 4], ['/r/b.jsonl', 3]]);
-  fs.mkdirSync(path.dirname(rollback), { mode: 0o700 });
-  fs.writeFileSync(rollback, 'first run');
+  const { db, rollback } = store([['/r/a.jsonl', 3], ['/r/b.jsonl', 3]]);
+  writeRollbackCopy(db);
+  db.prepare("UPDATE watched_files SET parser_version = 4 WHERE file_path = '/r/a.jsonl'").run();
+  const firstRun = fs.readFileSync(rollback);
   assert.equal(ensureParserUpgradeRollback(db, [codex(['/r/a.jsonl', '/r/b.jsonl'])]), null);
-  assert.equal(fs.readFileSync(rollback, 'utf8'), 'first run');
+  assert.deepEqual(fs.readFileSync(rollback), firstRun);
 });
 
 test('files that reappear after a finished upgrade get a copy when none is left from it', () => {
@@ -146,21 +147,22 @@ test('an import_state parser-version bump writes a rollback copy even when watch
   assert.equal(backup?.output, fs.realpathSync(rollback));
 
   db.prepare("UPDATE import_state SET parser_version = 2 WHERE file_path = '/r/a.jsonl'").run();
-  fs.writeFileSync(rollback, 'first import run');
+  const firstImportRun = fs.readFileSync(rollback);
   assert.equal(ensureParserUpgradeRollback(db, [{
     files: ['/r/a.jsonl', '/r/b.jsonl'],
     parserVersion: 5,
     importFiles: ['/r/a.jsonl', '/r/b.jsonl'],
     importParserVersion: 2,
   }]), null);
-  assert.equal(fs.readFileSync(rollback, 'utf8'), 'first import run');
+  assert.deepEqual(fs.readFileSync(rollback), firstImportRun);
 });
 
 test('preserves rollback copy when watcher upgrade finished all files before queued import upgrade began', () => {
-  const { db, rollback } = store([['/r/a.jsonl', 5]]);
+  const { db, rollback } = store([['/r/a.jsonl', 4]]);
   db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
-  fs.mkdirSync(path.dirname(rollback), { mode: 0o700 });
-  fs.writeFileSync(rollback, 'pre-upgrade store');
+  writeRollbackCopy(db);
+  db.prepare("UPDATE watched_files SET parser_version = 5 WHERE file_path = '/r/a.jsonl'").run();
+  const preUpgrade = fs.readFileSync(rollback);
 
   assert.equal(ensureParserUpgradeRollback(db, [{
     files: ['/r/a.jsonl'],
@@ -168,14 +170,15 @@ test('preserves rollback copy when watcher upgrade finished all files before que
     importFiles: ['/r/a.jsonl'],
     importParserVersion: 2,
   }]), null);
-  assert.equal(fs.readFileSync(rollback, 'utf8'), 'pre-upgrade store');
+  assert.deepEqual(fs.readFileSync(rollback), preUpgrade);
 });
 
 test('inactive phase progress preserves rollback copy without triggering a backup when only the inactive phase is stale', () => {
-  const { db, rollback } = store([['/r/a.jsonl', 5]]);
+  const { db, rollback } = store([['/r/a.jsonl', 4]]);
   db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 1)").run('/r/a.jsonl');
-  fs.mkdirSync(path.dirname(rollback), { mode: 0o700 });
-  fs.writeFileSync(rollback, 'pre-upgrade store');
+  writeRollbackCopy(db);
+  db.prepare("UPDATE watched_files SET parser_version = 5 WHERE file_path = '/r/a.jsonl'").run();
+  const preUpgrade = fs.readFileSync(rollback);
 
   assert.equal(ensureParserUpgradeRollback(db, [{
     files: ['/r/a.jsonl'],
@@ -185,7 +188,7 @@ test('inactive phase progress preserves rollback copy without triggering a backu
     importParserVersion: 2,
     importUpgradeActive: true,
   }]), null);
-  assert.equal(fs.readFileSync(rollback, 'utf8'), 'pre-upgrade store');
+  assert.deepEqual(fs.readFileSync(rollback), preUpgrade);
 
   const noOpStore = store([['/r/b.jsonl', 4]]);
   noOpStore.db.prepare("INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'h', 100, 'codex', 1, 2)").run('/r/b.jsonl');

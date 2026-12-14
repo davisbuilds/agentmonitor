@@ -210,6 +210,7 @@ export const claudeHarnessAdapter: HarnessAdapter = {
   importSource: 'claude-code',
   importParserVersion: 3,
   watcherParserVersion: 2,
+  watcherImportsEvents: false,
   defaultIntegrationMode: 'claude-jsonl',
   defaultFidelity: 'full',
 
