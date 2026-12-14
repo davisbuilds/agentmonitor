@@ -1792,8 +1792,9 @@ settings with the running service's scope marked `unknown`.
 
 `observations.antigravity` counts conversation databases using the Antigravity
 watcher's discovery scope. It compares each imported database's stored importer
-fingerprint with the current fingerprint, which includes WAL, SHM, and related
-summary and transcript data. Antigravity stores a null import mtime by design.
+fingerprint with the current fingerprint, which covers the database, its
+non-empty WAL, the conversation's summary row, and its transcripts, but not
+the SHM file. Antigravity stores a null import mtime by design.
 `fingerprint_unavailable` counts databases whose fingerprint read failed. These
 are observations of live files that can change during the scan. For all three
 providers, `missing_browser_projection` counts files marked parsed by the

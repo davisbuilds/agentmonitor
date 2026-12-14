@@ -267,6 +267,34 @@ credential fields.
   first request is billed one request at a time. The counter path also still
   leaves aborted-turn requests unbilled.
 
+#### A Claude transcript with a malformed line never records its import
+- **What**: `importClaudeBytes` (`src/harnesses/claude.ts`) writes
+  `import_state` only when the parse found no malformed line. A transcript
+  with one malformed line anywhere, not only a partial last line, takes the
+  insert-only path instead, so its import state is never committed.
+- **Why or evidence**: source inspection, 2026-12-14. Such a file is re-read
+  and re-parsed on every auto-import and sweep, the import scheduler logs
+  "did not commit import_state; backing off" for it on every attempt
+  indefinitely, and a parser upgrade is never recorded for it. How many
+  stored transcripts carry a malformed interior line is unmeasured.
+- **Decision needed**: whether a transcript whose malformed lines are all
+  before its last line should commit its import state (and reconcile, which
+  can delete rows the bad line no longer produces) or keep the insert-only
+  path while recording that it was seen, so the scheduler stops retrying.
+  Distinguish it from a partial last line, which is still being written.
+
+#### A file that grows during an unchanged-check is re-read on every pass
+- **What**: `isUnchanged` (`src/import/shared.ts`) refreshes the stored
+  `file_mtime` when the hash matches, but not `file_size`. When the file grew
+  between the stat and the read, the stored size stays stale, so
+  `isUnchangedOnDisk` never matches again and the file is re-read and
+  re-hashed on every later pass until its content changes.
+- **Why or evidence**: source inspection, 2026-12-14. Extra work only; stored
+  totals are unaffected. Frequency is unmeasured.
+- **Next**: pass the full stamp to `isUnchanged` and refresh `file_size` with
+  `file_mtime`, with a test that stats, grows the file, and checks the next
+  pass skips on disk.
+
 ### Pricing
 
 #### Verify historical GPT-5.6 Sol pricing
@@ -394,6 +422,49 @@ credential fields.
   in Stage A (`amon import` acquires exclusive runtime ownership and refuses
   while a server owns the store).
 
+#### The live items API orders by row id, not transcript order
+- **What**: `getSessionItems` (`src/db/v2-queries.ts`) pages and orders
+  session items by `id`, while the other item readers (trace quality, Git
+  result lookups) order by `ordinal, id`. An item inserted after a later one,
+  for example a live row written before an import fills an earlier gap, is
+  shown out of transcript order in the session viewer.
+- **Why or evidence**: source inspection, 2026-12-14. The `cursor` and
+  `before` values are item ids, and the client reads new items with `cursor`
+  as "after the newest id held". Ordering by `ordinal` under an id cursor
+  would skip or repeat items across pages. How often stored ids and ordinals
+  disagree is unmeasured.
+- **Decision needed**: whether to change the live items cursor contract to a
+  composite `(ordinal, id)` cursor (the frontend store and the `readers`
+  verification walk change with it), or keep id order and accept the
+  out-of-order display. Matters before any change that inserts items out of
+  ordinal order more often.
+
+#### `codex-import-twins` can no longer select anything
+- **What**: `prune-live-bloat --category codex-import-twins` finds a twin only
+  through a `rollout-` keyed browser row. The Codex native-identity migration
+  renamed or merged those rows into native-UUID sessions, so the category
+  selects nothing and `database storage --detailed` always reports zero
+  twins.
+- **Why or evidence**: source inspection of `src/db/live-bloat-codex-twins.ts`
+  and `src/db/migrations/codex-native-identity.ts`, 2026-12-14. A rollout row
+  the migration could not resolve keeps its `rollout-` id but also yields no
+  native identity, so it cannot form a twin either.
+- **Decision needed**: remove the category (and its storage report field and
+  CLI suggestion), or redefine it for whatever duplicate shape remains after
+  the migration, if one is measured on a real store.
+
+#### `database compact --backup` cannot write to the fixed rollback path
+- **What**: Manual backup retention in `docs/system/OPERATIONS.md` says to
+  point `amon database compact --backup` at the fixed rollback path, but
+  compact always refuses an existing backup file, and its error tells the
+  operator to pass `--replace`, a flag compact does not accept.
+- **Why or evidence**: source inspection of `src/db/compact.ts` (`replace:
+  false`) and `src/db/backup.ts`, 2026-12-14.
+- **Decision needed**: add `--replace` to `compact` (matching `database
+  backup`), or change the documented procedure to remove the previous
+  rollback copy first, and make compact's refusal message name the remedy that
+  applies to it. Update the rollback section of OPERATIONS.md with the choice.
+
 ### Cost per outcome
 
 Cost per outcome counts a pull request once it lands on main. The controlled
@@ -426,6 +497,25 @@ and the Git sub-view panel) is implemented.
   with license and provenance, and describe the quota-to-usage join and the
   window, identity and pool conditions it needs to attribute usage by model
   and plan.
+
+#### A merged pull request reported missing never gets its details
+- **What**: a merged pull request stored before its size and commits were read
+  stays due for them. If GitHub then answers `NOT_FOUND` (a transferred
+  repository, lost access), `syncPullRequestStates` keeps the merged state but
+  sets `details_at`, so its details are never asked for again, even if access
+  returns.
+- **Why or evidence**: fixture run, 2026-12-14: after one `NOT_FOUND` answer
+  the row reads `MERGED` with `details_at` set, and no lookup is made over the
+  next 30 days. Setting `details_at` was deliberate (a merged row is not asked
+  about on every pass), and a partial answer is retried on the next pass by
+  design; the store cannot tell the two apart, since both leave a merged row
+  awaiting details.
+- **Decision needed**: retry a merged row awaiting details only after
+  `PULL_REQUEST_RECHECK_MS` (no schema change, but partial answers would also
+  wait an hour instead of retrying on the next pass), or record why details
+  are missing in a new column so `NOT_FOUND` waits for the recheck interval
+  while a partial answer retries at once. Recommendation: the recheck interval
+  for both, unless partial answers are common.
 
 ### Implicit state machines (audit 2026-11-11)
 
