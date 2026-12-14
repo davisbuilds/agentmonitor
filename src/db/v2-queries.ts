@@ -104,7 +104,8 @@ import { inferProjectionCapabilities } from '../live/projector.js';
 import { effectiveLiveStatus, effectiveLiveStatusSql } from '../live/live-status.js';
 import { RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { sqlStringList } from '../util/sql-literals.js';
-import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS } from '../pricing/index.js';
+import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS, type UsageSpeed } from '../pricing/index.js';
+import { eventSpeedExpr } from './event-speed.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import { codexInterruptionCondition } from './codex-interruption.js';
 import { computeOccupancy } from '../pricing/context-windows.js';
@@ -4392,6 +4393,7 @@ interface UsageDbRow {
   cache_write_tokens: number;
   /** The part of cache_write_tokens written for 1 hour, which bills higher. */
   cache_write_1h_tokens: number;
+  speed: UsageSpeed | null;
   timestamp: string | null;
 }
 
@@ -4643,7 +4645,12 @@ function usageRowsToSummaryValues(rows: UsageRow[]): {
 
 /** The usage-bearing rows every Usage rollup is computed from. */
 /** `extraConditions` narrow the rows further, over alias `e`, binding `extraValues` in order. */
-export function usageRowsStatement(params: UsageParams = {}, extraConditions: string[] = [], extraValues: unknown[] = []): { sql: string; values: unknown[] } {
+export function usageRowsStatement(
+  params: UsageParams = {},
+  extraConditions: string[] = [],
+  extraValues: unknown[] = [],
+  db: Database = getDb(),
+): { sql: string; values: unknown[] } {
   const filter = buildUsageFilterState(params, 'e', { windowLeads: true });
   const usageWhere = [
     ...filter.conditions,
@@ -4665,6 +4672,7 @@ export function usageRowsStatement(params: UsageParams = {}, extraConditions: st
       COALESCE(e.cache_read_tokens, 0) as cache_read_tokens,
       COALESCE(e.cache_write_tokens, 0) as cache_write_tokens,
       COALESCE(e.cache_write_1h_tokens, 0) as cache_write_1h_tokens,
+      ${eventSpeedExpr(db, 'e')} as speed,
       ${timestampExpr} as timestamp
     FROM events e
     WHERE ${usageWhere}
@@ -4684,7 +4692,7 @@ export function getUsageRows(
   extraValues: unknown[] = [],
   db: Database = getDb(),
 ): UsageRow[] {
-  const statement = usageRowsStatement(params, extraConditions, extraValues);
+  const statement = usageRowsStatement(params, extraConditions, extraValues, db);
   const rows = db.prepare(statement.sql).all(...statement.values) as UsageDbRow[];
 
   const selected: UsageRow[] = [];
@@ -4753,6 +4761,7 @@ function estimateCacheSavings(row: UsageRow): number {
     output: row.tokens_out,
     cacheRead: row.cache_read_tokens,
     cacheWrite: row.cache_write_tokens,
+    speed: row.speed,
   }, row.timestamp);
   if (!rates) return 0;
   const cacheWrite1h = Math.min(Math.max(row.cache_write_1h_tokens, 0), row.cache_write_tokens);

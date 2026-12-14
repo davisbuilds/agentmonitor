@@ -9,13 +9,25 @@
       "cacheReadCostPerMTok": 0.4,
       "cacheWriteCostPerMTok": 10,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 16,
+        "outputCostPerMTok": 80,
+        "cacheReadCostPerMTok": 0.8,
+        "cacheWriteCostPerMTok": 20
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 16,
           "outputCostPerMTok": 60,
           "cacheReadCostPerMTok": 0.8,
-          "cacheWriteCostPerMTok": 20
+          "cacheWriteCostPerMTok": 20,
+          "fast": {
+            "inputCostPerMTok": 32,
+            "outputCostPerMTok": 120,
+            "cacheReadCostPerMTok": 1.6,
+            "cacheWriteCostPerMTok": 40
+          }
         }
       ]
     },
@@ -26,13 +38,25 @@
       "cacheReadCostPerMTok": 0.4,
       "cacheWriteCostPerMTok": 10,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 16,
+        "outputCostPerMTok": 80,
+        "cacheReadCostPerMTok": 0.8,
+        "cacheWriteCostPerMTok": 20
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 16,
           "outputCostPerMTok": 60,
           "cacheReadCostPerMTok": 0.8,
-          "cacheWriteCostPerMTok": 20
+          "cacheWriteCostPerMTok": 20,
+          "fast": {
+            "inputCostPerMTok": 32,
+            "outputCostPerMTok": 120,
+            "cacheReadCostPerMTok": 1.6,
+            "cacheWriteCostPerMTok": 40
+          }
         }
       ]
     },
@@ -43,13 +67,25 @@
       "cacheReadCostPerMTok": 0.1,
       "cacheWriteCostPerMTok": 2.5,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 4,
+        "outputCostPerMTok": 20,
+        "cacheReadCostPerMTok": 0.2,
+        "cacheWriteCostPerMTok": 5
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 4,
           "outputCostPerMTok": 15,
           "cacheReadCostPerMTok": 0.2,
-          "cacheWriteCostPerMTok": 5
+          "cacheWriteCostPerMTok": 5,
+          "fast": {
+            "inputCostPerMTok": 8,
+            "outputCostPerMTok": 30,
+            "cacheReadCostPerMTok": 0.4,
+            "cacheWriteCostPerMTok": 10
+          }
         }
       ]
     },
@@ -60,13 +96,25 @@
       "cacheReadCostPerMTok": 1,
       "cacheWriteCostPerMTok": 12.5,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 20,
+        "outputCostPerMTok": 100,
+        "cacheReadCostPerMTok": 2,
+        "cacheWriteCostPerMTok": 25
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 20,
           "outputCostPerMTok": 75,
           "cacheReadCostPerMTok": 2,
-          "cacheWriteCostPerMTok": 25
+          "cacheWriteCostPerMTok": 25,
+          "fast": {
+            "inputCostPerMTok": 40,
+            "outputCostPerMTok": 150,
+            "cacheReadCostPerMTok": 4,
+            "cacheWriteCostPerMTok": 50
+          }
         }
       ]
     },
@@ -77,13 +125,25 @@
       "cacheReadCostPerMTok": 0.1,
       "cacheWriteCostPerMTok": 2.5,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 4,
+        "outputCostPerMTok": 20,
+        "cacheReadCostPerMTok": 0.2,
+        "cacheWriteCostPerMTok": 5
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 4,
           "outputCostPerMTok": 15,
           "cacheReadCostPerMTok": 0.2,
-          "cacheWriteCostPerMTok": 5
+          "cacheWriteCostPerMTok": 5,
+          "fast": {
+            "inputCostPerMTok": 8,
+            "outputCostPerMTok": 30,
+            "cacheReadCostPerMTok": 0.4,
+            "cacheWriteCostPerMTok": 10
+          }
         }
       ]
     },
@@ -94,13 +154,25 @@
       "cacheReadCostPerMTok": 0.05,
       "cacheWriteCostPerMTok": 1.25,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 2,
+        "outputCostPerMTok": 10,
+        "cacheReadCostPerMTok": 0.1,
+        "cacheWriteCostPerMTok": 2.5
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 2,
           "outputCostPerMTok": 7.5,
           "cacheReadCostPerMTok": 0.1,
-          "cacheWriteCostPerMTok": 2.5
+          "cacheWriteCostPerMTok": 2.5,
+          "fast": {
+            "inputCostPerMTok": 4,
+            "outputCostPerMTok": 15,
+            "cacheReadCostPerMTok": 0.2,
+            "cacheWriteCostPerMTok": 5
+          }
         }
       ]
     },
@@ -111,13 +183,25 @@
       "cacheReadCostPerMTok": 0.2,
       "cacheWriteCostPerMTok": 2.5,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 4,
+        "outputCostPerMTok": 20,
+        "cacheReadCostPerMTok": 0.4,
+        "cacheWriteCostPerMTok": 5
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 4,
           "outputCostPerMTok": 15,
           "cacheReadCostPerMTok": 0.4,
-          "cacheWriteCostPerMTok": 5
+          "cacheWriteCostPerMTok": 5,
+          "fast": {
+            "inputCostPerMTok": 8,
+            "outputCostPerMTok": 30,
+            "cacheReadCostPerMTok": 0.8,
+            "cacheWriteCostPerMTok": 10
+          }
         }
       ]
     },
@@ -128,13 +212,25 @@
       "cacheReadCostPerMTok": 0.01,
       "cacheWriteCostPerMTok": 0.125,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 0.2,
+        "outputCostPerMTok": 1,
+        "cacheReadCostPerMTok": 0.02,
+        "cacheWriteCostPerMTok": 0.25
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 0.2,
           "outputCostPerMTok": 0.75,
           "cacheReadCostPerMTok": 0.02,
-          "cacheWriteCostPerMTok": 0.25
+          "cacheWriteCostPerMTok": 0.25,
+          "fast": {
+            "inputCostPerMTok": 0.4,
+            "outputCostPerMTok": 1.5,
+            "cacheReadCostPerMTok": 0.04,
+            "cacheWriteCostPerMTok": 0.5
+          }
         }
       ]
     },
@@ -147,13 +243,25 @@
       "cacheReadCostPerMTok": 0.5,
       "cacheWriteCostPerMTok": 6.25,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 10,
+        "outputCostPerMTok": 60,
+        "cacheReadCostPerMTok": 1,
+        "cacheWriteCostPerMTok": 12.5
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 10,
           "outputCostPerMTok": 45,
           "cacheReadCostPerMTok": 1,
-          "cacheWriteCostPerMTok": 12.5
+          "cacheWriteCostPerMTok": 12.5,
+          "fast": {
+            "inputCostPerMTok": 20,
+            "outputCostPerMTok": 90,
+            "cacheReadCostPerMTok": 2,
+            "cacheWriteCostPerMTok": 25
+          }
         }
       ]
     },
@@ -164,13 +272,25 @@
       "cacheReadCostPerMTok": 0.2,
       "cacheWriteCostPerMTok": 2.5,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 4,
+        "outputCostPerMTok": 24,
+        "cacheReadCostPerMTok": 0.4,
+        "cacheWriteCostPerMTok": 5
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 4,
           "outputCostPerMTok": 18,
           "cacheReadCostPerMTok": 0.4,
-          "cacheWriteCostPerMTok": 5
+          "cacheWriteCostPerMTok": 5,
+          "fast": {
+            "inputCostPerMTok": 8,
+            "outputCostPerMTok": 36,
+            "cacheReadCostPerMTok": 0.8,
+            "cacheWriteCostPerMTok": 10
+          }
         }
       ]
     },
@@ -181,13 +301,25 @@
       "cacheReadCostPerMTok": 0.02,
       "cacheWriteCostPerMTok": 0.25,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 0.4,
+        "outputCostPerMTok": 2.4,
+        "cacheReadCostPerMTok": 0.04,
+        "cacheWriteCostPerMTok": 0.5
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
           "inputCostPerMTok": 0.4,
           "outputCostPerMTok": 1.8,
           "cacheReadCostPerMTok": 0.04,
-          "cacheWriteCostPerMTok": 0.5
+          "cacheWriteCostPerMTok": 0.5,
+          "fast": {
+            "inputCostPerMTok": 0.8,
+            "outputCostPerMTok": 3.6,
+            "cacheReadCostPerMTok": 0.08,
+            "cacheWriteCostPerMTok": 1
+          }
         }
       ]
     },
@@ -217,6 +349,12 @@
       "cacheReadCostPerMTok": 0.5,
       "cacheWriteCostPerMTok": 0,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 12.5,
+        "outputCostPerMTok": 75,
+        "cacheReadCostPerMTok": 1.25,
+        "cacheWriteCostPerMTok": 0
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
@@ -253,6 +391,12 @@
       "cacheReadCostPerMTok": 0.25,
       "cacheWriteCostPerMTok": 0,
       "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 5,
+        "outputCostPerMTok": 30,
+        "cacheReadCostPerMTok": 0.5,
+        "cacheWriteCostPerMTok": 0
+      },
       "tiers": [
         {
           "abovePromptTokens": 272000,
@@ -269,7 +413,13 @@
       "outputCostPerMTok": 4.5,
       "cacheReadCostPerMTok": 0.075,
       "cacheWriteCostPerMTok": 0,
-      "deprecated": false
+      "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 1.5,
+        "outputCostPerMTok": 9,
+        "cacheReadCostPerMTok": 0.15,
+        "cacheWriteCostPerMTok": 0
+      }
     },
     "gpt-5.4-nano": {
       "aliases": [],
