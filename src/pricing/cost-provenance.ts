@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
-import { pricingRegistry } from './index.js';
+import { eventSpeedExpr } from '../db/event-speed.js';
+import { pricingRegistry, type UsageSpeed } from './index.js';
 
 /**
  * Where a stored cost came from. `reported` is the producer's own figure (a
@@ -22,6 +23,7 @@ interface UnattributedRow {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cache_write_1h_tokens: number;
+  speed: UsageSpeed | null;
   cost_usd: number;
   created_at: string;
   client_timestamp: string | null;
@@ -43,20 +45,21 @@ function inferCostSource(row: UnattributedRow): CostSource {
         cacheRead: row.cache_read_tokens,
         cacheWrite: row.cache_write_tokens,
         cacheWrite1h: row.cache_write_1h_tokens,
+        speed: row.speed,
       }, row.client_timestamp ?? row.created_at)
     : null;
   return estimate !== null && sameCost(row.cost_usd, estimate) ? 'estimated' : 'reported';
 }
 
-const unattributedRowsSql = `
+const unattributedRowsSql = (db: Database) => `
   SELECT id, source, agent_type, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
-         cache_write_1h_tokens, cost_usd, created_at, client_timestamp
+         cache_write_1h_tokens, ${eventSpeedExpr(db)} AS speed, cost_usd, created_at, client_timestamp
   FROM events WHERE ${UNATTRIBUTED}
 `;
 
 export function previewCostSourceAttributions(db: Database): { count: number; byRowId: Map<number, CostSource> } {
   const byRowId = new Map<number, CostSource>();
-  for (const row of db.prepare(unattributedRowsSql).iterate() as Iterable<UnattributedRow>) {
+  for (const row of db.prepare(unattributedRowsSql(db)).iterate() as Iterable<UnattributedRow>) {
     byRowId.set(row.id, inferCostSource(row));
   }
   return { count: byRowId.size, byRowId };
@@ -86,7 +89,7 @@ export function attributeCostSources(db: Database): number {
       UPDATE events SET cost_source = 'reported' WHERE ${UNATTRIBUTED} AND source = 'benchmark'
     `).run().changes;
 
-    const rows = db.prepare(unattributedRowsSql).all() as UnattributedRow[];
+    const rows = db.prepare(unattributedRowsSql(db)).all() as UnattributedRow[];
     const label = db.prepare('UPDATE events SET cost_source = ? WHERE id = ?');
     for (const row of rows) {
       label.run(inferCostSource(row), row.id);

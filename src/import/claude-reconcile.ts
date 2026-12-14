@@ -8,7 +8,8 @@ import {
   truncateEventMetadata,
 } from '../db/queries.js';
 import type { CostSource } from '../pricing/cost-provenance.js';
-import { pricingRegistry } from '../pricing/index.js';
+import { eventSpeedExpr } from '../db/event-speed.js';
+import { pricingRegistry, type UsageSpeed } from '../pricing/index.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -30,6 +31,7 @@ interface StoredClaudeRow {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cache_write_1h_tokens: number;
+  speed: UsageSpeed | null;
   model: string | null;
   cost_usd: number | null;
   cost_source: CostSource | null;
@@ -77,6 +79,7 @@ function effectiveCost(
       cacheRead: event.cache_read_tokens,
       cacheWrite: event.cache_write_tokens,
       cacheWrite1h: event.cache_write_1h_tokens,
+      speed: event.speed,
     }, event.client_timestamp);
     if (estimated !== null) return { costUsd: estimated, costSource: 'estimated' };
   }
@@ -101,6 +104,7 @@ function claudeRowMatches(
     && row.cache_read_tokens === (event.cache_read_tokens ?? 0)
     && row.cache_write_tokens === (event.cache_write_tokens ?? 0)
     && row.cache_write_1h_tokens === (event.cache_write_1h_tokens ?? 0)
+    && row.speed === (event.speed ?? null)
     && row.model === (event.model ?? null)
     && sameCost(row.cost_usd, cost.costUsd)
     && row.cost_source === cost.costSource
@@ -187,7 +191,7 @@ export function reconcileClaudeImportFile(
            COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
            COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
            COALESCE(cache_write_1h_tokens, 0) AS cache_write_1h_tokens,
-           model, cost_usd, cost_source, project, branch, duration_ms,
+           ${eventSpeedExpr(db)} AS speed, model, cost_usd, cost_source, project, branch, duration_ms,
            client_timestamp, metadata
     FROM events
     WHERE session_id = ? AND agent_type = 'claude_code' AND source = 'import'
@@ -290,6 +294,7 @@ export function reconcileClaudeImportFile(
           cache_read_tokens = @cacheRead,
           cache_write_tokens = @cacheWrite,
           cache_write_1h_tokens = @cacheWrite1h,
+          speed = @speed,
           model = @model,
           cost_usd = @costUsd,
           cost_source = @costSource,
@@ -352,6 +357,7 @@ export function reconcileClaudeImportFile(
               cacheRead: target.cache_read_tokens ?? 0,
               cacheWrite: target.cache_write_tokens ?? 0,
               cacheWrite1h: target.cache_write_1h_tokens ?? 0,
+              speed: event.speed ?? null,
               model: event.model ?? null,
               costUsd: cost.costUsd,
               costSource: cost.costSource,

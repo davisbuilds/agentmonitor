@@ -1,7 +1,8 @@
 import type { Database } from 'better-sqlite3';
 import { discoverClaudeCodeLogs, parseClaudeCodeFile } from './claude-code.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
-import { pricingRegistry } from '../pricing/index.js';
+import { eventSpeedExpr } from '../db/event-speed.js';
+import { pricingRegistry, type UsageSpeed } from '../pricing/index.js';
 import { attributeCostSources, previewCostSourceAttributions } from '../pricing/cost-provenance.js';
 import { bucketsBill, ClaudeLineIndex, duplicateLineRows, ZERO_BUCKETS, type Buckets } from './claude-line-lineage.js';
 
@@ -39,6 +40,7 @@ interface StoredRow {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cache_write_1h_tokens: number;
+  speed: UsageSpeed | null;
   cost_usd: number | null;
   cost_source: string | null;
   model: string | null;
@@ -186,7 +188,7 @@ function readStoredRows(db: Database, apply: boolean): StoredRow[] {
     const inferred = apply ? undefined : previewCostSourceAttributions(db).byRowId;
     const rows = db.prepare(`
       SELECT id, event_id, session_id, tokens_in, tokens_out, cache_read_tokens,
-             cache_write_tokens, cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp
+             cache_write_tokens, cache_write_1h_tokens, ${eventSpeedExpr(db)} AS speed, cost_usd, cost_source, model, client_timestamp
       FROM events
       WHERE source = 'import' AND agent_type = 'claude_code' AND event_id IS NOT NULL
     `).all() as StoredRow[];
@@ -205,6 +207,7 @@ function correctedCost(row: StoredRow, corrected: Buckets): number | null {
     cacheRead: corrected[2],
     cacheWrite: corrected[3],
     cacheWrite1h: corrected[4],
+    speed: row.speed,
   }, row.client_timestamp) ?? row.cost_usd;
 }
 
