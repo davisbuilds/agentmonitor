@@ -443,13 +443,22 @@ stream, Monitor reload, Quality detail and session viewer
 (`frontend/src/lib/stores/latest-request.ts`). What remains, from source
 tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 
-#### Codex available quota rows overload `error_message`
+#### Available quota rows overload `error_message`
 - **What**: `POST /api/provider-quotas/:provider` now validates `status` against
   `'available' | 'unavailable' | 'error'`, but Codex's app-server adapter still
   stores `rateLimitReachedType` in `error_message` on available rows, which the
-  pill never shows.
+  pill never shows. An available row's `error_message` also records a failed
+  refresh from the provider's other collector (Claude OAuth poll, Antigravity CLI
+  poll). Consumers tell the two apart only by `updated_at` being later than
+  `windows_observed_at`.
+- **Why or evidence**: quota collection state is one row per provider. The
+  other collector's failure is kept only until the reading's own collector next
+  writes, so a statusline that pushes often hides a poll that keeps failing.
 - **Next**: decide whether `rateLimitReachedType` belongs in its own field or
   should only surface when quota is exhausted.
+- **Decision needed**: whether to keep collection state per (provider, source),
+  so each collector's last attempt, status and error persist and are reported
+  separately. It needs a schema change and a response field.
 
 #### Runtime lock: stale-lock removal can race (hypothesis, unmeasured)
 - **What**: in `src/runtime-ownership.ts`, a contender that read a stale lock

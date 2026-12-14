@@ -172,7 +172,7 @@ test('negative and non-numeric utilization still rejects that window', async () 
   assert.equal(claude().error_message, 'Claude returned an invalid quota response.');
 });
 
-test('expired, missing and non-plan credentials mark a gap and retain last-good windows', async () => {
+test('expired, missing and non-plan credentials record the poll failure beside a current statusline reading', async () => {
   await postStatusline();
   const reading = claude();
 
@@ -184,6 +184,20 @@ test('expired, missing and non-plan credentials mark a gap and retain last-good 
   await poll();
 
   assert.equal(requests.length, 0);
+  assert.equal(claude().status, 'available');
+  assert.equal(claude().stale, false);
+  assert.equal(claude().source, 'claude-statusline');
+  assert.equal(claude().error_message, 'Claude subscription credentials are unavailable or expired.');
+  assert.ok(Date.parse(claude().updated_at!) > Date.parse(reading.updated_at!));
+  assert.deepEqual(claude().primary, reading.primary);
+  assert.equal(claude().windows_observed_at, reading.windows_observed_at);
+});
+
+test('expired credentials mark the poll\'s own last reading stale', async () => {
+  await poll();
+  const reading = claude();
+  credentials(Date.now() - 1);
+  await poll();
   assert.equal(claude().status, 'error');
   assert.equal(claude().stale, true);
   assert.equal(claude().source, 'claude-oauth-usage');

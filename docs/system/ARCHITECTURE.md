@@ -133,7 +133,10 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   `provider_quota_collection_state` holds the latest context and public buckets.
   Legacy `provider_quota_samples` remains supported without historical rewrites.
   Codex, Claude, and Antigravity record failed polls as errors and retain the
-  last good values with their original read time (`windows_observed_at`). On
+  last good values with their original read time (`windows_observed_at`).
+  Collection state is per provider, so a failure from a collector other than
+  the one that produced an available reading records only its error and
+  attempt time, leaving that reading's status, source and history intact. On
   macOS, Claude reads its existing Keychain credential for Anthropic's usage
   endpoint. Antigravity invokes the bounded native `agy usage --json` command,
   preserving separate model pools without persisting the broad response wrapper.
