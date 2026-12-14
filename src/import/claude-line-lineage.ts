@@ -299,24 +299,28 @@ function siblingTranscripts(transcriptPath: string): string[] {
 }
 
 /**
- * How `costs repair-claude-usage` would treat the stored copies of `lines`
- * (uuid ids of lines in `transcriptPath`, whose full parse is `events`), decided
- * by `duplicateLineRows` over the same transcripts the repair reads:
- * `duplicates` it would zero because another row bills the line, `unresolved`
- * it would leave as stored because the transcripts cannot say which copy bills.
+ * Of the stored copies of `lines` (uuid ids of lines in `transcriptPath`,
+ * whose full parse is `events`), those that must keep their stored usage
+ * because another stored copy of the same line already bills it and
+ * `costs repair-claude-usage` would not bill this one: it would zero it as a
+ * duplicate, or leave the copies as stored because the transcripts cannot say
+ * which one bills. The rule is `duplicateLineRows`, over the same transcripts
+ * the repair reads. When no other copy bills, none is returned, so the line is
+ * not left unbilled.
  *
  * Only the transcripts that can affect the answer are parsed: those holding
  * one of `lines`, and those reporting a session that holds a copy, since they
  * mint the copies' positional ids. The rest are found by a cached scan of
  * their raw text that is redone only when a file changes.
  */
-export function claudeLineCopyVerdicts(
+export function claudeCopiesBilledElsewhere(
   db: Database,
   transcriptPath: string,
   events: ParsedImportEvent[],
   lines: string[],
-): { duplicates: Set<string>; unresolved: Set<string> } {
-  if (lines.length === 0) return { duplicates: new Set(), unresolved: new Set() };
+): Set<string> {
+  const withheld = new Set<string>();
+  if (lines.length === 0) return withheld;
   const index = new ClaudeLineIndex();
   index.add(transcriptPath, events);
   const self = path.resolve(transcriptPath);
@@ -347,21 +351,42 @@ export function claudeLineCopyVerdicts(
     if ([...entry.sessions].some(session => copySessions.has(session))) addParsed(file);
   }
 
+  const copyIds = new Map<string, Set<string>>();
   const ids = new Set<string>();
   for (const line of lines) {
-    ids.add(line);
-    for (const copy of index.copiesByLine.get(line) ?? []) if (copy.legacyId) ids.add(copy.legacyId);
+    const group = new Set([line]);
+    for (const copy of index.copiesByLine.get(line) ?? []) if (copy.legacyId) group.add(copy.legacyId);
+    copyIds.set(line, group);
+    for (const id of group) ids.add(id);
   }
   const lookup = new Set(ids);
   for (const id of ids) for (const claim of index.claims.get(id) ?? []) if (claim.ownId) lookup.add(claim.ownId);
   const select = db.prepare(`
-    SELECT event_id, session_id, client_timestamp, model FROM events
+    SELECT event_id, session_id, client_timestamp, model,
+           COALESCE(tokens_in, 0) AS tokens_in, COALESCE(tokens_out, 0) AS tokens_out,
+           COALESCE(cache_read_tokens, 0) AS cache_read_tokens, COALESCE(cache_write_tokens, 0) AS cache_write_tokens
+    FROM events
     WHERE event_id = ? AND source = 'import' AND agent_type = 'claude_code'
   `);
-  const stored = new Map<string, LineageRow>();
+  const stored = new Map<string, LineageRow & { bills: boolean }>();
   for (const id of lookup) {
-    const row = select.get(id) as LineageRow | undefined;
-    if (row) stored.set(id, row);
+    const row = select.get(id) as (LineageRow & {
+      tokens_in: number; tokens_out: number; cache_read_tokens: number; cache_write_tokens: number;
+    }) | undefined;
+    if (row) {
+      stored.set(id, {
+        ...row,
+        bills: bucketsBill([row.tokens_in, row.tokens_out, row.cache_read_tokens, row.cache_write_tokens, 0]),
+      });
+    }
   }
-  return duplicateLineRows(index, stored, index.corrections(stored, ids), lines);
+  const { duplicates, unresolved } = duplicateLineRows(index, stored, index.corrections(stored, ids), lines);
+  for (const group of copyIds.values()) {
+    for (const id of group) {
+      if (!duplicates.has(id) && !unresolved.has(id)) continue;
+      const billedByAnother = [...group].some(other => other !== id && stored.get(other)?.bills === true);
+      if (billedByAnother) withheld.add(id);
+    }
+  }
+  return withheld;
 }

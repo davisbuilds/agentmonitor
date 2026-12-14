@@ -13,7 +13,7 @@ import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { sameCost } from './codex-reconcile.js';
-import { bucketsBill, claudeLineCopyVerdicts, isUuidId, usageBuckets } from './claude-line-lineage.js';
+import { bucketsBill, claudeCopiesBilledElsewhere, isUuidId, usageBuckets } from './claude-line-lineage.js';
 import { applySessionModes, getImportState, setImportState } from './shared.js';
 import { claudeFileSourcePrefix } from './source-ref.js';
 
@@ -260,9 +260,7 @@ export function reconcileClaudeImportFile(
       .map(([event]) => event.event_id!);
     // WHY: The usage repair zeroes a copy of a line another row already bills, and leaves copies it
     // cannot rank as stored; writing parsed usage onto either would bill the line twice.
-    const copyVerdicts = claudeLineCopyVerdicts(db, filePath, events, restoring);
-    const keepsStoredUsage = (row: StoredClaudeRow): boolean => row.event_id !== null
-      && (copyVerdicts.duplicates.has(row.event_id) || copyVerdicts.unresolved.has(row.event_id));
+    const billedElsewhere = claudeCopiesBilledElsewhere(db, filePath, events, restoring);
 
     const staleRows = ownedRows.filter(row => !claimedRowIds.has(row.id));
     const staleRowIds = new Set(staleRows.map(row => row.id));
@@ -324,7 +322,7 @@ export function reconcileClaudeImportFile(
           duplicates++;
           continue;
         }
-        const keepUsage = keepsStoredUsage(existing);
+        const keepUsage = existing.event_id !== null && billedElsewhere.has(existing.event_id);
         const target: ParsedImportEvent = keepUsage ? {
           ...event,
           tokens_in: existing.tokens_in,

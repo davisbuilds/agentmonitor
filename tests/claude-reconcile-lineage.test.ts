@@ -241,6 +241,22 @@ describe('reconciling a transcript after the usage repair', () => {
     near(billed(sessions).events.cost_usd, 2 * LINE_COST, 'an append to the resumed transcript keeps it repaired');
   });
 
+  test('a zeroed copy is billed when no other stored copy of its line bills', () => {
+    const { claudeDir, original, resumed, kept, copy } = legacyOriginalUuidCopy('none-billing');
+    getDb().prepare(`
+      UPDATE events SET tokens_in = 0, tokens_out = 0, cache_read_tokens = 0, cache_write_tokens = 0, cost_usd = 0
+      WHERE event_id IN (?, ?)
+    `).run(kept, copy);
+    for (const sessionId of [original, resumed]) maintainSessionTraceSummary(sessionId);
+
+    runImport({ source: 'claude-code', claudeDir });
+
+    const after = billed([original, resumed]);
+    assert.equal(after.events.tokens_in, 2 * USAGE.input_tokens, 'the copied line and the resumed turn, once each');
+    near(after.events.cost_usd, 2 * LINE_COST, 'events');
+    assert.equal(after.summary.tokens_in, after.events.tokens_in);
+  });
+
   test('a zeroed copy the repair can no longer rank stays as stored', () => {
     const original = 'reused-original';
     const resumed = 'reused-resumed';
