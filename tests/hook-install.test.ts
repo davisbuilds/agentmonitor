@@ -405,7 +405,7 @@ describe('installers write through symlinked config files', () => {
     assert.equal(target.theme, 'dark');
     assert.ok(target.hooks?.SessionStart);
     assert.ok(installed.backup_path);
-    assert.equal(path.dirname(installed.backup_path), dotfiles);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
     assert.equal(fs.readFileSync(installed.backup_path, 'utf8'), JSON.stringify({ theme: 'dark' }));
     assert.deepEqual(siblingBackups(claudeDir, 'settings.json'), []);
     assert.deepEqual(fs.readdirSync(dotfiles).filter(name => name.endsWith('.tmp')), []);
@@ -427,7 +427,7 @@ describe('installers write through symlinked config files', () => {
     const target = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as { hooks?: Record<string, unknown> };
     assert.ok(target.hooks?.SessionStart);
     assert.ok(installed.backup_path);
-    assert.equal(path.dirname(installed.backup_path), path.dirname(targetPath));
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(path.dirname(targetPath)));
     assert.deepEqual(siblingBackups(claudeDir, 'settings.json'), []);
   });
 
@@ -444,7 +444,7 @@ describe('installers write through symlinked config files', () => {
     const wrapped = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as { statusLine?: { command?: string } };
     assert.match(wrapped.statusLine?.command ?? '', /statusline_bridge\.sh/);
     assert.ok(installed.backup_path);
-    assert.equal(path.dirname(installed.backup_path), dotfiles);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
 
     const restored = installClaudeStatuslineBridge({
       packageRoot: PACKAGE_ROOT,
@@ -471,7 +471,7 @@ describe('installers write through symlinked config files', () => {
     assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
     assert.match(fs.readFileSync(targetPath, 'utf8'), /\/api\/otel\/v1\/logs/);
     assert.ok(installed.backup_path);
-    assert.equal(path.dirname(installed.backup_path), dotfiles);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
     assert.deepEqual(siblingBackups(codexHome, 'config.toml'), []);
 
     const uninstalled = installCodexOtelConfig({ url: 'http://127.0.0.1:3141', uninstall: true, env });
@@ -492,6 +492,28 @@ describe('installers write through symlinked config files', () => {
     assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
     assert.match(fs.readFileSync(targetPath, 'utf8'), /\/api\/otel\/v1\/logs/);
     assert.equal(installed.backup_path, null);
+  });
+
+  test('installCodexOtelConfig follows a relative .. link from inside a symlinked config directory', () => {
+    const { home, dotfiles, env } = mkLinkedFixture('amon-hook-link-dotdot-');
+    const realCodexDir = path.join(dotfiles, 'codex');
+    fs.mkdirSync(realCodexDir, { recursive: true });
+    const linkedCodexHome = path.join(home, '.codex');
+    fs.symlinkSync(realCodexDir, linkedCodexHome);
+    const sharedPath = path.join(dotfiles, 'shared.toml');
+    fs.writeFileSync(sharedPath, 'model = "gpt-5.4"\n');
+    fs.symlinkSync(path.join('..', 'shared.toml'), path.join(realCodexDir, 'config.toml'));
+    const lexicalDecoy = path.join(home, 'shared.toml');
+    fs.writeFileSync(lexicalDecoy, 'decoy = true\n');
+
+    const installed = installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env: { ...env, CODEX_HOME: linkedCodexHome } });
+    assert.equal(installed.action, 'install');
+    assert.equal(fs.lstatSync(path.join(realCodexDir, 'config.toml')).isSymbolicLink(), true);
+    assert.match(fs.readFileSync(sharedPath, 'utf8'), /\/api\/otel\/v1\/logs/);
+    assert.equal(fs.readFileSync(lexicalDecoy, 'utf8'), 'decoy = true\n');
+    assert.ok(installed.backup_path);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
+    assert.deepEqual(siblingBackups(home, 'shared.toml'), []);
   });
 
   test('installers refuse a symlink loop instead of replacing it', () => {

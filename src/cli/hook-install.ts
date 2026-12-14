@@ -164,20 +164,43 @@ function timestampSuffix(now: Date = new Date()): string {
 
 const MAX_SYMLINK_HOPS = 40;
 
-function resolveSymlinkTarget(filePath: string): string {
-  let current = filePath;
-  for (let hops = 0; hops < MAX_SYMLINK_HOPS; hops += 1) {
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(current);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return current;
-      throw error;
-    }
-    if (!stat.isSymbolicLink()) return current;
-    current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+function isSymlink(filePath: string): boolean {
+  try {
+    return fs.lstatSync(filePath).isSymbolicLink();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
   }
-  throw new CliError(`Too many levels of symbolic links at ${filePath}`);
+}
+
+function symlinkLoopError(filePath: string): CliError {
+  return new CliError(`Too many levels of symbolic links at ${filePath}`);
+}
+
+function resolveSymlinkTarget(filePath: string): string {
+  if (!isSymlink(filePath)) return filePath;
+  try {
+    return fs.realpathSync.native(filePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') throw symlinkLoopError(filePath);
+    if (code !== 'ENOENT') throw error;
+  }
+  let current = filePath;
+  for (let hops = 0; isSymlink(current); hops += 1) {
+    if (hops >= MAX_SYMLINK_HOPS) throw symlinkLoopError(filePath);
+    const target = fs.readlinkSync(current);
+    current = path.isAbsolute(target)
+      ? target
+      : `${fs.realpathSync.native(path.dirname(current))}${path.sep}${target}`;
+  }
+  try {
+    return path.join(fs.realpathSync.native(path.dirname(current)), path.basename(current));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return path.resolve(current);
+  }
 }
 
 function backupFile(linkOrFilePath: string): string {
