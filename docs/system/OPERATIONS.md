@@ -1693,10 +1693,12 @@ copy took about 40 seconds.
   then stop the server and add `--apply`.
 - **Claude usage** stored before this release keeps standard rates until
   `amon import --source claude-code --force` re-reads its transcripts.
-- **To hand the store back to a v39 build,** restore `data/backups/rollback.db`,
-  or set `PRAGMA user_version = 39` while no server runs. A v39 build ignores the
-  column, re-reads the rollouts under its own parser version, and returns
-  Fast-mode rows to standard rates.
+- **To hand the store back to a v39 build,** set `PRAGMA user_version = 39`
+  while no server runs. A v39 build ignores the column, re-reads the rollouts
+  under its own parser version, and returns their Fast-mode rows to standard
+  rates. When the upgrade starts from v39, `data/backups/rollback.db` is written
+  after the column is added, so it holds the earlier costs but is itself at
+  version 40; restoring it needs the same `PRAGMA`.
 
 Schema version 36 adds `browsing_sessions.agent_handle` and
 `tool_calls.subagent_handle`, which link spawn calls to the subagent sessions
