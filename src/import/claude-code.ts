@@ -83,7 +83,6 @@ export function discoverClaudeCodeLogs(
  */
 export type ParsedImportEvent = NormalizedIngestEvent & { legacy_event_id?: string };
 
-/** The id a Claude transcript line with a producer `uuid` is stored under. */
 export function claudeUuidEventId(uuid: string): string {
   return `import-ccu-${crypto.createHash('sha256').update(`claude-code:uuid:${uuid}`).digest('hex').slice(0, 32)}`;
 }

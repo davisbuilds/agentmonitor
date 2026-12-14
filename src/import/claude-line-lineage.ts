@@ -8,7 +8,6 @@ export type Buckets = [number, number, number, number, number];
 
 export const ZERO_BUCKETS: Buckets = [0, 0, 0, 0, 0];
 
-/** The stored columns the billing rule reads. */
 export interface LineageRow {
   event_id: string;
   session_id: string;
@@ -16,22 +15,17 @@ export interface LineageRow {
   model: string | null;
 }
 
-/** One transcript line's claim on an id it can be stored under. */
 interface Claim {
   buckets: Buckets;
-  /** The claiming transcript is the session the id was minted for. */
   ownsId: boolean;
-  /** The line's current id, when the claim is on its positional one. */
   ownId: string | undefined;
   timestamp: string | null;
   model: string | null;
 }
 
-/** One transcript's copy of a producer line. */
 interface LineCopy {
   legacyId: string | undefined;
   filePath: string;
-  /** The session the copy's transcript reports for the line. */
   sessionId: string;
 }
 
@@ -46,8 +40,8 @@ export function usageBuckets(event: Pick<ParsedImportEvent,
   ];
 }
 
-/** True when any bucket that is billed on its own (the 1-hour part is inside cache writes) is non-zero. */
 export function bucketsBill(buckets: Buckets): boolean {
+  // WHY: The 1-hour part is already inside the cache-write bucket, so it never bills on its own.
   return buckets.slice(0, 4).some(value => value > 0);
 }
 
@@ -59,10 +53,6 @@ function sameBuckets(a: Buckets, b: Buckets): boolean {
   return a.every((value, index) => value === b[index]);
 }
 
-/**
- * The parsed transcripts the billing rule reads: every id each line can be
- * stored under, and which transcripts hold each producer line.
- */
 export class ClaudeLineIndex {
   readonly claims = new Map<string, Claim[]>();
   readonly copiesByLine = new Map<string, LineCopy[]>();
@@ -97,7 +87,6 @@ export class ClaudeLineIndex {
     }
   }
 
-  /** What each of `ids` should bill, by `resolveClaims`; ids no transcript claims are absent. */
   corrections(storedRows: Map<string, LineageRow>, ids: Iterable<string> = this.claims.keys()): Map<string, Buckets | null> {
     const corrections = new Map<string, Buckets | null>();
     for (const id of ids) {
@@ -161,10 +150,6 @@ function resolveClaims(id: string, list: Claim[], storedRows: Map<string, Lineag
  * Only lines whose transcripts agree on a non-zero contribution are considered,
  * and only ids no other line claims, so an ambiguous row is never the one kept
  * or the one zeroed.
- *
- * `lines` limits the decision to those uuid ids; every transcript holding one
- * of them, and every transcript claiming one of its copies' positional ids,
- * must be in `index`.
  */
 export function duplicateLineRows(
   index: ClaudeLineIndex,
@@ -222,14 +207,12 @@ export function duplicateLineRows(
   return { duplicates, unresolved };
 }
 
-/** True when `resumed` holds every line of `source` and lines of its own. */
 function resumedFrom(resumed: Set<string> | undefined, source: Set<string> | undefined): boolean {
   if (!resumed || !source || resumed.size <= source.size) return false;
   for (const line of source) if (!resumed.has(line)) return false;
   return true;
 }
 
-/** A transcript's uuid lines and reported sessions, read without parsing it. */
 interface TranscriptFingerprint {
   size: number;
   mtimeMs: number;
@@ -287,8 +270,9 @@ function holdsAny(entry: TranscriptFingerprint, keys: number[]): boolean {
   return false;
 }
 
-/** The transcripts the usage repair reads alongside `transcriptPath`: its whole Claude `projects` tree. */
 function siblingTranscripts(transcriptPath: string): string[] {
+  // WHY: The reconcile must see the same transcripts as the repair, or the two could rank copies
+  // differently.
   let dir = path.dirname(path.resolve(transcriptPath));
   while (path.basename(dir) !== 'projects') {
     const parent = path.dirname(dir);
@@ -298,21 +282,6 @@ function siblingTranscripts(transcriptPath: string): string[] {
   return discoverClaudeCodeLogs(path.dirname(dir), { excludePatterns: config.sync.excludePatterns });
 }
 
-/**
- * Of the stored copies of `lines` (uuid ids of lines in `transcriptPath`,
- * whose full parse is `events`), those that must keep their stored usage
- * because another stored copy of the same line already bills it and
- * `costs repair-claude-usage` would not bill this one: it would zero it as a
- * duplicate, or leave it as stored because the transcripts cannot say which
- * copy bills or disagree on what the line contributes. The rule is `duplicateLineRows`, over the same transcripts
- * the repair reads. When no other copy bills, none is returned, so the line is
- * not left unbilled.
- *
- * Only the transcripts that can affect the answer are parsed: those holding
- * one of `lines`, and those reporting a session that holds a copy, since they
- * mint the copies' positional ids. The rest are found by a cached scan of
- * their raw text that is redone only when a file changes.
- */
 export function claudeCopiesBilledElsewhere(
   db: Database,
   transcriptPath: string,
@@ -323,6 +292,9 @@ export function claudeCopiesBilledElsewhere(
   if (lines.length === 0) return withheld;
   const index = new ClaudeLineIndex();
   index.add(transcriptPath, events);
+  // WHY: Parsing every transcript on each reconcile is too slow for a live store. Only transcripts
+  // holding one of `lines`, or minting its copies' positional ids, can change the verdict; a cached
+  // text scan finds them.
   const self = path.resolve(transcriptPath);
   const scanned = new Map<string, TranscriptFingerprint>();
   for (const file of siblingTranscripts(transcriptPath)) {
@@ -380,12 +352,15 @@ export function claudeCopiesBilledElsewhere(
       });
     }
   }
+  // WHY: `duplicateLineRows` is only right for a line when every transcript holding it, and every
+  // transcript minting its copies' positional ids, is in the index.
   const corrections = index.corrections(stored, ids);
   const { duplicates, unresolved } = duplicateLineRows(index, stored, corrections, lines);
   for (const group of copyIds.values()) {
     for (const id of group) {
       const repairBills = !duplicates.has(id) && !unresolved.has(id) && corrections.get(id) !== null;
       if (repairBills) continue;
+      // WHY: Withholding usage when no other copy bills would leave the line unbilled.
       const billedByAnother = [...group].some(other => other !== id && stored.get(other)?.bills === true);
       if (billedByAnother) withheld.add(id);
     }

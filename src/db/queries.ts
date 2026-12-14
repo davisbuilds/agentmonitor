@@ -464,10 +464,8 @@ export function eventIdExists(eventId: string, db = getDb()): boolean {
  * line, returning its id when it changed. A transcript can be imported while a
  * turn is still being written, and the turn's final usage is only on its last
  * line. Only the transcript that stored the row may refresh it, so a resumed
- * session's copy of the line cannot rewrite its predecessor's row. A row that
- * bills nothing is left alone: it may be a copy the usage repair zeroed, which
- * only the full-file reconcile can tell. A reported cost is kept; an estimate
- * follows the tokens.
+ * session's copy of the line cannot rewrite its predecessor's row. A reported
+ * cost is kept; an estimate follows the tokens.
  */
 export function refreshImportedUsage(event: {
   event_id: string;
