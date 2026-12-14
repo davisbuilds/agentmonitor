@@ -75,6 +75,43 @@ test('reads issued together run on several workers at once', async () => {
   }
 });
 
+test('bulk reads leave one worker free, so a quick read starts while they run', async () => {
+  const pool = new ReadPool(2, { bulkAfterMs: 0 });
+  try {
+    await pool.run('analytics.headlines', [range]);
+    const reads = [
+      pool.run('analytics.headlines', [range]),
+      pool.run('analytics.headlines', [range]),
+      pool.run('analytics.summary', [range]),
+    ];
+    assert.deepEqual(
+      { busy: pool.stats().busy, bulk_busy: pool.stats().bulk_busy, queued: pool.stats().queued },
+      { busy: 2, bulk_busy: 1, queued: 1 },
+      'the second bulk read waits; the quick read takes the free worker',
+    );
+    await Promise.all(reads);
+  } finally {
+    await pool.close();
+  }
+});
+
+test('a free worker takes the oldest quick read before queued bulk reads', async () => {
+  const pool = new ReadPool(1, { bulkAfterMs: 0 });
+  try {
+    await pool.run('analytics.headlines', [range]);
+    const finished: string[] = [];
+    const track = (label: string, read: Promise<unknown>) => read.then(() => { finished.push(label); });
+    await Promise.all([
+      track('bulk 1', pool.run('analytics.headlines', [range])),
+      track('bulk 2', pool.run('analytics.headlines', [range])),
+      track('quick', pool.run('analytics.summary', [range])),
+    ]);
+    assert.deepEqual(finished, ['bulk 1', 'quick', 'bulk 2']);
+  } finally {
+    await pool.close();
+  }
+});
+
 test('a failing read rejects its caller and leaves the pool serving', async () => {
   const pool = new ReadPool(1);
   try {
