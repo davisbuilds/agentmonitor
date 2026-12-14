@@ -408,15 +408,24 @@ describe('Antigravity usage repair', () => {
     assert.equal(summary.tokens_out, 200);
     assert.equal(summary.project, 'proj-beta');
 
-    const impState = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string } | undefined;
-    assert.equal(impState?.file_hash, hashFile(file));
+    const importState = () => getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string } | undefined;
+    assert.equal(importState(), undefined, 'legacy step rows still differ from what the importer writes');
 
     const second = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
     assert.equal(second.sessions_changed, 0);
     assert.equal(second.rows_inserted + second.rows_updated + second.rows_deleted, 0);
 
-    const impAfter = runImport({ source: 'antigravity', antigravityDir: agrDir, force: true });
+    const impAfter = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(impAfter.skippedFiles, 0);
     assert.equal(impAfter.totalEventsImported, 0);
+    assert.ok(impAfter.totalEventsRefreshed > 0);
+    assert.equal(importState()?.file_hash, hashFile(file));
+
+    const forced = runImport({ source: 'antigravity', antigravityDir: agrDir, force: true });
+    assert.equal(forced.totalEventsImported + forced.totalEventsRefreshed + forced.totalEventsRemoved, 0);
+    const third = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(third.sessions_changed, 0);
+    assert.equal(importState()?.file_hash, hashFile(file));
   });
 
   test('removes preexisting duplicate legacy ordinal row alongside canonical row with zero double-counting', () => {
@@ -594,6 +603,50 @@ describe('Antigravity usage repair', () => {
     assert.equal(snap.dbPresent, true);
     assert.equal(snap.hasStepsTable, true);
     assert.equal(snap.hasGenMetadataTable, false);
+  });
+
+  test('leaves import_state behind when a stored step row is stale, so the next import refreshes it', () => {
+    const sessionId = 'agr-repair-stale-step';
+    const t0 = Date.UTC(2026, 10, 20, 10, 0, 0) / 1000;
+    const file = writeConversation(sessionId, t0, { toolStatus: 2, neonInput: 1000 });
+    runImport({ source: 'antigravity', antigravityDir: agrDir });
+    const toolRow = () => getDb().prepare(
+      "SELECT status, metadata FROM events WHERE session_id = ? AND event_type = 'tool_use'",
+    ).get(sessionId) as { status: string; metadata: string };
+    assert.equal(toolRow().status, 'success');
+    assert.equal((JSON.parse(toolRow().metadata) as { outcome?: string }).outcome, 'unrecorded');
+
+    writeConversation(sessionId, t0, { toolStatus: 7, neonInput: 2000 });
+    const report = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(report.sessions_changed, 1);
+    assert.equal(report.rows_updated, 1);
+    const state = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
+    assert.notEqual(state.file_hash, hashFile(file), 'a stale step row must keep the conversation due for import');
+
+    const next = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(next.skippedFiles, 0);
+    assert.equal(toolRow().status, 'error');
+    assert.equal((JSON.parse(toolRow().metadata) as { outcome?: string }).outcome, undefined);
+    const llm = getDb().prepare("SELECT tokens_in FROM events WHERE session_id = ? AND event_type = 'llm_response'").get(sessionId) as { tokens_in: number };
+    assert.equal(llm.tokens_in, 2000);
+    const stamped = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
+    assert.equal(stamped.file_hash, hashFile(file));
+  });
+
+  test('marks import_state current when every row the importer reconciles already matches', () => {
+    const sessionId = 'agr-repair-current-steps';
+    const t0 = Date.UTC(2026, 10, 20, 11, 0, 0) / 1000;
+    const file = writeConversation(sessionId, t0, { toolStatus: 3, neonInput: 1000 });
+    runImport({ source: 'antigravity', antigravityDir: agrDir });
+
+    writeConversation(sessionId, t0, { toolStatus: 3, neonInput: 2000 });
+    const report = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(report.sessions_changed, 1);
+    const state = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
+    assert.equal(state.file_hash, hashFile(file));
+
+    const next = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(next.skippedFiles, 1);
   });
 
   test('prices an unattributed generation at its stored created_at on import, repair and recalc alike', () => {

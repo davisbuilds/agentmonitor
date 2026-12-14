@@ -639,7 +639,7 @@ export function upsertAntigravityImportState(
   `).run(filePath, fileHash, safeFileSize(filePath), eventsImported, parserVersion);
 }
 
-function antigravityRowMatches(
+export function antigravityRowMatches(
   existing: ExistingAntigravityRow,
   event: ParsedImportEvent,
   metadataValue: string,
@@ -662,7 +662,7 @@ function antigravityRowMatches(
     && (existing.metadata ?? '{}') === metadataValue;
 }
 
-function planAntigravityReconcile(
+export function planAntigravityReconcile(
   existingRows: readonly ExistingAntigravityRow[],
   events: readonly ParsedImportEvent[],
   fullEvents: readonly ParsedImportEvent[],
@@ -738,7 +738,7 @@ function planAntigravityReconcile(
   return { matchedByEvent, staleRows };
 }
 
-function loadExistingAntigravityRows(db: Database.Database, sessionId: string): ExistingAntigravityRow[] {
+export function loadExistingAntigravityRows(db: Database.Database, sessionId: string): ExistingAntigravityRow[] {
   const hasSourceRef = db.prepare(
     "SELECT 1 FROM pragma_table_info('events') WHERE name = 'source_ref'",
   ).get() !== undefined;
