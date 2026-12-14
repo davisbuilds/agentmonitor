@@ -794,24 +794,28 @@ Follow-ups deferred from skill trigger health's first phase.
 - **Revisit when**: Overview cold loads become a recurring problem, or a rollup
   store is built for these reads (see the usage overview entry above).
 
-#### Read workers: quick-read lane, cancellation and warming
-- **What**: three follow-ups to the Analytics read workers.
-  - Keep one worker for quick reads: agentsview keeps one of four reader
-    connections out of bulk work (`internal/db/db.go`, `bulkReadSlots`), so a
-    few slow reads cannot hold every worker. Today three slow Git or Overview
-    reads can briefly queue a fast one behind them.
+#### Read workers: cancellation and warming
+- **What**: two measured follow-ups to the Analytics read workers, not built.
+  The quick-read lane shipped (see DECISIONS, 2026-12-14).
   - Cancel superseded reads: a filter change starts new reads while the old ones
-    run to completion.
-  - Warm the store after startup or a long idle by running the Overview reads
-    once on the pool. agentsview prepares daily usage totals after each sync.
-    First loads after a while are 2-4x slower than repeats because pages come
-    off disk.
-- **Why or evidence**: measured 2026-12-11. A cold first load is 2-4x a warm one.
-  The quick-read lane and cancellation are **hypotheses, unmeasured** for this
-  workload.
-- **Next**: measure a first load after an idle hour with and without warming on
-  the live service before adding it, and the queueing of a fast read behind
-  three slow ones before reserving a worker.
+    run to completion. The frontend would abort superseded fetches and the pool
+    would drop reads still queued when their client disconnects; a running read
+    cannot be interrupted.
+  - Warm the store after startup or a long idle, as agentsview prepares daily
+    usage totals after each sync.
+- **Why or evidence**: measured 2026-12-14 on a snapshot with compiled servers.
+  With the quick-read lane, an Overview load issued 150 ms after another one
+  finished 40-140 ms later than alone, which bounds what cancellation could save
+  for an interaction that is itself occasional. On fresh workers with a warm OS
+  page cache, first reads cost 25-95% more than repeats on a handful of routes
+  (headlines 0.81 s against 0.65 s). The several-second first loads seen after a
+  while came from OS page cache evicted under memory pressure. Warming the
+  workers does not restore that cache; restoring it means re-running the reads
+  periodically, which costs CPU and keeps worker memory resident.
+- **Revisit when**: filter changes or tab switches feel sluggish in use, or first
+  loads after a while become a recurring complaint. Then build cancellation
+  first; for warming, measure a first load after an idle hour on the live
+  service before choosing a trigger.
 
 #### Analytics read wide event rows and filter on wrapped timestamps
 - **What**: two structural costs behind cold reads.

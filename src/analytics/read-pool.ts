@@ -5,6 +5,8 @@ import type { ReadReply, ReadRequest } from './read-worker.js';
 interface Job {
   id: number;
   name: ReadTaskName;
+  bulk: boolean;
+  startedAt: number;
   args: unknown[];
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -19,6 +21,7 @@ interface Slot {
 export interface ReadPoolStats {
   workers: number;
   busy: number;
+  bulk_busy: number;
   queued: number;
   completed: number;
   failed: number;
@@ -32,6 +35,11 @@ const WORKER_ENTRY = new URL(import.meta.url.endsWith('.ts') ? './read-worker.ts
 // a respawned worker's first reads are up to about 0.8 s slower while its caches refill. Ten minutes
 // keeps a working session warm and gives the memory back once Analytics is left alone.
 const READ_WORKER_IDLE_MS = 10 * 60_000;
+// WHY: Overview, Git and Usage each issue several reads at once, and FIFO queued a 3 ms read behind
+// three slow ones (0.65-1.9 s measured on 2026-12-14). As agentsview does with its reader connections,
+// reads that usually take longer than this hold at most all but one worker, and quick reads go first.
+const BULK_READ_MS = 100;
+const ESTIMATE_WEIGHT = 0.3;
 
 function replyError(error: { name: string; message: string; stack?: string }): Error {
   const err = new Error(error.message);
@@ -43,6 +51,8 @@ function replyError(error: { name: string; message: string; stack?: string }): E
 /**
  * Worker threads that run READ_TASKS on their own query-only connections, so
  * analytics reads run side by side and leave the main thread free for ingest.
+ * Reads whose recent runs took `bulkAfterMs` or longer are bulk: they hold at
+ * most all but one worker, and queued quick reads go first.
  * A crashed worker fails only its own job and is replaced on the next dispatch;
  * an idle worker exits after `idleMs`, and the next read spawns another.
  */
@@ -55,16 +65,19 @@ export class ReadPool {
   private failed = 0;
   private restarts = 0;
   private readonly idleMs: number;
+  private readonly bulkAfterMs: number;
+  private readonly estimates = new Map<ReadTaskName, number>();
 
-  constructor(private readonly size: number, options: { idleMs?: number } = {}) {
+  constructor(private readonly size: number, options: { idleMs?: number; bulkAfterMs?: number } = {}) {
     if (!Number.isInteger(size) || size < 1) throw new Error(`Read pool size must be a positive integer, got ${size}`);
     this.idleMs = options.idleMs ?? READ_WORKER_IDLE_MS;
+    this.bulkAfterMs = options.bulkAfterMs ?? BULK_READ_MS;
   }
 
   run(name: ReadTaskName, args: unknown[]): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('Read pool is closed'));
     return new Promise((resolve, reject) => {
-      this.queue.push({ id: this.nextId++, name, args, resolve, reject });
+      this.queue.push({ id: this.nextId++, name, bulk: false, startedAt: 0, args, resolve, reject });
       this.dispatch();
     });
   }
@@ -73,6 +86,7 @@ export class ReadPool {
     return {
       workers: this.slots.length,
       busy: this.slots.filter(slot => slot.job).length,
+      bulk_busy: this.slots.filter(slot => slot.job?.bulk).length,
       queued: this.queue.length,
       completed: this.completed,
       failed: this.failed,
@@ -97,11 +111,13 @@ export class ReadPool {
   private dispatch(): void {
     while (this.queue.length > 0) {
       let slot = this.slots.find(candidate => !candidate.job);
-      if (!slot) {
-        if (this.slots.length >= this.size) return;
-        slot = this.spawn();
-      }
-      const job = this.queue.shift()!;
+      if (!slot && this.slots.length >= this.size) return;
+      const index = this.nextJobIndex();
+      if (index === -1) return;
+      slot ??= this.spawn();
+      const [job] = this.queue.splice(index, 1);
+      job.bulk = this.isBulk(job.name);
+      job.startedAt = performance.now();
       this.clearIdle(slot);
       slot.job = job;
       const request: ReadRequest = { id: job.id, name: job.name, args: job.args };
@@ -114,6 +130,24 @@ export class ReadPool {
         this.scheduleIdle(slot);
       }
     }
+  }
+
+  private isBulk(name: ReadTaskName): boolean {
+    const estimate = this.estimates.get(name);
+    return estimate !== undefined && estimate >= this.bulkAfterMs;
+  }
+
+  private nextJobIndex(): number {
+    const quick = this.queue.findIndex(job => !this.isBulk(job.name));
+    if (quick !== -1) return quick;
+    const bulkBusy = this.slots.filter(slot => slot.job?.bulk).length;
+    return bulkBusy < Math.max(1, this.size - 1) ? 0 : -1;
+  }
+
+  private recordDuration(job: Job): void {
+    const elapsed = performance.now() - job.startedAt;
+    const previous = this.estimates.get(job.name);
+    this.estimates.set(job.name, previous === undefined ? elapsed : previous + (elapsed - previous) * ESTIMATE_WEIGHT);
   }
 
   private clearIdle(slot: Slot): void {
@@ -143,6 +177,7 @@ export class ReadPool {
       slot.job = null;
       if (reply.ok) {
         this.completed += 1;
+        this.recordDuration(job);
         job.resolve(reply.result);
       } else {
         this.failed += 1;
