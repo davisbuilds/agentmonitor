@@ -3660,11 +3660,6 @@ function collectOutcomeAttribution(params: AnalyticsParams, db: Database) {
   };
 }
 
-/**
- * What one attribution run's figures rest on. GitHub's merged count needs live lookups,
- * since rows from earlier lookups stop updating, and no project or agent filter,
- * which GitHub cannot apply.
- */
 function outcomeCoverage(
   attribution: ReturnType<typeof collectOutcomeAttribution>,
   filters: Pick<AnalyticsParams, 'project' | 'agent'>,
@@ -3674,6 +3669,7 @@ function outcomeCoverage(
   const totalUsd = ranged.reduce((sum, row) => sum + row.cost_usd, 0);
   const unobservable = byClass.get('unobservable') ?? 0;
   const lookups = config.git.githubLookups;
+  // WHY: GitHub rows stop updating once lookups are off, and GitHub cannot apply a project or agent filter.
   const countable = lookups && !filters.project && !filters.agent;
   const githubMerged = countable
     ? [...github].filter(([, row]) => row.state === 'MERGED' && row.author_is_bot !== 1 && within(row.merged_at)).map(([pull]) => pull)

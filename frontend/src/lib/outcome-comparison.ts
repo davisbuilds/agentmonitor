@@ -6,10 +6,6 @@ export interface UncomparedWork {
   unknownSize: number;
 }
 
-/**
- * What the selected pair left out of the comparison; null when it left nothing out.
- * The response's unknown-size total spans every agent, so only the pair's share counts.
- */
 export function uncomparedWork(data: AnalyticsOutcomeComparison | null): UncomparedWork | null {
   if (!data) return null;
   const { baseline, comparison } = data.pair;

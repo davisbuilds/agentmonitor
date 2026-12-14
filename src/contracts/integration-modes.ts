@@ -1,4 +1,3 @@
-/** Every `browsing_sessions.integration_mode` a current writer stores. */
 export const INTEGRATION_MODES = [
   'claude-jsonl',
   'claude-hook',
@@ -11,5 +10,5 @@ export const INTEGRATION_MODES = [
 ] as const;
 export type IntegrationMode = (typeof INTEGRATION_MODES)[number];
 
-/** Modes earlier versions stored, which existing databases still hold and the API still returns. */
+// WHY: Databases written by earlier versions still hold these modes, and the API returns them.
 export const RETIRED_INTEGRATION_MODES = ['codex-import'] as const;
