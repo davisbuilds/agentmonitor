@@ -778,7 +778,9 @@ Source is authoritative when this map drifts.
   different working directory does not silently select a new database.
 - `AGENTMONITOR_DB_PATH` explicitly selects another database.
 - `AGENTMONITOR_PROJECTS_DIR` controls the workspace root used for git identity.
-- `AGENTMONITOR_CLAUDE_DIR` controls Claude discovery and import independently.
+- `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR` control Claude and
+  Antigravity discovery and import independently; `src/history-roots.ts` resolves
+  both for the server, importers, and `amon doctor`.
 
 Current configuration parsing and defaults live in
 [`src/config.ts`](../../src/config.ts); common operator settings are explained in

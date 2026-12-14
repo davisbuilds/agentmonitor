@@ -8,6 +8,7 @@ import { provenance, repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
 import { defaultDbPath } from '../../src/db-path.js';
+import { resolveAntigravityDir, resolveClaudeDir } from '../../src/history-roots.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -332,9 +333,9 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
   if ((probe.id === 'index-audit' || probe.id === 'pipelines') && options.corpus) options = { ...options, corpus: options.corpus.map(absolute) };
   if (probe.id === 'ingestion') options = {
     ...options,
-    claudeDir: absolute(options.claudeDir ?? (process.env.AGENTMONITOR_CLAUDE_DIR?.trim() || path.join(os.homedir(), '.claude'))),
+    claudeDir: absolute(options.claudeDir ?? resolveClaudeDir()),
     codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
-    antigravityDir: absolute(options.antigravityDir ?? (process.env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim() || path.join(os.homedir(), '.gemini', 'antigravity-cli'))),
+    antigravityDir: absolute(options.antigravityDir ?? resolveAntigravityDir()),
   };
   const result = {
     schema_version: 1,

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveDbPath } from './db-path.js';
+import { resolveClaudeDir } from './history-roots.js';
 import { isAgentMonitorPackageManifest } from './cli/package.js';
 import { resolveReportingTimeZone } from './util/time-zone.js';
 
@@ -127,12 +128,6 @@ function resolveProjectsDir(env: EnvMap, cwd: string): string {
   const override = env.AGENTMONITOR_PROJECTS_DIR?.trim();
   if (override) return path.resolve(cwd, override);
   return detectProjectsDir(cwd);
-}
-
-function resolveClaudeDir(env: EnvMap, cwd: string): string {
-  const override = env.AGENTMONITOR_CLAUDE_DIR?.trim();
-  if (override) return path.resolve(cwd, expandTilde(override));
-  return path.join(os.homedir(), '.claude');
 }
 
 function parseQuotaConfig(env: EnvMap): QuotaConfig {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveDbPath } from '../db-path.js';
+import { resolveAntigravityDir, resolveClaudeDir } from '../history-roots.js';
 import { readRuntimeOwner } from '../runtime-ownership.js';
 import { findPackageRoot, packageVersion } from './package.js';
 import { effectiveBaseUrl, fetchJson } from './http.js';
@@ -190,16 +191,11 @@ function resolveUserPath(value: string, cwd: string, home: string): string {
 
 function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
   const home = env.HOME?.trim() || os.homedir();
-  // WHY: Match src/config.ts resolveClaudeDir so doctor inspects the same directory the importer reads.
-  const claudeRoot = env.AGENTMONITOR_CLAUDE_DIR?.trim()
-    ? resolveUserPath(env.AGENTMONITOR_CLAUDE_DIR.trim(), cwd, home)
-    : path.join(home, '.claude');
+  const claudeRoot = resolveClaudeDir(env, cwd);
   const codexRoot = env.CODEX_HOME?.trim()
     ? resolveUserPath(env.CODEX_HOME.trim(), cwd, home)
     : path.join(home, '.codex');
-  const antigravityRoot = env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim()
-    ? resolveUserPath(env.AGENTMONITOR_ANTIGRAVITY_DIR.trim(), cwd, home)
-    : path.join(home, '.gemini', 'antigravity-cli');
+  const antigravityRoot = resolveAntigravityDir(env, cwd);
 
   const roots = {
     claude: { path: path.join(claudeRoot, 'projects'), exists: fs.existsSync(path.join(claudeRoot, 'projects')) },
