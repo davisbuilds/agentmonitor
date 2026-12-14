@@ -238,6 +238,31 @@ function stageClaudeHookScripts(packageRoot: string, targetDir: string): void {
   }
 }
 
+function isAgentMonitorHook(hook: HookHandler | undefined): boolean {
+  return typeof hook?.command === 'string' && hook.command.includes(CLAUDE_HOOK_MARKER);
+}
+
+export interface ClaudeHookDetection {
+  settings_path: string;
+  events: string[];
+  error: string | null;
+}
+
+export function detectClaudeHooks(env: NodeJS.ProcessEnv = process.env): ClaudeHookDetection {
+  const settingsPath = path.join(resolveClaudeConfigDir(env), 'settings.json');
+  let settings: ClaudeSettings;
+  try {
+    settings = readClaudeSettings(settingsPath);
+  } catch (error) {
+    return { settings_path: settingsPath, events: [], error: error instanceof Error ? error.message : String(error) };
+  }
+  const hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
+  const events = Object.entries(hooks).filter(([, matchers]) => Array.isArray(matchers) && matchers.some(
+    matcher => Array.isArray(matcher?.hooks) && matcher.hooks.some(isAgentMonitorHook),
+  )).map(([eventName]) => eventName);
+  return { settings_path: settingsPath, events, error: null };
+}
+
 function withoutAgentMonitorMatchers(matchers: unknown): HookMatcher[] {
   if (!Array.isArray(matchers)) return [];
   const filtered: HookMatcher[] = [];
@@ -245,10 +270,7 @@ function withoutAgentMonitorMatchers(matchers: unknown): HookMatcher[] {
     if (!rawMatcher || typeof rawMatcher !== 'object') continue;
     const matcher = rawMatcher as HookMatcher;
     const hooks = Array.isArray(matcher.hooks)
-      ? matcher.hooks.filter(hook => {
-        const command = typeof hook?.command === 'string' ? hook.command : '';
-        return !command.includes(CLAUDE_HOOK_MARKER);
-      })
+      ? matcher.hooks.filter(hook => !isAgentMonitorHook(hook))
       : [];
     if (hooks.length > 0) {
       filtered.push({ ...matcher, hooks });

@@ -43,6 +43,9 @@ inspects that state. `--no-portless` remains accepted as an explicit override of
 `amon doctor [--url <url>] [--json]` runs read-only checks covering the Node.js runtime,
 `better-sqlite3`, database path and file permissions, built frontend and pricing assets,
 local agent history roots, optional live hooks/OTEL integrations, and server health.
+It reports Claude hooks only when the settings file `amon hooks install claude`
+writes (under `CLAUDE_CONFIG_DIR`, else `~/.claude`) holds AgentMonitor hook
+entries; a statusline bridge or another mention of AgentMonitor does not count.
 
 The server opens its HTTP listener after schema initialization. `GET /api/health`
 returns HTTP 200 with `status: "ok"` during warmup and after a warmup failure.

@@ -355,6 +355,23 @@ credential fields.
 
 ### Reliability And Observability
 
+#### `CODEX_HOME` resolution and the doctor's Codex OTEL check
+- **What**: the Codex importer, watcher, and tool-timing reader use `CODEX_HOME`
+  as given, while `amon doctor` expands a leading `~` and resolves it against the
+  working directory, and `amon service install` records it as an absolute path.
+  The doctor's Codex OTEL check also passes on any `config.toml` that contains
+  `[otel` and mentions `agentmonitor` anywhere.
+- **Why or evidence**: found 2026-12-14 while giving `AGENTMONITOR_CLAUDE_DIR`
+  and `AGENTMONITOR_ANTIGRAVITY_DIR` one resolver (`src/history-roots.ts`) and
+  making the Claude hooks check read what `amon hooks install claude` writes.
+  A `~` or relative `CODEX_HOME` makes the doctor inspect a directory the
+  runtime never reads.
+- **Decision needed**: Codex itself reads `CODEX_HOME`, so whether AgentMonitor
+  should expand `~` the way Codex does or use the value exactly as given is a
+  question of matching Codex, not of matching `AGENTMONITOR_*` settings. Decide
+  that first, then add a `resolveCodexHome` beside the other resolvers and parse
+  the `[otel]` table in the doctor rather than matching substrings.
+
 #### A failed operational insert fails the request after usage is stored
 - **What**: the OTLP metrics route stores usage events before operational
   points; if the operational insert throws, the request returns 500 after the

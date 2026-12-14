@@ -5,6 +5,7 @@ import { resolveDbPath } from '../db-path.js';
 import { resolveAntigravityDir, resolveClaudeDir } from '../history-roots.js';
 import { readRuntimeOwner } from '../runtime-ownership.js';
 import { findPackageRoot, packageVersion } from './package.js';
+import { detectClaudeHooks } from './hook-install.js';
 import { effectiveBaseUrl, fetchJson } from './http.js';
 import { formatTable, sanitizeTerminal } from './output.js';
 
@@ -226,28 +227,13 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
 
 function checkIntegrations(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
   const home = env.HOME?.trim() || os.homedir();
-  const claudeEnv = env.AGENTMONITOR_CLAUDE_DIR?.trim() || env.CLAUDE_CONFIG_DIR?.trim();
-  const claudeSettings = path.join(
-    claudeEnv ? resolveUserPath(claudeEnv, cwd, home) : path.join(home, '.claude'),
-    'settings.json',
-  );
   const codexConfig = path.join(
     env.CODEX_HOME?.trim() ? resolveUserPath(env.CODEX_HOME.trim(), cwd, home) : path.join(home, '.codex'),
     'config.toml',
   );
 
-  let claudeHooksConfigured = false;
-  if (fs.existsSync(claudeSettings)) {
-    try {
-      const content = fs.readFileSync(claudeSettings, 'utf8');
-      claudeHooksConfigured = content.includes('/hooks/claude-code/')
-        || content.includes('AGENTMONITOR_URL')
-        || content.includes('send_event.sh')
-        || content.includes('agentmonitor');
-    } catch {
-      claudeHooksConfigured = false;
-    }
-  }
+  const claudeHooks = detectClaudeHooks(env);
+  const claudeHooksConfigured = claudeHooks.events.length > 0;
   let codexOtelConfigured = false;
   if (fs.existsSync(codexConfig)) {
     try {
@@ -269,6 +255,9 @@ function checkIntegrations(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
       : 'Optional live hooks/OTEL not detected (transcript history still imports automatically)',
     details: {
       claude_hooks_configured: claudeHooksConfigured,
+      claude_settings_path: claudeHooks.settings_path,
+      claude_hook_events: claudeHooks.events,
+      ...(claudeHooks.error ? { claude_settings_error: claudeHooks.error } : {}),
       codex_otel_configured: codexOtelConfigured,
     },
   };
