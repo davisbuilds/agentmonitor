@@ -18,6 +18,7 @@ import {
   importEvents,
   isUnchanged,
   isUnchangedOnDisk,
+  skipIfMissing,
   unchangedResult,
   type DiskStamp,
   type ImportFileResult,
@@ -231,7 +232,7 @@ export const claudeHarnessAdapter: HarnessAdapter = {
   importAll(db: Database.Database, options: HarnessImportOptions = {}): ImportFileResult[] {
     const files = this.discoverImportFiles(options);
     const parserVersion = options.parserVersion ?? this.importParserVersion;
-    return files.map(filePath => processClaudeFile(filePath, options, db, parserVersion));
+    return files.map(filePath => skipIfMissing(filePath, 'claude-code', () => processClaudeFile(filePath, options, db, parserVersion)));
   },
 
   async importAllAsync(db: Database.Database, options: HarnessAsyncImportOptions = {}): Promise<ImportFileResult[]> {
@@ -253,10 +254,8 @@ export const claudeHarnessAdapter: HarnessAdapter = {
         results.push(unchangedResult(filePath, 'claude-code'));
         continue;
       }
-      const next = options.coordinateWithWatcher
-        ? syncCoordinator.withFileSync(this.id, filePath, () => processClaudeFile(filePath, options, db, parserVersion))
-        : processClaudeFile(filePath, options, db, parserVersion);
-      results.push(next);
+      const importFile = () => skipIfMissing(filePath, 'claude-code', () => processClaudeFile(filePath, options, db, parserVersion));
+      results.push(options.coordinateWithWatcher ? syncCoordinator.withFileSync(this.id, filePath, importFile) : importFile());
     }
     return results;
   },
