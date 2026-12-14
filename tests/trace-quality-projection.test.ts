@@ -92,20 +92,22 @@ test('a message tool result with an unrecorded outcome leaves the call status un
   assert.equal(messageTool?.severity, 'info');
   assert.equal(messageTool?.output_summary, 'Exit code: 1');
 
-  const itemProjection = projectTraceQuality({
-    sessionId: 'item-session',
-    agentType: 'codex',
-    sessionItems: [
-      { id: 501, session_id: 'item-session', turn_id: null, ordinal: 0, source_item_id: 'call-1',
-        kind: 'tool_call', status: null, payload_json: '{"tool_name":"exec_command"}', created_at: null },
-      { id: 502, session_id: 'item-session', turn_id: null, ordinal: 1, source_item_id: 'call-1',
-        kind: 'tool_result', status: 'completed', payload_json: '{"content":"Exit code: 1","outcome":"unrecorded"}', created_at: null },
-    ],
-  });
-  const itemTool = itemProjection.observations.find(observation => observation.source_id === '501');
-  assert.equal(JSON.parse(itemProjection.traces[0].coverage_json).tool_outcome_coverage, 'unrecorded');
-  assert.equal(itemTool?.status, messageTool?.status);
-  assert.equal(itemTool?.severity, messageTool?.severity);
+  for (const [callStatus, expected] of [[null, null], ['success', null], ['in_progress', 'in_progress']] as const) {
+    const itemProjection = projectTraceQuality({
+      sessionId: 'item-session',
+      agentType: 'codex',
+      sessionItems: [
+        { id: 501, session_id: 'item-session', turn_id: null, ordinal: 0, source_item_id: 'call-1',
+          kind: 'tool_call', status: callStatus, payload_json: '{"tool_name":"exec_command"}', created_at: null },
+        { id: 502, session_id: 'item-session', turn_id: null, ordinal: 1, source_item_id: 'call-1',
+          kind: 'tool_result', status: 'completed', payload_json: '{"content":"Exit code: 1","outcome":"unrecorded"}', created_at: null },
+      ],
+    });
+    const itemTool = itemProjection.observations.find(observation => observation.source_id === '501');
+    assert.equal(JSON.parse(itemProjection.traces[0].coverage_json).tool_outcome_coverage, 'unrecorded');
+    assert.equal(itemTool?.status, expected, `item status ${callStatus}`);
+    assert.equal(itemTool?.severity, 'info');
+  }
 });
 
 test('item tool results take precedence over message results for tool call observations', () => {

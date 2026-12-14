@@ -66,10 +66,14 @@ precedence over a message's `tool_result` block linked by `tool_use_id`. Native
 Codex receipts on the originating assistant message are supported as well.
 A result with a recorded outcome makes the call `error` with error severity when
 it carries `is_error: true`, and `success` otherwise. A result marked
-`outcome: unrecorded` (Codex rollout receipts, Antigravity running steps) or no
-result at all leaves the message-projected call with a null status and info
-severity, as the item projection does, so an unknown outcome is never reported
-as a success; the trace's tool-outcome coverage says `unrecorded` or `partial`.
+`outcome: unrecorded` (Codex rollout receipts, Antigravity running steps) leaves
+the call with a null status and info severity, so an unknown outcome is never
+reported as a success; the trace's tool-outcome coverage says `unrecorded` or
+`partial`. An item-projected call keeps a non-default item status such as
+`in_progress` there, but not the `success` that live projection stores on every
+item. A message-projected call with no result at all also has a null status; an
+item-projected one keeps its stored item status, since a hook-recorded status
+and the projection default are not yet told apart.
 The result text supplies a stable output hash and the usual bounded summary
 under the existing payload policy. A call with no recorded result keeps a null
 output hash and summary. A recorded tool result counts

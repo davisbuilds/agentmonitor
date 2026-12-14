@@ -631,9 +631,13 @@ function projectSessionItemObservation(
   const outputSummary = item.kind === 'tool_call'
     ? (isRedactedPayload(result?.payload) ? null : summarizeText(result?.text))
     : itemOutputSummary(item, payload);
-  const status = item.kind === 'tool_call' && result && result.outcome !== 'unrecorded'
-    ? (result.isError ? 'error' : 'success')
-    : item.status;
+  // WHY: Live adapters store `success` on every projected item by default, so once the result says
+  // unrecorded that status proves no outcome.
+  const status = item.kind !== 'tool_call' || !result
+    ? item.status
+    : result.outcome !== 'unrecorded'
+      ? (result.isError ? 'error' : 'success')
+      : item.status === 'success' ? null : item.status;
 
   return buildObservation({
     id: stableId('tq-obs', ['session_item', item.id]),
