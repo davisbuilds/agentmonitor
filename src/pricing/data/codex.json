@@ -1,7 +1,24 @@
 {
   "provider": "openai",
-  "lastUpdated": "2026-11-20T00:00:00Z",
+  "lastUpdated": "2026-12-14T00:00:00Z",
   "models": {
+    "gpt-6.3-astra": {
+      "aliases": [],
+      "inputCostPerMTok": 8,
+      "outputCostPerMTok": 40,
+      "cacheReadCostPerMTok": 0.4,
+      "cacheWriteCostPerMTok": 10,
+      "deprecated": false,
+      "tiers": [
+        {
+          "abovePromptTokens": 272000,
+          "inputCostPerMTok": 16,
+          "outputCostPerMTok": 60,
+          "cacheReadCostPerMTok": 0.8,
+          "cacheWriteCostPerMTok": 20
+        }
+      ]
+    },
     "gpt-6.2-astra": {
       "aliases": [],
       "inputCostPerMTok": 8,

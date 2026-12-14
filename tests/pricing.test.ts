@@ -88,6 +88,17 @@ describe('PricingRegistry', () => {
       assert.equal(pricing.deprecated, false);
     });
 
+    test('finds Claude Fable 5.2 with its 0.025x cache-read rate', () => {
+      const pricing = registry.lookup('claude-fable-5-2');
+      assert.ok(pricing);
+      assert.equal(pricing.provider, 'anthropic');
+      assert.equal(pricing.inputCostPerToken, 8 / 1_000_000);
+      assert.equal(pricing.outputCostPerToken, 40 / 1_000_000);
+      assert.equal(pricing.cacheReadCostPerToken, 0.2 / 1_000_000);
+      assert.equal(pricing.cacheWriteCostPerToken, 10 / 1_000_000);
+      assert.equal(pricing.deprecated, false);
+    });
+
     test('finds Claude Fable 5.1 with its 0.025x cache-read rate', () => {
       const pricing = registry.lookup('claude-fable-5-1');
       assert.ok(pricing);
@@ -361,9 +372,11 @@ describe('PricingRegistry', () => {
       for (const [model, tier] of [
         ['gpt-6-astra', 'astra'],
         ['gpt-6.2-astra', 'astra'],
+        ['gpt-6.3-astra', 'astra'],
         ['gpt-6-sol', 'sol'],
         ['gpt-6.1-sol', 'sol'],
         ['gpt-6.2-sol', 'sol'],
+        ['gpt-6.1-terra', 'terra'],
         ['gpt-6-luna', 'luna'],
       ] as const) {
         const c = classifyModel(model);
@@ -744,7 +757,7 @@ describe('PricingRegistry', () => {
 
   describe('Claude 1-hour cache writes', () => {
     const ONE_HOUR_RATES: Record<string, number> = {
-      'claude-fable-5-1': 20, 'claude-fable-5': 20, 'claude-opus-5-5': 8, 'claude-opus-5': 10,
+      'claude-fable-5-2': 16, 'claude-fable-5-1': 20, 'claude-fable-5': 20, 'claude-opus-5-5': 8, 'claude-opus-5': 10,
       'claude-opus-4-8': 10, 'claude-opus-4-7': 10, 'claude-opus-4-6': 10, 'claude-opus-4-5-20251101': 10,
       'claude-opus-4-1-20250805': 30, 'claude-opus-4-20250514': 30, 'claude-sonnet-5-5': 4, 'claude-sonnet-5': 4,
       'claude-sonnet-4-6': 6, 'claude-sonnet-4-5-20250929': 6, 'claude-sonnet-4-20250514': 6, 'claude-haiku-5-5': 0.2,
@@ -790,6 +803,7 @@ describe('PricingRegistry', () => {
     // after the parser separates those tokens.
     test('GPT tiers bill cache writes at their documented rate and apply long-context rates above 272K', () => {
       const cases = [
+        { model: 'gpt-6.3-astra', base: [8, 40, 0.4, 10], long: [16, 60, 0.8, 20] },
         { model: 'gpt-6.2-astra', base: [8, 40, 0.4, 10], long: [16, 60, 0.8, 20] },
         { model: 'gpt-6.2-sol', base: [2, 10, 0.1, 2.5], long: [4, 15, 0.2, 5] },
         { model: 'gpt-6-astra', base: [10, 50, 1, 12.5], long: [20, 75, 2, 25] },
