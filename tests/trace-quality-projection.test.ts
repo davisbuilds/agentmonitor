@@ -62,7 +62,7 @@ test('failed tool result blocks give tool calls error severity and stable output
   assert.equal(JSON.parse(first.traces[0].coverage_json).has_raw_output, true);
 });
 
-test('successful and empty recorded tool results have hashes while missing results stay successful', () => {
+test('successful and empty recorded tool results have hashes while missing results have no status', () => {
   for (const content of ['Read complete', '']) {
     const projection = projectTraceQuality(toolResultFixture({ content, is_error: false }));
     const tool = projection.observations.find(observation => observation.source_kind === 'tool_call');
@@ -74,10 +74,38 @@ test('successful and empty recorded tool results have hashes while missing resul
   }
   const projection = projectTraceQuality(toolResultFixture());
   const tool = projection.observations[0];
-  assert.equal(tool.status, 'success');
+  assert.equal(tool.status, null);
+  assert.equal(tool.severity, 'info');
   assert.equal(tool.output_hash, null);
   assert.equal(tool.output_summary, null);
   assert.equal(JSON.parse(projection.traces[0].coverage_json).has_raw_output, false);
+});
+
+test('a message tool result with an unrecorded outcome leaves the call status unknown, as the item path does', () => {
+  const messageInput = toolResultFixture({ content: 'Exit code: 1', outcome: 'unrecorded' });
+  messageInput.agentType = 'codex';
+  messageInput.messages = messageInput.messages?.map(message => ({ ...message, id: 101, role: 'assistant' }));
+  const messageProjection = projectTraceQuality(messageInput);
+  const messageTool = messageProjection.observations.find(observation => observation.source_kind === 'tool_call');
+  assert.equal(JSON.parse(messageProjection.traces[0].coverage_json).tool_outcome_coverage, 'unrecorded');
+  assert.equal(messageTool?.status, null);
+  assert.equal(messageTool?.severity, 'info');
+  assert.equal(messageTool?.output_summary, 'Exit code: 1');
+
+  const itemProjection = projectTraceQuality({
+    sessionId: 'item-session',
+    agentType: 'codex',
+    sessionItems: [
+      { id: 501, session_id: 'item-session', turn_id: null, ordinal: 0, source_item_id: 'call-1',
+        kind: 'tool_call', status: null, payload_json: '{"tool_name":"exec_command"}', created_at: null },
+      { id: 502, session_id: 'item-session', turn_id: null, ordinal: 1, source_item_id: 'call-1',
+        kind: 'tool_result', status: 'completed', payload_json: '{"content":"Exit code: 1","outcome":"unrecorded"}', created_at: null },
+    ],
+  });
+  const itemTool = itemProjection.observations.find(observation => observation.source_id === '501');
+  assert.equal(JSON.parse(itemProjection.traces[0].coverage_json).tool_outcome_coverage, 'unrecorded');
+  assert.equal(itemTool?.status, messageTool?.status);
+  assert.equal(itemTool?.severity, messageTool?.severity);
 });
 
 test('item tool results take precedence over message results for tool call observations', () => {

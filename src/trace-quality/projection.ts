@@ -713,6 +713,9 @@ function projectToolCallObservation(traceId: string, toolCall: ToolCallProjectio
     id: toolCall.id,
     input: toolCall.input_json,
   });
+  const status = result && result.outcome !== 'unrecorded'
+    ? (result.isError ? 'error' : 'success')
+    : null;
 
   return buildObservation({
     id: stableId('tq-obs', ['tool_call', toolCall.id]),
@@ -723,8 +726,8 @@ function projectToolCallObservation(traceId: string, toolCall: ToolCallProjectio
     sourceItemId: toolCall.tool_use_id,
     observationType: 'tool',
     name: `Tool: ${toolCall.tool_name}`,
-    status: result?.isError ? 'error' : 'success',
-    severity: severityFromStatus(result?.isError ? 'error' : 'success'),
+    status,
+    severity: severityFromStatus(status),
     toolName: toolCall.tool_name,
     inputHash: toolCall.input_json ? inputHash : null,
     outputHash: result?.text != null ? stableHash(result.text) : null,
