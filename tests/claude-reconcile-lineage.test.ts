@@ -113,10 +113,6 @@ describe('reconciling a transcript after the usage repair', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  /**
-   * A line of the original transcript stored under its positional id, and the
-   * resumed transcript's copy of it stored under its uuid id in the new session.
-   */
   function legacyOriginalUuidCopy(name: string) {
     const original = `${name}-original`;
     const resumed = `${name}-resumed`;
