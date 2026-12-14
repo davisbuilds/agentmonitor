@@ -782,19 +782,15 @@ Follow-ups deferred from skill trigger health's first phase.
   per session and keyed on that session's revision) over one global counter.
 
 #### History-wide reads on the Overview
-- **What**: the headlines' Codex tool outcomes read each Codex OTEL tool
-  event's metadata (most of headlines' cold time); since the model-use rollup,
-  headlines is the Overview's slowest card. Change markers read the rollup
-  (see ARCHITECTURE, Storage Ownership).
-- **Why or evidence**: measured 2026-12-11 on a snapshot: headlines about
-  0.6 s warm, 1.0 s on a fresh process.
-- **Next**:
-  - A partial index on the Codex OTEL tool-result fields the headlines and
-    the Git view filter on (`call_id`, `otel_event_name`), or typed columns
-    filled at ingest, so those reads stop parsing metadata JSON. It costs an
-    index write only on Codex OTEL tool rows. Check the plan with
-    `verify probe plans`: the `+event_type` hint may keep SQLite off it, and a
-    stored column must survive the `events_migrated` rebuild.
+- **What**: headlines remains the Overview's slowest card. Its Codex tool
+  outcomes now seek `idx_events_codex_tool_results`, a partial index over Codex
+  OTEL tool results, instead of reading every Codex OTEL event's metadata, and
+  deduplicate per session. What remains is mostly the range's usage rows, the
+  active-minutes message scan and folding them in JavaScript. Change markers
+  read the model-use rollup (see ARCHITECTURE, Storage Ownership).
+- **Why or evidence**: measured 2026-12-14 on a snapshot, 30-day range:
+  headlines about 285 ms warm (from about 545 ms), about 320 ms on a fresh
+  process (from about 580 ms).
 - **Revisit when**: Overview cold loads become a recurring problem, or a rollup
   store is built for these reads (see the usage overview entry above).
 
