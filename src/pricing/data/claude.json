@@ -9,7 +9,14 @@
       "cacheReadCostPerMTok": 0.2,
       "cacheWriteCostPerMTok": 10,
       "cacheWrite1hCostPerMTok": 16,
-      "deprecated": false
+      "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 16,
+        "outputCostPerMTok": 80,
+        "cacheReadCostPerMTok": 0.4,
+        "cacheWriteCostPerMTok": 20,
+        "cacheWrite1hCostPerMTok": 32
+      }
     },
     "claude-fable-5-1": {
       "aliases": [],
@@ -36,7 +43,14 @@
       "cacheReadCostPerMTok": 0.2,
       "cacheWriteCostPerMTok": 5,
       "cacheWrite1hCostPerMTok": 8,
-      "deprecated": false
+      "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 8,
+        "outputCostPerMTok": 40,
+        "cacheReadCostPerMTok": 0.4,
+        "cacheWriteCostPerMTok": 10,
+        "cacheWrite1hCostPerMTok": 16
+      }
     },
     "claude-opus-5": {
       "aliases": [],
@@ -45,7 +59,14 @@
       "cacheReadCostPerMTok": 0.5,
       "cacheWriteCostPerMTok": 6.25,
       "cacheWrite1hCostPerMTok": 10,
-      "deprecated": false
+      "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 10,
+        "outputCostPerMTok": 50,
+        "cacheReadCostPerMTok": 1,
+        "cacheWriteCostPerMTok": 12.5,
+        "cacheWrite1hCostPerMTok": 20
+      }
     },
     "claude-opus-4-8": {
       "aliases": [],

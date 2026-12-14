@@ -200,7 +200,9 @@ export function checkClaudeTranscriptCosts(options: { claudeDir: string; limit?:
       const thresholds = (pricingRegistry.lookup(model)?.periods ?? [])
         .flatMap(period => period.tiers ?? []).map(tier => tier.abovePromptTokens);
       const prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
-      const priced = thresholds.some(threshold => prompt > threshold) ? null : pricingRegistry.calculate(model, {
+      // WHY: The checkpoint does not say which of its tokens ran in Fast mode, which bills at other rates.
+      const ranFast = (row?.fast_rows ?? 0) > 0;
+      const priced = ranFast || thresholds.some(threshold => prompt > threshold) ? null : pricingRegistry.calculate(model, {
         input: usage.input_tokens,
         output: usage.output_tokens,
         cacheRead: usage.cache_read_tokens,

@@ -1,7 +1,8 @@
 import type { Database } from 'better-sqlite3';
 import { markStatsDirty } from '../db/queries.js';
+import { eventSpeedExpr } from '../db/event-speed.js';
 import { pendingCostEventsTable } from '../db/pending-cost-index.js';
-import { pricingRegistry } from './index.js';
+import { pricingRegistry, type UsageSpeed } from './index.js';
 import { attributeCostSources, previewCostSourceAttributions, type CostSource } from './cost-provenance.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 
@@ -36,6 +37,7 @@ interface CostRow {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cache_write_1h_tokens: number;
+  speed: UsageSpeed | null;
   cost_usd: number | null;
   cost_source: CostSource | null;
   created_at: string;
@@ -56,18 +58,19 @@ function recalculate(db: Database, options: CostRecalcOptions): CostRecalcReport
     ? attributeCostSources(db)
     : previewAttributions?.count
       ?? db.prepare('SELECT count(*) FROM events WHERE cost_usd IS NOT NULL AND cost_source IS NULL').pluck().get() as number;
+  const speed = eventSpeedExpr(db);
   // WHY: This predicate matches the partial index so startup can find missing prices without
   // scanning all events.
   const events = db.prepare(`
     SELECT id, session_id, source, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
-           cache_write_1h_tokens, cost_usd, cost_source, created_at, client_timestamp
+           cache_write_1h_tokens, ${speed} AS speed, cost_usd, cost_source, created_at, client_timestamp
     FROM ${missingOnly ? pendingCostEventsTable(db) : 'events'}
     WHERE cost_usd IS NULL AND model IS NOT NULL
       AND (tokens_in > 0 OR tokens_out > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
     ${missingOnly ? '' : `
     UNION ALL
     SELECT id, session_id, source, model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
-           cache_write_1h_tokens, cost_usd, cost_source, created_at, client_timestamp
+           cache_write_1h_tokens, ${speed} AS speed, cost_usd, cost_source, created_at, client_timestamp
     FROM events
     WHERE (cost_source = 'estimated' ${previewAttributions ? 'OR (cost_source IS NULL AND cost_usd IS NOT NULL)' : ''})
       AND model IS NOT NULL
@@ -91,6 +94,7 @@ function recalculate(db: Database, options: CostRecalcOptions): CostRecalcReport
       cacheRead: event.cache_read_tokens,
       cacheWrite: event.cache_write_tokens,
       cacheWrite1h: event.cache_write_1h_tokens,
+      speed: event.speed,
     }, event.client_timestamp ?? event.created_at);
     if (cost === null) {
       unknownModel++;
