@@ -319,7 +319,10 @@ transcript reads while stale files still recover), yielding between files with
 `setImmediate`, honoring `AbortSignal`, and coordinating through
 `src/watcher/sync-coordinator.ts` so active/pending watcher files and active
 harness sweeps are skipped and watched Antigravity snapshots are not
-double-read. `amon import` acquires runtime ownership before opening the write
+double-read. A discovered transcript that is gone by the time its turn comes
+(deleted, or a Codex rollout replaced by its `.zst`) is reported with an
+`error` on that file's result, and the run continues with the remaining files
+and harnesses; the next pass picks up whatever replaced it. `amon import` acquires runtime ownership before opening the write
 database and refuses while a server owns the store (since the server already
 imports transcripts); `amon import --dry-run` and `amon sync sessions --dry-run`
 run read-only alongside a running server and preview pending `parser_upgrades`
