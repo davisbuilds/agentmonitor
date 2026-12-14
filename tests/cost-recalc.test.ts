@@ -12,8 +12,6 @@ const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
 const { recalculateEventCosts } = await import('../src/pricing/recalc.js');
 const { maintainSessionTraceSummary } = await import('../src/trace-quality/summary.js');
-const { refreshImportedUsage } = await import('../src/db/queries.js');
-const { pricingRegistry } = await import('../src/pricing/index.js');
 
 const MODEL = 'claude-sonnet-5';
 const TABLE_COST = 2;
@@ -53,25 +51,6 @@ describe('recalculateEventCosts', () => {
   after(() => {
     closeDb();
     fs.rmSync(tempDir, { recursive: true, force: true });
-  });
-
-  test('an import usage refresh prices an undated row at its created_at, as recalc does', () => {
-    const storedAt = '2026-11-20 10:00:00';
-    getDb().prepare(`
-      INSERT INTO events (event_id, session_id, agent_type, event_type, status,
-        tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, model, cost_usd,
-        source, client_timestamp, cost_source, created_at)
-      VALUES ('undated', 's-undated', 'claude_code', 'llm_response', 'success', 500000, 0, 0, 0,
-        'gemini-4-carbon', 1, 'import', NULL, 'estimated', ?)
-    `).run(storedAt);
-    const tokens = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
-    const atStoredInstant = pricingRegistry.calculate('gemini-4-carbon', tokens, storedAt)!;
-    assert.notEqual(atStoredInstant, pricingRegistry.calculate('gemini-4-carbon', tokens), 'the fixture must straddle a dated rate change');
-
-    assert.notEqual(refreshImportedUsage({ event_id: 'undated', session_id: 's-undated', tokens_in: 1_000_000, tokens_out: 0 }), null);
-
-    assert.equal(costOf('undated'), atStoredInstant);
-    assert.equal(recalculateEventCosts(getDb(), { apply: true }).updated, 0);
   });
 
   test('missing-only prices unpriced rows and leaves every existing cost alone', () => {

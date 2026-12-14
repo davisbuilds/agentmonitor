@@ -306,6 +306,26 @@ credential fields.
 - **Next**: Capture the tier on each usage row, add published Fast rates, and
   backfill from retained rollouts. Usage before July 2026 has no recorded tier.
 
+#### Claude re-pricing of undated rows disagrees with recalc
+- **What** — The Claude import reconcile (`src/import/claude-reconcile.ts`), the
+  import usage refresh (`refreshImportedUsage` in `src/db/queries.ts`) and the
+  Claude usage repair (`src/import/claude-usage-repair.ts`) price a stored row
+  at its `client_timestamp` alone. A row with no client timestamp is priced at
+  the current time, while `amon costs recalc`, cost provenance and the
+  Antigravity importer and repair price it at the row's stored `created_at`
+  through `storedEventPricingInstant`.
+- **Why or evidence** — Across a dated rate change, such a row's estimate
+  flips between two rates depending on which path last touched it. This is the
+  same defect fixed for Antigravity on 2026-12-14. Claude transcript lines
+  normally carry a timestamp, so the affected set is expected to be small
+  (**hypothesis, unmeasured**).
+- **Next** — Once the fix that stops re-imports from re-billing Claude copies
+  zeroed by the usage repair has landed (it rewrites the same three paths),
+  price these rows with `storedEventPricingInstant`, loading `created_at`
+  with the stored row. Add a test per path that stores an undated row before a
+  dated rate change and checks that re-import, refresh or repair and a recalc
+  agree.
+
 #### Imported Claude cost runs below Claude Code's own running cost, inside the main models
 - **What** — The 2026-10-27 comparison measured a few percent less imported
   cost than the harness reports on the main models with matching rates.

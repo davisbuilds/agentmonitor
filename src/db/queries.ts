@@ -4,7 +4,7 @@ import type { CostSource } from '../pricing/cost-provenance.js';
 import { config } from '../config.js';
 import { getHarnessAdapter } from '../harnesses/registry.js';
 import type { LiveProjectionUpdate } from '../harnesses/types.js';
-import { pricingRegistry, storedEventPricingInstant } from '../pricing/index.js';
+import { pricingRegistry } from '../pricing/index.js';
 import {
   canPreserveQuotaReading, normalizeQuotaBuckets, normalizeQuotaReset, readProviderQuotaBuckets, recordQuotaObservation,
   type ProviderQuotaBucket, type ProviderQuotaBucketInput,
@@ -474,13 +474,12 @@ export function refreshImportedUsage(event: {
 }, db: Database.Database = getDb()): number | null {
   const row = db.prepare(`
     SELECT id, session_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
-           cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp, created_at
+           cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp
     FROM events WHERE event_id = ? AND source = 'import'
   `).get(event.event_id) as {
     id: number; session_id: string; tokens_in: number; tokens_out: number;
     cache_read_tokens: number; cache_write_tokens: number; cache_write_1h_tokens: number;
     cost_usd: number | null; cost_source: CostSource | null; model: string | null; client_timestamp: string | null;
-    created_at: string;
   } | undefined;
   if (!row || row.session_id !== event.session_id) return null;
   const tokens = {
@@ -497,7 +496,7 @@ export function refreshImportedUsage(event: {
   let cost = row.cost_usd;
   let costSource = row.cost_source;
   if (row.model && (costSource === 'estimated' || cost === null)) {
-    const estimate = pricingRegistry.calculate(row.model, tokens, storedEventPricingInstant(row));
+    const estimate = pricingRegistry.calculate(row.model, tokens, row.client_timestamp);
     if (estimate !== null) {
       cost = estimate;
       costSource = 'estimated';

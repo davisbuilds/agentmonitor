@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { discoverClaudeCodeLogs, parseClaudeCodeFile } from './claude-code.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
-import { pricingRegistry, storedEventPricingInstant } from '../pricing/index.js';
+import { pricingRegistry } from '../pricing/index.js';
 import { attributeCostSources, previewCostSourceAttributions } from '../pricing/cost-provenance.js';
 
 export interface ClaudeUsageRepairOptions {
@@ -43,7 +43,6 @@ interface StoredRow {
   cost_source: string | null;
   model: string | null;
   client_timestamp: string | null;
-  created_at: string;
 }
 
 type Buckets = [number, number, number, number, number];
@@ -225,7 +224,7 @@ function readStoredRows(db: Database, apply: boolean): StoredRow[] {
     const inferred = apply ? undefined : previewCostSourceAttributions(db).byRowId;
     const rows = db.prepare(`
       SELECT id, event_id, session_id, tokens_in, tokens_out, cache_read_tokens,
-             cache_write_tokens, cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp, created_at
+             cache_write_tokens, cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp
       FROM events
       WHERE source = 'import' AND agent_type = 'claude_code' AND event_id IS NOT NULL
     `).all() as StoredRow[];
@@ -244,7 +243,7 @@ function correctedCost(row: StoredRow, corrected: Buckets): number | null {
     cacheRead: corrected[2],
     cacheWrite: corrected[3],
     cacheWrite1h: corrected[4],
-  }, storedEventPricingInstant(row)) ?? row.cost_usd;
+  }, row.client_timestamp) ?? row.cost_usd;
 }
 
 /** One transcript line's claim on an id it can be stored under. */

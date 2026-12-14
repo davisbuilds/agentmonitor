@@ -14,8 +14,6 @@ const { closeDb, getDb } = await import('../src/db/connection.js');
 const { repairClaudeImportUsage } = await import('../src/import/claude-usage-repair.js');
 const { maintainSessionTraceSummary } = await import('../src/trace-quality/summary.js');
 const { pricingRegistry } = await import('../src/pricing/index.js');
-const { runImport } = await import('../src/import/index.js');
-const { recalculateEventCosts } = await import('../src/pricing/recalc.js');
 
 const USAGE = {
   input_tokens: 2,
@@ -251,39 +249,6 @@ describe('Claude import usage repair', () => {
       .prepare('SELECT tokens_out FROM session_trace_summary WHERE session_id = ?')
       .get(sessionId) as { tokens_out: number };
     assert.equal(fresh.tokens_out, USAGE.output_tokens, 'summary follows the repaired events');
-  });
-
-  test('re-importing a line with no timestamp prices it at the stored created_at, as recalc does', () => {
-    const sessionId = 'sess-undated';
-    const claudeDir = claudeDirFor(sessionId);
-    const dir = path.join(claudeDir, 'projects', '-Users-someone-project');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), JSON.stringify({
-      type: 'assistant',
-      sessionId,
-      uuid: 'uuid-undated-0',
-      message: {
-        id: 'msg_undated',
-        model: 'gemini-4-carbon',
-        usage: { input_tokens: 1_000_000, output_tokens: 0 },
-        content: [{ type: 'text', text: 'done' }],
-      },
-    }));
-    runImport({ source: 'claude-code', claudeDir }, getDb());
-    const storedAt = '2026-11-20 10:00:00';
-    getDb().prepare("UPDATE events SET created_at = ? WHERE session_id = ? AND event_type = 'llm_response'").run(storedAt, sessionId);
-    const tokens = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
-    const atStoredInstant = pricingRegistry.calculate('gemini-4-carbon', tokens, storedAt)!;
-    assert.notEqual(atStoredInstant, pricingRegistry.calculate('gemini-4-carbon', tokens), 'the fixture must straddle a dated rate change');
-
-    runImport({ source: 'claude-code', claudeDir, force: true }, getDb());
-
-    const stored = getDb().prepare(
-      "SELECT client_timestamp, cost_usd FROM events WHERE session_id = ? AND event_type = 'llm_response'",
-    ).get(sessionId) as { client_timestamp: string | null; cost_usd: number };
-    assert.equal(stored.client_timestamp, null);
-    assert.equal(stored.cost_usd, atStoredInstant);
-    assert.equal(recalculateEventCosts(getDb(), { apply: true }).updated, 0);
   });
 
   describe('a producer line is billed once', () => {
