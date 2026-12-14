@@ -618,6 +618,7 @@ export interface AnalyticsOutcomeComparison {
   filter: { date_from: string | null; date_to: string | null; project: string | null };
   coverage: {
     observable_share: number | null;
+    lookups: boolean;
     github_merged: number | null;
     github_linked: number | null;
     truncated_commit_lists: number;

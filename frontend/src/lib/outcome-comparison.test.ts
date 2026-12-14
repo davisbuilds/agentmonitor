@@ -47,6 +47,7 @@ function comparison(overrides: Partial<AnalyticsOutcomeComparison> = {}): Analyt
     filter: { date_from: null, date_to: null, project: null },
     coverage: {
       observable_share: 1,
+      lookups: true,
       github_merged: null,
       github_linked: null,
       truncated_commit_lists: 0,

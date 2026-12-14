@@ -399,7 +399,10 @@ controlled agent comparison (`GET /api/v2/analytics/outcome-comparison` and
 requests inside `(project, size_bucket)` cells meeting the minimum sample
 threshold (default 3 per agent), separates mixed-agent and unknown-size pull
 requests, and reports insufficient overlap explicitly rather than comparing raw
-medians across different project mixes.
+medians across different project mixes. Its coverage is computed by the same
+rules as the section's, so it reports no GitHub merged count while lookups are
+off, even when rows from earlier lookups remain. The Git view counts only the
+selected pair's unknown-size pull requests among its uncompared work.
 
 External profile authorities may attach bounded, immutable expected-realization
 evidence to a compatible session. The session view then compares desired context
