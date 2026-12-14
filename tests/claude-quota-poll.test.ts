@@ -132,6 +132,46 @@ test('Claude OAuth usage writes both plan windows and a history sample', async (
   assert.equal(claude().source, 'claude-statusline');
 });
 
+test('an exhausted window above 100 percent is kept at 100 instead of being dropped', async () => {
+  respond = (_, res) => res.end(JSON.stringify({
+    five_hour: { utilization: 104.2, resets_at: fiveHourReset },
+    seven_day: { utilization: 33, resets_at: sevenDayReset },
+  }));
+  await poll();
+  assert.equal(claude().status, 'available');
+  assert.deepEqual(claude().primary, {
+    used_percent: 100, remaining_percent: 0, resets_at: fiveHourReset, window_minutes: 300,
+  });
+
+  respond = (_, res) => res.end(JSON.stringify({
+    five_hour: { utilization: 150, resets_at: fiveHourReset },
+    seven_day: { utilization: 101, resets_at: sevenDayReset },
+  }));
+  await poll();
+  assert.equal(claude().status, 'available');
+  assert.equal(claude().error_message, null);
+  assert.equal(claude().primary?.used_percent, 100);
+  assert.equal(claude().secondary?.used_percent, 100);
+});
+
+test('negative and non-numeric utilization still rejects that window', async () => {
+  respond = (_, res) => res.end(JSON.stringify({
+    five_hour: { utilization: -1, resets_at: fiveHourReset },
+    seven_day: { utilization: 33, resets_at: sevenDayReset },
+  }));
+  await poll();
+  assert.equal(claude().primary, null);
+  assert.equal(claude().secondary?.used_percent, 33);
+
+  respond = (_, res) => res.end(JSON.stringify({
+    five_hour: { utilization: '12', resets_at: fiveHourReset },
+    seven_day: { utilization: null, resets_at: sevenDayReset },
+  }));
+  await poll();
+  assert.equal(claude().status, 'error');
+  assert.equal(claude().error_message, 'Claude returned an invalid quota response.');
+});
+
 test('expired, missing and non-plan credentials mark a gap and retain last-good windows', async () => {
   await postStatusline();
   const reading = claude();
