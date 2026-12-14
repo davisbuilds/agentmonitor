@@ -20,6 +20,7 @@ interface ClaudeCodeUsage {
     ephemeral_5m_input_tokens?: number;
     ephemeral_1h_input_tokens?: number;
   };
+  speed?: string | null;
 }
 
 interface ClaudeCodeMessage {
@@ -281,6 +282,7 @@ export function parseClaudeCodeFile(
       cache_read_tokens: cacheRead,
       cache_write_tokens: cacheWrite,
       cache_write_1h_tokens: cacheWrite1h,
+      speed: !alreadyBilled && turnUsage?.speed === 'fast' ? 'fast' : undefined,
       model,
       cost_usd: !alreadyBilled && costDelta && costDelta > 0 ? costDelta : undefined,
       duration_ms: line.duration_ms ?? line.durationMs,

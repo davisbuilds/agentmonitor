@@ -95,6 +95,7 @@ export function reconciledEvent(row: ImportedCodexRow | undefined, event: Normal
       input: event.tokens_in,
       output: event.tokens_out,
       cacheRead: event.cache_read_tokens ?? 0,
+      speed: event.speed,
     }, event.client_timestamp) ?? undefined;
   return { ...event, model: row.model, cost_usd };
 }
@@ -108,6 +109,7 @@ export function importedRowMatches(row: ImportedCodexRow, event: NormalizedInges
     && row.tokens_out === event.tokens_out
     && row.cache_read_tokens === (event.cache_read_tokens ?? 0)
     && row.cache_write_tokens === (event.cache_write_tokens ?? 0)
+    && row.speed === (event.speed ?? null)
     && row.model === (event.model ?? null)
     && sameCost(row.cost_usd, event.cost_usd)
     && row.client_timestamp === (event.client_timestamp ?? null)

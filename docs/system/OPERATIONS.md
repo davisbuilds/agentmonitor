@@ -844,7 +844,8 @@ it and read low.
   and the checkpoint holds only totals. So a tiered model (Claude Haiku 5.5,
   for example) is priced only while its total prompt stays within the lowest
   threshold, where no request can have crossed it. Past that, it reports no
-  coverage, and neither does its session.
+  coverage, and neither does its session. A model with any Fast-mode request is
+  left unpriced for the same reason.
 - **Scope.** It reads only the newest `--limit` top-level transcripts, and
   writes nothing.
 
@@ -1666,6 +1667,28 @@ so thin overlap is never mistaken for a controlled result.
 pnpm --silent verify probe outcome-comparison --json
 pnpm --silent verify probe outcome-comparison --from 2026-09-01 --to 2026-12-01 --min-cell-prs 3 --pair claude,codex --json
 ```
+
+Schema version 40 adds `events.speed`, and the same release raises the Codex
+import parser version. The first start re-reads every Codex rollout and corrects
+stored Fast-mode usage, which earlier builds priced at standard rates. It changes
+the speed and cost of those rows only: none is added or removed, and tokens stay
+the same. On a store of about 3 GB with 990 rollouts the re-read and its rollback
+copy took about 40 seconds.
+
+- **Preview first** with the new build, before it opens the store for writing:
+  `amon costs repair-codex-usage --json` classes these rows `repriced`.
+- **Archived rollouts are not scanned.** Correct those sessions by copying
+  `$CODEX_HOME/archived_sessions` to `sessions` inside a scratch directory and
+  passing that directory to `amon costs repair-codex-usage --codex-dir`. Preview,
+  then stop the server and add `--apply`.
+- **Claude usage** stored before this release keeps standard rates until
+  `amon import --source claude-code --force` re-reads its transcripts.
+- **To hand the store back to a v39 build,** set `PRAGMA user_version = 39`
+  while no server runs. A v39 build ignores the column, re-reads the rollouts
+  under its own parser version, and returns their Fast-mode rows to standard
+  rates. When the upgrade starts from v39, `data/backups/rollback.db` is written
+  after the column is added, so it holds the earlier costs but is itself at
+  version 40; restoring it needs the same `PRAGMA`.
 
 Schema version 36 adds `browsing_sessions.agent_handle` and
 `tool_calls.subagent_handle`, which link spawn calls to the subagent sessions

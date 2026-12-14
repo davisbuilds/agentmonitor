@@ -84,6 +84,8 @@ so later readers know what still needs checking.
   documents both roots. Sessions archived before their first ingestion, or
   before rebuilding a lost projection, can therefore be missed. This is a
   discovery gap, not evidence that previously ingested sessions are deleted.
+  A parser upgrade does not re-read archived sessions either, so a correction
+  like the Fast-mode repricing needs the manual step in OPERATIONS.
 - **Next**: cover both roots in event import, browser sync and verification
   discovery; test archive-before-first-import, moves between roots, compressed
   rollouts, exclusions and duplicate identity. Preserve existing session links.
@@ -287,24 +289,16 @@ credential fields.
 - **Next** — Carry cache writes through the importer's usage accounting if Codex
   starts reporting nonzero values.
 
-#### Processing-service tier is not captured with usage events
-- **What**: cost estimation uses standard synchronous API rates. Event rows do not
-  record OpenAI Standard, Priority, Batch, or other processing-service tiers, so
-  the registry cannot select service-tier-specific pricing.
-- **Why it matters**: OpenAI renamed Priority processing Fast mode on 2026-07-30.
-  On 2026-12-14 its published rates were twice Standard for the GPT-5.6 and GPT-6
-  models, so Codex usage in Fast mode is understated by half. Do not infer the
-  tier from the model ID.
-- **Evidence (2026-12-14)**: Codex rollouts record the thread's requested tier as
-  `thread_settings.service_tier` in `event_msg/thread_settings_applied`, with the
-  value `priority` for Fast mode. A scan of one host's rollouts, compressed ones
-  included, found it from July 2026 on, changing within some threads. About 11% of
-  the cost with a recorded tier ran at `priority`, and about a quarter in
-  November. The parser lists that record as known-unused
-  (`src/parser/record-types.ts`). Whether the requested tier is always the billed
-  tier is unverified.
-- **Next**: Capture the tier on each usage row, add published Fast rates, and
-  backfill from retained rollouts. Usage before July 2026 has no recorded tier.
+#### Fast-mode pricing rests on the requested tier
+- **What**: A Codex request is priced Fast when its thread asked for that tier.
+  Whether OpenAI billed every such request as Fast is unverified. Batch and Flex
+  are priced at standard, and Codex OTEL exports carry no tier, so the live tail
+  of a Fast session reads low until import.
+- **Why it matters**: OpenAI's Fast rates are twice Standard on the GPT-5.6 and
+  GPT-6 models, so a request billed at another tier is wrong by that factor.
+- **Next**: Compare a Fast-mode period with OpenAI's own usage or billing figures
+  if they become available per request or per day. Read the tier from OTEL if
+  Codex starts exporting it.
 
 #### Claude re-pricing of undated rows disagrees with recalc
 - **What** — The Claude import reconcile (`src/import/claude-reconcile.ts`), the

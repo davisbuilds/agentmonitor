@@ -12,18 +12,22 @@ interface PricingDataRates {
   cacheWrite1hCostPerMTok?: number;
 }
 
-interface PricingDataTier extends PricingDataRates {
+interface PricingDataBand extends PricingDataRates {
+  fast?: PricingDataRates;
+}
+
+interface PricingDataTier extends PricingDataBand {
   abovePromptTokens: number;
 }
 
-interface PricingDataSchedulePeriod extends PricingDataRates {
+interface PricingDataSchedulePeriod extends PricingDataBand {
   from: string;
   tiers?: PricingDataTier[];
   /** Free-form provenance; ignored by the loader. */
   note?: string;
 }
 
-interface PricingDataModel extends PricingDataRates {
+interface PricingDataModel extends PricingDataBand {
   aliases?: string[];
   deprecated: boolean;
   tiers?: PricingDataTier[];
@@ -44,7 +48,11 @@ export interface PricingRates {
   cacheWrite1hCostPerToken?: number;
 }
 
-export interface PricingTier extends PricingRates {
+export interface PricingBand extends PricingRates {
+  fast?: PricingRates;
+}
+
+export interface PricingTier extends PricingBand {
   abovePromptTokens: number;
 }
 
@@ -55,11 +63,11 @@ export interface PricingTier extends PricingRates {
  */
 export interface RatePeriod {
   from: number;
-  rates: PricingRates;
+  rates: PricingBand;
   tiers?: PricingTier[];
 }
 
-export interface ModelPricing extends PricingRates {
+export interface ModelPricing extends PricingBand {
   provider: string;
   deprecated: boolean;
   /** Higher prompt-size bands, ascending by threshold. Absent for flat models. */
@@ -72,6 +80,8 @@ export interface ModelPricing extends PricingRates {
   periods: RatePeriod[];
 }
 
+export type UsageSpeed = 'fast';
+
 export interface TokenCounts {
   input: number;
   output: number;
@@ -80,6 +90,7 @@ export interface TokenCounts {
   cacheWrite?: number;
   /** Of `cacheWrite`, the tokens written to Anthropic's 1-hour cache. */
   cacheWrite1h?: number;
+  speed?: UsageSpeed | null;
 }
 
 export interface ResolvedModelPricing {
@@ -100,17 +111,21 @@ function toPerToken(rates: PricingDataRates): PricingRates {
   return perToken;
 }
 
+function toBand(band: PricingDataBand): PricingBand {
+  return band.fast ? { ...toPerToken(band), fast: toPerToken(band.fast) } : toPerToken(band);
+}
+
 function buildTiers(tiers?: PricingDataTier[]): PricingTier[] | undefined {
   if (!tiers || tiers.length === 0) return undefined;
   return tiers
-    .map(tier => ({ ...toPerToken(tier), abovePromptTokens: tier.abovePromptTokens }))
+    .map(tier => ({ ...toBand(tier), abovePromptTokens: tier.abovePromptTokens }))
     .sort((a, b) => a.abovePromptTokens - b.abovePromptTokens);
 }
 
 function buildPeriods(model: PricingDataModel, baseTiers?: PricingTier[]): RatePeriod[] {
-  const base: RatePeriod = { from: -Infinity, rates: toPerToken(model), tiers: baseTiers };
+  const base: RatePeriod = { from: -Infinity, rates: toBand(model), tiers: baseTiers };
   const scheduled: RatePeriod[] = (model.schedule ?? [])
-    .map(period => ({ from: Date.parse(period.from), rates: toPerToken(period), tiers: buildTiers(period.tiers) }))
+    .map(period => ({ from: Date.parse(period.from), rates: toBand(period), tiers: buildTiers(period.tiers) }))
     .filter(period => Number.isFinite(period.from));
   return [base, ...scheduled].sort((a, b) => a.from - b.from);
 }
@@ -152,13 +167,13 @@ function selectPeriod(pricing: ModelPricing, atMs: number): RatePeriod {
 
 function selectRates(pricing: ModelPricing, tokens: TokenCounts, atMs: number): PricingRates {
   const period = selectPeriod(pricing, atMs);
-  if (!period.tiers || period.tiers.length === 0) return period.rates;
   const promptTokens = tokens.input + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0);
-  let rates: PricingRates = period.rates;
-  for (const tier of period.tiers) {
-    if (promptTokens > tier.abovePromptTokens) rates = tier;
+  let band: PricingBand = period.rates;
+  for (const tier of period.tiers ?? []) {
+    if (promptTokens > tier.abovePromptTokens) band = tier;
   }
-  return rates;
+  // WHY: Providers do not sell Fast for every model or prompt size; a request there bills at standard.
+  return tokens.speed === 'fast' ? band.fast ?? band : band;
 }
 
 /**
@@ -218,7 +233,7 @@ export class PricingRegistry {
     for (const [canonicalName, model] of Object.entries(data.models)) {
       const baseTiers = buildTiers(model.tiers);
       const pricing: ModelPricing = {
-        ...toPerToken(model),
+        ...toBand(model),
         provider: data.provider,
         deprecated: model.deprecated,
         periods: buildPeriods(model, baseTiers),
@@ -289,7 +304,7 @@ export class PricingRegistry {
   /**
    * Resolve the effective per-token rates for a request, selected by date (`at`)
    * then tier-selected by prompt size (uncached `input` + `cacheRead` +
-   * `cacheWrite`). Flat models return their base rates. Returns null when the
+   * `cacheWrite`), then by `speed`. Flat models return their base rates. Returns null when the
    * model is unknown. Use this anywhere a cost/savings figure must agree with
    * `calculate()` on long-context tiered or dated pricing.
    */
