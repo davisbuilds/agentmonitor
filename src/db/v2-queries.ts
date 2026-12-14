@@ -2941,7 +2941,7 @@ function gitToolCalls(
     CROSS JOIN tool_calls tc INDEXED BY idx_tc_session_id ON tc.session_id = b.id
     JOIN messages m ON m.id = tc.message_id
     WHERE ${sessionId ? 'b.id = @session' : `(b.started_at IS NULL OR julianday(b.started_at) <= julianday(@to))
-      AND (COALESCE(b.last_item_at, b.ended_at) IS NULL OR julianday(COALESCE(b.last_item_at, b.ended_at)) >= julianday(@from))`}
+      AND ((b.last_item_at IS NULL AND b.ended_at IS NULL) OR julianday(b.last_item_at) >= julianday(@from) OR julianday(b.ended_at) >= julianday(@from))`}
       AND ((tc.input_json LIKE '%git %' AND tc.input_json LIKE '%commit%') OR (tc.input_json LIKE '%gh %' AND tc.input_json LIKE '% create%') OR tc.tool_name LIKE '%create_pull_request')
       AND m.timestamp IS NOT NULL AND julianday(m.timestamp) BETWEEN julianday(@from) AND julianday(@to)
   `).all({ from, to, ...(sessionId ? { session: sessionId } : {}) }) as Array<{
@@ -3388,8 +3388,10 @@ export function getSessionGitActivity(sessionId: string): SessionGitActivity {
     .get(sessionId) as { started_at: string | null; ended_at: string | null; last_item_at: string | null } | undefined;
   const start = session?.started_at ? Date.parse(session.started_at) : Number.NaN;
   if (!session || Number.isNaN(start)) return { commits: [], pull_requests: [] };
-  const endIso = session.ended_at ?? session.last_item_at;
-  const end = endIso ? Date.parse(endIso) : Date.now();
+  const ends = [session.ended_at, session.last_item_at]
+    .map(iso => (iso ? Date.parse(iso) : Number.NaN))
+    .filter(ms => !Number.isNaN(ms));
+  const end = ends.length > 0 ? Math.max(...ends) : Date.now();
   // WHY: Multiple sessions can compete for one commit, so restricting the candidate calls to one
   // session could misattribute it.
   const rows = commitRows(start - COMMIT_CALL_WINDOW_MS, end + COMMIT_CALL_WINDOW_MS, true);

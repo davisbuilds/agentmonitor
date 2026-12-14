@@ -220,6 +220,19 @@ test('a pull request a GitHub tool created counts by the URL it returned, not li
   assert.deepEqual(queries.getSessionGitActivity('x-tool').pull_requests.map(pr => pr.number), [15]);
 });
 
+test('a session resumed after it ended keeps the commits it made after resuming', () => {
+  const day = (hour: number, minute = 0) => new Date(Date.UTC(2026, 2, 12, hour, minute)).toISOString();
+  session.run('c-resumed', 'claude', 'claude-jsonl', root, 'Resume later', day(9), day(10));
+  db.prepare("UPDATE browsing_sessions SET last_item_at = ? WHERE id = 'c-resumed'").run(day(16));
+  runs('c-resumed', day(9, 30), 'git commit -m "feat: before the end"', 'toolu_resumed_before');
+  addCommit('1a1a1a1a1a1', new Date(Date.UTC(2026, 2, 12, 9, 30, 20)).toISOString(), 'feat: before the end', ['Claude Opus 5.5 <noreply@anthropic.com>']);
+  runs('c-resumed', day(15), 'git commit -m "feat: after resuming"', 'toolu_resumed_after');
+  addCommit('2b2b2b2b2b2', new Date(Date.UTC(2026, 2, 12, 15, 0, 20)).toISOString(), 'feat: after resuming', ['Claude Opus 5.5 <noreply@anthropic.com>']);
+  assert.deepEqual(queries.getSessionGitActivity('c-resumed').commits.map(row => row.sha), ['1a1a1a1a1a1', '2b2b2b2b2b2']);
+  const activity = queries.getAnalyticsGitActivity({ date_from: '2026-03-12', date_to: '2026-03-12' });
+  assert.deepEqual(activity.agents.map(row => [row.agent, row.commits, row.sessions]), [['claude', 2, 1]]);
+});
+
 test('git call reads seek sessions in the span and each result by its call id, not every tool call or session item', () => {
   db.exec('ANALYZE');
   const prepare = db.prepare;
