@@ -138,6 +138,14 @@ test('current version repairs missing core tables, FTS objects and critical inde
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts_insert'").get());
 });
 
+test('a current-version store gains the Codex tool-result index', () => {
+  initSchema();
+  const db = getDb();
+  db.exec('DROP INDEX idx_events_codex_tool_results');
+  initSchema();
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'idx_events_codex_tool_results'").get());
+});
+
 test('pre-index databases support pending-cost reads on a separate read-only handle', () => {
   initSchema();
   const db = getDb();
