@@ -128,6 +128,27 @@ test('applyLivePrivacyPolicy redacts disabled prompt, reasoning, and tool argume
   );
 });
 
+test('applyLivePrivacyPolicy treats inter-agent message text as a prompt and keeps its routing', () => {
+  const off = { capturePrompts: false, captureReasoning: true, captureToolArguments: true, diffPayloadMaxBytes: 0 };
+  const on = { ...off, capturePrompts: true };
+  const readable = {
+    kind: 'inter_agent_message' as const,
+    payload: { author: '/root', recipient: '/root/review', message_type: 'new_task', text: 'Review the billing module' },
+  };
+  const encrypted = {
+    kind: 'inter_agent_message' as const,
+    payload: { author: '/root/review', recipient: '/root', message_type: 'message', encrypted: true },
+  };
+
+  assert.deepEqual(applyLivePrivacyPolicy(readable, off).payload, {
+    author: '/root', recipient: '/root/review', message_type: 'new_task', redacted: true, reason: 'prompt_capture_disabled',
+  });
+  assert.deepEqual(applyLivePrivacyPolicy(encrypted, off).payload, {
+    author: '/root/review', recipient: '/root', message_type: 'message', encrypted: true, redacted: true, reason: 'prompt_capture_disabled',
+  });
+  assert.deepEqual(applyLivePrivacyPolicy(readable, on), readable);
+});
+
 test('applyLivePrivacyPolicy truncates oversized diff snapshots without splitting UTF-8 characters', () => {
   const item = applyLivePrivacyPolicy(
     { kind: 'diff_snapshot', payload: { diff: '😀'.repeat(20) } },
