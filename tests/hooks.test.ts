@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { execSync, execFileSync, spawn } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
+  mkdirSync,
   readdirSync,
   statSync,
   mkdtempSync,
@@ -475,6 +477,32 @@ describe('Claude statusline bridge installer', () => {
       assert.equal(restoredSettings.statusLine?.command, originalCommand);
     } finally {
       rmSync(claudeDir, { recursive: true, force: true });
+    }
+  });
+
+  test('keeps a symlinked settings.json and edits its target', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-statusline-link-'));
+
+    try {
+      const claudeDir = path.join(root, 'claude');
+      const dotfiles = path.join(root, 'dotfiles');
+      mkdirSync(claudeDir, { recursive: true });
+      mkdirSync(dotfiles, { recursive: true });
+      const settingsPath = path.join(claudeDir, 'settings.json');
+      const targetPath = path.join(dotfiles, 'settings.json');
+      writeFileSync(targetPath, JSON.stringify({ statusLine: { command: 'original-statusline' } }, null, 2));
+      symlinkSync(path.relative(claudeDir, targetPath), settingsPath);
+
+      runStatuslineInstaller([], { CLAUDE_CONFIG_DIR: claudeDir });
+      assert.equal(lstatSync(settingsPath).isSymbolicLink(), true);
+      assert.match(readFileSync(targetPath, 'utf8'), /statusline_bridge\.sh/);
+
+      runStatuslineInstaller(['--uninstall'], { CLAUDE_CONFIG_DIR: claudeDir });
+      assert.equal(lstatSync(settingsPath).isSymbolicLink(), true);
+      const settings = JSON.parse(readFileSync(targetPath, 'utf8')) as { statusLine?: { command?: string } };
+      assert.equal(settings.statusLine?.command, 'original-statusline');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

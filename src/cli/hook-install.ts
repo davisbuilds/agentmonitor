@@ -162,7 +162,26 @@ function timestampSuffix(now: Date = new Date()): string {
   ].join('');
 }
 
-function backupFile(filePath: string): string {
+const MAX_SYMLINK_HOPS = 40;
+
+function resolveSymlinkTarget(filePath: string): string {
+  let current = filePath;
+  for (let hops = 0; hops < MAX_SYMLINK_HOPS; hops += 1) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return current;
+      throw error;
+    }
+    if (!stat.isSymbolicLink()) return current;
+    current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+  }
+  throw new CliError(`Too many levels of symbolic links at ${filePath}`);
+}
+
+function backupFile(linkOrFilePath: string): string {
+  const filePath = resolveSymlinkTarget(linkOrFilePath);
   const sourceMode = fs.statSync(filePath).mode & 0o777;
   const content = fs.readFileSync(filePath);
   const base = `${filePath}.bak.${timestampSuffix()}`;
@@ -188,7 +207,8 @@ function backupFile(filePath: string): string {
   }
 }
 
-function atomicWrite(filePath: string, content: string): void {
+function atomicWrite(linkOrFilePath: string, content: string): void {
+  const filePath = resolveSymlinkTarget(linkOrFilePath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const targetMode = fs.existsSync(filePath) ? (fs.statSync(filePath).mode & 0o777) : 0o600;
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -284,7 +304,7 @@ export function installClaudeHooks(options: ClaudeHookInstallOptions): ClaudeHoo
   fs.mkdirSync(claudeDir, { recursive: true });
   const settings = readClaudeSettings(settingsPath);
   if (!fs.existsSync(settingsPath)) {
-    fs.writeFileSync(settingsPath, '{}\n', { encoding: 'utf8', mode: 0o600 });
+    atomicWrite(settingsPath, '{}\n');
   }
   const backupPath = backupFile(settingsPath);
 

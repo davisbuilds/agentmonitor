@@ -338,6 +338,9 @@ amon hooks install claude --force
 (`${XDG_STATE_HOME:-~/.local/state}/agentmonitor/hooks/claude-code`) and merges
 `~/.claude/settings.json` natively in Node (no `jq` required, with a timestamped
 backup), so package upgrades or `npx` cache cleanups never break installed hooks.
+If `settings.json` or Codex's `config.toml` is a symlink (for example into a
+dotfiles repository), the installers edit the link's target and write the backup
+beside it, leaving the link in place.
 Pass `--python` for Python hooks or `--uninstall` to remove them. To wrap an
 existing Claude statusline for fallback quota and running-cost telemetry, run
 `amon hooks install claude-statusline --dry-run` followed by `--force`.
