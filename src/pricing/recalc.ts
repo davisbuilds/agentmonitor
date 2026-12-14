@@ -1,7 +1,7 @@
 import type { Database } from 'better-sqlite3';
 import { markStatsDirty } from '../db/queries.js';
 import { pendingCostEventsTable } from '../db/pending-cost-index.js';
-import { pricingRegistry } from './index.js';
+import { pricingRegistry, storedEventPricingInstant } from './index.js';
 import { attributeCostSources, previewCostSourceAttributions, type CostSource } from './cost-provenance.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 
@@ -91,7 +91,7 @@ function recalculate(db: Database, options: CostRecalcOptions): CostRecalcReport
       cacheRead: event.cache_read_tokens,
       cacheWrite: event.cache_write_tokens,
       cacheWrite1h: event.cache_write_1h_tokens,
-    }, event.client_timestamp ?? event.created_at);
+    }, storedEventPricingInstant(event));
     if (cost === null) {
       unknownModel++;
       continue;

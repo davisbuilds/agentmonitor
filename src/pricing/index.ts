@@ -127,6 +127,13 @@ export function normalizeSqliteTimestamp(value: string): string {
   return match ? `${match[1]}T${match[2]}Z` : value;
 }
 
+export function storedEventPricingInstant(row: {
+  client_timestamp?: string | null;
+  created_at?: string | null;
+}): string | undefined {
+  return row.client_timestamp ?? row.created_at ?? undefined;
+}
+
 function resolveAtMs(at?: PricingDate | null): number {
   if (at == null) return Date.now();
   if (at instanceof Date) return at.getTime();

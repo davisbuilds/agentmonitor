@@ -1,5 +1,5 @@
 import type { Database } from 'better-sqlite3';
-import { pricingRegistry } from './index.js';
+import { pricingRegistry, storedEventPricingInstant } from './index.js';
 
 /**
  * Where a stored cost came from. `reported` is the producer's own figure (a
@@ -43,7 +43,7 @@ function inferCostSource(row: UnattributedRow): CostSource {
         cacheRead: row.cache_read_tokens,
         cacheWrite: row.cache_write_tokens,
         cacheWrite1h: row.cache_write_1h_tokens,
-      }, row.client_timestamp ?? row.created_at)
+      }, storedEventPricingInstant(row))
     : null;
   return estimate !== null && sameCost(row.cost_usd, estimate) ? 'estimated' : 'reported';
 }

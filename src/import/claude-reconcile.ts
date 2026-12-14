@@ -8,7 +8,7 @@ import {
   truncateEventMetadata,
 } from '../db/queries.js';
 import type { CostSource } from '../pricing/cost-provenance.js';
-import { pricingRegistry } from '../pricing/index.js';
+import { pricingRegistry, storedEventPricingInstant } from '../pricing/index.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -36,6 +36,7 @@ interface StoredClaudeRow {
   branch: string | null;
   duration_ms: number | null;
   client_timestamp: string | null;
+  created_at: string;
   metadata: string;
 }
 
@@ -76,7 +77,7 @@ function effectiveCost(
       cacheRead: event.cache_read_tokens,
       cacheWrite: event.cache_write_tokens,
       cacheWrite1h: event.cache_write_1h_tokens,
-    }, event.client_timestamp);
+    }, storedEventPricingInstant({ client_timestamp: event.client_timestamp, created_at: existing?.created_at }));
     if (estimated !== null) return { costUsd: estimated, costSource: 'estimated' };
   }
   return { costUsd: null, costSource: null };
@@ -187,7 +188,7 @@ export function reconcileClaudeImportFile(
            COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
            COALESCE(cache_write_1h_tokens, 0) AS cache_write_1h_tokens,
            model, cost_usd, cost_source, project, branch, duration_ms,
-           client_timestamp, metadata
+           client_timestamp, created_at, metadata
     FROM events
     WHERE session_id = ? AND agent_type = 'claude_code' AND source = 'import'
   `);

@@ -6,6 +6,7 @@ import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { sameCost } from './codex-reconcile.js';
 import {
+  antigravityEventPricedForStoredRow,
   antigravitySnapshotToEvents,
   discoverAntigravityLogs,
   generationIdentityMetadataByEventId,
@@ -297,7 +298,6 @@ function reconcileSessionInDb(
     );
 
     for (const row of storedLlms) addStoredUsage(counts.before, row);
-    for (const event of parsedGens) addParsedUsage(counts.after, event);
 
     const expectedById = new Map(parsedGens.map((e) => [e.event_id!, e]));
     const storedById = new Map(storedLlms.map((r) => [r.event_id, r]));
@@ -305,17 +305,25 @@ function reconcileSessionInDb(
     const matchedCanonical: Array<{ row: StoredAntigravityEventRow; event: ParsedImportEvent }> = [];
     for (const event of parsedGens) {
       const existing = storedById.get(event.event_id!);
-      if (existing) matchedCanonical.push({ row: existing, event });
+      if (existing) matchedCanonical.push({ row: existing, event: antigravityEventPricedForStoredRow(event, existing) });
     }
 
     const staleRows = storedLlms.filter((row) => !expectedById.has(row.event_id));
     const missingEvents = parsedGens.filter((e) => !storedById.has(e.event_id!));
-    const { paired, unpairedStale, unpairedMissing } = pairStaleRows(
+    const pairing = pairStaleRows(
       snapshot.sessionId,
       staleRows,
       missingEvents,
       generationIdentityMetadataByEventId(snapshot),
     );
+    const { unpairedStale, unpairedMissing } = pairing;
+    const paired = pairing.paired.map(({ stale, event }) => ({
+      stale,
+      event: antigravityEventPricedForStoredRow(event, stale),
+    }));
+    for (const { event } of matchedCanonical) addParsedUsage(counts.after, event);
+    for (const { event } of paired) addParsedUsage(counts.after, event);
+    for (const event of unpairedMissing) addParsedUsage(counts.after, event);
 
     const canonicalUpdates = matchedCanonical.filter(({ row, event }) => !llmRowMatches(row, event));
     const otherProjectUpdates = storedOther.flatMap(row => {
