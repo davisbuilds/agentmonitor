@@ -267,34 +267,44 @@ credential fields.
 
 ### Pricing
 
-#### Verify GPT-5.6 cache-write rates and historical Sol pricing
-- **What** — On 2026-12-09, `src/pricing/data/codex.json` prices GPT-5.6 Sol,
-  Terra and Luna cache writes at their input rate. GPT-5.6 Cyber uses 1.25×
-  input. Sol has no promotional interval in its rate schedule.
-- **Why or evidence** — Checks of the OpenAI pricing page on 2026-10-09 and
-  2026-11-20 recorded a different cache-write rate and a temporary Sol
-  promotion, respectively. The current public table did not establish the
-  historical effective intervals or the correct cache-write rate for these
-  entries in the 2026-12-09 review. Wrong rates can leave plausible cost totals.
+#### Verify historical GPT-5.6 Sol pricing
+- **What** — GPT-5.6 Sol has no promotional interval in its rate schedule in
+  `src/pricing/data/codex.json`.
+- **Why or evidence** — A 2026-11-20 check of the OpenAI pricing page recorded a
+  temporary Sol promotion. The current public table does not establish its dates
+  or rates, so usage inside that interval may be overstated.
   [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
-- **Next** — Verify the applicable cache-write rates before relying on those
-  estimates. Verify the effective dates and rates of the Sol promotion before
-  encoding a historical schedule. Use a read-only recalculation to measure any
-  effect on stored usage before settling either change.
+- **Next** — Verify the promotion's effective dates and rates before encoding a
+  schedule, and measure the effect with a read-only recalculation.
+
+#### Codex rollout import ignores cache-write tokens
+- **What** — `src/import/codex.ts` never reads `cache_write_input_tokens`, so a
+  nonzero value would be billed as uncached input instead of at the cache-write
+  rate. The OTEL path already separates cache writes.
+- **Why or evidence** — No effect as of 2026-12-14: every usage record in one
+  host's retained rollouts (February to December 2026) carries the field, and
+  every value is zero.
+- **Next** — Carry cache writes through the importer's usage accounting if Codex
+  starts reporting nonzero values.
 
 #### Processing-service tier is not captured with usage events
 - **What**: cost estimation uses standard synchronous API rates. Event rows do not
   record OpenAI Standard, Priority, Batch, or other processing-service tiers, so
   the registry cannot select service-tier-specific pricing.
-- **Why it matters**: GPT-5.6 Priority prices differ from standard rates
-  (OpenAI renamed Priority processing Fast mode on 2026-07-30). Standard
-  pricing remains the honest default until ingestion exposes the billed service
-  tier; do not infer it from the model ID.
-- **Evidence (2026-11-20)**: Codex 0.163 rollouts record the thread's requested
-  tier as `thread_settings.service_tier` in `event_msg/thread_settings_applied`
-  (all 24 November rollouts on one host, every value `default`). The parser
-  lists that record as known-unused (`src/parser/record-types.ts`). Whether the
-  requested setting is the billed tier is unverified.
+- **Why it matters**: OpenAI renamed Priority processing Fast mode on 2026-07-30.
+  On 2026-12-14 its published rates were twice Standard for the GPT-5.6 and GPT-6
+  models, so Codex usage in Fast mode is understated by half. Do not infer the
+  tier from the model ID.
+- **Evidence (2026-12-14)**: Codex rollouts record the thread's requested tier as
+  `thread_settings.service_tier` in `event_msg/thread_settings_applied`, with the
+  value `priority` for Fast mode. A scan of one host's rollouts, compressed ones
+  included, found it from July 2026 on, changing within some threads. About 11% of
+  the cost with a recorded tier ran at `priority`, and about a quarter in
+  November. The parser lists that record as known-unused
+  (`src/parser/record-types.ts`). Whether the requested tier is always the billed
+  tier is unverified.
+- **Next**: Capture the tier on each usage row, add published Fast rates, and
+  backfill from retained rollouts. Usage before July 2026 has no recorded tier.
 
 #### Imported Claude cost runs below Claude Code's own running cost, inside the main models
 - **What** — The 2026-10-27 comparison measured a few percent less imported
