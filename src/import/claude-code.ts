@@ -82,6 +82,11 @@ export function discoverClaudeCodeLogs(
  */
 export type ParsedImportEvent = NormalizedIngestEvent & { legacy_event_id?: string };
 
+/** The id a Claude transcript line with a producer `uuid` is stored under. */
+export function claudeUuidEventId(uuid: string): string {
+  return `import-ccu-${crypto.createHash('sha256').update(`claude-code:uuid:${uuid}`).digest('hex').slice(0, 32)}`;
+}
+
 export function parseClaudeCodeFile(
   filePath: string,
   options?: { from?: Date; to?: Date; diagnostics?: { malformedLines: number }; content?: string | Buffer },
@@ -194,13 +199,7 @@ export function parseClaudeCodeFile(
           .digest('hex')
           .slice(0, 32)}`
       : legacyEventId;
-    const eventId = line.uuid
-      ? `import-ccu-${crypto
-          .createHash('sha256')
-          .update(`claude-code:uuid:${line.uuid}`)
-          .digest('hex')
-          .slice(0, 32)}`
-      : positionalEventId;
+    const eventId = line.uuid ? claudeUuidEventId(line.uuid) : positionalEventId;
 
     const metadataObj: Record<string, unknown> = {};
     if (

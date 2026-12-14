@@ -339,7 +339,12 @@ in place, deletes stale rows owned by that physical file, refreshes
 isolating non-import rows (`source != 'import'`), parent versus `agent-*.jsonl`
 child transcripts sharing a `session_id`, and resumed-transcript `event_id`
 collisions. Date-scoped or malformed files fall back to append-only without
-deleting rows or bumping stored `parser_version`.
+deleting rows or bumping stored `parser_version`. Which copy of a Claude line
+carries its usage, when a resumed transcript repeats its predecessor's lines, is
+decided in one place (`src/import/claude-line-lineage.ts`), read by both
+`amon costs repair-claude-usage` and the Claude reconcile, so a re-import never
+re-bills a copy the repair zeroed; the append-only path never writes usage onto
+a row that bills nothing.
 
 Antigravity importer and watcher share one read-only SQLite snapshot
 reader with bounded `SQLITE_BUSY` retries (`src/import/antigravity/snapshot.ts`)

@@ -1,5 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import type { ParsedImportEvent } from './claude-code.js';
+import type { Database } from 'better-sqlite3';
+import { config } from '../config.js';
+import { claudeUuidEventId, discoverClaudeCodeLogs, parseClaudeCodeFile, type ParsedImportEvent } from './claude-code.js';
 
 export type Buckets = [number, number, number, number, number];
 
@@ -32,7 +35,7 @@ interface LineCopy {
   sessionId: string;
 }
 
-function usageBuckets(event: Pick<ParsedImportEvent,
+export function usageBuckets(event: Pick<ParsedImportEvent,
   'tokens_in' | 'tokens_out' | 'cache_read_tokens' | 'cache_write_tokens' | 'cache_write_1h_tokens'>): Buckets {
   return [
     event.tokens_in ?? 0,
@@ -48,7 +51,7 @@ export function bucketsBill(buckets: Buckets): boolean {
   return buckets.slice(0, 4).some(value => value > 0);
 }
 
-function isUuidId(id: string | undefined): id is string {
+export function isUuidId(id: string | undefined): id is string {
   return id?.startsWith('import-ccu-') === true;
 }
 
@@ -224,4 +227,141 @@ function resumedFrom(resumed: Set<string> | undefined, source: Set<string> | und
   if (!resumed || !source || resumed.size <= source.size) return false;
   for (const line of source) if (!resumed.has(line)) return false;
   return true;
+}
+
+/** A transcript's uuid lines and reported sessions, read without parsing it. */
+interface TranscriptFingerprint {
+  size: number;
+  mtimeMs: number;
+  lines: Uint32Array;
+  sessions: Set<string>;
+}
+
+const fingerprints = new Map<string, TranscriptFingerprint>();
+
+const UUID_FIELD = /"uuid"\s*:\s*"([^"\\]+)"/g;
+const SESSION_FIELD = /"sessionId"\s*:\s*"([^"\\]+)"/g;
+
+function lineKey(uuidEventId: string): number {
+  return Number.parseInt(uuidEventId.slice('import-ccu-'.length, 'import-ccu-'.length + 8), 16) >>> 0;
+}
+
+function fingerprint(filePath: string): TranscriptFingerprint | undefined {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    fingerprints.delete(filePath);
+    return undefined;
+  }
+  const cached = fingerprints.get(filePath);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached;
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, 'utf-8');
+  } catch {
+    fingerprints.delete(filePath);
+    return undefined;
+  }
+  const keys: number[] = [];
+  for (const match of text.matchAll(UUID_FIELD)) keys.push(lineKey(claudeUuidEventId(match[1])));
+  const sessions = new Set<string>([path.basename(filePath, '.jsonl')]);
+  for (const match of text.matchAll(SESSION_FIELD)) sessions.add(match[1]);
+  const entry = { size: stat.size, mtimeMs: stat.mtimeMs, lines: Uint32Array.from(keys).sort(), sessions };
+  fingerprints.set(filePath, entry);
+  return entry;
+}
+
+function holdsAny(entry: TranscriptFingerprint, keys: number[]): boolean {
+  for (const key of keys) {
+    let low = 0;
+    let high = entry.lines.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >>> 1;
+      const value = entry.lines[mid];
+      if (value === key) return true;
+      if (value < key) low = mid + 1;
+      else high = mid - 1;
+    }
+  }
+  return false;
+}
+
+/** The transcripts the usage repair reads alongside `transcriptPath`: its whole Claude `projects` tree. */
+function siblingTranscripts(transcriptPath: string): string[] {
+  let dir = path.dirname(path.resolve(transcriptPath));
+  while (path.basename(dir) !== 'projects') {
+    const parent = path.dirname(dir);
+    if (parent === dir) return [transcriptPath];
+    dir = parent;
+  }
+  return discoverClaudeCodeLogs(path.dirname(dir), { excludePatterns: config.sync.excludePatterns });
+}
+
+/**
+ * How `costs repair-claude-usage` would treat the stored copies of `lines`
+ * (uuid ids of lines in `transcriptPath`, whose full parse is `events`), decided
+ * by `duplicateLineRows` over the same transcripts the repair reads:
+ * `duplicates` it would zero because another row bills the line, `unresolved`
+ * it would leave as stored because the transcripts cannot say which copy bills.
+ *
+ * Only the transcripts that can affect the answer are parsed: those holding
+ * one of `lines`, and those reporting a session that holds a copy, since they
+ * mint the copies' positional ids. The rest are found by a cached scan of
+ * their raw text that is redone only when a file changes.
+ */
+export function claudeLineCopyVerdicts(
+  db: Database,
+  transcriptPath: string,
+  events: ParsedImportEvent[],
+  lines: string[],
+): { duplicates: Set<string>; unresolved: Set<string> } {
+  if (lines.length === 0) return { duplicates: new Set(), unresolved: new Set() };
+  const index = new ClaudeLineIndex();
+  index.add(transcriptPath, events);
+  const self = path.resolve(transcriptPath);
+  const scanned = new Map<string, TranscriptFingerprint>();
+  for (const file of siblingTranscripts(transcriptPath)) {
+    if (path.resolve(file) === self) continue;
+    const entry = fingerprint(file);
+    if (entry) scanned.set(file, entry);
+  }
+  for (const file of fingerprints.keys()) if (!scanned.has(file)) fingerprints.delete(file);
+
+  const attempted = new Set<string>();
+  const addParsed = (file: string): void => {
+    if (attempted.has(file)) return;
+    attempted.add(file);
+    let parsed: ParsedImportEvent[];
+    try {
+      parsed = parseClaudeCodeFile(file);
+    } catch {
+      return;
+    }
+    index.add(file, parsed);
+  };
+  const keys = lines.map(lineKey);
+  for (const [file, entry] of scanned) if (holdsAny(entry, keys)) addParsed(file);
+  const copySessions = new Set(lines.flatMap(line => (index.copiesByLine.get(line) ?? []).map(copy => copy.sessionId)));
+  for (const [file, entry] of scanned) {
+    if ([...entry.sessions].some(session => copySessions.has(session))) addParsed(file);
+  }
+
+  const ids = new Set<string>();
+  for (const line of lines) {
+    ids.add(line);
+    for (const copy of index.copiesByLine.get(line) ?? []) if (copy.legacyId) ids.add(copy.legacyId);
+  }
+  const lookup = new Set(ids);
+  for (const id of ids) for (const claim of index.claims.get(id) ?? []) if (claim.ownId) lookup.add(claim.ownId);
+  const select = db.prepare(`
+    SELECT event_id, session_id, client_timestamp, model FROM events
+    WHERE event_id = ? AND source = 'import' AND agent_type = 'claude_code'
+  `);
+  const stored = new Map<string, LineageRow>();
+  for (const id of lookup) {
+    const row = select.get(id) as LineageRow | undefined;
+    if (row) stored.set(id, row);
+  }
+  return duplicateLineRows(index, stored, index.corrections(stored, ids), lines);
 }
