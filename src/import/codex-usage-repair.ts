@@ -10,6 +10,7 @@ import {
 import { discoverCodexLogs, parseCodexFile } from './codex.js';
 import { importedRowMatches, isCounterUsageRow, reconciledEvent, sameCost } from './codex-reconcile.js';
 import { readCodexRollout, reconcileCodexRollout, type CodexRolloutRead } from './index.js';
+import { codexHarnessAdapter } from '../harnesses/codex.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
 import { createCodexRolloutInventory } from '../util/codex-rollout-history.js';
 
@@ -186,7 +187,15 @@ function repairWithin(db: Database, apply: boolean, options: CodexUsageRepairOpt
     try {
       const peek = reconcileCodexRollout(filePath, { apply: false, codexDir: options.codexDir, inventory, previewDb: db }, read);
       if (peek.counts.session_id) stored = listImportedCodexRows(peek.counts.session_id, db);
-      result = apply ? reconcileCodexRollout(filePath, { apply: true, codexDir: options.codexDir, inventory }, read) : peek;
+      result = apply
+        ? reconcileCodexRollout(filePath, {
+          apply: true,
+          codexDir: options.codexDir,
+          inventory,
+          db,
+          parserVersion: codexHarnessAdapter.importParserVersion,
+        }, read)
+        : peek;
     } catch (err) {
       report.sessions_failed.push({ rollout: path.basename(filePath), error: err instanceof Error ? err.message : String(err) });
       const failedSession = entry?.sessionId ?? sessionIdOf(filePath, read, options.codexDir);
