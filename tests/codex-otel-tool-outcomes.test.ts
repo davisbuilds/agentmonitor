@@ -10,6 +10,7 @@ process.env.AGENTMONITOR_TIMEZONE = 'UTC';
 
 const { getDb, closeDb } = await import('../src/db/connection.js');
 const { initSchema } = await import('../src/db/schema.js');
+const { forgetEventsIndexes } = await import('../src/db/events-index-hints.js');
 const queries = await import('../src/db/v2-queries.js');
 const { deriveSessionTraceSummary } = await import('../src/trace-quality/summary.js');
 
@@ -296,7 +297,7 @@ test('toolOutcomesByAgent deduplicates Codex outcomes per call so transcript-onl
   assert.deepEqual(codex, { agent: 'codex', results: 2, errors: 1, rate: 0.5, prior_rate: null });
 });
 
-test('Codex OTEL tool-result reads use idx_events_session_reconcile after ANALYZE', () => {
+test('Codex OTEL tool-result reads seek the tool-result index with or without planner statistics', () => {
   for (let i = 0; i < 40; i += 1) {
     insertOtelEvent.run(
       `ev-plan-noise-${i}`,
@@ -306,39 +307,81 @@ test('Codex OTEL tool-result reads use idx_events_session_reconcile after ANALYZ
       JSON.stringify({ otel_event_name: 'codex.tool_result', call_id: `call-noise-${i}`, success: true }),
     );
   }
-  db.exec('ANALYZE');
 
-  const prepare = db.prepare;
-  const plans: string[] = [];
-  Object.defineProperty(db, 'prepare', {
-    configurable: true,
-    value: (sql: string) => {
-      const stmt = prepare.call(db, sql);
-      if (sql.includes('codex.tool_result')) {
-        const all = stmt.all.bind(stmt);
-        Object.defineProperty(stmt, 'all', {
-          value: (...args: unknown[]) => {
-            const detail = (prepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args) as Array<{ detail: string }>)
-              .map(row => row.detail)
-              .join(' | ');
-            plans.push(detail);
-            return all(...args);
-          },
-        });
-      }
-      return stmt;
-    },
-  });
+  const capturePlans = (): string[] => {
+    const prepare = db.prepare;
+    const plans: string[] = [];
+    Object.defineProperty(db, 'prepare', {
+      configurable: true,
+      value: (sql: string) => {
+        const stmt = prepare.call(db, sql);
+        if (sql.includes('codex.tool_result')) {
+          const all = stmt.all.bind(stmt);
+          Object.defineProperty(stmt, 'all', {
+            value: (...args: unknown[]) => {
+              const detail = (prepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args) as Array<{ detail: string }>)
+                .map(row => row.detail)
+                .join(' | ');
+              plans.push(detail);
+              return all(...args);
+            },
+          });
+        }
+        return stmt;
+      },
+    });
+    try {
+      queries.getAnalyticsHeadlines({ date_from: '2026-07-02', date_to: '2026-07-02', agent: 'codex' });
+      queries.getSessionFriction('019a0000-0000-7000-8000-000000000201');
+      queries.getSessionGitActivity('019a0000-0000-7000-8000-000000000301');
+    } finally {
+      Object.defineProperty(db, 'prepare', { value: prepare, configurable: true });
+    }
+    return plans;
+  };
+
+  const states: Array<[string, () => void]> = [
+    ['no statistics', () => db.exec('DROP TABLE IF EXISTS sqlite_stat1; ANALYZE sqlite_schema;')],
+    ['ANALYZE', () => db.exec('ANALYZE')],
+    ['ANALYZE run before the index existed', () => db.exec(`
+      ANALYZE;
+      DELETE FROM sqlite_stat1 WHERE idx = 'idx_events_codex_tool_results';
+      ANALYZE sqlite_schema;
+    `)],
+  ];
+  for (const [state, prepareState] of states) {
+    prepareState();
+    const plans = capturePlans();
+    assert.ok(plans.length >= 3, `${state}: expected at least 3 OTEL event queries, captured ${plans.length}`);
+    for (const plan of plans) {
+      assert.match(plan, /SEARCH events USING INDEX idx_events_codex_tool_results \(session_id=\?/, `${state}: ${plan}`);
+      assert.doesNotMatch(plan, /idx_events_event_type|idx_events_agent_event_covering|idx_events_session_reconcile/, `${state}: ${plan}`);
+    }
+  }
+});
+
+test('a Codex OTEL tool event with malformed metadata is stored and left out of tool outcomes', () => {
+  const params = { date_from: '2026-07-10', date_to: '2026-07-10', agent: 'codex' };
+  const before = queries.getAnalyticsHeadlines(params).tool_errors;
+  const session = db.prepare(`
+    SELECT session_id FROM events WHERE agent_type = 'codex' AND source = 'otel' AND client_timestamp LIKE '2026-07-10%' LIMIT 1
+  `).pluck().get() as string;
+  insertOtelEvent.run('ev-malformed-metadata', session, 'error', at(10, 11), '{"otel_event_name":"codex.tool_result",');
+  assert.equal(db.prepare("SELECT COUNT(*) FROM events WHERE event_id = 'ev-malformed-metadata'").pluck().get(), 1);
+  assert.deepEqual(queries.getAnalyticsHeadlines(params).tool_errors, before);
+  db.prepare("DELETE FROM events WHERE event_id = 'ev-malformed-metadata'").run();
+});
+
+test('a store without the tool-result index reads the same Codex outcomes through the session index', () => {
+  const params = { date_from: '2026-07-10', date_to: '2026-07-10', agent: 'codex' };
+  const indexed = queries.getAnalyticsHeadlines(params).tool_errors;
+  db.exec('DROP INDEX idx_events_codex_tool_results');
+  forgetEventsIndexes(db);
   try {
-    queries.getAnalyticsHeadlines({ date_from: '2026-07-02', date_to: '2026-07-02', agent: 'codex' });
-    queries.getSessionFriction('019a0000-0000-7000-8000-000000000201');
-    queries.getSessionGitActivity('019a0000-0000-7000-8000-000000000301');
+    assert.deepEqual(queries.getAnalyticsHeadlines(params).tool_errors, indexed);
+    assert.ok(indexed.length > 0);
   } finally {
-    Object.defineProperty(db, 'prepare', { value: prepare, configurable: true });
+    initSchema();
   }
-  assert.ok(plans.length >= 3, `expected at least 3 OTEL event queries, captured ${plans.length}`);
-  for (const plan of plans) {
-    assert.match(plan, /idx_events_session_reconcile/, plan);
-    assert.doesNotMatch(plan, /idx_events_event_type|idx_events_agent_event_covering/, plan);
-  }
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'idx_events_codex_tool_results'").get());
 });

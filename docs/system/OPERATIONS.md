@@ -1680,10 +1680,12 @@ copy took about 40 seconds.
   then stop the server and add `--apply`.
 - **Claude usage** stored before this release keeps standard rates until
   `amon import --source claude-code --force` re-reads its transcripts.
-- **To hand the store back to a v39 build,** restore `data/backups/rollback.db`,
-  or set `PRAGMA user_version = 39` while no server runs. A v39 build ignores the
-  column, re-reads the rollouts under its own parser version, and returns
-  Fast-mode rows to standard rates.
+- **To hand the store back to a v39 build,** set `PRAGMA user_version = 39`
+  while no server runs. A v39 build ignores the column, re-reads the rollouts
+  under its own parser version, and returns their Fast-mode rows to standard
+  rates. When the upgrade starts from v39, `data/backups/rollback.db` is written
+  after the column is added, so it holds the earlier costs but is itself at
+  version 40; restoring it needs the same `PRAGMA`.
 
 Schema version 36 adds `browsing_sessions.agent_handle` and
 `tool_calls.subagent_handle`, which link spawn calls to the subagent sessions
@@ -1790,8 +1792,9 @@ settings with the running service's scope marked `unknown`.
 
 `observations.antigravity` counts conversation databases using the Antigravity
 watcher's discovery scope. It compares each imported database's stored importer
-fingerprint with the current fingerprint, which includes WAL, SHM, and related
-summary and transcript data. Antigravity stores a null import mtime by design.
+fingerprint with the current fingerprint, which covers the database, its
+non-empty WAL, the conversation's summary row, and its transcripts, but not
+the SHM file. Antigravity stores a null import mtime by design.
 `fingerprint_unavailable` counts databases whose fingerprint read failed. These
 are observations of live files that can change during the scan. For all three
 providers, `missing_browser_projection` counts files marked parsed by the
