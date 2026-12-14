@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { config } from '../config.js';
+import type { IntegrationMode } from '../contracts/integration-modes.js';
 import type { EventRow } from '../db/queries.js';
 import type { ContentBlock, ParsedSession, ParsedMessage } from '../parser/claude-code.js';
 import {
@@ -95,7 +96,7 @@ function deriveLiveStatus(row: EventRow, timestamp: string): string {
   return liveStatusFromActivity(timestamp);
 }
 
-function integrationModeFor(row: EventRow): string {
+function integrationModeFor(row: EventRow): IntegrationMode {
   return row.source === 'otel' ? 'codex-otel' : 'codex-summary';
 }
 

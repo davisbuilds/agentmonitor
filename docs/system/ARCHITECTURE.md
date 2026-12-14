@@ -635,6 +635,14 @@ Live adapters under `src/live/` normalize current sessions and declare fidelity:
   on import, sync, usage repair, and cost recalculation, and carried into the
   content-free warehouse export). `amon sync sessions` supports
   `--source claude|codex|antigravity|all` with `--antigravity-dir`.
+- The Antigravity statusline bridge creates an `antigravity-statusline`
+  (`summary`-fidelity) row for a session it sees before any conversation file.
+
+`src/contracts/integration-modes.ts` lists every integration mode a writer
+stores, plus retired modes that older databases still hold. The projection
+contract and harness adapters are typed against it, and
+`tests/session-capabilities.test.ts` fails when a listed mode has no source
+label in the app.
 
 Context occupancy uses the latest request's prompt size, so it may drop after
 compaction. Codex uses its reported context window when present and otherwise a
