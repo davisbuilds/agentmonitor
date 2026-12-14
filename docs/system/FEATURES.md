@@ -334,8 +334,11 @@ Shell variables, glob paths, prose mentions, edits, and known failed reads do
 not count as Codex consultations. Qualified shell reads can be observed in
 OTEL or in a native rollout. An OTEL wrapper and its matching shell execution
 count once, as does a read reported by both OTEL and the rollout. Distinct
-executions of the same command can count separately. Historical clipped
-commands need enough retained read evidence or a readable native rollout.
+executions of the same command can count separately. When a shell command is
+capped, the stored row records the reads found in the full command, including
+an explicit none, so the clipped preview is never re-read. Historical clipped
+commands stored before that record need enough retained read evidence or a
+readable native rollout.
 Skills
 health distinguishes first reads, post-compaction rehydration, repeats without
 compaction, and unclassifiable observations by harness. Cross-harness evidence
