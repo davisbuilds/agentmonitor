@@ -174,6 +174,43 @@ describe('upgrade-safe Node hook and Codex installers', () => {
     assert.equal(finalSettings.statusLine?.command, 'my-custom-statusline --short');
   });
 
+  test('installClaudeStatuslineBridge uninstall keeps a statusLine.command the user set after the bridge', () => {
+    const { claudeDir, env } = mkFixture('amon-hook-statusline-replaced-');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      statusLine: { type: 'command', command: 'original-statusline' },
+    }, null, 2));
+
+    const installed = installClaudeStatuslineBridge({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', env });
+    assert.equal(installed.action, 'install');
+
+    const replaced = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { statusLine: { command: string } };
+    replaced.statusLine.command = 'hand-picked-statusline --long';
+    fs.writeFileSync(settingsPath, JSON.stringify(replaced, null, 2));
+    const beforeUninstall = fs.readFileSync(settingsPath, 'utf8');
+
+    const preview = installClaudeStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      uninstall: true,
+      dryRun: true,
+      env,
+    });
+    assert.equal(preview.action, 'noop');
+    assert.equal(fs.existsSync(installed.forward_path), true);
+
+    const uninstalled = installClaudeStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      uninstall: true,
+      env,
+    });
+    assert.equal(uninstalled.action, 'noop');
+    assert.equal(uninstalled.backup_path, null);
+    assert.equal(fs.readFileSync(settingsPath, 'utf8'), beforeUninstall);
+    assert.equal(fs.existsSync(installed.forward_path), false);
+  });
+
   test('installCodexOtelConfig installs, updates idempotently, rejects unmanaged [otel], and uninstalls', () => {
     const { codexHome, env } = mkFixture('amon-hook-codex-');
     const configPath = path.join(codexHome, 'config.toml');
@@ -317,6 +354,21 @@ describe('upgrade-safe Node hook and Codex installers', () => {
       );
       assert.equal(blocked.exitCode, 2);
       assert.match(blockedErr.output, /requires --force/);
+
+      fs.writeFileSync(
+        path.join(claudeDir, 'settings.json'),
+        JSON.stringify({ statusLine: { type: 'command', command: 'hand-picked-statusline' } }),
+      );
+      fs.writeFileSync(path.join(claudeDir, 'agentmonitor-statusline-forward.txt'), 'older-statusline');
+      const staleOut = new CaptureStream();
+      const staleErr = new CaptureStream();
+      const stale = await main(
+        ['/usr/local/bin/node', '/repo/dist/cli.js', 'hooks', 'install', 'claude-statusline', '--uninstall', '--force'],
+        { stdout: staleOut, stderr: staleErr },
+      );
+      assert.equal(stale.exitCode, 0, staleErr.output);
+      assert.match(staleOut.output, /not the current statusLine\.command/);
+      assert.doesNotMatch(staleOut.output, /already installed|Restored/);
     } finally {
       if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = prevClaude;

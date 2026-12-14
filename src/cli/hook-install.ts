@@ -444,12 +444,28 @@ export function installClaudeStatuslineBridge(
   const bridgeCommand = `AGENTMONITOR_URL="${url}" "${bridgePath}"`;
 
   const settings = readClaudeSettings(settingsPath);
+  const currentCommand = typeof settings.statusLine?.command === 'string'
+    ? settings.statusLine.command.trim()
+    : '';
+  const alreadyBridge = currentCommand.includes(STATUSLINE_BRIDGE_MARKER);
 
   if (uninstall) {
     if (!fs.existsSync(forwardPath)) {
       throw new CliError(`No saved original statusline command found at ${forwardPath}`);
     }
     const originalCommand = fs.readFileSync(forwardPath, 'utf8');
+    if (!alreadyBridge) {
+      if (!dryRun) fs.rmSync(forwardPath, { force: true });
+      return {
+        action: 'noop',
+        dry_run: dryRun,
+        url,
+        settings_path: settingsPath,
+        bridge_path: bridgePath,
+        forward_path: forwardPath,
+        backup_path: null,
+      };
+    }
     if (dryRun) {
       return {
         action: 'uninstall',
@@ -476,13 +492,9 @@ export function installClaudeStatuslineBridge(
     };
   }
 
-  const currentCommand = typeof settings.statusLine?.command === 'string'
-    ? settings.statusLine.command.trim()
-    : '';
   if (!currentCommand) {
     throw new CliError(`No existing Claude Code statusLine.command found in ${settingsPath}`);
   }
-  const alreadyBridge = currentCommand.includes(STATUSLINE_BRIDGE_MARKER);
   if (alreadyBridge && !fs.existsSync(forwardPath)) {
     throw new CliError(
       `Claude statusline bridge is already installed, but the saved original command is missing at ${forwardPath}`,

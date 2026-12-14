@@ -480,6 +480,27 @@ describe('Claude statusline bridge installer', () => {
     }
   });
 
+  test('uninstall keeps a statusline command the user set after the bridge', () => {
+    const claudeDir = mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-statusline-replaced-'));
+
+    try {
+      const settingsPath = path.join(claudeDir, 'settings.json');
+      const forwardPath = path.join(claudeDir, 'agentmonitor-statusline-forward.txt');
+      writeFileSync(settingsPath, JSON.stringify({ statusLine: { command: 'original-statusline' } }, null, 2));
+
+      runStatuslineInstaller([], { CLAUDE_CONFIG_DIR: claudeDir });
+      writeFileSync(settingsPath, JSON.stringify({ statusLine: { command: 'hand-picked-statusline' } }, null, 2));
+
+      runStatuslineInstaller(['--uninstall'], { CLAUDE_CONFIG_DIR: claudeDir });
+
+      const settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as { statusLine?: { command?: string } };
+      assert.equal(settings.statusLine?.command, 'hand-picked-statusline');
+      assert.equal(existsSync(forwardPath), false);
+    } finally {
+      rmSync(claudeDir, { recursive: true, force: true });
+    }
+  });
+
   test('keeps a symlinked settings.json and edits its target', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-statusline-link-'));
 

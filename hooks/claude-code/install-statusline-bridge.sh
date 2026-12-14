@@ -88,6 +88,13 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     exit 1
   fi
 
+  current_command="$(jq -r '.statusLine.command // empty' "$SETTINGS_FILE")"
+  if [[ "$current_command" != *"/hooks/claude-code/statusline_bridge.sh"* ]]; then
+    rm -f "$FORWARD_FILE"
+    echo "Claude statusline bridge is not the current statusLine.command; left it unchanged."
+    exit 0
+  fi
+
   original_command="$(cat "$FORWARD_FILE")"
   jq --arg command "$original_command" '
     .statusLine = (.statusLine // {})
