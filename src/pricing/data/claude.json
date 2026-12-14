@@ -1,7 +1,16 @@
 {
   "provider": "anthropic",
-  "lastUpdated": "2026-10-09T00:00:00Z",
+  "lastUpdated": "2026-12-14T00:00:00Z",
   "models": {
+    "claude-fable-5-2": {
+      "aliases": [],
+      "inputCostPerMTok": 8,
+      "outputCostPerMTok": 40,
+      "cacheReadCostPerMTok": 0.2,
+      "cacheWriteCostPerMTok": 10,
+      "cacheWrite1hCostPerMTok": 16,
+      "deprecated": false
+    },
     "claude-fable-5-1": {
       "aliases": [],
       "inputCostPerMTok": 10,
