@@ -277,6 +277,26 @@ describe('reconciling a transcript after the usage repair', () => {
     assert.equal(row(legacyId(original, 0))!.tokens_in, USAGE.input_tokens);
   });
 
+  test('a zeroed uuid copy stays as stored when the transcripts disagree on the line', () => {
+    const original = 'disagree-original';
+    const resumed = 'disagree-resumed';
+    const claudeDir = claudeDirFor('disagree');
+    const copied: Turn = { uuid: 'disagree-u0', messageId: 'disagree-m0', timestamp: AT };
+    writeTranscript(claudeDir, original, [{ ...copied, usage: { ...USAGE, output_tokens: 900 } }]);
+    writeTranscript(claudeDir, resumed, [copied, { uuid: 'disagree-u1', messageId: 'disagree-m1', timestamp: '2026-01-05T11:00:00.000Z' }]);
+    seedRow(legacyId(original, 0), original);
+    seedRow(uuidId('disagree-u0'), resumed);
+    getDb().prepare('UPDATE events SET tokens_in = 0, tokens_out = 0, cache_read_tokens = 0, cache_write_tokens = 0, cost_usd = 0 WHERE event_id = ?')
+      .run(uuidId('disagree-u0'));
+    const preview = repairClaudeImportUsage(getDb(), { claudeDir, apply: false });
+    assert.equal(preview.rows_deduplicated, 0, 'the copies disagree, so the repair ranks neither');
+
+    runImport({ source: 'claude-code', claudeDir });
+
+    assert.equal(row(uuidId('disagree-u0'))!.tokens_in, 0, 'the copy is not billed a second time');
+    assert.equal(row(legacyId(original, 0))!.tokens_in, USAGE.input_tokens, 'the original still bills the line');
+  });
+
   test('a zeroed row that is the only stored copy of its line is still billed', () => {
     const original = 'sole-original';
     const resumed = 'sole-resumed';

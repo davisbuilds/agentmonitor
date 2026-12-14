@@ -303,8 +303,8 @@ function siblingTranscripts(transcriptPath: string): string[] {
  * whose full parse is `events`), those that must keep their stored usage
  * because another stored copy of the same line already bills it and
  * `costs repair-claude-usage` would not bill this one: it would zero it as a
- * duplicate, or leave the copies as stored because the transcripts cannot say
- * which one bills. The rule is `duplicateLineRows`, over the same transcripts
+ * duplicate, or leave it as stored because the transcripts cannot say which
+ * copy bills or disagree on what the line contributes. The rule is `duplicateLineRows`, over the same transcripts
  * the repair reads. When no other copy bills, none is returned, so the line is
  * not left unbilled.
  *
@@ -380,10 +380,12 @@ export function claudeCopiesBilledElsewhere(
       });
     }
   }
-  const { duplicates, unresolved } = duplicateLineRows(index, stored, index.corrections(stored, ids), lines);
+  const corrections = index.corrections(stored, ids);
+  const { duplicates, unresolved } = duplicateLineRows(index, stored, corrections, lines);
   for (const group of copyIds.values()) {
     for (const id of group) {
-      if (!duplicates.has(id) && !unresolved.has(id)) continue;
+      const repairBills = !duplicates.has(id) && !unresolved.has(id) && corrections.get(id) !== null;
+      if (repairBills) continue;
       const billedByAnother = [...group].some(other => other !== id && stored.get(other)?.bills === true);
       if (billedByAnother) withheld.add(id);
     }
