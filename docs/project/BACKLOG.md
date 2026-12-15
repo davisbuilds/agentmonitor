@@ -56,21 +56,28 @@ so later readers know what still needs checking.
   have, and the gaps should be closed.
 - **Why or evidence**: Slices 1–5 of the
   [MacBook investigation and design](../specs/2026-11-25-antigravity-parity-investigation.md)
-  are now implemented for Antigravity CLI (`~/.gemini/antigravity-cli/`):
+  are implemented for Antigravity CLI (`~/.gemini/antigravity-cli/`):
   descriptor-pinned generation accounting and timestamp provenance (Slice 1),
   shared WAL-aware snapshot reader and atomic usage repair (Slice 2), real turn
   and tool-receipt projection from `transcript_full.jsonl` / `transcript.jsonl`
   with SQLite summary fallback (Slice 3), verified skill-consultation,
   child-session, and Git attribution evidence (Slice 4), and explicit coverage
   provenance across v2 APIs, UI, and content-free warehouse export plus
-  `amon sync sessions --source antigravity` parity (Slice 5). Two slices remain
-  open: Antigravity IDE opaque `.pb` persistence (`~/.gemini/antigravity/` /
-  `~/.gemini/antigravity-ide/`) and quota-aligned plan comparison.
-- **Next**: complete the two remaining slices in the
-  [MacBook investigation and design](../specs/2026-11-25-antigravity-parity-investigation.md):
-  Slice 6 (investigate current IDE persistence and legacy `.pb` dedupe/fallback
-  as an independent slice) and Slice 7 (validate quota-windowed plan economics
-  separately once multi-model pool and reset alignment are fixture-tested).
+  `amon sync sessions --source antigravity` parity (Slice 5). A follow-up
+  full-stack audit on 2026-12-15 (`agy` 1.5.31, `Antigravity.app` 2.36.0)
+  found that `Antigravity.app` 2.36.0 now writes the same SQLite +
+  `transcript_full.jsonl` layout under `~/.gemini/antigravity/` (unblocking
+  desktop app discovery for Slice 6 while legacy May 2026 `.pb` blobs remain
+  opaque), and surfaced concrete parity, performance, and verification gaps
+  (compacted-step tool pairing dropping subagent link coverage to 3.2%,
+  dual-collector quota `context_changed` thrashing, background `run_command`
+  Git drops, missing stat-stamp fast-skip and synchronous `Atomics.wait`
+  retries, stale `gemini.json`, and missing built-app `verify run` /
+  `tests/parity/v2/` coverage).
+- **Next**: execute the sequenced
+  [Antigravity Parity v2 Plan](../plans/2026-12-15-antigravity-parity-v2-plan.md)
+  (Waves 1–5, covering the Slice 6 desktop SQLite root and unblocking Slice 7
+  quota-aligned plan comparison).
 
 ### Codex archived rollout discovery
 
@@ -440,6 +447,32 @@ credential fields.
   decision rests on the absolute size of Claude cost.
 
 ### Reliability And Observability
+
+#### Proactive harness-drift monitoring across Claude, Codex, and Antigravity
+- **What**: detect silent upstream harness upgrades, format changes, and
+  coverage regressions automatically instead of discovering them reactively
+  during manual audits.
+- **Why or evidence**: on 2026-12-15, a single audit uncovered multiple silent
+  upstream drifts that had accumulated unnoticed: `Antigravity.app` upgraded
+  from 2.0.11 to 2.36.0 and switched `~/.gemini/antigravity/` to SQLite +
+  `transcript_full.jsonl`; `agy` 1.5.31 added `exit_code`/`media` JSONL keys
+  and stripped `planner_response` field 7 on compacted steps (dropping
+  Antigravity `subagent-links` coverage to 3.2%); `verify probe ingestion`
+  showed 6 unknown Claude record types (`data-flow-records`, `session-owner`,
+  `api-request-route`, etc.) and 5 unknown Codex record types
+  (`web_search_call`, `tool_search_call`, `compaction`, etc.) while
+  Antigravity had no record-type tally at all; and `gemini.json` lagged 3
+  weeks behind `claude.json`/`codex.json`. Most individual detectors already
+  exist in `verify probe` and `src/parser/record-types.ts`, but nothing runs
+  them together or diffs them against a baseline.
+- **Next**: add a read-only `verify probe harness-drift` (and optional
+  scheduled digest / `amon doctor` notice) that snapshots and diffs five
+  signals across all harnesses: installed CLI/app versions and storage layout
+  changes, unknown record types/keys/protobuf oneofs (`record-types.ts`),
+  per-agent coverage regressions (`subagent-links`, unpaired `tool_result`
+  rate, `quota-forecast` `context_changed` and blocker shares, missing browser
+  projections), unpriced/unclassified models and pricing-table age, and
+  diff-only alerting when a version changes or a metric crosses a threshold.
 
 #### The rollback guards infer what `rollback.db` was taken for
 - **What**: the parser-upgrade guard and the schema upgrade decide whether an
