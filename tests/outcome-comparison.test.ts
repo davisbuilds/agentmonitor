@@ -11,6 +11,7 @@ process.env.AGENTMONITOR_TIMEZONE = 'UTC';
 process.env.AGENTMONITOR_GITHUB_LOOKUPS = '1';
 
 const { compareAgentOutcomes } = await import('../src/analytics/outcomes.js');
+const { config } = await import('../src/config.js');
 const { getDb, closeDb, openReadOnlyDb } = await import('../src/db/connection.js');
 const { initSchema } = await import('../src/db/schema.js');
 const queries = await import('../src/db/v2-queries.js');
@@ -221,6 +222,30 @@ test('getOutcomeComparison reads an explicit read-only handle and classifies sin
     assert.equal(comparison.coverage.github_merged, 6);
     assert.equal(comparison.coverage.github_linked, 6);
     assert.equal(comparison.coverage.observable_share, 1);
+
+    const range = { date_from: '2026-06-10', date_to: '2026-06-11' };
+    const githubCoverage = (coverage: { github_merged: number | null; github_linked: number | null }) =>
+      ({ github_merged: coverage.github_merged, github_linked: coverage.github_linked });
+    assert.deepEqual(
+      githubCoverage(comparison.coverage),
+      githubCoverage(queries.getAnalyticsOutcomes(range, reader).coverage),
+      'with lookups on, both surfaces report the same GitHub coverage',
+    );
+
+    const lookups = config.git.githubLookups;
+    config.git.githubLookups = false;
+    try {
+      const offComparison = queries.getOutcomeComparison({ ...range, minCellPrs: 2 }, reader);
+      const offOutcomes = queries.getAnalyticsOutcomes(range, reader);
+      assert.deepEqual(githubCoverage(offOutcomes.coverage), { github_merged: null, github_linked: null });
+      assert.deepEqual(
+        githubCoverage(offComparison.coverage),
+        githubCoverage(offOutcomes.coverage),
+        'with lookups off, rows left from earlier lookups are not reported as GitHub coverage',
+      );
+    } finally {
+      config.git.githubLookups = lookups;
+    }
   } finally {
     reader.close();
   }

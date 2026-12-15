@@ -243,6 +243,7 @@ export interface OutcomeComparisonReport extends OutcomeComparisonResult {
   };
   coverage: {
     observable_share: number | null;
+    lookups: boolean;
     github_merged: number | null;
     github_linked: number | null;
     truncated_commit_lists: number;

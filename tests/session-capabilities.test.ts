@@ -7,6 +7,7 @@ import {
   hasSessionCapability,
   sessionSourceLabel,
 } from '../frontend/src/lib/session-capabilities.ts';
+import { INTEGRATION_MODES, RETIRED_INTEGRATION_MODES } from '../src/contracts/integration-modes.ts';
 
 const caps = (history: string, search: string, tool_analytics: string, live_items: string) =>
   ({ history, search, tool_analytics, live_items }) as Parameters<typeof describeCoverage>[0];
@@ -52,8 +53,15 @@ test('sessionSourceLabel names where a session came from', () => {
   assert.equal(sessionSourceLabel('codex-summary'), 'Codex summary');
   assert.equal(sessionSourceLabel('antigravity-sqlite'), 'Antigravity');
   assert.equal(sessionSourceLabel('antigravity-transcript'), 'Antigravity transcript');
+  assert.equal(sessionSourceLabel('antigravity-statusline'), 'Antigravity statusline');
   assert.equal(sessionSourceLabel('something-new'), 'something-new');
   assert.equal(sessionSourceLabel(null), 'Unknown source');
+});
+
+test('every integration mode the backend stores has a source label', () => {
+  for (const mode of [...INTEGRATION_MODES, ...RETIRED_INTEGRATION_MODES]) {
+    assert.notEqual(sessionSourceLabel(mode), mode, `${mode} has no source label`);
+  }
 });
 
 test('hasSessionCapability is false without a contract and thresholds at the minimum inclusively', () => {

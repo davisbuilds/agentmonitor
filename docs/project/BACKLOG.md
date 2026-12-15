@@ -202,6 +202,37 @@ so later readers know what still needs checking.
   Decide whether forked skills should get a synthetic link from their launch
   record.
 
+### Inter-agent text stored before prompt capture covered it
+
+- **What:** with prompt capture off, Codex `inter_agent_message` live items now
+  drop their text and keep their routing, as prompts and instructions do. Items
+  projected before that change keep the text they were stored with, so a store
+  that ran with prompt capture off can still hold inter-agent text in
+  `session_items.payload_json`. Nothing removes it.
+- **Why or evidence:** the redaction applies when an item is written; source
+  inspection on 2026-12-14 found no pass that re-applies the policy to stored
+  items. A Codex rollout re-projects under the current policy only when the
+  watcher's Codex parser version changes or a re-sync rewrites messages it
+  already projected.
+- **Decision needed:** whether to scrub, before relying on prompt capture being
+  off for stores that ran an earlier build. A scrub must decide:
+  - Mechanism: an in-place rewrite of `inter_agent_message` payloads that lack
+    `redacted` (keeping `author`, `recipient`, `message_type`, `encrypted`), or
+    a Codex parser-version bump that re-projects every rollout (about a minute
+    and a half on a 3 GB store) and also rebuilds items no longer matching the
+    current normalizers.
+  - Trigger: run only while prompt capture is off, and whether a later switch
+    back on should restore text (re-projection would; an in-place rewrite would
+    not).
+  - Safety: an in-place rewrite is destructive, so it needs the validated
+    rollback copy and its removal after verification.
+  - Scope: the transcript (`messages`), its search index, and session and live
+    turn titles keep prompt text with capture off for every prompt kind. Decide
+    whether the scrub stays within live items or the setting should reach those
+    stores too.
+- **Revisit when:** a store is expected to hold no prompt text under prompt
+  capture off, or the live-item policy next changes.
+
 ### Provider quota readings can't be refreshed on demand
 
 A local consumer that gates work on quota can only wait for the next poll, and a
@@ -390,6 +421,23 @@ credential fields.
 
 ### Reliability And Observability
 
+#### `CODEX_HOME` resolution and the doctor's Codex OTEL check
+- **What**: the Codex importer, watcher, and tool-timing reader use `CODEX_HOME`
+  as given, while `amon doctor` expands a leading `~` and resolves it against the
+  working directory, and `amon service install` records it as an absolute path.
+  The doctor's Codex OTEL check also passes on any `config.toml` that contains
+  `[otel` and mentions `agentmonitor` anywhere.
+- **Why or evidence**: found 2026-12-14 while giving `AGENTMONITOR_CLAUDE_DIR`
+  and `AGENTMONITOR_ANTIGRAVITY_DIR` one resolver (`src/history-roots.ts`) and
+  making the Claude hooks check read what `amon hooks install claude` writes.
+  A `~` or relative `CODEX_HOME` makes the doctor inspect a directory the
+  runtime never reads.
+- **Decision needed**: Codex itself reads `CODEX_HOME`, so whether AgentMonitor
+  should expand `~` the way Codex does or use the value exactly as given is a
+  question of matching Codex, not of matching `AGENTMONITOR_*` settings. Decide
+  that first, then add a `resolveCodexHome` beside the other resolvers and parse
+  the `[otel]` table in the doctor rather than matching substrings.
+
 #### A failed operational insert fails the request after usage is stored
 - **What**: the OTLP metrics route stores usage events before operational
   points; if the operational insert throws, the request returns 500 after the
@@ -540,13 +588,22 @@ stream, Monitor reload, Quality detail and session viewer
 (`frontend/src/lib/stores/latest-request.ts`). What remains, from source
 tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 
-#### Codex available quota rows overload `error_message`
+#### Available quota rows overload `error_message`
 - **What**: `POST /api/provider-quotas/:provider` now validates `status` against
   `'available' | 'unavailable' | 'error'`, but Codex's app-server adapter still
   stores `rateLimitReachedType` in `error_message` on available rows, which the
-  pill never shows.
+  pill never shows. An available row's `error_message` also records a failed
+  refresh from the provider's other collector (Claude OAuth poll, Antigravity CLI
+  poll). Consumers tell the two apart only by `updated_at` being later than
+  `windows_observed_at`.
+- **Why or evidence**: quota collection state is one row per provider. The
+  other collector's failure is kept only until the reading's own collector next
+  writes, so a statusline that pushes often hides a poll that keeps failing.
 - **Next**: decide whether `rateLimitReachedType` belongs in its own field or
   should only surface when quota is exhausted.
+- **Decision needed**: whether to keep collection state per (provider, source),
+  so each collector's last attempt, status and error persist and are reported
+  separately. It needs a schema change and a response field.
 
 #### Runtime lock: stale-lock removal can race (hypothesis, unmeasured)
 - **What**: in `src/runtime-ownership.ts`, a contender that read a stale lock
@@ -566,6 +623,24 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
   is not clear whether that is intended.
 - **Next**: list the stored values per producer with a read-only probe before
   choosing a normalized vocabulary.
+
+#### Projected tool calls without a result default to `success`
+- **What**: the live adapters store `status = 'success'` on every projected
+  item that the source gave no status, including transcript `tool_call` items.
+  The trace projection now ignores that default when the call's result says
+  `outcome: unrecorded`, but an item-projected call with no result at all (a
+  Codex call that never returned, for example) still reports `success`. A
+  Claude hook `tool_call` item stores the hook event's real status in the same
+  column, so the projection cannot drop the default without dropping that
+  evidence. The message projection already reports such calls as unknown.
+- **Why or evidence**: 2026-12-14, on a disposable Codex rollout fixture of 8
+  calls, the 5 item-projected calls with no result kept `success` while the
+  messages-only projection of the same sessions reported all 8 as unknown. Trace tool-outcome coverage
+  already says `unrecorded` for those calls.
+- **Decision needed**: whether projected `tool_call` items without a source
+  status should store null instead of `success`. That changes stored rows and
+  the live item API, so it needs a reprojection plan and a check of every
+  `session_items.status` reader (see the entry above).
 
 #### Watcher error rows retry silently
 - **What** — A `watched_files` row with `status = 'error'` is eligible for retry

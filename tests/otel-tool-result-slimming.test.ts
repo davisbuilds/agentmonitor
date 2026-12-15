@@ -139,6 +139,18 @@ test('keeps a usable historical preview when output is absent and preserves othe
   assert.deepEqual(slimCodexToolResultMetadata(result, 'search'), result);
 });
 
+test('a capped command records that its full text read no skill instead of re-reading its prefix', () => {
+  const steps = Array.from({ length: 90 }, (_, index) => `echo step${index}`).join(' && ');
+  const command = `sed -n '1,200p' /example/skills/unread/SKILL.md && ${steps} && echo $(git rev-parse HEAD)`;
+  const result = slimCodexToolResultMetadata({ ...provenance, arguments: { cmd: command } }, 'exec_command');
+
+  assert.ok((result.arguments as { cmd: string }).cmd.length < command.length);
+  assert.equal(result.command_fingerprint, fingerprintCodexCommand(command));
+  assert.deepEqual(result.skill_reads, []);
+  assert.deepEqual(codexOtelSkillReads('exec_command', result), []);
+  assert.deepEqual(slimCodexToolResultMetadata(result, 'exec_command'), result);
+});
+
 test('a clipped historical command retains only reads proved by its prefix', () => {
   const result = codexOtelSkillReads('exec_command', {
     arguments: { cmd: 'cat /skills/visible/SKILL.md; echo partial…\n/fixture/noise/SKILL.md' },

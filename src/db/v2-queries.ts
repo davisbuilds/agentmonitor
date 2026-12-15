@@ -66,6 +66,7 @@ import type {
   AnalyticsChangeMarkers,
   AnalyticsOutcomes,
   OutcomeCostStats,
+  OutcomeCoverage,
   OutcomeWeek,
   ChangeMarker,
   FrictionSession,
@@ -3659,9 +3660,43 @@ function collectOutcomeAttribution(params: AnalyticsParams, db: Database) {
   };
 }
 
-export function getAnalyticsOutcomes(params: AnalyticsParams = {}, db: Database = getDb()): AnalyticsOutcomes {
-  const { fromMs, toMs, ranged, github, sources, within, byClass, merged } = collectOutcomeAttribution(params, db);
+function outcomeCoverage(
+  attribution: ReturnType<typeof collectOutcomeAttribution>,
+  filters: Pick<AnalyticsParams, 'project' | 'agent'>,
+): OutcomeCoverage {
+  const { ranged, github, sources, within, byClass, merged } = attribution;
   const mergedSet = new Set(merged.map(row => row.pull));
+  const totalUsd = ranged.reduce((sum, row) => sum + row.cost_usd, 0);
+  const unobservable = byClass.get('unobservable') ?? 0;
+  const lookups = config.git.githubLookups;
+  // WHY: GitHub rows stop updating once lookups are off, and GitHub cannot apply a project or agent filter.
+  const countable = lookups && !filters.project && !filters.agent;
+  const githubMerged = countable
+    ? [...github].filter(([, row]) => row.state === 'MERGED' && row.author_is_bot !== 1 && within(row.merged_at)).map(([pull]) => pull)
+    : null;
+  const membership = { github: 0, local: 0, none: 0 };
+  for (const pull of mergedSet) {
+    const kinds = sources.get(pull);
+    if (kinds?.has('github')) membership.github += 1;
+    else if (kinds?.has('local')) membership.local += 1;
+    else membership.none += 1;
+  }
+  return {
+    observable_share: totalUsd > 0 ? (totalUsd - unobservable) / totalUsd : null,
+    lookups,
+    github_merged: githubMerged ? githubMerged.length : null,
+    github_linked: githubMerged ? githubMerged.filter(pull => mergedSet.has(pull)).length : null,
+    truncated_commit_lists: [...mergedSet].filter(pull => {
+      const known = github.get(pull);
+      return known?.commit_count != null && known.commit_count > known.listed;
+    }).length,
+    membership,
+  };
+}
+
+export function getAnalyticsOutcomes(params: AnalyticsParams = {}, db: Database = getDb()): AnalyticsOutcomes {
+  const attribution = collectOutcomeAttribution(params, db);
+  const { fromMs, toMs, ranged, byClass, merged } = attribution;
 
   const totalUsd = ranged.reduce((sum, row) => sum + row.cost_usd, 0);
   const weeks: OutcomeWeek[] = [];
@@ -3692,20 +3727,6 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}, db: Database 
     byProject.set(row.project, [...(byProject.get(row.project) ?? []), row.usd]);
   }
 
-  const lookups = config.git.githubLookups;
-  const countable = lookups && !params.project && !params.agent;
-  const githubMerged = countable
-    ? [...github].filter(([, row]) => row.state === 'MERGED' && row.author_is_bot !== 1 && within(row.merged_at)).map(([pull]) => pull)
-    : null;
-  const membership = { github: 0, local: 0, none: 0 };
-  for (const pull of mergedSet) {
-    const kinds = sources.get(pull);
-    if (kinds?.has('github')) membership.github += 1;
-    else if (kinds?.has('local')) membership.local += 1;
-    else membership.none += 1;
-  }
-  const unobservable = byClass.get('unobservable') ?? 0;
-
   return {
     total_usd: roundCost(totalUsd),
     spend: OUTCOME_CLASSES.map(outcome => {
@@ -3723,17 +3744,7 @@ export function getAnalyticsOutcomes(params: AnalyticsParams = {}, db: Database 
     projects: poolProjects([...byProject].map(([project, costs]) => ({ project, costs })))
       .map(row => ({ ...row, median_usd: roundCost(row.median_usd), pooled_usd: roundCost(row.pooled_usd) }))
       .sort((a, b) => b.prs - a.prs || a.project.localeCompare(b.project)),
-    coverage: {
-      observable_share: totalUsd > 0 ? (totalUsd - unobservable) / totalUsd : null,
-      lookups,
-      github_merged: githubMerged ? githubMerged.length : null,
-      github_linked: githubMerged ? githubMerged.filter(pull => mergedSet.has(pull)).length : null,
-      truncated_commit_lists: [...mergedSet].filter(pull => {
-        const known = github.get(pull);
-        return known?.commit_count != null && known.commit_count > known.listed;
-      }).length,
-      membership,
-    },
+    coverage: outcomeCoverage(attribution, params),
   };
 }
 
@@ -3750,10 +3761,9 @@ export function getOutcomeComparison(
   params: OutcomeComparisonQueryParams = {},
   db: Database = getDb(),
 ): OutcomeComparisonReport {
-  const { ranged, github, sources, within, byClass, merged } = collectOutcomeAttribution(
-    { date_from: params.date_from, date_to: params.date_to, project: params.project },
-    db,
-  );
+  const filters = { date_from: params.date_from, date_to: params.date_to, project: params.project };
+  const attribution = collectOutcomeAttribution(filters, db);
+  const { merged } = attribution;
   const records: OutcomePullRequestRecord[] = merged.map(row => ({
     project: row.project,
     size_bucket: row.size_bucket,
@@ -3767,19 +3777,7 @@ export function getOutcomeComparison(
     minCellPrs: params.minCellPrs,
   };
   const comparison = compareAgentOutcomes(records, options);
-  const mergedSet = new Set(merged.map(row => row.pull));
-  const totalUsd = ranged.reduce((sum, row) => sum + row.cost_usd, 0);
-  const unobservable = byClass.get('unobservable') ?? 0;
-  const githubMerged = !params.project && github.size > 0
-    ? [...github].filter(([, row]) => row.state === 'MERGED' && row.author_is_bot !== 1 && within(row.merged_at)).map(([pull]) => pull)
-    : null;
-  const membership = { github: 0, local: 0, none: 0 };
-  for (const pull of mergedSet) {
-    const kinds = sources.get(pull);
-    if (kinds?.has('github')) membership.github += 1;
-    else if (kinds?.has('local')) membership.local += 1;
-    else membership.none += 1;
-  }
+  const coverage = outcomeCoverage(attribution, filters);
   return {
     ...comparison,
     filter: {
@@ -3788,14 +3786,8 @@ export function getOutcomeComparison(
       project: params.project ?? null,
     },
     coverage: {
-      observable_share: totalUsd > 0 ? Math.round(((totalUsd - unobservable) / totalUsd) * 10_000) / 10_000 : null,
-      github_merged: githubMerged ? githubMerged.length : null,
-      github_linked: githubMerged ? githubMerged.filter(pull => mergedSet.has(pull)).length : null,
-      truncated_commit_lists: [...mergedSet].filter(pull => {
-        const known = github.get(pull);
-        return known?.commit_count != null && known.commit_count > known.listed;
-      }).length,
-      membership,
+      ...coverage,
+      observable_share: coverage.observable_share === null ? null : Math.round(coverage.observable_share * 10_000) / 10_000,
     },
   };
 }

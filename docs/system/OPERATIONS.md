@@ -26,10 +26,23 @@ node dist/cli.js serve                 # http://127.0.0.1:3141/app/
 pnpm's global bin directory must be on `PATH` (`pnpm setup`). `amon <command>` and
 `node dist/cli.js <command>` are interchangeable from the checkout.
 
-Session reads such as `amon sessions list` and `amon sessions search` require an existing
-database file when you select one with `--db-path` or `AGENTMONITOR_DB_PATH`. A missing
-file produces exit code 4 and a diagnostic on stderr. An initialized empty store
-returns a successful, empty session list.
+Local reads require an existing database file when you select one with `--db-path` or
+`AGENTMONITOR_DB_PATH`: the `sessions`, `live`, `pins`, `monitor`, `usage`, `analytics`,
+`quality`, `insights`, and `benchmarks` reads and `amon ops metrics` all refuse a path
+that names no file.
+A missing file produces exit code 4, `Database not found: <path>` on stderr, and no
+output, and nothing is created at that path, so a typo or an unmounted volume cannot
+pass for an empty store. An initialized empty store returns a successful, empty result.
+With no path configured, the first read on a fresh install initializes the default store.
+
+Commands that only inspect or repair existing data refuse a missing database at any
+path with the same exit code: `database storage`; the previews of `import`, the `costs`
+commands, `sessions repair-projects`, and `warehouse publish`; and the applying forms
+of `costs recalc`, `costs repair-*-usage`, `sessions repair-projects`, and
+`warehouse publish`. The other `database` maintenance commands refuse a missing source
+with their own diagnostics. Only `amon serve`, `import`, `import benchmark`,
+`sync sessions`, and `sync git` create a store at a new path; `sync sessions --dry-run`
+previews a missing store as empty.
 
 `amon serve` runs Express directly on `http://127.0.0.1:3141` by default (redirecting
 `/` to `/app/`). Pass `--portless` (or set `AGENTMONITOR_PORTLESS=1`) to also expose
@@ -43,6 +56,9 @@ inspects that state. `--no-portless` remains accepted as an explicit override of
 `amon doctor [--url <url>] [--json]` runs read-only checks covering the Node.js runtime,
 `better-sqlite3`, database path and file permissions, built frontend and pricing assets,
 local agent history roots, optional live hooks/OTEL integrations, and server health.
+It reports Claude hooks only when the settings file `amon hooks install claude`
+writes (under `CLAUDE_CONFIG_DIR`, else `~/.claude`) holds AgentMonitor hook
+entries; a statusline bridge or another mention of AgentMonitor does not count.
 
 The server opens its HTTP listener after schema initialization. `GET /api/health`
 returns HTTP 200 with `status: "ok"` during warmup and after a warmup failure.
@@ -300,7 +316,7 @@ instead. Common controls include:
 | Listener and database | `AGENTMONITOR_HOST`, `AGENTMONITOR_PORT`, `AGENTMONITOR_DB_PATH` |
 | Analytics reads | `AGENTMONITOR_READ_WORKERS` (default 4; worker threads that serve Analytics and Usage reads on their own read-only connections, one of them kept free of slow reads; `0` serves them on the main thread) |
 | Event/SSE limits | `AGENTMONITOR_MAX_PAYLOAD_KB`, `AGENTMONITOR_SESSION_TIMEOUT`, `AGENTMONITOR_STATS_INTERVAL`, `AGENTMONITOR_MAX_SSE_CLIENTS`, `AGENTMONITOR_SSE_HEARTBEAT_MS` |
-| Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
+| Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_ANTIGRAVITY_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
 | Provider quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS`, `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED` (default true on macOS) |
 | Antigravity quotas | `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED` (default true), `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_ANTIGRAVITY_COMMAND` (default `agy`) |
@@ -318,7 +334,9 @@ export ignores it and keeps UTC days, so rows already exported stay comparable.
 
 The default database follows the package installation rather than the invoking
 shell directory. An explicit relative `AGENTMONITOR_DB_PATH` resolves against the
-working directory.
+working directory. `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR`
+expand a leading `~` and resolve relative paths against the working directory, the
+same way for the server, `amon import`, and `amon doctor`.
 
 Insight generation additionally uses `AGENTMONITOR_INSIGHTS_PROVIDER` and the
 selected provider's API-key, model, and optional base-URL variables. The accepted
@@ -338,6 +356,9 @@ amon hooks install claude --force
 (`${XDG_STATE_HOME:-~/.local/state}/agentmonitor/hooks/claude-code`) and merges
 `~/.claude/settings.json` natively in Node (no `jq` required, with a timestamped
 backup), so package upgrades or `npx` cache cleanups never break installed hooks.
+If `settings.json` or Codex's `config.toml` is a symlink (for example into a
+dotfiles repository), the installers edit the link's target and write the backup
+beside it, leaving the link in place.
 Pass `--python` for Python hooks or `--uninstall` to remove them. To wrap an
 existing Claude statusline for fallback quota and running-cost telemetry, run
 `amon hooks install claude-statusline --dry-run` followed by `--force`.

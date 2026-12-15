@@ -136,7 +136,10 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   `provider_quota_collection_state` holds the latest context and public buckets.
   Legacy `provider_quota_samples` remains supported without historical rewrites.
   Codex, Claude, and Antigravity record failed polls as errors and retain the
-  last good values with their original read time (`windows_observed_at`). On
+  last good values with their original read time (`windows_observed_at`).
+  Collection state is per provider, so a failure from a collector other than
+  the one that produced an available reading records only its error and
+  attempt time, leaving that reading's status, source and history intact. On
   macOS, Claude reads its existing Keychain credential for Anthropic's usage
   endpoint. Antigravity invokes the bounded native `agy usage --json` command,
   preserving separate model pools without persisting the broad response wrapper.
@@ -450,6 +453,8 @@ paths, a `message_type` (`message`, `final_answer` or `new_task`), and either
 `spawn_agent` and `send_message` `message` argument; the parser replaces each
 Fernet token, in tool arguments or quoted in message text, with a size marker.
 The Codex adapter projects these blocks as `inter_agent_message` live items.
+Prompt capture governs their text: with it off, the item keeps `author`,
+`recipient`, `message_type` and `encrypted`, and is marked redacted.
 They stay inline: resolver v1 does not resolve an `agent_message` block. A
 subagent's copied parent history is cut before parsing, so it adds none.
 Agent rows count toward a transcript's length and its activity minimap. They
@@ -643,6 +648,14 @@ Live adapters under `src/live/` normalize current sessions and declare fidelity:
   on import, sync, usage repair, and cost recalculation, and carried into the
   content-free warehouse export). `amon sync sessions` supports
   `--source claude|codex|antigravity|all` with `--antigravity-dir`.
+- The Antigravity statusline bridge creates an `antigravity-statusline`
+  (`summary`-fidelity) row for a session it sees before any conversation file.
+
+`src/contracts/integration-modes.ts` lists every integration mode a writer
+stores, plus retired modes that older databases still hold. The projection
+contract and harness adapters are typed against it, and
+`tests/session-capabilities.test.ts` fails when a listed mode has no source
+label in the app.
 
 Context occupancy uses the latest request's prompt size, so it may drop after
 compaction. Codex uses its reported context window when present and otherwise a
@@ -791,9 +804,13 @@ Source is authoritative when this map drifts.
 
 - The default database follows the package installation, so invoking `amon` from a
   different working directory does not silently select a new database.
-- `AGENTMONITOR_DB_PATH` explicitly selects another database.
+- `AGENTMONITOR_DB_PATH` explicitly selects another database. CLI reads and data
+  repairs refuse one that does not exist; only the server, imports, and syncs create a
+  store (`src/cli/db.ts`).
 - `AGENTMONITOR_PROJECTS_DIR` controls the workspace root used for git identity.
-- `AGENTMONITOR_CLAUDE_DIR` controls Claude discovery and import independently.
+- `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR` control Claude and
+  Antigravity discovery and import independently; `src/history-roots.ts` resolves
+  both for the server, importers, and `amon doctor`.
 
 Current configuration parsing and defaults live in
 [`src/config.ts`](../../src/config.ts); common operator settings are explained in
