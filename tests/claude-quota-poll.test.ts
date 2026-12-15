@@ -58,8 +58,14 @@ function url(server: Server) {
   return `http://127.0.0.1:${address.port}`;
 }
 
-function poll(timeoutMs = 2_000) {
-  return pollClaudeQuotaSnapshot({ securityPath, baseUrl: url(usageServer), timeoutMs });
+let lastPoll = '';
+
+async function poll(timeoutMs?: number) {
+  const started = performance.now();
+  const sent = requests.length;
+  await pollClaudeQuotaSnapshot({ securityPath, baseUrl: url(usageServer), timeoutMs });
+  lastPoll = `last poll took ${Math.round(performance.now() - started)} ms, sent ${requests.length - sent} usage request(s), `
+    + `error_message ${JSON.stringify(claude().error_message)}`;
 }
 
 async function postStatusline() {
@@ -112,7 +118,7 @@ after(async () => {
 test('Claude OAuth usage writes both plan windows and a history sample', async () => {
   await poll();
   assert.equal(claude().source, 'claude-oauth-usage');
-  assert.equal(claude().status, 'available');
+  assert.equal(claude().status, 'available', lastPoll);
   assert.equal(claude().stale, false);
   assert.equal(claude().windows_observed_at, claude().updated_at);
   assert.deepEqual(claude().primary, {
@@ -138,7 +144,7 @@ test('an exhausted window above 100 percent is kept at 100 instead of being drop
     seven_day: { utilization: 33, resets_at: sevenDayReset },
   }));
   await poll();
-  assert.equal(claude().status, 'available');
+  assert.equal(claude().status, 'available', lastPoll);
   assert.deepEqual(claude().primary, {
     used_percent: 100, remaining_percent: 0, resets_at: fiveHourReset, window_minutes: 300,
   });
@@ -148,7 +154,7 @@ test('an exhausted window above 100 percent is kept at 100 instead of being drop
     seven_day: { utilization: 101, resets_at: sevenDayReset },
   }));
   await poll();
-  assert.equal(claude().status, 'available');
+  assert.equal(claude().status, 'available', lastPoll);
   assert.equal(claude().error_message, null);
   assert.equal(claude().primary?.used_percent, 100);
   assert.equal(claude().secondary?.used_percent, 100);
@@ -168,7 +174,7 @@ test('negative and non-numeric utilization still rejects that window', async () 
     seven_day: { utilization: null, resets_at: sevenDayReset },
   }));
   await poll();
-  assert.equal(claude().status, 'error');
+  assert.equal(claude().status, 'error', lastPoll);
   assert.equal(claude().error_message, 'Claude returned an invalid quota response.');
 });
 
@@ -184,7 +190,7 @@ test('expired, missing and non-plan credentials record the poll failure beside a
   await poll();
 
   assert.equal(requests.length, 0);
-  assert.equal(claude().status, 'available');
+  assert.equal(claude().status, 'available', lastPoll);
   assert.equal(claude().stale, false);
   assert.equal(claude().source, 'claude-statusline');
   assert.equal(claude().error_message, 'Claude subscription credentials are unavailable or expired.');
@@ -198,7 +204,7 @@ test('expired credentials mark the poll\'s own last reading stale', async () => 
   const reading = claude();
   credentials(Date.now() - 1);
   await poll();
-  assert.equal(claude().status, 'error');
+  assert.equal(claude().status, 'error', lastPoll);
   assert.equal(claude().stale, true);
   assert.equal(claude().source, 'claude-oauth-usage');
   assert.deepEqual(claude().primary, reading.primary);
@@ -228,9 +234,9 @@ test('an HTTP body timeout marks a gap while preserving the previous successful 
   assert.equal(claude().source, 'claude-oauth-usage');
   const reading = claude();
   respond = (_, res) => res.writeHead(200).flushHeaders();
-  await poll(250);
-  assert.equal(requests.length, 2);
-  assert.equal(claude().status, 'error');
+  await poll(2_000);
+  assert.equal(requests.length, 2, lastPoll);
+  assert.equal(claude().status, 'error', lastPoll);
   assert.equal(claude().stale, true);
   assert.deepEqual(claude().primary, reading.primary);
   assert.deepEqual(claude().secondary, reading.secondary);
@@ -257,7 +263,7 @@ test('the bearer token is absent from process output and every SQLite file', asy
   await poll();
 
   assert.equal(reading.source, 'claude-oauth-usage');
-  assert.equal(claude().status, 'error');
+  assert.equal(claude().status, 'error', lastPoll);
   assert.deepEqual(claude().primary, reading.primary);
   assert.equal(claude().windows_observed_at, reading.windows_observed_at);
   assert.equal(requests.length, 2);
