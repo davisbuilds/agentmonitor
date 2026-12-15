@@ -103,12 +103,12 @@ function buildInsightDataset(params: GenerateInsightParams): InsightDatasetPacke
       analytics_top_sessions: getAnalyticsTopSessions({ ...analyticsParams, limit: MAX_TOP_SESSIONS }),
       analytics_velocity: getAnalyticsVelocity(analyticsParams),
       analytics_agents: getAnalyticsAgents(analyticsParams).slice(0, MAX_BREAKDOWN_ROWS),
-      usage_daily: getUsageDaily(usageParams).slice(-MAX_ACTIVITY_POINTS),
-      usage_projects: getUsageProjects(usageParams).slice(0, MAX_BREAKDOWN_ROWS),
-      usage_models: getUsageModels(usageParams).slice(0, MAX_BREAKDOWN_ROWS),
-      usage_tiers: getUsageTiers(usageParams).slice(0, MAX_BREAKDOWN_ROWS),
-      usage_agents: getUsageAgents(usageParams).slice(0, MAX_BREAKDOWN_ROWS),
-      usage_top_sessions: getUsageTopSessions({ ...usageParams, limit: MAX_TOP_SESSIONS }),
+      usage_daily: getUsageDaily(usageParams, usageRows).slice(-MAX_ACTIVITY_POINTS),
+      usage_projects: getUsageProjects(usageParams, usageRows).slice(0, MAX_BREAKDOWN_ROWS),
+      usage_models: getUsageModels(usageParams, usageRows).slice(0, MAX_BREAKDOWN_ROWS),
+      usage_tiers: getUsageTiers(usageParams, usageRows).slice(0, MAX_BREAKDOWN_ROWS),
+      usage_agents: getUsageAgents(usageParams, usageRows).slice(0, MAX_BREAKDOWN_ROWS),
+      usage_top_sessions: getUsageTopSessions({ ...usageParams, limit: MAX_TOP_SESSIONS }, usageRows),
     },
   };
 }

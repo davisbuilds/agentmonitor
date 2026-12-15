@@ -41,6 +41,23 @@ test('createConfig resolves AGENTMONITOR_CLAUDE_DIR relative to cwd', () => {
   assert.equal(config.claudeDir, path.resolve(cwd, '../claude-home'));
 });
 
+test('createConfig defaults antigravityDir and honors AGENTMONITOR_ANTIGRAVITY_DIR for builtin skills', () => {
+  const defaults = createConfig({}, repoRoot);
+  assert.equal(defaults.antigravityDir, path.join(os.homedir(), '.gemini', 'antigravity-cli'));
+
+  const cwd = path.join(repoRoot, 'dist');
+  const overridden = createConfig({ AGENTMONITOR_ANTIGRAVITY_DIR: '../agy-home' }, cwd);
+  const expectedAgyDir = path.resolve(cwd, '../agy-home');
+  assert.equal(overridden.antigravityDir, expectedAgyDir);
+  assert.deepEqual(overridden.skillCatalogDirs, [
+    path.join(os.homedir(), '.claude', 'skills'),
+    path.join(os.homedir(), '.codex', 'skills'),
+    path.join(os.homedir(), '.gemini', 'config', 'skills'),
+    path.join(expectedAgyDir, 'builtin', 'skills'),
+    path.join(os.homedir(), '.agents', 'skills'),
+  ]);
+});
+
 test('createConfig parses live tab and privacy settings', () => {
   const config = createConfig({
     AGENTMONITOR_ENABLE_LIVE_TAB: 'false',
