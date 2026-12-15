@@ -303,7 +303,7 @@ export function registerMaintenanceCommands(): void {
           watchUpgradeActive: true,
           importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns, runtimeConfig }),
           importParserVersion: adapter.importParserVersion,
-          importUpgradeActive: adapter.watcherImportsEvents,
+          importUpgradeActive: false,
         })));
         const statsById: Record<string, SyncStats> = {};
         for (const adapter of HARNESS_ADAPTERS) {
