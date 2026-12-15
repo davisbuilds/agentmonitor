@@ -13,6 +13,8 @@ const { closeDb, getDb } = await import('../src/db/connection.js');
 const { runImport } = await import('../src/import/index.js');
 const { hashContent } = await import('../src/import/codex.js');
 const { repairCodexImportUsage } = await import('../src/import/codex-usage-repair.js');
+const { codexHarnessAdapter } = await import('../src/harnesses/codex.js');
+const { default: Database } = await import('better-sqlite3');
 const { acquireRuntimeOwnership, RuntimeOwnershipError } = await import('../src/runtime-ownership.js');
 
 const codexDir = path.join(tempDir, 'codex');
@@ -150,6 +152,46 @@ describe('Codex usage repair', () => {
     repair(true);
     const state = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
     assert.equal(state.file_hash, hashContent(fs.readFileSync(file)));
+  });
+
+  test('applying stamps the importer\'s current parser version, so the next import reads nothing again', () => {
+    storeChildAsBefore();
+    const file = rolloutPath(CHILD);
+    const applied = repair(true);
+    assert.ok(applied.rows_deleted > 0, 'the fixture must need a repair');
+
+    const state = getDb().prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(file) as { parser_version: number };
+    assert.equal(state.parser_version, codexHarnessAdapter.importParserVersion);
+    const next = importAll();
+    assert.equal(next.parserUpgrades, 0);
+    assert.deepEqual(next.files.map(f => f.skippedUnchanged), [true]);
+  });
+
+  test('applying writes through the database handle it was given', () => {
+    const otherPath = path.join(tempDir, 'other-handle.db');
+    const other = new Database(otherPath);
+    try {
+      initSchema(other);
+      write(CHILD, [meta(CHILD, 'cli'), ...copiedPrefix, ...childOwn]);
+      runImport({ source: 'codex', codexDir }, other);
+      write(CHILD, [meta(CHILD, spawnSource), ...copiedPrefix, ...childOwn]);
+      const defaultBefore = snapshot();
+
+      const report = repairCodexImportUsage(other, { codexDir, apply: true, dbPath: otherPath });
+
+      assert.ok(report.rows_deleted > 0, 'the fixture must need a repair');
+      assert.deepEqual(snapshot(), defaultBefore);
+      const total = (other.prepare(`
+        SELECT COALESCE(SUM(tokens_in + tokens_out + cache_read_tokens + cache_write_tokens), 0) AS t
+        FROM events WHERE session_id = ? AND source = 'import' AND event_id LIKE 'import-cdx-%'
+      `).get(CHILD) as { t: number }).t;
+      assert.equal(total, 30_000 + 500);
+      const state = other.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(rolloutPath(CHILD)) as { parser_version: number };
+      assert.equal(state.parser_version, codexHarnessAdapter.importParserVersion);
+    } finally {
+      other.close();
+      for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${otherPath}${suffix}`, { force: true });
+    }
   });
 
   test('each changed row is classified by the evidence it carries', () => {

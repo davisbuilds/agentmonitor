@@ -207,6 +207,24 @@ test('scrubs legacy payloads and leaves ambiguous historical evidence intact', (
   });
 });
 
+test('scrubs a long command whose full text reads no skill the same way ingest bounds it', () => {
+  const steps = Array.from({ length: 90 }, (_, index) => `echo step${index}`).join(' && ');
+  const command = `sed -n '1,200p' /example/skills/unread/SKILL.md && ${steps} && echo $(git rev-parse HEAD)`;
+  const id = insertEvent('exec_command', { ...eventMetadata, arguments: { cmd: command }, output: 'x'.repeat(2_000) });
+  const skills = selectSkillInvocationOccurrences(getDb(), { agent: 'codex' });
+  assert.deepEqual(skills, []);
+
+  const plan = scrubOtelMetadata({ dbPath });
+  assert.deepEqual(plan.skipped, { invalid_metadata: 0, skill_evidence: 0, structured_metadata: 0 });
+  assert.equal(plan.rows, 1);
+  scrubOtelMetadata({ dbPath, expectDigest: plan.digest });
+
+  const stored = JSON.parse(eventRows().find(row => row.id === id)!.metadata);
+  assert.ok(stored.arguments.cmd.length <= 1024);
+  assert.deepEqual(stored.skill_reads, []);
+  assert.deepEqual(selectSkillInvocationOccurrences(getDb(), { agent: 'codex' }), skills);
+});
+
 test('a fault in a later write batch rolls back every metadata change and permits retry', () => {
   const largeField = 'ü'.repeat(600_000);
   const firstId = insertEvent('search', { ...eventMetadata, output: 'x'.repeat(2_000), retained: largeField });

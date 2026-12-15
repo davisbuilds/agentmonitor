@@ -61,11 +61,13 @@ const parentRollout = jsonl([
   { timestamp: at(9), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The review is in.' }] } },
 ]);
 
-function sync(db: Database.Database, content = parentRollout) {
+const captureAll = { capturePrompts: true, captureReasoning: true, captureToolArguments: true, diffPayloadMaxBytes: 32768 };
+
+function sync(db: Database.Database, content = parentRollout, privacyPolicy = captureAll) {
   const parsed = parseCodexSessionMessages(content, parentUuid, `/work/rollout-${parentUuid}.jsonl`);
   db.transaction(() => {
     const { messagesKept } = insertParsedSession(db, parsed, `/work/rollout-${parentUuid}.jsonl`, content.length, `hash-${content.length}`);
-    syncCodexLiveSession(db, parsed, { keptMessages: messagesKept });
+    syncCodexLiveSession(db, parsed, { keptMessages: messagesKept, privacyPolicy });
   })();
   return parsed;
 }
@@ -108,6 +110,29 @@ test('inter-agent messages project to live items of their own kind and stay inli
     { author: '/root/review', recipient: '/root', message_type: 'final_answer', text: 'Reviewed; two findings.' },
   ]);
   assert.ok(items.every(item => item.ref_message_id === null));
+});
+
+test('with prompt capture off, inter-agent live items keep their routing and drop their text, as prompts do', () => {
+  const db = store();
+  sync(db, parentRollout, { ...captureAll, capturePrompts: false });
+  const items = db.prepare(`
+    SELECT kind, payload_json, ref_message_id FROM session_items
+    WHERE kind IN ('user_message', 'inter_agent_message') ORDER BY id
+  `).all() as Array<{ kind: string; payload_json: string; ref_message_id: number | null }>;
+  const redacted = { redacted: true, reason: 'prompt_capture_disabled' };
+  assert.deepEqual(items.map(item => [item.kind, JSON.parse(item.payload_json)]), [
+    ['user_message', redacted],
+    ['inter_agent_message', { author: '/root/review', recipient: '/root', message_type: 'message', encrypted: true, ...redacted }],
+    ['inter_agent_message', { author: '/root/review', recipient: '/root', message_type: 'message', encrypted: true, ...redacted }],
+    ['inter_agent_message', { author: '/root/review', recipient: '/root', message_type: 'final_answer', ...redacted }],
+  ]);
+  assert.ok(items.every(item => item.ref_message_id === null), 'redacted items are never references to the transcript text');
+  assert.equal(db.prepare("SELECT COUNT(*) FROM session_items WHERE payload_json LIKE '%two findings%'").pluck().get(), 0);
+  assert.equal(db.prepare("SELECT COUNT(*) FROM session_turns WHERE title LIKE '%two findings%'").pluck().get(), 0);
+  assert.deepEqual(
+    db.prepare("SELECT title FROM session_turns WHERE title LIKE '%→%' ORDER BY id").pluck().all(),
+    ['/root/review → /root', '/root/review → /root', '/root/review → /root'],
+  );
 });
 
 test('a pinned message keeps its pin when a re-sync inserts turns before it', () => {
