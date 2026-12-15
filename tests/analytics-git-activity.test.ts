@@ -269,3 +269,218 @@ test('git call reads seek sessions in the span and each result by its call id, n
   const lookup = plans.get('result') ?? '';
   assert.match(lookup, /SEARCH session_items USING INDEX idx_si_source_item_id/, lookup);
 });
+
+test('backgrounded Antigravity run_command commits and PRs count once command_status, manage_task, or SYSTEM_MESSAGE confirms completion', () => {
+  const day = (hour: number, minute = 0, second = 0) => new Date(Date.UTC(2026, 2, 13, hour, minute, second)).toISOString();
+  const insertSystemMessage = db.prepare(
+    "INSERT INTO messages (session_id, ordinal, role, content, timestamp) VALUES (?, ?, 'system', ?, ?)",
+  );
+  const insertItem = db.prepare(
+    "INSERT INTO session_items (session_id, ordinal, source_item_id, kind, status, payload_json) VALUES (?, ?, ?, 'tool_result', ?, ?)",
+  );
+  const agrCall = (
+    sessionId: string,
+    when: string,
+    toolName: string,
+    callId: string,
+    input: Record<string, unknown>,
+    status: string,
+    content: string,
+    isError = false,
+  ) => {
+    const messageId = Number(message.run(sessionId, ordinal++, when).lastInsertRowid);
+    call.run(messageId, sessionId, toolName, callId, JSON.stringify(input));
+    insertItem.run(sessionId, ordinal++, callId, status, JSON.stringify({ content, is_error: isError }));
+  };
+
+  session.run('agr-bg-ok', 'antigravity', 'antigravity-transcript', root, 'Background git work', day(9), day(10));
+  agrCall(
+    'agr-bg-ok',
+    day(9, 10, 0),
+    'run_command',
+    'agr_bg_commit_1',
+    { CommandLine: 'git commit -m "feat: bg command_status commit"' },
+    'success',
+    'Tool is running as a background task with task id: bg-task-1',
+  );
+  agrCall(
+    'agr-bg-ok',
+    day(9, 10, 5),
+    'command_status',
+    'agr_bg_poll_running',
+    { CommandId: 'bg-task-1' },
+    'success',
+    'Status: RUNNING\nRunning pre-commit hook...',
+  );
+  agrCall(
+    'agr-bg-ok',
+    day(9, 10, 20),
+    'command_status',
+    'agr_bg_poll_done',
+    { CommandId: 'bg-task-1' },
+    'success',
+    'Command exited with code 0.\n\nCommand output:\n[main 111aaaa] feat: bg command_status commit\n 1 file changed, 1 insertion(+)',
+  );
+  addCommit('111aaaa1111', day(9, 10, 15), 'feat: bg command_status commit');
+
+  agrCall(
+    'agr-bg-ok',
+    day(9, 15, 0),
+    'run_command',
+    'agr_bg_pr_1',
+    { CommandLine: 'gh pr create --fill' },
+    'completed',
+    'Tool is running as a background task with task id: bg-task-2',
+  );
+  agrCall(
+    'agr-bg-ok',
+    day(9, 15, 3),
+    'manage_task',
+    'agr_bg_pr_other',
+    { Action: 'status', TaskId: 'bg-task-999' },
+    'success',
+    `Command exited with code 0.\n${prUrl(50)}`,
+  );
+  agrCall(
+    'agr-bg-ok',
+    day(9, 15, 10),
+    'manage_task',
+    'agr_bg_pr_done',
+    { Action: 'status', TaskId: 'bg-task-2' },
+    'success',
+    `Command exited with code 0.\n${prUrl(51)}\n`,
+  );
+
+  agrCall(
+    'agr-bg-ok',
+    day(9, 20, 0),
+    'run_command',
+    'agr_bg_sys_commit',
+    { CommandLine: 'git commit -m "feat: bg system_message commit"' },
+    'completed',
+    'Tool is running as a background task with task id: bg-task-3',
+  );
+  insertSystemMessage.run(
+    'agr-bg-ok',
+    ordinal++,
+    JSON.stringify([{
+      type: 'text',
+      text: 'Task id "bg-task-3" finished with result:\nCommand exited with code 0.\n\nCommand output:\n[main 222bbbb] feat: bg system_message commit\n 1 file changed',
+    }]),
+    day(9, 20, 12),
+  );
+  addCommit('222bbbb2222', day(9, 20, 10), 'feat: bg system_message commit');
+
+  agrCall(
+    'agr-bg-ok',
+    day(9, 25, 0),
+    'run_command',
+    'agr_bg_sys_pr',
+    { CommandLine: 'gh pr create --fill' },
+    'success',
+    'Tool is running as a background task with task id: bg-task-4',
+  );
+  insertSystemMessage.run(
+    'agr-bg-ok',
+    ordinal++,
+    JSON.stringify([{
+      type: 'text',
+      text: `Task id "bg-task-4" finished with result:\nCommand exited with code 0.\n${prUrl(52)}\n`,
+    }]),
+    day(9, 25, 8),
+  );
+
+  session.run('agr-bg-fail', 'antigravity', 'antigravity-transcript', root, 'Failed background git work', day(11), day(12));
+  agrCall(
+    'agr-bg-fail',
+    day(11, 5, 0),
+    'run_command',
+    'agr_bg_fail_exit',
+    { CommandLine: 'git commit -m "feat: bg failed commit"' },
+    'success',
+    'Tool is running as a background task with task id: fail-task-1',
+  );
+  insertSystemMessage.run(
+    'agr-bg-fail',
+    ordinal++,
+    JSON.stringify([{
+      type: 'text',
+      text: 'Task id "fail-task-1" finished with result:\nCommand exited with code 1.\npre-commit failed',
+    }]),
+    day(11, 5, 10),
+  );
+  addCommit('333cccc3333', day(11, 5, 8), 'feat: bg failed commit');
+
+  agrCall(
+    'agr-bg-fail',
+    day(11, 10, 0),
+    'run_command',
+    'agr_bg_nothing',
+    { CommandLine: 'git commit -m "feat: bg nothing commit"' },
+    'success',
+    'Tool is running as a background task with task id: fail-task-2',
+  );
+  agrCall(
+    'agr-bg-fail',
+    day(11, 10, 10),
+    'command_status',
+    'agr_bg_nothing_poll',
+    { CommandId: 'fail-task-2' },
+    'success',
+    'Command exited with code 0.\nOn branch main\nnothing to commit, working tree clean',
+  );
+  addCommit('444dddd4444', day(11, 10, 8), 'feat: bg nothing commit');
+
+  agrCall(
+    'agr-bg-fail',
+    day(11, 15, 0),
+    'run_command',
+    'agr_bg_unfinished',
+    { CommandLine: 'git commit -m "feat: bg unfinished commit"' },
+    'completed',
+    'Tool is running as a background task with task id: fail-task-3',
+  );
+  agrCall(
+    'agr-bg-fail',
+    day(11, 15, 5),
+    'command_status',
+    'agr_bg_unfinished_poll',
+    { CommandId: 'fail-task-3' },
+    'success',
+    'Status: RUNNING\nStill running...',
+  );
+  addCommit('555eeee5555', day(11, 15, 4), 'feat: bg unfinished commit');
+
+  agrCall(
+    'agr-bg-fail',
+    day(11, 20, 0),
+    'run_command',
+    'agr_bg_pr_fail',
+    { CommandLine: 'gh pr create --fill' },
+    'success',
+    'Tool is running as a background task with task id: fail-task-4',
+  );
+  agrCall(
+    'agr-bg-fail',
+    day(11, 20, 10),
+    'manage_task',
+    'agr_bg_pr_fail_poll',
+    { Action: 'status', TaskId: 'fail-task-4' },
+    'success',
+    `Command exited with code 1.\nfailed to open ${prUrl(53)}`,
+  );
+
+  const okActivity = queries.getSessionGitActivity('agr-bg-ok');
+  assert.deepEqual(okActivity.commits.map(c => c.sha).sort(), ['111aaaa1111', '222bbbb2222']);
+  assert.deepEqual(okActivity.pull_requests.map(pr => pr.number).sort((a, b) => a - b), [51, 52]);
+
+  const failActivity = queries.getSessionGitActivity('agr-bg-fail');
+  assert.deepEqual(failActivity.commits, []);
+  assert.deepEqual(failActivity.pull_requests, []);
+
+  const dayAnalytics = queries.getAnalyticsGitActivity({ date_from: '2026-03-13', date_to: '2026-03-13' });
+  assert.deepEqual(
+    dayAnalytics.agents.find(a => a.agent === 'antigravity'),
+    { agent: 'antigravity', commits: 2, sessions: 1, prs_opened: 2, prs_merged: 0 },
+  );
+});

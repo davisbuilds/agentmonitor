@@ -44,6 +44,7 @@ export interface ProjectedSessionSnapshot {
 export interface AntigravityStatuslineContextInput {
   sessionId: string;
   project: string | null;
+  cwd?: string | null;
   firstMessage: string | null;
   title: string | null;
   usedTokens: number;
@@ -154,6 +155,7 @@ function projectionCapabilityFallback(input: {
   if (
     input.integration_mode === 'claude-jsonl'
     || input.integration_mode === 'codex-jsonl'
+    || input.integration_mode === 'antigravity-transcript'
     || input.fidelity === 'full'
   ) {
     return FULL_PROJECTION_CAPABILITIES;
@@ -246,8 +248,36 @@ export function upsertProjectedSessionSnapshot(
       user_message_count = excluded.user_message_count,
       parent_session_id = COALESCE(excluded.parent_session_id, browsing_sessions.parent_session_id),
       relationship_type = COALESCE(excluded.relationship_type, browsing_sessions.relationship_type),
-      live_status = COALESCE(excluded.live_status, browsing_sessions.live_status),
-      last_item_at = COALESCE(excluded.last_item_at, browsing_sessions.last_item_at),
+      live_status = CASE
+        WHEN browsing_sessions.live_status = 'live'
+          AND browsing_sessions.last_item_at IS NOT NULL
+          AND (
+            excluded.last_item_at IS NULL
+            OR (
+              julianday(excluded.last_item_at) IS NOT NULL
+              AND julianday(browsing_sessions.last_item_at) IS NOT NULL
+              AND julianday(excluded.last_item_at) < julianday(browsing_sessions.last_item_at)
+            )
+            OR (
+              (julianday(excluded.last_item_at) IS NULL OR julianday(browsing_sessions.last_item_at) IS NULL)
+              AND excluded.last_item_at < browsing_sessions.last_item_at
+            )
+          )
+          THEN browsing_sessions.live_status
+        ELSE COALESCE(excluded.live_status, browsing_sessions.live_status)
+      END,
+      last_item_at = CASE
+        WHEN browsing_sessions.last_item_at IS NULL THEN excluded.last_item_at
+        WHEN excluded.last_item_at IS NULL THEN browsing_sessions.last_item_at
+        WHEN excluded.agent = 'antigravity' OR browsing_sessions.live_status = 'live' THEN
+          CASE
+            WHEN julianday(excluded.last_item_at) IS NOT NULL AND julianday(browsing_sessions.last_item_at) IS NOT NULL THEN
+              CASE WHEN julianday(excluded.last_item_at) > julianday(browsing_sessions.last_item_at) THEN excluded.last_item_at ELSE browsing_sessions.last_item_at END
+            WHEN excluded.last_item_at > browsing_sessions.last_item_at THEN excluded.last_item_at
+            ELSE browsing_sessions.last_item_at
+          END
+        ELSE excluded.last_item_at
+      END,
       integration_mode = excluded.integration_mode,
       fidelity = excluded.fidelity,
       capabilities_json = excluded.capabilities_json,
@@ -285,17 +315,20 @@ export function upsertAntigravityStatuslineContext(
   const statuslineMode: IntegrationMode = 'antigravity-statusline';
   db.prepare(`
     INSERT INTO browsing_sessions (
-      id, project, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
+      id, project, cwd, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
       live_status, last_item_at, integration_mode, fidelity, capabilities_json,
       context_used_tokens, context_window_tokens
-    ) VALUES (?, ?, 'antigravity', ?, ?, ?, NULL, 0, 0, 'live', ?, ?, 'summary', ?, ?, ?)
+    ) VALUES (?, ?, ?, 'antigravity', ?, ?, ?, NULL, 0, 0, 'live', ?, ?, 'summary', ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(browsing_sessions.project, excluded.project),
+      cwd = COALESCE(browsing_sessions.cwd, excluded.cwd),
       first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
       title = COALESCE(browsing_sessions.title, excluded.title),
       live_status = 'live',
       last_item_at = CASE
         WHEN browsing_sessions.last_item_at IS NULL THEN excluded.last_item_at
+        WHEN julianday(excluded.last_item_at) IS NOT NULL AND julianday(browsing_sessions.last_item_at) IS NOT NULL THEN
+          CASE WHEN julianday(excluded.last_item_at) > julianday(browsing_sessions.last_item_at) THEN excluded.last_item_at ELSE browsing_sessions.last_item_at END
         WHEN excluded.last_item_at > browsing_sessions.last_item_at THEN excluded.last_item_at
         ELSE browsing_sessions.last_item_at
       END,
@@ -304,6 +337,7 @@ export function upsertAntigravityStatuslineContext(
   `).run(
     input.sessionId,
     input.project,
+    input.cwd ?? null,
     input.firstMessage,
     input.title,
     input.observedAt,

@@ -699,7 +699,7 @@ export function getSessionSkillContext(
     classification.observable,
   );
   const recordedDiagnostics = capabilities.diagnostics;
-  const diagnostics = session.agent === 'codex' && Array.isArray(recordedDiagnostics)
+  const diagnostics = (session.agent === 'codex' || session.agent === 'antigravity') && Array.isArray(recordedDiagnostics)
     ? [...CODEX_DIAGNOSTICS].filter(reason => recordedDiagnostics.includes(reason)) : [];
 
   return {

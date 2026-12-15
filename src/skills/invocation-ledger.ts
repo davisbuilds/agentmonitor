@@ -92,7 +92,7 @@ interface StoredConsultationObservation {
   skill_name: string;
   command_fingerprint: string | null;
   project_identity: string | null;
-  codex_call_id: string | null;
+  observation_call_id: string | null;
   skill_context_capabilities_json: string | null;
 }
 
@@ -138,8 +138,12 @@ function enrichWithOrderedObservations(
         observation.skill_name,
         observation.command_fingerprint,
         observation.project_identity,
-        CASE WHEN session.agent = 'codex' AND json_valid(observation.metadata_json)
-          THEN json_extract(observation.metadata_json, '$.call_id') END AS codex_call_id,
+        CASE
+          WHEN session.agent = 'codex' AND json_valid(observation.metadata_json)
+            THEN json_extract(observation.metadata_json, '$.call_id')
+          WHEN session.agent = 'antigravity' AND json_valid(observation.metadata_json)
+            THEN json_extract(observation.metadata_json, '$.toolUseId')
+        END AS observation_call_id,
         session.agent,
         session.skill_context_capabilities_json
       FROM session_context_observations observation
@@ -176,8 +180,8 @@ function enrichWithOrderedObservations(
     const group = candidates.get(key) ?? [];
     group.push(row);
     candidates.set(key, group);
-    if (row.codex_call_id) {
-      const callKey = baseKey + '\0' + row.codex_call_id;
+    if (row.observation_call_id) {
+      const callKey = baseKey + '\0' + row.observation_call_id;
       const calls = candidatesByCall.get(callKey) ?? [];
       calls.push(row);
       candidatesByCall.set(callKey, calls);
@@ -198,13 +202,13 @@ function enrichWithOrderedObservations(
       occurrence.commandFingerprint ?? '',
       occurrence.toolUseId,
     ].join('\0');
-    const byCall = occurrence.harness === 'codex' && occurrence.toolUseId
+    const byCall = (occurrence.harness === 'codex' || occurrence.harness === 'antigravity') && occurrence.toolUseId
       ? candidatesByCall.get(callKey)?.find(row => !matchedIds.has(row.id))
       : undefined;
     const matches = candidates.get(key) ?? [];
     const indexed = matches.length === 1 ? matches[0] : undefined;
     const match = byCall ?? (indexed && !matchedIds.has(indexed.id)
-      && (!occurrence.toolUseId || !indexed.codex_call_id) ? indexed : undefined);
+      && (!occurrence.toolUseId || !indexed.observation_call_id) ? indexed : undefined);
     if (!match) {
       if (occurrence.harness === 'codex' && unverifiedSessions.has(occurrence.canonicalSessionId)) {
         occurrence.classificationCapability = { observable: false, reason: 'codex_context_evidence_unverified' };
