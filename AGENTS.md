@@ -101,7 +101,9 @@ remote settings. These references hold intent, boundaries, and procedures:
   Never justify a shortcut in a comment; fix it or record it in
   `docs/project/BACKLOG.md`. `python3 scripts/check_comments.py` enforces a
   ratchet: after deleting comments run it with `--update`, and never raise a
-  count in `.comment-baseline.json`.
+  count in `.comment-baseline.json`. The ratchet does not count documentation
+  syntax (`/** */`): add it only to tell callers how to use an exported
+  interface, never to describe what code does.
 - **Fix small issues now; backlog the rest.** Fix simple, quick, or blocking
   issues in this repo as part of the current change and call them out. Record in
   `docs/project/BACKLOG.md` only what can't be finished now or needs the
