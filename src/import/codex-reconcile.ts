@@ -95,6 +95,7 @@ export function reconciledEvent(row: ImportedCodexRow | undefined, event: Normal
       input: event.tokens_in,
       output: event.tokens_out,
       cacheRead: event.cache_read_tokens ?? 0,
+      speed: event.speed,
     }, event.client_timestamp) ?? undefined;
   return { ...event, model: row.model, cost_usd };
 }
@@ -108,6 +109,7 @@ export function importedRowMatches(row: ImportedCodexRow, event: NormalizedInges
     && row.tokens_out === event.tokens_out
     && row.cache_read_tokens === (event.cache_read_tokens ?? 0)
     && row.cache_write_tokens === (event.cache_write_tokens ?? 0)
+    && row.speed === (event.speed ?? null)
     && row.model === (event.model ?? null)
     && sameCost(row.cost_usd, event.cost_usd)
     && row.client_timestamp === (event.client_timestamp ?? null)
@@ -190,9 +192,8 @@ function previewCodexImport(
  * deleted, and a new id is inserted. Event rows, stale legacy projections and
  * the trace summary change in one transaction.
  *
- * A parse without `session_meta` cannot prove which session it owns, and a
- * session whose browser row is a full transcript projection is not the summary
- * projection's to rewrite. Both are reported unreconciled and nothing is written.
+ * A parse without `session_meta` cannot prove which session it owns, so it is
+ * reported unreconciled and nothing is written.
  */
 export function reconcileCodexImport(
   events: NormalizedIngestEvent[],

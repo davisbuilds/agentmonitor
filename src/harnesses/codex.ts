@@ -22,6 +22,7 @@ import {
   isUnchanged,
   isUnchangedOnDisk,
   recordImportState,
+  skipIfMissing,
   unchangedResult,
   type ImportFileResult,
 } from '../import/shared.js';
@@ -264,7 +265,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
   id: 'codex',
   eventAgentType: 'codex',
   importSource: 'codex',
-  importParserVersion: 2,
+  importParserVersion: 3,
   watcherParserVersion: 5,
   defaultIntegrationMode: 'codex-jsonl',
   defaultFidelity: 'full',
@@ -303,7 +304,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
       }
       if (entry) handled.add(entry.sessionId);
       try {
-        results.push(processCodexFile(filePath, options, db, parserVersion, inventory));
+        results.push(skipIfMissing(filePath, 'codex', () => processCodexFile(filePath, options, db, parserVersion, inventory)));
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (!detail.startsWith('Invalid Codex rollout history:')) throw error;
@@ -352,10 +353,8 @@ export const codexHarnessAdapter: HarnessAdapter = {
         }
       }
       try {
-        const next = options.coordinateWithWatcher
-          ? syncCoordinator.withFileSync(this.id, filePath, () => processCodexFile(filePath, options, db, parserVersion, inventory))
-          : processCodexFile(filePath, options, db, parserVersion, inventory);
-        results.push(next);
+        const importFile = () => skipIfMissing(filePath, 'codex', () => processCodexFile(filePath, options, db, parserVersion, inventory));
+        results.push(options.coordinateWithWatcher ? syncCoordinator.withFileSync(this.id, filePath, importFile) : importFile());
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (!detail.startsWith('Invalid Codex rollout history:')) throw error;
