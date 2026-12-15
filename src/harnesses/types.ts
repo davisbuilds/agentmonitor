@@ -78,6 +78,7 @@ export interface HarnessAdapter {
   readonly importSource: string;
   readonly importParserVersion: number;
   readonly watcherParserVersion: number;
+  readonly watcherImportsEvents: boolean;
   readonly defaultIntegrationMode: IntegrationMode;
   readonly defaultFidelity: ProjectionFidelity;
   resolveRootDir(overrides?: HarnessRootOverrides, runtimeConfig?: HarnessRuntimeConfig): string;

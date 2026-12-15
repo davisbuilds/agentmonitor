@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import { resolveDbPath } from '../db-path.js';
 import { notFound } from './errors.js';
+import type { HarnessRootOverrides } from '../harnesses/types.js';
 
 export function requireExistingStore(dbPath = resolveDbPath()): string {
   if (dbPath === ':memory:' || statSync(dbPath, { throwIfNoEntry: false })) return dbPath;
@@ -27,13 +28,24 @@ export async function initReadOnlyDb() {
   return { db, closeDb: () => db.close() };
 }
 
-export async function initWriteDb({ create = true } = {}) {
+export async function initWriteDb(
+  { create = true, ...roots }: HarnessRootOverrides & { create?: boolean } = {},
+) {
   const fileMustExist = !create && requireExistingStore() !== ':memory:';
   const { closeDb, getDb } = await import('../db/connection.js');
   const { initSchema } = await import('../db/schema.js');
+  const { createConfig } = await import('../config.js');
+  const { keepUnfinishedParserUpgradeRollback } = await import('../watcher/rollback-keeper.js');
   try {
     const db = getDb({ fileMustExist });
-    initSchema(db);
+    const runtimeConfig = createConfig();
+    initSchema(db, {
+      keepRollbackCopy: keepUnfinishedParserUpgradeRollback({
+        ...roots,
+        excludePatterns: runtimeConfig.sync.excludePatterns,
+        runtimeConfig,
+      }),
+    });
     return { db, closeDb };
   } catch (error) {
     closeDb();

@@ -114,7 +114,11 @@ export function registerMaintenanceCommands(): void {
         }
       }
       try {
-        const { db, closeDb } = await (dryRun ? initReadOnlyDb() : initWriteDb());
+        const { db, closeDb } = await (dryRun ? initReadOnlyDb() : initWriteDb({
+          claudeDir: parsed.values.get('--claude-dir'),
+          codexDir: parsed.values.get('--codex-dir'),
+          antigravityDir: parsed.values.get('--antigravity-dir'),
+        }));
         try {
           if (!dryRun) {
             const { createConfig } = await import('../../config.js');
@@ -290,11 +294,8 @@ export function registerMaintenanceCommands(): void {
         return;
       }
 
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb, getDb } = await import('../../db/connection.js');
-      initSchema();
+      const { db, closeDb } = await initWriteDb(overrides);
       try {
-        const db = getDb();
         const { ensureParserUpgradeRollback } = await import('../../watcher/index.js');
         ensureParserUpgradeRollback(db, selectedAdapters.map(adapter => ({
           files: adapter.discoverSessionFiles({ ...overrides, excludePatterns, runtimeConfig }),
@@ -302,7 +303,7 @@ export function registerMaintenanceCommands(): void {
           watchUpgradeActive: true,
           importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns, runtimeConfig }),
           importParserVersion: adapter.importParserVersion,
-          importUpgradeActive: false,
+          importUpgradeActive: adapter.watcherImportsEvents,
         })));
         const statsById: Record<string, SyncStats> = {};
         for (const adapter of HARNESS_ADAPTERS) {
@@ -358,16 +359,14 @@ export function registerMaintenanceCommands(): void {
     async handler(ctx, args) {
       const parsed = parseOptionSet(args, new Set(), new Set());
       rejectExtraPositionals(parsed.positionals, 'amon sync git');
-      const { initSchema } = await import('../../db/schema.js');
-      const { closeDb, getDb } = await import('../../db/connection.js');
       const { syncGitActivity } = await import('../../git/activity.js');
       const { syncAuthoredPullRequests, syncSessionPullRequests } = await import('../../git/github.js');
       const { config } = await import('../../config.js');
-      initSchema();
+      const { db, closeDb } = await initWriteDb();
       try {
-        const report = await syncGitActivity(getDb(), { excludedDirs: config.git.excludedDirs });
-        const authored = config.git.githubLookups ? await syncAuthoredPullRequests(getDb()) : null;
-        const pulls = config.git.githubLookups ? await syncSessionPullRequests(getDb()) : null;
+        const report = await syncGitActivity(db, { excludedDirs: config.git.excludedDirs });
+        const authored = config.git.githubLookups ? await syncAuthoredPullRequests(db) : null;
+        const pulls = config.git.githubLookups ? await syncSessionPullRequests(db) : null;
         printSummary(ctx, 'Git activity sync results', {
           ...report,
           ...(authored ? { merged_months_read: authored.windows, merged_pull_requests_read: authored.pull_requests, merged_months_unanswered: authored.unanswered } : {}),

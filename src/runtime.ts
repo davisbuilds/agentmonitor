@@ -25,6 +25,7 @@ import { startServerBuildWatch } from './build-fingerprint.js';
 import { HARNESS_ADAPTERS } from './harnesses/registry.js';
 import { ensureParserUpgradeRollback } from './watcher/index.js';
 import { startWatcher, stopWatcher } from './watcher/service.js';
+import { keepUnfinishedParserUpgradeRollback } from './watcher/rollback-keeper.js';
 import {
   ensureSessionTraceSummaryBackfillChunked,
   hasPendingSessionTraceSummaryBackfill,
@@ -260,7 +261,9 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
   }
 
   try {
-    initSchema();
+    initSchema(getDb(), {
+      keepRollbackCopy: keepUnfinishedParserUpgradeRollback({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+    });
     startReadPool(config.readWorkers);
     const app = createApp();
     server = app.listen(config.port, config.host);

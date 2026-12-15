@@ -441,6 +441,29 @@ credential fields.
 
 ### Reliability And Observability
 
+#### The rollback guards infer what `rollback.db` was taken for
+- **What**: the parser-upgrade guard and the schema upgrade decide whether an
+  existing `rollback.db` is the pre-upgrade copy by comparing parse timestamps
+  in `watched_files` and `import_state` with the copy. Nothing records which
+  upgrade took the copy. Two cases still keep or replace the wrong copy:
+  1. A second parser upgrade arriving while the first sweep is unfinished
+     replaces the first sweep's copy. The files the first sweep rewrote are
+     stale for the second and newer than the copy, which is the same signal as
+     a copy left from an earlier upgrade.
+  2. A sweep whose import phase stays pending for a long time (auto-import off
+     for a Claude or Codex import upgrade, then turned back on) counts as
+     resuming and keeps its first copy, which predates the writes made since.
+- **Why or evidence**: traced while fixing the leftover-copy and
+  schema-overwrite cases, 2026-12-14. Both need back-to-back upgrades or
+  non-default settings; neither was observed on a real store.
+- **Decision needed**: whether to record the copy's purpose (the schema or
+  parser targets it protects, and the copy's size and mtime) in a sidecar file
+  beside `rollback.db` or in a table, which needs a schema version. Either
+  changes the documented cleanup in OPERATIONS.md (Manual Backup Retention).
+  Recommendation: wait for one of the cases to occur.
+- **Revisit when**: a release raises a parser version less than a day after
+  another one did, or an operator reports a rollback copy older than expected.
+
 #### `CODEX_HOME` resolution and the doctor's Codex OTEL check
 - **What**: the Codex importer, watcher, and tool-timing reader use `CODEX_HOME`
   as given, while `amon doctor` expands a leading `~` and resolves it against the

@@ -33,7 +33,13 @@ import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile } from '../util/transcrip
 import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
 import { setSessionMode, type EventRow } from '../db/queries.js';
 import { reparseRequested } from '../db/reparse-marker.js';
-import { hasPreSchemaRollbackCopy, rollbackCopyPath, writeRollbackCopy, type DatabaseBackupResult } from '../db/backup.js';
+import {
+  assertBackupIntegrity,
+  inspectRollbackCopy,
+  rollbackCopyPath,
+  writeRollbackCopy,
+  type DatabaseBackupResult,
+} from '../db/backup.js';
 import { hasCurrentCodexContextEvidence } from '../skills/codex-evidence-version.js';
 import {
   codexRolloutDependencyStamp,
@@ -305,54 +311,135 @@ export interface HarnessUpgradeScope {
   importUpgradeActive?: boolean;
 }
 
-export function ensureParserUpgradeRollback(
-  db: Database.Database,
-  scopes: readonly HarnessUpgradeScope[],
-): DatabaseBackupResult | null {
-  if (!db.name || db.name === ':memory:') return null;
-  const watcherLookup = db.prepare("SELECT parser_version FROM watched_files WHERE file_path = ? AND status != 'error'");
-  const importLookup = db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?');
-  const states: Array<{ stale: number; current: number }> = [];
+interface PendingParse {
+  table: 'watched_files' | 'import_state';
+  filePath: string;
+  parsedAt: string;
+}
+
+interface ParserUpgradeAssessment {
+  stale: boolean;
+  resuming: boolean;
+  pending: PendingParse[];
+}
+
+interface ParseStateRow {
+  file_path: string;
+  parser_version: number | null;
+  parsed_at: string;
+}
+
+function lookupParseState(statement: Database.Statement, filePath: string): ParseStateRow | undefined {
+  const row = statement.get(filePath) as ParseStateRow | undefined;
+  if (row) return row;
+  const resolved = path.resolve(filePath);
+  return resolved === filePath ? undefined : statement.get(resolved) as ParseStateRow | undefined;
+}
+
+function hasColumns(db: Database.Database, table: string, columns: readonly string[]): boolean {
+  const present = new Set(db.prepare(`SELECT name FROM pragma_table_info('${table}')`).pluck().all() as string[]);
+  return columns.every(column => present.has(column));
+}
+
+function tracksParserVersions(db: Database.Database): boolean {
+  return hasColumns(db, 'watched_files', ['file_path', 'status', 'parser_version', 'last_parsed_at'])
+    && hasColumns(db, 'import_state', ['file_path', 'parser_version', 'imported_at']);
+}
+
+function assessParserUpgrade(db: Database.Database, scopes: readonly HarnessUpgradeScope[]): ParserUpgradeAssessment {
+  const watcherLookup = db.prepare(
+    "SELECT file_path, parser_version, last_parsed_at AS parsed_at FROM watched_files WHERE file_path = ? AND status != 'error'",
+  );
+  const importLookup = db.prepare('SELECT file_path, parser_version, imported_at AS parsed_at FROM import_state WHERE file_path = ?');
+  const assessment: ParserUpgradeAssessment = { stale: false, resuming: false, pending: [] };
   for (const scope of scopes) {
     let stale = 0;
     let current = 0;
     const watchActive = scope.watchUpgradeActive ?? scope.files.length > 0;
     for (const filePath of scope.files) {
-      let row = watcherLookup.get(filePath) as { parser_version: number } | undefined;
-      if (!row) {
-        const resolved = path.resolve(filePath);
-        if (resolved !== filePath) {
-          row = watcherLookup.get(resolved) as { parser_version: number } | undefined;
-        }
-      }
+      const row = lookupParseState(watcherLookup, filePath);
       if (!row) continue;
-      if (row.parser_version === scope.parserVersion) current++;
-      else if (watchActive) stale++;
+      if (row.parser_version === scope.parserVersion) {
+        current++;
+        continue;
+      }
+      assessment.pending.push({ table: 'watched_files', filePath: row.file_path, parsedAt: row.parsed_at });
+      if (watchActive) stale++;
     }
 
     if (scope.importParserVersion !== undefined) {
       const importActive = scope.importUpgradeActive ?? true;
       for (const filePath of scope.importFiles ?? scope.files) {
-        let row = importLookup.get(filePath) as { parser_version?: number } | undefined;
-        if (!row) {
-          const resolved = path.resolve(filePath);
-          if (resolved !== filePath) {
-            row = importLookup.get(resolved) as { parser_version?: number } | undefined;
-          }
-        }
+        const row = lookupParseState(importLookup, filePath);
         if (!row) continue;
-        if ((row.parser_version ?? 1) === scope.importParserVersion) current++;
-        else if (importActive) stale++;
+        if ((row.parser_version ?? 1) === scope.importParserVersion) {
+          current++;
+          continue;
+        }
+        assessment.pending.push({ table: 'import_state', filePath: row.file_path, parsedAt: row.parsed_at });
+        if (importActive) stale++;
       }
     }
-    states.push({ stale, current });
+    if (stale > 0) {
+      assessment.stale = true;
+      if (current > 0) assessment.resuming = true;
+    }
   }
-  if (!states.some(state => state.stale > 0)) return null;
-  // WHY: A sweep interrupted under the new version resumes with some files already rewritten;
-  // replacing rollback.db then would discard the copy its first run made of the original store.
-  const resuming = states.some(state => state.stale > 0 && state.current > 0);
-  if (resuming && fs.existsSync(rollbackCopyPath(db))) return null;
-  if (hasPreSchemaRollbackCopy(db)) return null;
+  return assessment;
+}
+
+function copyPredatesPendingParses(copy: Database.Database, pending: readonly PendingParse[]): boolean {
+  const lookup = (table: PendingParse['table'], column: string) => (
+    hasColumns(copy, table, ['file_path', column])
+      ? copy.prepare(`SELECT ${column} FROM ${table} WHERE file_path = ?`).pluck()
+      : null
+  );
+  const lookups = {
+    watched_files: lookup('watched_files', 'last_parsed_at'),
+    import_state: lookup('import_state', 'imported_at'),
+  };
+  return pending.every(row => lookups[row.table]?.get(row.filePath) === row.parsedAt);
+}
+
+export function parserUpgradeHoldsRollbackCopy(
+  db: Database.Database,
+  scopes: readonly HarnessUpgradeScope[],
+): boolean {
+  if (!db.name || db.name === ':memory:' || !tracksParserVersions(db)) return false;
+  const assessment = assessParserUpgrade(db, scopes);
+  if (!assessment.resuming) return false;
+  return inspectRollbackCopy(db, copy => {
+    if (!copyPredatesPendingParses(copy, assessment.pending)) return false;
+    assertBackupIntegrity(copy);
+    return true;
+  }) ?? false;
+}
+
+export function ensureParserUpgradeRollback(
+  db: Database.Database,
+  scopes: readonly HarnessUpgradeScope[],
+): DatabaseBackupResult | null {
+  if (!db.name || db.name === ':memory:') return null;
+  const assessment = assessParserUpgrade(db, scopes);
+  if (!assessment.stale) return null;
+  const liveVersion = Number(db.pragma('user_version', { simple: true }));
+  const existing = inspectRollbackCopy(db, copy => {
+    // WHY: A sweep interrupted under the new version resumes with some files already rewritten;
+    // replacing rollback.db then would discard the copy its first run made of the original store.
+    if (!assessment.resuming && Number(copy.pragma('user_version', { simple: true })) >= liveVersion) return 'superseded';
+    // WHY: A file still waiting for this upgrade that was parsed after the copy shows an older parser
+    // kept writing after it, so the copy belongs to an earlier upgrade.
+    if (!copyPredatesPendingParses(copy, assessment.pending)) return 'outdated';
+    assertBackupIntegrity(copy);
+    return 'kept';
+  });
+  if (existing === 'kept') return null;
+  if (existing === 'outdated') {
+    console.error(
+      `[watcher] replacing the rollback copy at ${rollbackCopyPath(db)}: sessions were parsed after it was taken, `
+      + 'so it does not hold the store as it was before this parser upgrade',
+    );
+  }
   const backup = writeRollbackCopy(db);
   console.error(
     `[watcher] created validated rollback backup at ${backup.output} (${backup.bytes} bytes) before re-parsing `

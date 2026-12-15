@@ -63,6 +63,7 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.equal(claude.importSource, 'claude-code');
   assert.equal(claude.importParserVersion, 3);
   assert.equal(claude.watcherParserVersion, 2);
+  assert.equal(claude.watcherImportsEvents, false);
   assert.equal(claude.defaultIntegrationMode, 'claude-jsonl');
   assert.equal(claude.defaultFidelity, 'full');
 
@@ -72,6 +73,7 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.equal(codex.importSource, 'codex');
   assert.equal(codex.importParserVersion, 3);
   assert.equal(codex.watcherParserVersion, 5);
+  assert.equal(codex.watcherImportsEvents, false);
   assert.equal(codex.defaultIntegrationMode, 'codex-jsonl');
   assert.equal(codex.defaultFidelity, 'full');
 
@@ -79,6 +81,7 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.ok(antigravity);
   assert.equal(antigravity.eventAgentType, 'antigravity');
   assert.equal(antigravity.importSource, 'antigravity');
+  assert.equal(antigravity.watcherImportsEvents, true);
   assert.equal(antigravity.defaultIntegrationMode, 'antigravity-sqlite');
   assert.equal(antigravity.defaultFidelity, 'summary');
 
