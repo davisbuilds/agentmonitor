@@ -64,11 +64,19 @@ Tool-call observations resolve results through the same lookup as the skill
 invocation ledger: a matching hydrated `session_items` result payload takes
 precedence over a message's `tool_result` block linked by `tool_use_id`. Native
 Codex receipts on the originating assistant message are supported as well.
-`is_error: true` makes the call an `error` with error severity; otherwise it is
-`success`. The result text supplies a stable output hash and the usual bounded
-summary under the existing payload policy. A call with no recorded result keeps
-a null output hash and summary and remains `success` for compatibility; that
-status does not establish that the tool succeeded. A recorded tool result counts
+A result with a recorded outcome makes the call `error` with error severity when
+it carries `is_error: true`, and `success` otherwise. A result marked
+`outcome: unrecorded` (Codex rollout receipts, Antigravity running steps) leaves
+the call with a null status and info severity, so an unknown outcome is never
+reported as a success; the trace's tool-outcome coverage says `unrecorded` or
+`partial`. An item-projected call keeps a non-default item status such as
+`in_progress` there, but not the `success` that live projection stores on every
+item. A message-projected call with no result at all also has a null status; an
+item-projected one keeps its stored item status, since a hook-recorded status
+and the projection default are not yet told apart.
+The result text supplies a stable output hash and the usual bounded summary
+under the existing payload policy. A call with no recorded result keeps a null
+output hash and summary. A recorded tool result counts
 as raw-output coverage, including an empty result, unless its payload is redacted.
 Existing content-free summaries refresh through the normal versioned startup
 backfill so their error counts and coverage agree with the corrected projection;

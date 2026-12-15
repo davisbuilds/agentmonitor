@@ -43,6 +43,24 @@ if ! command -v jq &>/dev/null; then
   exit 1
 fi
 
+resolve_symlink() {
+  local link_path="$1" target hops=0
+  while [[ -L "$link_path" ]]; do
+    if [[ "$hops" -ge 40 ]]; then
+      echo "Too many levels of symbolic links at $1" >&2
+      return 1
+    fi
+    target="$(readlink "$link_path")"
+    case "$target" in
+      /*) link_path="$target" ;;
+      *) link_path="$(dirname "$link_path")/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  printf '%s\n' "$link_path"
+}
+
+SETTINGS_FILE="$(resolve_symlink "$SETTINGS_FILE")"
 mkdir -p "$(dirname "$SETTINGS_FILE")"
 
 if [ ! -f "$SETTINGS_FILE" ]; then

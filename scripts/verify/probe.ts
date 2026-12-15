@@ -45,7 +45,7 @@ export const probes = [
     limits: [
       'Counts and resolved discovery scope only; no transcript content or individual file paths',
       'Claude and Codex record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
-      'Antigravity compares the importer fingerprint, including WAL, SHM, and related summary and transcript data; live inputs can change during the scan',
+      'Antigravity compares the importer fingerprint: the database, its non-empty WAL, the conversation summary row, and its transcripts, not the SHM file; live inputs can change during the scan',
       'Missing browser projections count files the watcher marked parsed; Antigravity can parse a conversation with no browsable messages',
     ],
     deadline_ms: 60_000,

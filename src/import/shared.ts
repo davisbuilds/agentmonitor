@@ -147,6 +147,17 @@ export function isUnchanged(
   return unchanged;
 }
 
+export function skipIfMissing(filePath: string, source: string, importFile: () => ImportFileResult): ImportFileResult {
+  try {
+    return importFile();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(`[import] ${source} file disappeared before it was read; skipped: ${detail}`);
+    return { ...unchangedResult(filePath, source), skippedUnchanged: false, error: detail };
+  }
+}
+
 export function unchangedResult(filePath: string, source: string): ImportFileResult {
   return {
     path: filePath,

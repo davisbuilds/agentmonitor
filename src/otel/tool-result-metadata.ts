@@ -206,14 +206,15 @@ export function slimCodexToolResultMetadata(
       slimmed.arguments = { cmd: preview };
       if (preview !== command && command.includes('SKILL.md') && !metadata.command_fingerprint
         && !Array.isArray(metadata.skill_reads) && (toolName === 'exec' || toolName === 'exec_command')) {
+        const evaluated = skillReads(toolName, command);
         const reads: CodexSkillReadEvidence[] = [];
         let bytes = 2;
-        for (const read of skillReads(toolName, command)) {
+        for (const read of evaluated) {
           bytes += Buffer.byteLength(JSON.stringify(read)) + 1;
           if (bytes > MAX_COMMAND_LENGTH) break;
           reads.push(read);
         }
-        if (reads.length > 0) slimmed.skill_reads = reads;
+        if (evaluated.length === 0 || reads.length > 0) slimmed.skill_reads = reads;
       }
       if (preview !== command && (toolName === 'exec' || toolName === 'exec_command')
         && extractCodexSkillPathMatches(preview).length > 0) {

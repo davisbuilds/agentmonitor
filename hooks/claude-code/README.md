@@ -72,6 +72,10 @@ amon --url http://127.0.0.1:3141 hooks install claude-statusline --force
 amon hooks install claude-statusline --uninstall --force
 ```
 
+Uninstall restores the saved original command only while the bridge is still the
+active `statusLine.command`. If you have replaced it since, uninstall leaves your
+command in place and discards the saved original.
+
 How it works:
 
 ```
