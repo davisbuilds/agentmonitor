@@ -1,7 +1,7 @@
 import type { Database } from 'better-sqlite3';
 import { markStatsDirty } from '../db/queries.js';
 import { eventSpeedExpr } from '../db/event-speed.js';
-import { pendingCostEventsTable } from '../db/pending-cost-index.js';
+import { pendingCostEventsTable } from '../db/events-index-hints.js';
 import { pricingRegistry, storedEventPricingInstant, type UsageSpeed } from './index.js';
 import { attributeCostSources, previewCostSourceAttributions, type CostSource } from './cost-provenance.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';

@@ -202,6 +202,37 @@ so later readers know what still needs checking.
   Decide whether forked skills should get a synthetic link from their launch
   record.
 
+### Inter-agent text stored before prompt capture covered it
+
+- **What:** with prompt capture off, Codex `inter_agent_message` live items now
+  drop their text and keep their routing, as prompts and instructions do. Items
+  projected before that change keep the text they were stored with, so a store
+  that ran with prompt capture off can still hold inter-agent text in
+  `session_items.payload_json`. Nothing removes it.
+- **Why or evidence:** the redaction applies when an item is written; source
+  inspection on 2026-12-14 found no pass that re-applies the policy to stored
+  items. A Codex rollout re-projects under the current policy only when the
+  watcher's Codex parser version changes or a re-sync rewrites messages it
+  already projected.
+- **Decision needed:** whether to scrub, before relying on prompt capture being
+  off for stores that ran an earlier build. A scrub must decide:
+  - Mechanism: an in-place rewrite of `inter_agent_message` payloads that lack
+    `redacted` (keeping `author`, `recipient`, `message_type`, `encrypted`), or
+    a Codex parser-version bump that re-projects every rollout (about a minute
+    and a half on a 3 GB store) and also rebuilds items no longer matching the
+    current normalizers.
+  - Trigger: run only while prompt capture is off, and whether a later switch
+    back on should restore text (re-projection would; an in-place rewrite would
+    not).
+  - Safety: an in-place rewrite is destructive, so it needs the validated
+    rollback copy and its removal after verification.
+  - Scope: the transcript (`messages`), its search index, and session and live
+    turn titles keep prompt text with capture off for every prompt kind. Decide
+    whether the scrub stays within live items or the setting should reach those
+    stores too.
+- **Revisit when:** a store is expected to hold no prompt text under prompt
+  capture off, or the live-item policy next changes.
+
 ### Provider quota readings can't be refreshed on demand
 
 A local consumer that gates work on quota can only wait for the next poll, and a
@@ -252,6 +283,19 @@ credential fields.
   transcript-only coverage. Require linkage to `call_id` and keep unknown
   outcomes explicit. The preview can help a human investigate a call.
 
+#### Claude import dry run over-reports re-keys across resumed transcripts
+- **What**: `amon import --dry-run` can report more refreshed Claude events than
+  the import then makes. A resumed transcript processed first re-keys its
+  positional copies to their uuid ids; the original processed later then
+  finds those ids taken and leaves its own rows alone. The dry run writes
+  nothing, so the original still looks re-keyable and is counted as refreshed.
+- **Why or evidence**: 2026-12-14, a disposable fixture of two resumed
+  families after `costs repair-claude-usage`: a forced re-read previewed 10
+  refreshed events and made 8, identically before and after the repaired-copy
+  re-bill fix. The extra refreshes are id re-keys only; no usage is involved.
+- **Next**: let a dry run carry the ids an earlier file in the same run would
+  take into later files' collision checks.
+
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
   token change. A Codex import row that spans several requests can therefore
@@ -266,6 +310,34 @@ credential fields.
   ARCHITECTURE, Historical Sources). A rollout recorded per request from its
   first request is billed one request at a time. The counter path also still
   leaves aborted-turn requests unbilled.
+
+#### A Claude transcript with a malformed line never records its import
+- **What**: `importClaudeBytes` (`src/harnesses/claude.ts`) writes
+  `import_state` only when the parse found no malformed line. A transcript
+  with one malformed line anywhere, not only a partial last line, takes the
+  insert-only path instead, so its import state is never committed.
+- **Why or evidence**: source inspection, 2026-12-14. Such a file is re-read
+  and re-parsed on every auto-import and sweep, the import scheduler logs
+  "did not commit import_state; backing off" for it on every attempt
+  indefinitely, and a parser upgrade is never recorded for it. How many
+  stored transcripts carry a malformed interior line is unmeasured.
+- **Decision needed**: whether a transcript whose malformed lines are all
+  before its last line should commit its import state (and reconcile, which
+  can delete rows the bad line no longer produces) or keep the insert-only
+  path while recording that it was seen, so the scheduler stops retrying.
+  Distinguish it from a partial last line, which is still being written.
+
+#### A file that grows during an unchanged-check is re-read on every pass
+- **What**: `isUnchanged` (`src/import/shared.ts`) refreshes the stored
+  `file_mtime` when the hash matches, but not `file_size`. When the file grew
+  between the stat and the read, the stored size stays stale, so
+  `isUnchangedOnDisk` never matches again and the file is re-read and
+  re-hashed on every later pass until its content changes.
+- **Why or evidence**: source inspection, 2026-12-14. Extra work only; stored
+  totals are unaffected. Frequency is unmeasured.
+- **Next**: pass the full stamp to `isUnchanged` and refresh `file_size` with
+  `file_mtime`, with a test that stats, grows the file, and checks the next
+  pass skips on disk.
 
 ### Pricing
 
@@ -369,6 +441,23 @@ credential fields.
 
 ### Reliability And Observability
 
+#### `CODEX_HOME` resolution and the doctor's Codex OTEL check
+- **What**: the Codex importer, watcher, and tool-timing reader use `CODEX_HOME`
+  as given, while `amon doctor` expands a leading `~` and resolves it against the
+  working directory, and `amon service install` records it as an absolute path.
+  The doctor's Codex OTEL check also passes on any `config.toml` that contains
+  `[otel` and mentions `agentmonitor` anywhere.
+- **Why or evidence**: found 2026-12-14 while giving `AGENTMONITOR_CLAUDE_DIR`
+  and `AGENTMONITOR_ANTIGRAVITY_DIR` one resolver (`src/history-roots.ts`) and
+  making the Claude hooks check read what `amon hooks install claude` writes.
+  A `~` or relative `CODEX_HOME` makes the doctor inspect a directory the
+  runtime never reads.
+- **Decision needed**: Codex itself reads `CODEX_HOME`, so whether AgentMonitor
+  should expand `~` the way Codex does or use the value exactly as given is a
+  question of matching Codex, not of matching `AGENTMONITOR_*` settings. Decide
+  that first, then add a `resolveCodexHome` beside the other resolvers and parse
+  the `[otel]` table in the doctor rather than matching substrings.
+
 #### A failed operational insert fails the request after usage is stored
 - **What**: the OTLP metrics route stores usage events before operational
   points; if the operational insert throws, the request returns 500 after the
@@ -414,6 +503,49 @@ credential fields.
   in Stage A (`amon import` acquires exclusive runtime ownership and refuses
   while a server owns the store).
 
+#### The live items API orders by row id, not transcript order
+- **What**: `getSessionItems` (`src/db/v2-queries.ts`) pages and orders
+  session items by `id`, while the other item readers (trace quality, Git
+  result lookups) order by `ordinal, id`. An item inserted after a later one,
+  for example a live row written before an import fills an earlier gap, is
+  shown out of transcript order in the session viewer.
+- **Why or evidence**: source inspection, 2026-12-14. The `cursor` and
+  `before` values are item ids, and the client reads new items with `cursor`
+  as "after the newest id held". Ordering by `ordinal` under an id cursor
+  would skip or repeat items across pages. How often stored ids and ordinals
+  disagree is unmeasured.
+- **Decision needed**: whether to change the live items cursor contract to a
+  composite `(ordinal, id)` cursor (the frontend store and the `readers`
+  verification walk change with it), or keep id order and accept the
+  out-of-order display. Matters before any change that inserts items out of
+  ordinal order more often.
+
+#### `codex-import-twins` can no longer select anything
+- **What**: `prune-live-bloat --category codex-import-twins` finds a twin only
+  through a `rollout-` keyed browser row. The Codex native-identity migration
+  renamed or merged those rows into native-UUID sessions, so the category
+  selects nothing and `database storage --detailed` always reports zero
+  twins.
+- **Why or evidence**: source inspection of `src/db/live-bloat-codex-twins.ts`
+  and `src/db/migrations/codex-native-identity.ts`, 2026-12-14. A rollout row
+  the migration could not resolve keeps its `rollout-` id but also yields no
+  native identity, so it cannot form a twin either.
+- **Decision needed**: remove the category (and its storage report field and
+  CLI suggestion), or redefine it for whatever duplicate shape remains after
+  the migration, if one is measured on a real store.
+
+#### `database compact --backup` cannot write to the fixed rollback path
+- **What**: Manual backup retention in `docs/system/OPERATIONS.md` says to
+  point `amon database compact --backup` at the fixed rollback path, but
+  compact always refuses an existing backup file, and its error tells the
+  operator to pass `--replace`, a flag compact does not accept.
+- **Why or evidence**: source inspection of `src/db/compact.ts` (`replace:
+  false`) and `src/db/backup.ts`, 2026-12-14.
+- **Decision needed**: add `--replace` to `compact` (matching `database
+  backup`), or change the documented procedure to remove the previous
+  rollback copy first, and make compact's refusal message name the remedy that
+  applies to it. Update the rollback section of OPERATIONS.md with the choice.
+
 ### Cost per outcome
 
 Cost per outcome counts a pull request once it lands on main. The controlled
@@ -447,6 +579,25 @@ and the Git sub-view panel) is implemented.
   window, identity and pool conditions it needs to attribute usage by model
   and plan.
 
+#### A merged pull request reported missing never gets its details
+- **What**: a merged pull request stored before its size and commits were read
+  stays due for them. If GitHub then answers `NOT_FOUND` (a transferred
+  repository, lost access), `syncPullRequestStates` keeps the merged state but
+  sets `details_at`, so its details are never asked for again, even if access
+  returns.
+- **Why or evidence**: fixture run, 2026-12-14: after one `NOT_FOUND` answer
+  the row reads `MERGED` with `details_at` set, and no lookup is made over the
+  next 30 days. Setting `details_at` was deliberate (a merged row is not asked
+  about on every pass), and a partial answer is retried on the next pass by
+  design; the store cannot tell the two apart, since both leave a merged row
+  awaiting details.
+- **Decision needed**: retry a merged row awaiting details only after
+  `PULL_REQUEST_RECHECK_MS` (no schema change, but partial answers would also
+  wait an hour instead of retrying on the next pass), or record why details
+  are missing in a new column so `NOT_FOUND` waits for the recheck interval
+  while a partial answer retries at once. Recommendation: the recheck interval
+  for both, unless partial answers are common.
+
 ### Implicit state machines (audit 2026-11-11)
 
 An audit for lifecycle state encoded as loose strings, nullable column
@@ -457,13 +608,22 @@ stream, Monitor reload, Quality detail and session viewer
 (`frontend/src/lib/stores/latest-request.ts`). What remains, from source
 tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 
-#### Codex available quota rows overload `error_message`
+#### Available quota rows overload `error_message`
 - **What**: `POST /api/provider-quotas/:provider` now validates `status` against
   `'available' | 'unavailable' | 'error'`, but Codex's app-server adapter still
   stores `rateLimitReachedType` in `error_message` on available rows, which the
-  pill never shows.
+  pill never shows. An available row's `error_message` also records a failed
+  refresh from the provider's other collector (Claude OAuth poll, Antigravity CLI
+  poll). Consumers tell the two apart only by `updated_at` being later than
+  `windows_observed_at`.
+- **Why or evidence**: quota collection state is one row per provider. The
+  other collector's failure is kept only until the reading's own collector next
+  writes, so a statusline that pushes often hides a poll that keeps failing.
 - **Next**: decide whether `rateLimitReachedType` belongs in its own field or
   should only surface when quota is exhausted.
+- **Decision needed**: whether to keep collection state per (provider, source),
+  so each collector's last attempt, status and error persist and are reported
+  separately. It needs a schema change and a response field.
 
 #### Runtime lock: stale-lock removal can race (hypothesis, unmeasured)
 - **What**: in `src/runtime-ownership.ts`, a contender that read a stale lock
@@ -483,6 +643,24 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
   is not clear whether that is intended.
 - **Next**: list the stored values per producer with a read-only probe before
   choosing a normalized vocabulary.
+
+#### Projected tool calls without a result default to `success`
+- **What**: the live adapters store `status = 'success'` on every projected
+  item that the source gave no status, including transcript `tool_call` items.
+  The trace projection now ignores that default when the call's result says
+  `outcome: unrecorded`, but an item-projected call with no result at all (a
+  Codex call that never returned, for example) still reports `success`. A
+  Claude hook `tool_call` item stores the hook event's real status in the same
+  column, so the projection cannot drop the default without dropping that
+  evidence. The message projection already reports such calls as unknown.
+- **Why or evidence**: 2026-12-14, on a disposable Codex rollout fixture of 8
+  calls, the 5 item-projected calls with no result kept `success` while the
+  messages-only projection of the same sessions reported all 8 as unknown. Trace tool-outcome coverage
+  already says `unrecorded` for those calls.
+- **Decision needed**: whether projected `tool_call` items without a source
+  status should store null instead of `success`. That changes stored rows and
+  the live item API, so it needs a reprojection plan and a check of every
+  `session_items.status` reader (see the entry above).
 
 #### Watcher error rows retry silently
 - **What** — A `watched_files` row with `status = 'error'` is eligible for retry
@@ -712,40 +890,40 @@ Follow-ups deferred from skill trigger health's first phase.
   per session and keyed on that session's revision) over one global counter.
 
 #### History-wide reads on the Overview
-- **What**: the headlines' Codex tool outcomes read each Codex OTEL tool
-  event's metadata (most of headlines' cold time); since the model-use rollup,
-  headlines is the Overview's slowest card. Change markers read the rollup
-  (see ARCHITECTURE, Storage Ownership).
-- **Why or evidence**: measured 2026-12-11 on a snapshot: headlines about
-  0.6 s warm, 1.0 s on a fresh process.
-- **Next**:
-  - A partial index on the Codex OTEL tool-result fields the headlines and
-    the Git view filter on (`call_id`, `otel_event_name`), or typed columns
-    filled at ingest, so those reads stop parsing metadata JSON. It costs an
-    index write only on Codex OTEL tool rows. Check the plan with
-    `verify probe plans`: the `+event_type` hint may keep SQLite off it, and a
-    stored column must survive the `events_migrated` rebuild.
+- **What**: headlines remains the Overview's slowest card. Its Codex tool
+  outcomes now seek `idx_events_codex_tool_results`, a partial index over Codex
+  OTEL tool results, instead of reading every Codex OTEL event's metadata, and
+  deduplicate per session. What remains is mostly the range's usage rows, the
+  active-minutes message scan and folding them in JavaScript. Change markers
+  read the model-use rollup (see ARCHITECTURE, Storage Ownership).
+- **Why or evidence**: measured 2026-12-14 on a snapshot, 30-day range:
+  headlines about 285 ms warm (from about 545 ms), about 320 ms on a fresh
+  process (from about 580 ms).
 - **Revisit when**: Overview cold loads become a recurring problem, or a rollup
   store is built for these reads (see the usage overview entry above).
 
-#### Read workers: quick-read lane, cancellation and warming
-- **What**: three follow-ups to the Analytics read workers.
-  - Keep one worker for quick reads: agentsview keeps one of four reader
-    connections out of bulk work (`internal/db/db.go`, `bulkReadSlots`), so a
-    few slow reads cannot hold every worker. Today three slow Git or Overview
-    reads can briefly queue a fast one behind them.
+#### Read workers: cancellation and warming
+- **What**: two measured follow-ups to the Analytics read workers, not built.
+  The quick-read lane shipped (see DECISIONS, 2026-12-14).
   - Cancel superseded reads: a filter change starts new reads while the old ones
-    run to completion.
-  - Warm the store after startup or a long idle by running the Overview reads
-    once on the pool. agentsview prepares daily usage totals after each sync.
-    First loads after a while are 2-4x slower than repeats because pages come
-    off disk.
-- **Why or evidence**: measured 2026-12-11. A cold first load is 2-4x a warm one.
-  The quick-read lane and cancellation are **hypotheses, unmeasured** for this
-  workload.
-- **Next**: measure a first load after an idle hour with and without warming on
-  the live service before adding it, and the queueing of a fast read behind
-  three slow ones before reserving a worker.
+    run to completion. The frontend would abort superseded fetches and the pool
+    would drop reads still queued when their client disconnects; a running read
+    cannot be interrupted.
+  - Warm the store after startup or a long idle, as agentsview prepares daily
+    usage totals after each sync.
+- **Why or evidence**: measured 2026-12-14 on a snapshot with compiled servers.
+  With the quick-read lane, an Overview load issued 150 ms after another one
+  finished 40-140 ms later than alone, which bounds what cancellation could save
+  for an interaction that is itself occasional. On fresh workers with a warm OS
+  page cache, first reads cost 25-95% more than repeats on a handful of routes
+  (headlines 0.81 s against 0.65 s). The several-second first loads seen after a
+  while came from OS page cache evicted under memory pressure. Warming the
+  workers does not restore that cache; restoring it means re-running the reads
+  periodically, which costs CPU and keeps worker memory resident.
+- **Revisit when**: filter changes or tab switches feel sluggish in use, or first
+  loads after a while become a recurring complaint. Then build cancellation
+  first; for warming, measure a first load after an idle hour on the live
+  service before choosing a trigger.
 
 #### Analytics read wide event rows and filter on wrapped timestamps
 - **What**: two structural costs behind cold reads.

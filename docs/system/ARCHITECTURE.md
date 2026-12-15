@@ -52,11 +52,14 @@ stop listeners, timers, SSE clients, watchers, quota work, read workers, and
 SQLite before releasing ownership.
 
 The Analytics and Usage routes run their reads on a pool of worker threads
-(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 3). Each worker
+(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 4). Each worker
 opens its own query-only connection, a WAL reader beside the main thread's writer,
 and runs the named reads in `src/analytics/read-tasks.ts`. A page's parallel
 requests therefore run side by side, and ingestion on the main thread does not
-wait behind them. Workers start on demand and exit after ten idle minutes,
+wait behind them. The pool learns how long each named read usually takes: reads
+over 100 ms are bulk and hold at most all but one worker, and a free worker takes
+the oldest quick read before any queued bulk read, so a page's cheap cards do not
+queue behind its slow ones. Workers start on demand and exit after ten idle minutes,
 returning their memory (each warm worker holds a few hundred MB). A read task must not write: the worker's connection rejects
 it, so the one write these routes need, the skill catalog snapshot refresh,
 runs on the main thread before dispatch. Without a running pool (tests, CLI, or
@@ -133,7 +136,10 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   `provider_quota_collection_state` holds the latest context and public buckets.
   Legacy `provider_quota_samples` remains supported without historical rewrites.
   Codex, Claude, and Antigravity record failed polls as errors and retain the
-  last good values with their original read time (`windows_observed_at`). On
+  last good values with their original read time (`windows_observed_at`).
+  Collection state is per provider, so a failure from a collector other than
+  the one that produced an available reading records only its error and
+  attempt time, leaving that reading's status, source and history intact. On
   macOS, Claude reads its existing Keychain credential for Anthropic's usage
   endpoint. Antigravity invokes the bounded native `agy usage --json` command,
   preserving separate model pools without persisting the broad response wrapper.
@@ -342,7 +348,12 @@ in place, deletes stale rows owned by that physical file, refreshes
 isolating non-import rows (`source != 'import'`), parent versus `agent-*.jsonl`
 child transcripts sharing a `session_id`, and resumed-transcript `event_id`
 collisions. Date-scoped or malformed files fall back to append-only without
-deleting rows or bumping stored `parser_version`.
+deleting rows or bumping stored `parser_version`. Which copy of a Claude line
+carries its usage, when a resumed transcript repeats its predecessor's lines, is
+decided in one place (`src/import/claude-line-lineage.ts`), read by both
+`amon costs repair-claude-usage` and the Claude reconcile, so a re-import never
+re-bills a copy the repair zeroed; the append-only path never writes usage onto
+a row that bills nothing.
 
 Antigravity importer and watcher share one read-only SQLite snapshot
 reader with bounded `SQLITE_BUSY` retries (`src/import/antigravity/snapshot.ts`)
@@ -442,6 +453,8 @@ paths, a `message_type` (`message`, `final_answer` or `new_task`), and either
 `spawn_agent` and `send_message` `message` argument; the parser replaces each
 Fernet token, in tool arguments or quoted in message text, with a size marker.
 The Codex adapter projects these blocks as `inter_agent_message` live items.
+Prompt capture governs their text: with it off, the item keeps `author`,
+`recipient`, `message_type` and `encrypted`, and is marked redacted.
 They stay inline: resolver v1 does not resolve an `agent_message` block. A
 subagent's copied parent history is cut before parsing, so it adds none.
 Agent rows count toward a transcript's length and its activity minimap. They
@@ -635,6 +648,14 @@ Live adapters under `src/live/` normalize current sessions and declare fidelity:
   on import, sync, usage repair, and cost recalculation, and carried into the
   content-free warehouse export). `amon sync sessions` supports
   `--source claude|codex|antigravity|all` with `--antigravity-dir`.
+- The Antigravity statusline bridge creates an `antigravity-statusline`
+  (`summary`-fidelity) row for a session it sees before any conversation file.
+
+`src/contracts/integration-modes.ts` lists every integration mode a writer
+stores, plus retired modes that older databases still hold. The projection
+contract and harness adapters are typed against it, and
+`tests/session-capabilities.test.ts` fails when a listed mode has no source
+label in the app.
 
 Context occupancy uses the latest request's prompt size, so it may drop after
 compaction. Codex uses its reported context window when present and otherwise a
@@ -788,9 +809,13 @@ Source is authoritative when this map drifts.
 
 - The default database follows the package installation, so invoking `amon` from a
   different working directory does not silently select a new database.
-- `AGENTMONITOR_DB_PATH` explicitly selects another database.
+- `AGENTMONITOR_DB_PATH` explicitly selects another database. CLI reads and data
+  repairs refuse one that does not exist; only the server, imports, and syncs create a
+  store (`src/cli/db.ts`).
 - `AGENTMONITOR_PROJECTS_DIR` controls the workspace root used for git identity.
-- `AGENTMONITOR_CLAUDE_DIR` controls Claude discovery and import independently.
+- `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR` control Claude and
+  Antigravity discovery and import independently; `src/history-roots.ts` resolves
+  both for the server, importers, and `amon doctor`.
 
 Current configuration parsing and defaults live in
 [`src/config.ts`](../../src/config.ts); common operator settings are explained in

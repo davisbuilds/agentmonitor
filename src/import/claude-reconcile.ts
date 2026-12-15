@@ -14,6 +14,7 @@ import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { sameCost } from './codex-reconcile.js';
+import { bucketsBill, claudeCopiesBilledElsewhere, isUuidId, usageBuckets } from './claude-line-lineage.js';
 import { applySessionModes, getImportState, setImportState } from './shared.js';
 import { claudeFileSourcePrefix } from './source-ref.js';
 
@@ -48,6 +49,7 @@ export interface ClaudeReconcileOptions {
   parserVersion: number;
   dryRun?: boolean;
   ownsLegacyIdentity?: boolean;
+  excludePatterns?: string[];
 }
 
 export interface ClaudeReconcileResult {
@@ -256,6 +258,15 @@ export function reconcileClaudeImportFile(
       }
     }
 
+    const restoring = [...matchedByEvent]
+      .filter(([event, row]) => isUuidId(event.event_id)
+        && bucketsBill(usageBuckets(event))
+        && !bucketsBill(usageBuckets(row)))
+      .map(([event]) => event.event_id!);
+    // WHY: The usage repair zeroes a copy of a line another row already bills, and leaves copies it
+    // cannot rank as stored; writing parsed usage onto either would bill the line twice.
+    const billedElsewhere = claudeCopiesBilledElsewhere(db, filePath, events, restoring, options.excludePatterns);
+
     const staleRows = ownedRows.filter(row => !claimedRowIds.has(row.id));
     const staleRowIds = new Set(staleRows.map(row => row.id));
     const touchedSessions = new Set<string>();
@@ -317,11 +328,22 @@ export function reconcileClaudeImportFile(
           duplicates++;
           continue;
         }
+        const keepUsage = existing.event_id !== null && billedElsewhere.has(existing.event_id);
+        const target: ParsedImportEvent = keepUsage ? {
+          ...event,
+          tokens_in: existing.tokens_in,
+          tokens_out: existing.tokens_out,
+          cache_read_tokens: existing.cache_read_tokens,
+          cache_write_tokens: existing.cache_write_tokens,
+          cache_write_1h_tokens: existing.cache_write_1h_tokens,
+        } : event;
         const meta = truncateEventMetadata(event.metadata);
-        const cost = effectiveCost(event, existing);
+        const cost = keepUsage
+          ? { costUsd: existing.cost_usd, costSource: existing.cost_source }
+          : effectiveCost(event, existing);
         const nextProject = event.project ?? existing.project;
         const nextBranch = event.branch ?? existing.branch;
-        if (!claudeRowMatches(existing, event, meta.value, cost, nextProject, nextBranch)) {
+        if (!claudeRowMatches(existing, target, meta.value, cost, nextProject, nextBranch)) {
           if (!dryRun) {
             updateRow!.run({
               id: existing.id,
@@ -331,11 +353,11 @@ export function reconcileClaudeImportFile(
               eventType: event.event_type,
               toolName: event.tool_name ?? null,
               status: event.status,
-              tokensIn: event.tokens_in,
-              tokensOut: event.tokens_out,
-              cacheRead: event.cache_read_tokens ?? 0,
-              cacheWrite: event.cache_write_tokens ?? 0,
-              cacheWrite1h: event.cache_write_1h_tokens ?? 0,
+              tokensIn: target.tokens_in,
+              tokensOut: target.tokens_out,
+              cacheRead: target.cache_read_tokens ?? 0,
+              cacheWrite: target.cache_write_tokens ?? 0,
+              cacheWrite1h: target.cache_write_1h_tokens ?? 0,
               speed: event.speed ?? null,
               model: event.model ?? null,
               costUsd: cost.costUsd,

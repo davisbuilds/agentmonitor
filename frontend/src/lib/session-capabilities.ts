@@ -78,6 +78,7 @@ const SOURCE_LABELS: Record<string, string> = {
   'codex-summary': 'Codex summary',
   'antigravity-sqlite': 'Antigravity',
   'antigravity-transcript': 'Antigravity transcript',
+  'antigravity-statusline': 'Antigravity statusline',
   'antigravity-cli': 'Antigravity',
 };
 

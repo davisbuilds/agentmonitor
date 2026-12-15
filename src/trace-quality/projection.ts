@@ -631,9 +631,13 @@ function projectSessionItemObservation(
   const outputSummary = item.kind === 'tool_call'
     ? (isRedactedPayload(result?.payload) ? null : summarizeText(result?.text))
     : itemOutputSummary(item, payload);
-  const status = item.kind === 'tool_call' && result && result.outcome !== 'unrecorded'
-    ? (result.isError ? 'error' : 'success')
-    : item.status;
+  // WHY: Live adapters store `success` on every projected item by default, so once the result says
+  // unrecorded that status proves no outcome.
+  const status = item.kind !== 'tool_call' || !result
+    ? item.status
+    : result.outcome !== 'unrecorded'
+      ? (result.isError ? 'error' : 'success')
+      : item.status === 'success' ? null : item.status;
 
   return buildObservation({
     id: stableId('tq-obs', ['session_item', item.id]),
@@ -713,6 +717,9 @@ function projectToolCallObservation(traceId: string, toolCall: ToolCallProjectio
     id: toolCall.id,
     input: toolCall.input_json,
   });
+  const status = result && result.outcome !== 'unrecorded'
+    ? (result.isError ? 'error' : 'success')
+    : null;
 
   return buildObservation({
     id: stableId('tq-obs', ['tool_call', toolCall.id]),
@@ -723,8 +730,8 @@ function projectToolCallObservation(traceId: string, toolCall: ToolCallProjectio
     sourceItemId: toolCall.tool_use_id,
     observationType: 'tool',
     name: `Tool: ${toolCall.tool_name}`,
-    status: result?.isError ? 'error' : 'success',
-    severity: severityFromStatus(result?.isError ? 'error' : 'success'),
+    status,
+    severity: severityFromStatus(status),
     toolName: toolCall.tool_name,
     inputHash: toolCall.input_json ? inputHash : null,
     outputHash: result?.text != null ? stableHash(result.text) : null,

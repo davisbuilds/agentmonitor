@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { stripInlineImages } from '../util/inline-images.js';
 import { config } from '../config.js';
+import type { IntegrationMode } from '../contracts/integration-modes.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import {
   projectIdentityFromCwd,
@@ -148,7 +149,7 @@ export interface ParsedSessionMetadata {
   model?: string;
   /** Producer-reported context-window size when available. */
   context_window_reported?: number;
-  integration_mode?: string;
+  integration_mode?: IntegrationMode;
   fidelity?: 'summary' | 'full';
 }
 

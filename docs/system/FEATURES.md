@@ -50,7 +50,10 @@ with accessible names and shows what is left of each provider's most-used window
 The last known reading stays visible in a muted style when a refresh fails,
 any window passes its reported reset time, or the reading ages past its
 source's freshness limit. The popover shows when the reading was taken and
-includes the refresh error when one occurred.
+includes the refresh error when one occurred. When the other collector for the
+same provider fails (the Claude OAuth poll beside a statusline reading, or the
+Antigravity CLI poll beside its statusline), the reading stays current and the
+popover notes that another refresh source failed, with its error.
 Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
 default using Claude Code's existing sign-in. The statusline bridge supplies
 quota readings as a fallback on every platform. Antigravity polls native
@@ -121,7 +124,9 @@ put as they arrive. Scrolling to the bottom loads the page before. A tool call
 shows how long it took, from the call to its result.
 Instructions a harness injects for the model (Codex's developer-role messages:
 permissions, skills, memory) read as Instructions rather than as the assistant,
-and the prompt capture setting governs them as it does prompts. Its fidelity is
+and the prompt capture setting governs them as it does prompts. It governs
+Codex messages between agents too: with prompt capture off, such an item keeps
+its sender, recipient and type and reads as redacted. Its fidelity is
 explicit:
 
 - Claude session files provide `full`-fidelity transcript-capable live detail.
@@ -334,8 +339,11 @@ Shell variables, glob paths, prose mentions, edits, and known failed reads do
 not count as Codex consultations. Qualified shell reads can be observed in
 OTEL or in a native rollout. An OTEL wrapper and its matching shell execution
 count once, as does a read reported by both OTEL and the rollout. Distinct
-executions of the same command can count separately. Historical clipped
-commands need enough retained read evidence or a readable native rollout.
+executions of the same command can count separately. When a shell command is
+capped, the stored row records the reads found in the full command, including
+an explicit none, so the clipped preview is never re-read. Historical clipped
+commands stored before that record need enough retained read evidence or a
+readable native rollout.
 Skills
 health distinguishes first reads, post-compaction rehydration, repeats without
 compaction, and unclassifiable observations by harness. Cross-harness evidence
@@ -399,7 +407,10 @@ controlled agent comparison (`GET /api/v2/analytics/outcome-comparison` and
 requests inside `(project, size_bucket)` cells meeting the minimum sample
 threshold (default 3 per agent), separates mixed-agent and unknown-size pull
 requests, and reports insufficient overlap explicitly rather than comparing raw
-medians across different project mixes.
+medians across different project mixes. Its coverage is computed by the same
+rules as the section's, so it reports no GitHub merged count while lookups are
+off, even when rows from earlier lookups remain. The Git view counts only the
+selected pair's unknown-size pull requests among its uncompared work.
 
 External profile authorities may attach bounded, immutable expected-realization
 evidence to a compatible session. The session view then compares desired context
@@ -546,6 +557,13 @@ enter activity or usage totals.
 ## Privacy And Capture Controls
 
 - Live prompt, reasoning, and tool-argument capture can each be disabled.
+- These settings govern live items only. With prompt capture off, live prompts,
+  injected instructions, and the text of messages one agent sends another are
+  redacted; an inter-agent item keeps its sender, recipient, type, and encrypted
+  flag. The transcript and its search index still hold the text the session
+  file recorded, prompts and inter-agent messages alike, and session and live
+  turn titles can quote a prompt. Turning capture off redacts items written from
+  then on; it does not remove items already stored.
 - Tool names and structural evidence can remain visible while sensitive arguments
   are redacted. With tool-argument capture off, live tool calls and command
   executions keep no copy of their arguments anywhere in the item, including the

@@ -79,7 +79,7 @@ export interface QuotaMonitorData {
   primary: QuotaMonitorWindow | null;
   secondary: QuotaMonitorWindow | null;
   credits: QuotaMonitorCredits | null;
-  /** The windows are last known after a refresh error, a reset, or the source's freshness limit. */
+  /** The windows are last known after their own collector's refresh error, a reset, or the source's freshness limit. */
   stale?: boolean;
   /** When the windows were read. */
   windows_observed_at?: string | null;
@@ -618,6 +618,7 @@ export interface AnalyticsOutcomeComparison {
   filter: { date_from: string | null; date_to: string | null; project: string | null };
   coverage: {
     observable_share: number | null;
+    lookups: boolean;
     github_merged: number | null;
     github_linked: number | null;
     truncated_commit_lists: number;
