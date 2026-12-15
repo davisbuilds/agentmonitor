@@ -298,7 +298,7 @@ instead. Common controls include:
 | Concern | Variables |
 | --- | --- |
 | Listener and database | `AGENTMONITOR_HOST`, `AGENTMONITOR_PORT`, `AGENTMONITOR_DB_PATH` |
-| Analytics reads | `AGENTMONITOR_READ_WORKERS` (default 3; worker threads that serve Analytics and Usage reads on their own read-only connections; `0` serves them on the main thread) |
+| Analytics reads | `AGENTMONITOR_READ_WORKERS` (default 4; worker threads that serve Analytics and Usage reads on their own read-only connections, one of them kept free of slow reads; `0` serves them on the main thread) |
 | Event/SSE limits | `AGENTMONITOR_MAX_PAYLOAD_KB`, `AGENTMONITOR_SESSION_TIMEOUT`, `AGENTMONITOR_STATS_INTERVAL`, `AGENTMONITOR_MAX_SSE_CLIENTS`, `AGENTMONITOR_SSE_HEARTBEAT_MS` |
 | Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
@@ -1805,8 +1805,9 @@ settings with the running service's scope marked `unknown`.
 
 `observations.antigravity` counts conversation databases using the Antigravity
 watcher's discovery scope. It compares each imported database's stored importer
-fingerprint with the current fingerprint, which includes WAL, SHM, and related
-summary and transcript data. Antigravity stores a null import mtime by design.
+fingerprint with the current fingerprint, which covers the database, its
+non-empty WAL, the conversation's summary row, and its transcripts, but not
+the SHM file. Antigravity stores a null import mtime by design.
 `fingerprint_unavailable` counts databases whose fingerprint read failed. These
 are observations of live files that can change during the scan. For all three
 providers, `missing_browser_projection` counts files marked parsed by the

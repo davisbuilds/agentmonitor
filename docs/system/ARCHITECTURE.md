@@ -52,11 +52,14 @@ stop listeners, timers, SSE clients, watchers, quota work, read workers, and
 SQLite before releasing ownership.
 
 The Analytics and Usage routes run their reads on a pool of worker threads
-(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 3). Each worker
+(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 4). Each worker
 opens its own query-only connection, a WAL reader beside the main thread's writer,
 and runs the named reads in `src/analytics/read-tasks.ts`. A page's parallel
 requests therefore run side by side, and ingestion on the main thread does not
-wait behind them. Workers start on demand and exit after ten idle minutes,
+wait behind them. The pool learns how long each named read usually takes: reads
+over 100 ms are bulk and hold at most all but one worker, and a free worker takes
+the oldest quick read before any queued bulk read, so a page's cheap cards do not
+queue behind its slow ones. Workers start on demand and exit after ten idle minutes,
 returning their memory (each warm worker holds a few hundred MB). A read task must not write: the worker's connection rejects
 it, so the one write these routes need, the skill catalog snapshot refresh,
 runs on the main thread before dispatch. Without a running pool (tests, CLI, or
