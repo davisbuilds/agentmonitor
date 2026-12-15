@@ -12,7 +12,7 @@ import { EVENT_STATUSES } from '../contracts/event-contract.js';
 import { config } from '../config.js';
 import { applyLivePrivacyPolicy, normalizeClaudeBlock } from '../live/normalize.js';
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-title.js';
-import { pricingRegistry } from '../pricing/index.js';
+import { pricingRegistry, storedEventPricingInstant } from '../pricing/index.js';
 import {
   assertSchemaVersionSupported, DATA_SCHEMA_VERSION, READ_COMPATIBLE_SCHEMA_VERSION,
   REFERENCE_ROWS_SCHEMA_VERSION, TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION, ReferenceConversionPendingError,
@@ -1943,7 +1943,7 @@ function backfillCacheInclusiveInputTokens(db: Database): void {
       output: row.tokens_out,
       cacheRead: row.cache_read_tokens,
       cacheWrite: row.cache_write_tokens,
-    }, row.client_timestamp ?? row.created_at);
+    }, storedEventPricingInstant(row));
     update.run(netIn, cost, row.id);
     corrected++;
   }

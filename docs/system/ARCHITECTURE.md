@@ -673,7 +673,12 @@ Stored `cost_usd` is authoritative for an event, and `cost_source` says whose
 figure it is: `reported` by the producer, which a recalc never rewrites, or
 `estimated` from pricing metadata, which a recalc re-derives when rates change.
 Pricing metadata supplies estimates at ingestion/recalculation time and supports
-model aliases, date-aware schedules, prompt-size tiers, and Fast-mode rates. Rates load once from
+model aliases, date-aware schedules, prompt-size tiers, and Fast-mode rates. A
+dated rate applies at the event's `client_timestamp`, or at its stored
+`created_at` when the producer gave none. Recalc, cost provenance, and the
+Antigravity importer and usage repair take that instant from
+`storedEventPricingInstant`, so an Antigravity estimate does not depend on which
+of them last priced it. Rates load once from
 the build, and startup prices any usage rows stored while their model had no
 rate. Claude Code reports cost on its own cost metric, so a token-metric row whose
 export also carries that cost gets a reported zero rather than a second,

@@ -16,6 +16,8 @@ import type { repairAntigravityImportUsage as repairFn } from '../src/import/ant
 import type { hashFile as hashFileFn, parseAntigravityFile as parseAgrFileFn } from '../src/import/antigravity.js';
 import type { readAntigravityConversationSnapshot as readSnapshotFn } from '../src/import/antigravity/snapshot.js';
 import type { runImport as runImportFn } from '../src/import/index.js';
+import type { pricingRegistry as pricingRegistryValue } from '../src/pricing/index.js';
+import type { recalculateEventCosts as recalcFn } from '../src/pricing/recalc.js';
 import type { acquireRuntimeOwnership as acquireOwnershipFn } from '../src/runtime-ownership.js';
 import type { maintainSessionTraceSummary as maintainSummaryFn } from '../src/trace-quality/summary.js';
 
@@ -36,8 +38,8 @@ const lField = (f: number, b: number[]) => [...tag(f, 2), ...varint(b.length), .
 const sField = (f: number, s: string) => lField(f, [...Buffer.from(s, 'utf-8')]);
 const buf = (a: number[]) => Buffer.from(a);
 
-function stepBlob(type: number, oneof: number, payload: number[] = [...vField(1, 1)]): Buffer {
-  return buf([...vField(1, type), ...vField(4, 3), ...lField(5, [...vField(1, 1)]), ...lField(oneof, payload)]);
+function stepBlob(type: number, oneof: number, payload: number[] = [...vField(1, 1)], status = 3): Buffer {
+  return buf([...vField(1, type), ...vField(4, status), ...lField(5, [...vField(1, 1)]), ...lField(oneof, payload)]);
 }
 
 function plannerStepBlob(opts: { messageId?: string; providerId?: string } = {}): Buffer {
@@ -130,6 +132,8 @@ let hashFile: typeof hashFileFn;
 let runImport: typeof runImportFn;
 let acquireRuntimeOwnership: typeof acquireOwnershipFn;
 let maintainSessionTraceSummary: typeof maintainSummaryFn;
+let recalculateEventCosts: typeof recalcFn;
+let pricingRegistry: typeof pricingRegistryValue;
 
 function snapshotTables() {
   const db = getDb();
@@ -232,6 +236,38 @@ function seedLegacySession(
   return file;
 }
 
+function writeConversation(
+  sessionId: string,
+  firstSecs: number,
+  options: { toolStatus: number; neonInput: number; unattributedCarbon?: boolean },
+): string {
+  const file = path.join(agrDir, 'conversations', `${sessionId}.db`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const convDb = new Database(file);
+  try {
+    convDb.exec('CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+    convDb.exec('CREATE TABLE IF NOT EXISTS gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+    const upsertStep = convDb.prepare('INSERT OR REPLACE INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)');
+    upsertStep.run(0, 14, 3, stepBlob(14, 19), stepMetaBlob(firstSecs));
+    upsertStep.run(1, 15, 3, plannerStepBlob({ messageId: `msg-${sessionId}-0` }), stepMetaBlob(firstSecs + 5));
+    upsertStep.run(2, 21, options.toolStatus, stepBlob(21, 28, [...vField(1, 1)], options.toolStatus), stepMetaBlob(firstSecs + 6));
+    const upsertGen = convDb.prepare('INSERT OR REPLACE INTO gen_metadata(idx, data) VALUES (?, ?)');
+    upsertGen.run(0, genMetaBlob({
+      model: 'gemini-4-neon',
+      modelEnum: 1531,
+      input: options.neonInput,
+      output: 100,
+      messageId: `msg-${sessionId}-0`,
+    }));
+    if (options.unattributedCarbon) {
+      upsertGen.run(1, genMetaBlob({ model: 'gemini-4-carbon', modelEnum: 1531, input: 1_000_000, output: 0 }));
+    }
+  } finally {
+    convDb.close();
+  }
+  return file;
+}
+
 class CaptureStream extends Writable {
   output = '';
   override _write(chunk: Buffer | string, _enc: BufferEncoding, cb: (err?: Error | null) => void): void {
@@ -258,6 +294,8 @@ before(async () => {
   ({ runImport } = await import('../src/import/index.js'));
   ({ acquireRuntimeOwnership } = await import('../src/runtime-ownership.js'));
   ({ maintainSessionTraceSummary } = await import('../src/trace-quality/summary.js'));
+  ({ recalculateEventCosts } = await import('../src/pricing/recalc.js'));
+  ({ pricingRegistry } = await import('../src/pricing/index.js'));
 });
 
 beforeEach(() => {
@@ -370,15 +408,24 @@ describe('Antigravity usage repair', () => {
     assert.equal(summary.tokens_out, 200);
     assert.equal(summary.project, 'proj-beta');
 
-    const impState = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string } | undefined;
-    assert.equal(impState?.file_hash, hashFile(file));
+    const importState = () => getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string } | undefined;
+    assert.equal(importState(), undefined, 'legacy step rows still differ from what the importer writes');
 
     const second = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
     assert.equal(second.sessions_changed, 0);
     assert.equal(second.rows_inserted + second.rows_updated + second.rows_deleted, 0);
 
-    const impAfter = runImport({ source: 'antigravity', antigravityDir: agrDir, force: true });
+    const impAfter = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(impAfter.skippedFiles, 0);
     assert.equal(impAfter.totalEventsImported, 0);
+    assert.ok(impAfter.totalEventsRefreshed > 0);
+    assert.equal(importState()?.file_hash, hashFile(file));
+
+    const forced = runImport({ source: 'antigravity', antigravityDir: agrDir, force: true });
+    assert.equal(forced.totalEventsImported + forced.totalEventsRefreshed + forced.totalEventsRemoved, 0);
+    const third = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(third.sessions_changed, 0);
+    assert.equal(importState()?.file_hash, hashFile(file));
   });
 
   test('removes preexisting duplicate legacy ordinal row alongside canonical row with zero double-counting', () => {
@@ -556,5 +603,99 @@ describe('Antigravity usage repair', () => {
     assert.equal(snap.dbPresent, true);
     assert.equal(snap.hasStepsTable, true);
     assert.equal(snap.hasGenMetadataTable, false);
+  });
+
+  test('leaves import_state behind when a stored step row is stale, so the next import refreshes it', () => {
+    const sessionId = 'agr-repair-stale-step';
+    const t0 = Date.UTC(2026, 10, 20, 10, 0, 0) / 1000;
+    const file = writeConversation(sessionId, t0, { toolStatus: 2, neonInput: 1000 });
+    runImport({ source: 'antigravity', antigravityDir: agrDir });
+    const toolRow = () => getDb().prepare(
+      "SELECT status, metadata FROM events WHERE session_id = ? AND event_type = 'tool_use'",
+    ).get(sessionId) as { status: string; metadata: string };
+    assert.equal(toolRow().status, 'success');
+    assert.equal((JSON.parse(toolRow().metadata) as { outcome?: string }).outcome, 'unrecorded');
+
+    writeConversation(sessionId, t0, { toolStatus: 7, neonInput: 2000 });
+    const report = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(report.sessions_changed, 1);
+    assert.equal(report.rows_updated, 1);
+    const state = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
+    assert.notEqual(state.file_hash, hashFile(file), 'a stale step row must keep the conversation due for import');
+
+    const next = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(next.skippedFiles, 0);
+    assert.equal(toolRow().status, 'error');
+    assert.equal((JSON.parse(toolRow().metadata) as { outcome?: string }).outcome, undefined);
+    const llm = getDb().prepare("SELECT tokens_in FROM events WHERE session_id = ? AND event_type = 'llm_response'").get(sessionId) as { tokens_in: number };
+    assert.equal(llm.tokens_in, 2000);
+    const stamped = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
+    assert.equal(stamped.file_hash, hashFile(file));
+  });
+
+  test('marks import_state current when every row the importer reconciles already matches', () => {
+    const sessionId = 'agr-repair-current-steps';
+    const t0 = Date.UTC(2026, 10, 20, 11, 0, 0) / 1000;
+    const file = writeConversation(sessionId, t0, { toolStatus: 3, neonInput: 1000 });
+    runImport({ source: 'antigravity', antigravityDir: agrDir });
+
+    writeConversation(sessionId, t0, { toolStatus: 3, neonInput: 2000 });
+    const report = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(report.sessions_changed, 1);
+    const state = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
+    assert.equal(state.file_hash, hashFile(file));
+
+    const next = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(next.skippedFiles, 1);
+  });
+
+  test('prices an unattributed generation at its stored created_at on import, repair and recalc alike', () => {
+    const sessionId = 'agr-repair-unattributed';
+    const t0 = Date.UTC(2026, 10, 20, 10, 0, 0) / 1000;
+    const file = writeConversation(sessionId, t0, { toolStatus: 3, neonInput: 1000, unattributedCarbon: true });
+    runImport({ source: 'antigravity', antigravityDir: agrDir });
+
+    const storedAt = '2026-11-20 10:00:10';
+    getDb().prepare("UPDATE events SET created_at = ? WHERE session_id = ? AND model = 'gemini-4-carbon'").run(storedAt, sessionId);
+    const tokens = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const atStoredInstant = pricingRegistry.calculate('gemini-4-carbon', tokens, storedAt)!;
+    const atNow = pricingRegistry.calculate('gemini-4-carbon', tokens)!;
+    assert.notEqual(atStoredInstant, atNow, 'the fixture must straddle a dated rate change');
+
+    const carbon = () => getDb().prepare(
+      "SELECT cost_usd, client_timestamp, metadata FROM events WHERE session_id = ? AND model = 'gemini-4-carbon'",
+    ).get(sessionId) as { cost_usd: number; client_timestamp: string | null; metadata: string };
+    assert.equal(carbon().client_timestamp, null);
+    assert.equal((JSON.parse(carbon().metadata) as { timestamp_source: string }).timestamp_source, 'unavailable');
+
+    runImport({ source: 'antigravity', antigravityDir: agrDir, force: true });
+    assert.equal(carbon().cost_usd, atStoredInstant, 're-import prices at the stored instant');
+
+    const recalc = recalculateEventCosts(getDb(), { apply: true });
+    assert.equal(recalc.updated, 0, 'recalc agrees with the importer');
+    assert.equal(carbon().cost_usd, atStoredInstant);
+
+    const repair = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(repair.sessions_changed, 0, 'repair agrees with the importer');
+    assert.equal(carbon().cost_usd, atStoredInstant);
+
+    const convDb = new Database(file);
+    try {
+      convDb.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)')
+        .run(3, 14, 3, stepBlob(14, 19), stepMetaBlob(t0 + 60));
+    } finally {
+      convDb.close();
+    }
+    const changed = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(changed.totalEventsImported, 1);
+    assert.equal(carbon().cost_usd, atStoredInstant, 'a later change to the conversation keeps the price');
+    assert.equal(recalculateEventCosts(getDb(), { apply: true }).updated, 0);
+
+    writeConversation(sessionId, t0, { toolStatus: 3, neonInput: 3000, unattributedCarbon: true });
+    const usageOnly = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(usageOnly.rows_updated, 1);
+    assert.equal(carbon().cost_usd, atStoredInstant);
+    const state = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
+    assert.equal(state.file_hash, hashFile(file), 'the unattributed row already matches at its stored instant');
   });
 });

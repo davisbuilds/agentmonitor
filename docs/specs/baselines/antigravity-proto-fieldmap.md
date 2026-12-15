@@ -81,7 +81,7 @@ Each generation in `gen_metadata` resolves its timestamp in strict priority orde
 1. `ChatStartMetadata.created_at` (`9 → 4`, `google.protobuf.Timestamp`) → `timestamp_source: 'generation_created_at'` (present in 71/853 local records, June–August 2026).
 2. Unique match on `ModelUsageStats.message_id` (`4 → 7`) against `CortexStepPlannerResponse.message_id` (`step_payload` oneof `20 → 6`) in the same conversation → `timestamp_source: 'planner_message_id'` (782/853 local records; duplicate matches refused).
 3. Unique match on `ModelUsageStats.provider_assigned_message_id` (`4 → 12`) against `CortexStepPlannerResponse.provider_assigned_message_id` (`step_payload` oneof `20 → 15`) in the same conversation → `timestamp_source: 'planner_provider_message_id'` (duplicate matches refused).
-4. Unattributed → `client_timestamp: undefined`, `timestamp_source: 'unavailable'` (never falls back to the session's first step timestamp).
+4. Unattributed → `client_timestamp: undefined`, `timestamp_source: 'unavailable'` (never falls back to the session's first step timestamp). Its cost is priced at the stored row's `created_at`, the same instant a cost recalc uses.
 
 ### `ContextWindowMetadata` validation (`9 → 10`)
 

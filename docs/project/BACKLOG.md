@@ -372,6 +372,26 @@ credential fields.
   if they become available per request or per day. Read the tier from OTEL if
   Codex starts exporting it.
 
+#### Claude re-pricing of undated rows disagrees with recalc
+- **What** — The Claude import reconcile (`src/import/claude-reconcile.ts`), the
+  import usage refresh (`refreshImportedUsage` in `src/db/queries.ts`) and the
+  Claude usage repair (`src/import/claude-usage-repair.ts`) price a stored row
+  at its `client_timestamp` alone. A row with no client timestamp is priced at
+  the current time, while `amon costs recalc`, cost provenance and the
+  Antigravity importer and repair price it at the row's stored `created_at`
+  through `storedEventPricingInstant`.
+- **Why or evidence** — Across a dated rate change, such a row's estimate
+  flips between two rates depending on which path last touched it. This is the
+  same defect fixed for Antigravity on 2026-12-14. Claude transcript lines
+  normally carry a timestamp, so the affected set is expected to be small
+  (**hypothesis, unmeasured**).
+- **Next** — Once the fix that stops re-imports from re-billing Claude copies
+  zeroed by the usage repair has landed (it rewrites the same three paths),
+  price these rows with `storedEventPricingInstant`, loading `created_at`
+  with the stored row. Add a test per path that stores an undated row before a
+  dated rate change and checks that re-import, refresh or repair and a recalc
+  agree.
+
 #### Imported Claude cost runs below Claude Code's own running cost, inside the main models
 - **What** — The 2026-10-27 comparison measured a few percent less imported
   cost than the harness reports on the main models with matching rates.
@@ -1058,11 +1078,46 @@ reproduction.
   gives it a one-second deadline. The hosted shard passed on retry, and ten
   isolated macOS runs of the unchanged test passed. The cause remains unverified.
   [CI run](https://github.com/davisbuilds/agentmonitor/actions/runs/48468628752/attempts/1)
-- **Revisit when** — The test exceeds its budget again. Record first stdout,
-  stdout end, shell exit and POST arrival against one monotonic clock on the
-  failing runner. Compare an isolated invocation with the four-worker shard
-  and a fast response control to distinguish forward-command latency, runner
-  contention and POST coupling.
+  It recurred twice on 2026-12-15 UTC, at 657 ms on `293a3e8b` and 628 ms on
+  `928753ed`, each time with `Hooks never make the agent wait on a slow server`
+  failing in the same shard and both passing on retry.
+  [Run 1](https://github.com/davisbuilds/agentmonitor/actions/runs/49446500636/attempts/1),
+  [run 2](https://github.com/davisbuilds/agentmonitor/actions/runs/49450964813/attempts/1)
+- **Next** — The revisit condition is met. Record first stdout, stdout end,
+  shell exit and POST arrival against one monotonic clock on the failing
+  runner. Compare an isolated invocation with the four-worker shard and a fast
+  response control to distinguish forward-command latency, runner contention
+  and POST coupling.
+
+#### Quota collector tests read `error` on a first attempt
+
+- **What** — `Claude OAuth usage writes both plan windows and a history
+  sample` in `tests/claude-quota-poll.test.ts` gives its poll 2 seconds, which
+  covers a shell stub and one loopback request. `usable quota survives account
+  errors, missing metadata, and early peer exits` in
+  `tests/codex-quota-snapshot.test.ts` drives a stub peer process.
+- **Why or evidence** — Each returned status `error` where `available` was
+  expected, once, on 2026-12-15 UTC. The Claude test failed in one full local
+  suite run after 2,006 ms and passed three isolated runs. The Codex test
+  failed after 80 ms on the first `main` CI attempt at `04a61262` and passed on
+  retry. That CI run included a test that started 94 CLI processes at once,
+  since bounded to eight; the local run did not. Whether either failure is
+  CPU contention or a race in the stub is **hypothesis, unmeasured**.
+  [CI run](https://github.com/davisbuilds/agentmonitor/actions/runs/49447859927/attempts/1)
+- **Revisit when** — Either test fails again. Capture the snapshot's error
+  message in the assertion so the next failure says which step failed.
+
+#### Test servers that bind every interface can be answered by another process
+
+- **What** — 15 test files start their server with `listen(0)`, which binds
+  every interface, and then request `127.0.0.1` on that port.
+- **Why or evidence** — In one full local suite run on 2026-12-15 UTC, all five
+  tests in `tests/v2-trace-quality-api.test.ts` received HTTP 401 within
+  milliseconds. The app has no 401 response. That another local process held
+  the same port on the loopback address is **hypothesis, unmeasured**; the next
+  run passed.
+- **Next** — Bind test servers to `127.0.0.1`, as the quota poll tests already
+  do.
 
 #### Watcher live tests miss a chokidar event under load
 - **What**: `tests/watcher-service-live.test.ts` (`a file created after the
