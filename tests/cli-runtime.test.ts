@@ -23,6 +23,9 @@ process.env.AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED = 'false';
 process.env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED = 'false';
 
 const CLI_ENTRYPOINT = process.env.AGENTMONITOR_TEST_CLI_ENTRYPOINT?.trim() || 'src/cli.ts';
+// WHY: Lifecycle tests wait on the child's own events. This deadline only stops a hung child; on a
+// loaded runner a refusal or shutdown that normally takes 200 ms has taken over 3 s.
+const HANG_GUARD_MS = 30_000;
 
 function cliInvocation(args: string[]): string[] {
   const loader = CLI_ENTRYPOINT.endsWith('.ts') ? ['--import', 'tsx'] : [];
@@ -61,10 +64,10 @@ async function allocatePort(): Promise<number> {
 }
 
 async function waitForHealth(baseUrl: string, child: ChildProcessWithoutNullStreams, ready = false): Promise<void> {
-  const deadline = performance.now() + 10_000;
+  const deadline = performance.now() + HANG_GUARD_MS;
   let lastError: unknown;
 
-  while (performance.now() < deadline) {
+  for (;;) {
     if (child.exitCode !== null) {
       throw new Error(`serve exited early with ${child.exitCode}`);
     }
@@ -78,6 +81,7 @@ async function waitForHealth(baseUrl: string, child: ChildProcessWithoutNullStre
     } catch (error) {
       lastError = error;
     }
+    if (performance.now() >= deadline) break;
     await delay(100);
   }
 
@@ -87,22 +91,25 @@ async function waitForHealth(baseUrl: string, child: ChildProcessWithoutNullStre
 async function stopChild(child: ChildProcessWithoutNullStreams): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.kill('SIGTERM');
-  await waitForChildExit(child, 5_000).catch(() => undefined);
+  await waitForChildExit(child).catch(() => undefined);
 }
 
 async function waitForChildExit(
   child: ChildProcessWithoutNullStreams,
-  timeoutMs = 3_000,
+  timeoutMs = HANG_GUARD_MS,
 ): Promise<ChildExit> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return { code: child.exitCode, signal: child.signalCode };
   }
 
   const result = await new Promise<ChildExit | null>((resolve) => {
-    const timeout = setTimeout(() => {
+    // WHY: After the host sleeps, timers run before pending I/O. Waiting one more turn lets an exit
+    // that happened during the pause be read before the deadline counts as a hang.
+    const timeout = setTimeout(() => setImmediate(() => {
       child.off('close', onClose);
-      resolve(null);
-    }, timeoutMs);
+      const exited = child.exitCode !== null || child.signalCode !== null;
+      resolve(exited ? { code: child.exitCode, signal: child.signalCode } : null);
+    }), timeoutMs);
     const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(timeout);
       resolve({ code, signal });
@@ -116,9 +123,14 @@ async function waitForChildExit(
   });
   if (result) return result;
 
-  child.kill('SIGKILL');
+  try {
+    process.kill(-(child.pid ?? 0), 'SIGKILL');
+  } catch {
+    child.kill('SIGKILL');
+  }
   if (child.exitCode === null && child.signalCode === null) {
-    await new Promise<void>((resolve) => child.once('close', () => resolve()));
+    // WHY: A surviving grandchild that inherited stdio keeps `close` pending forever.
+    await new Promise<void>((resolve) => child.once('exit', () => resolve()));
   }
   throw new Error(`Child did not exit within ${timeoutMs}ms and required SIGKILL`);
 }
@@ -340,10 +352,17 @@ test('serve rejects a second live runtime targeting the same database', async ()
   try {
     await waitForHealth(`http://127.0.0.1:${firstPort}`, first);
     second = spawnDirectServe(env, secondPort);
-    second.stdout.on('data', chunk => { secondStdout += chunk.toString(); });
+    const started = new Promise<never>((_resolve, reject) => {
+      second?.stdout.on('data', chunk => {
+        secondStdout += chunk.toString();
+        if (secondStdout.includes('AgentMonitor listening')) {
+          reject(new Error(`second runtime started instead of being refused: ${secondStdout}`));
+        }
+      });
+    });
     second.stderr.on('data', chunk => { secondStderr += chunk.toString(); });
 
-    const result = await waitForChildExit(second);
+    const result = await Promise.race([waitForChildExit(second), started]);
     assert.equal(result.code, 1);
     assert.equal(result.signal, null);
     assert.equal(secondStdout, '');
@@ -374,7 +393,7 @@ test('SIGTERM stops accepting SSE reconnects and permits immediate same-DB resta
   try {
     await waitForHealth(`http://127.0.0.1:${port}`, first);
     const stream = await fetch(`http://127.0.0.1:${port}/api/stream`, {
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(HANG_GUARD_MS)]),
     });
     assert.equal(stream.status, 200);
 
@@ -516,6 +535,9 @@ test('serve runs direct HTTP by default without invoking Portless, and opts in v
     cwd: process.cwd(),
     env,
     stdio: 'pipe',
+    // WHY: A hung shutdown leaves Portless and the runtime behind it; their own process group lets
+    // the hang guard kill all three.
+    detached: true,
   });
   let stdout = '';
   child.stdout.on('data', chunk => { stdout += chunk.toString(); });
@@ -532,13 +554,16 @@ test('serve runs direct HTTP by default without invoking Portless, and opts in v
     ]);
     assert.equal(portlessArgs.includes('--no-portless'), true);
     assert.equal(portlessArgs.includes('--portless'), false);
+
+    child.kill('SIGTERM');
+    const stopped = await waitForChildExit(child);
+    assert.deepEqual(stopped, { code: 0, signal: null }, 'Portless-backed serve should shut down cleanly');
   } finally {
     await stopChild(child);
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 
   assert.match(stdout, /Dashboard: https:\/\/agentmonitor\.localhost\/app\//);
-  assert.equal(child.exitCode, 0, 'Portless-backed serve should shut down cleanly');
 });
 
 test('health exits 3 when the server is unavailable', () => {
