@@ -55,7 +55,7 @@ export function registerWarehouseCommands(): void {
     async handler(ctx, args) {
       const options = parseWarehousePublishArgs(args);
       const emitJson = ctx.global.json || options.json;
-      const { db, closeDb } = await (options.dryRun ? initReadOnlyDb() : initWriteDb());
+      const { db, closeDb } = await (options.dryRun ? initReadOnlyDb() : initWriteDb({ create: false }));
       try {
         const { config } = await import('../../config.js');
         const { ensureSessionTraceSummaryBackfill, hasPendingSessionTraceSummaryBackfill } = await import('../../trace-quality/summary.js');

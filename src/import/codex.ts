@@ -4,8 +4,8 @@ import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent } from '../contracts/event-contract.js';
 import { findSubagentBoundary, isInheritedSubagentLine } from '../parser/codex-subagent-boundary.js';
-import { decodeCodexSessionId, decodeCodexTokenCount, type CodexTokenUsageFields } from '../parser/shared-decoders.js';
-import { pricingRegistry } from '../pricing/index.js';
+import { decodeCodexSessionId, decodeCodexThreadSpeed, decodeCodexTokenCount, type CodexTokenUsageFields } from '../parser/shared-decoders.js';
+import { pricingRegistry, type UsageSpeed } from '../pricing/index.js';
 import { parsePatchMeta } from '../otel/parser.js';
 import { discoverCodexRolloutFilesRecursive } from '../util/file-discovery.js';
 import { normalizeCodexSessionId } from '../util/codex-session-id.js';
@@ -67,6 +67,7 @@ interface CodexUsageRecord {
   thread: CodexUsage3;
   model?: string;
   model_source?: 'turn_context' | 'config';
+  speed?: UsageSpeed;
 }
 
 function usage3(value: unknown): CodexUsage3 | undefined {
@@ -269,6 +270,7 @@ export function parseCodexFile(
   let compactionsUnbilled = 0;
   let currentModel = defaultModel;
   let currentModelSource: 'turn_context' | 'config' | undefined = defaultModel ? 'config' : undefined;
+  let currentSpeed: UsageSpeed | undefined;
 
   /**
    * Bill the held compactions when the counter's gap to the thread total grew
@@ -295,7 +297,9 @@ export function parseCodexFile(
   function pushRequest(record: CodexUsageRecord, usageSource: 'request' | 'compaction'): void {
     const uncached = Math.max(0, record.usage.input - record.usage.cached);
     const costUsd = record.model
-      ? pricingRegistry.calculate(record.model, { input: uncached, output: record.usage.output, cacheRead: record.usage.cached }, record.timestamp)
+      ? pricingRegistry.calculate(record.model, {
+          input: uncached, output: record.usage.output, cacheRead: record.usage.cached, speed: record.speed,
+        }, record.timestamp)
       : undefined;
     const eventId = crypto
       .createHash('sha256')
@@ -311,6 +315,7 @@ export function parseCodexFile(
       tokens_in: uncached,
       tokens_out: record.usage.output,
       cache_read_tokens: record.usage.cached,
+      speed: record.speed,
       model: record.model,
       cost_usd: costUsd ?? undefined,
       cost_source: costUsd != null ? 'estimated' : undefined,
@@ -372,6 +377,14 @@ export function parseCodexFile(
       continue;
     }
 
+    const settings = decodeCodexThreadSpeed(line);
+    if (settings) {
+      // WHY: Copied parent history can hold the parent's settings, which do not apply to this thread.
+      const own = settings.threadId === undefined ? !inherited : normalizeCodexSessionId(settings.threadId) === sessionId;
+      if (own) currentSpeed = settings.speed;
+      continue;
+    }
+
     if (line.type === 'token_usage_record') {
       const record = asUsageRecord(line);
       if (!record || normalizeCodexSessionId(record.thread_id) !== sessionId) continue;
@@ -379,7 +392,7 @@ export function parseCodexFile(
       if (!inherited && instrument === 'request' && !billedResponses.has(record.response_id)) {
         billedResponses.add(record.response_id);
         pushRequest(
-          { ...record, model: currentModel, model_source: currentModelSource },
+          { ...record, model: currentModel, model_source: currentModelSource, speed: currentSpeed },
           namedCompactions.has(record.response_id) ? 'compaction' : 'request',
         );
       }
@@ -392,7 +405,7 @@ export function parseCodexFile(
       const responseId = typeof line.payload.compaction_response_id === 'string' ? line.payload.compaction_response_id : undefined;
       if (!responseId || billedResponses.has(responseId) || pendingCompactions.some(r => r.response_id === responseId)) continue;
       const record = usageRecords.get(responseId);
-      if (record) pendingCompactions.push({ ...record, model: currentModel, model_source: currentModelSource });
+      if (record) pendingCompactions.push({ ...record, model: currentModel, model_source: currentModelSource, speed: currentSpeed });
       else compactionsUnbilled++;
       continue;
     }
@@ -446,6 +459,7 @@ export function parseCodexFile(
             input: deltaInputUncached,
             output: deltaOut,
             cacheRead: deltaCacheRead,
+            speed: currentSpeed,
           }, line.timestamp)
         : undefined;
 
@@ -458,6 +472,7 @@ export function parseCodexFile(
         tokens_in: deltaInputUncached,
         tokens_out: deltaOut,
         cache_read_tokens: deltaCacheRead,
+        speed: currentSpeed,
         model: currentModel,
         cost_usd: costUsd ?? undefined,
         cost_source: costUsd != null ? 'estimated' : undefined,

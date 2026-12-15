@@ -1,7 +1,7 @@
 import type { Database } from 'better-sqlite3';
 import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { getDb } from './connection.js';
-import { pendingCostEventsTable } from './pending-cost-index.js';
+import { CODEX_TOOL_RESULT_ROWS, codexToolResultEventsTable, pendingCostEventsTable } from './events-index-hints.js';
 import { decodeSearchCursor } from './search-cursor.js';
 import { config } from '../config.js';
 import {
@@ -105,7 +105,8 @@ import { inferProjectionCapabilities } from '../live/projector.js';
 import { effectiveLiveStatus, effectiveLiveStatusSql } from '../live/live-status.js';
 import { RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { sqlStringList } from '../util/sql-literals.js';
-import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS } from '../pricing/index.js';
+import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS, type UsageSpeed } from '../pricing/index.js';
+import { eventSpeedExpr } from './event-speed.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import { codexInterruptionCondition } from './codex-interruption.js';
 import { computeOccupancy } from '../pricing/context-windows.js';
@@ -2625,21 +2626,25 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
   const byAgent = new Map<string, ToolOutcomeTally>();
   const codexIds = listed.filter(row => row.agent === 'codex').map(row => row.id);
   const codexIdsWithEvents = new Set<string>();
-  const seenCodexOutcomeKeys = new Set<string>();
+  const seenBySession = new Map<string, { calls: Set<string>; sources: Set<string> }>();
+  const seenFor = (sessionId: string) => {
+    let seen = seenBySession.get(sessionId);
+    if (!seen) {
+      seen = { calls: new Set(), sources: new Set() };
+      seenBySession.set(sessionId, seen);
+    }
+    return seen;
+  };
   for (let i = 0; i < codexIds.length; i += 500) {
     const chunk = codexIds.slice(i, i + 500);
-    // WHY: +event_type and ORDER BY +id keep SQLite on idx_events_session_reconcile instead of scanning idx_events_event_type.
+    // WHY: SQLite does not pick the partial tool-result index on its own, and a query only qualifies for it when its WHERE repeats the index's terms.
     const eventRows = db.prepare(`
       SELECT id, event_id, session_id, status, json_extract(metadata, '$.call_id') AS call_id
-      FROM events
+      FROM ${codexToolResultEventsTable(db)}
       WHERE session_id IN (${chunk.map(() => '?').join(', ')})
-        AND agent_type = 'codex'
-        AND source = 'otel'
-        AND +event_type = 'tool_use'
+        AND ${CODEX_TOOL_RESULT_ROWS}
         AND status IN ('success', 'error')
-        AND instr(metadata, 'codex.tool_result') > 0
-        AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-      ORDER BY +id
+      ORDER BY id
     `).all(...chunk) as Array<{
       id: number;
       event_id: string | null;
@@ -2650,19 +2655,18 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     for (const row of eventRows) {
       const session = sessionById.get(row.session_id);
       if (!session || session.agent !== 'codex') continue;
-      const key = session.id;
-      codexIdsWithEvents.add(key);
+      codexIdsWithEvents.add(session.id);
+      const seen = seenFor(session.id);
       if (typeof row.call_id === 'string' && row.call_id.length > 0) {
-        const callKey = `${key}\u0000call:${row.call_id}`;
-        if (seenCodexOutcomeKeys.has(callKey)) continue;
-        seenCodexOutcomeKeys.add(callKey);
-        seenCodexOutcomeKeys.add(`${key}\u0000src:${row.call_id}`);
-        seenCodexOutcomeKeys.add(`${key}\u0000src:${row.call_id}:result`);
+        if (seen.calls.has(row.call_id)) continue;
+        seen.calls.add(row.call_id);
+        seen.sources.add(row.call_id);
+        seen.sources.add(`${row.call_id}:result`);
       }
       if (typeof row.event_id === 'string' && row.event_id.length > 0) {
-        seenCodexOutcomeKeys.add(`${key}\u0000src:${row.event_id}`);
+        seen.sources.add(row.event_id);
       }
-      seenCodexOutcomeKeys.add(`${key}\u0000src:codex-event:${row.id}`);
+      seen.sources.add(`codex-event:${row.id}`);
       const tally = byAgent.get('codex') ?? { results: 0, errors: 0 };
       tally.results += 1;
       if (row.status === 'error') tally.errors += 1;
@@ -2716,7 +2720,7 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
     for (const row of itemRows) {
       const session = sessionById.get(row.session_id);
       if (!session) continue;
-      const key = session.id;
+      const seen = seenFor(session.id);
       const sourceId = typeof row.source_item_id === 'string' && row.source_item_id.length > 0
         ? row.source_item_id
         : null;
@@ -2725,13 +2729,13 @@ function toolOutcomesByAgent(params: AnalyticsParams): Map<string, ToolOutcomeTa
         : sourceId?.endsWith(':result')
           ? sourceId.slice(0, -':result'.length)
           : sourceId;
-      if (sourceId && seenCodexOutcomeKeys.has(`${key}\u0000src:${sourceId}`)) continue;
-      if (explicitCallId && seenCodexOutcomeKeys.has(`${key}\u0000call:${explicitCallId}`)) continue;
-      if (sourceId) seenCodexOutcomeKeys.add(`${key}\u0000src:${sourceId}`);
+      if (sourceId && seen.sources.has(sourceId)) continue;
+      if (explicitCallId && seen.calls.has(explicitCallId)) continue;
+      if (sourceId) seen.sources.add(sourceId);
       if (explicitCallId) {
-        seenCodexOutcomeKeys.add(`${key}\u0000call:${explicitCallId}`);
-        seenCodexOutcomeKeys.add(`${key}\u0000src:${explicitCallId}`);
-        seenCodexOutcomeKeys.add(`${key}\u0000src:${explicitCallId}:result`);
+        seen.calls.add(explicitCallId);
+        seen.sources.add(explicitCallId);
+        seen.sources.add(`${explicitCallId}:result`);
       }
       const tally = byAgent.get('codex') ?? { results: 0, errors: 0 };
       tally.results += 1;
@@ -2938,7 +2942,7 @@ function gitToolCalls(
     CROSS JOIN tool_calls tc INDEXED BY idx_tc_session_id ON tc.session_id = b.id
     JOIN messages m ON m.id = tc.message_id
     WHERE ${sessionId ? 'b.id = @session' : `(b.started_at IS NULL OR julianday(b.started_at) <= julianday(@to))
-      AND (COALESCE(b.last_item_at, b.ended_at) IS NULL OR julianday(COALESCE(b.last_item_at, b.ended_at)) >= julianday(@from))`}
+      AND ((b.last_item_at IS NULL AND b.ended_at IS NULL) OR julianday(b.last_item_at) >= julianday(@from) OR julianday(b.ended_at) >= julianday(@from))`}
       AND ((tc.input_json LIKE '%git %' AND tc.input_json LIKE '%commit%') OR (tc.input_json LIKE '%gh %' AND tc.input_json LIKE '% create%') OR tc.tool_name LIKE '%create_pull_request')
       AND m.timestamp IS NOT NULL AND julianday(m.timestamp) BETWEEN julianday(@from) AND julianday(@to)
   `).all({ from, to, ...(sessionId ? { session: sessionId } : {}) }) as Array<{
@@ -2953,18 +2957,12 @@ function gitToolCalls(
     ORDER BY ordinal DESC, id DESC
     LIMIT 1
   `);
-  // WHY: +event_type and ORDER BY +id keep SQLite on idx_events_session_reconcile instead of scanning idx_events_event_type.
-  // The instr() check skips parsing the JSON of every other Codex tool event; metadata is always
-  // serialized without escaping ASCII, so it never rejects a match.
+  // WHY: SQLite does not pick the partial tool-result index on its own, and a query only qualifies for it when its WHERE repeats the index's terms.
   const codexEventResultsForSession = db.prepare(`
-    SELECT status, metadata, json_extract(metadata, '$.call_id') AS call_id FROM events
+    SELECT status, metadata, json_extract(metadata, '$.call_id') AS call_id FROM ${codexToolResultEventsTable(db)}
     WHERE session_id = ?
-      AND agent_type = 'codex'
-      AND source = 'otel'
-      AND +event_type = 'tool_use'
-      AND instr(metadata, 'codex.tool_result') > 0
-      AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
-    ORDER BY +id DESC
+      AND ${CODEX_TOOL_RESULT_ROWS}
+    ORDER BY id DESC
   `);
   const codexEventResultsBySession = new Map<string, Map<string, { status: string | null; metadata: string }>>();
   const codexEventResultOf = (sessionId: string, toolUseId: string): { status: string | null; metadata: string } | undefined => {
@@ -3391,8 +3389,10 @@ export function getSessionGitActivity(sessionId: string): SessionGitActivity {
     .get(sessionId) as { started_at: string | null; ended_at: string | null; last_item_at: string | null } | undefined;
   const start = session?.started_at ? Date.parse(session.started_at) : Number.NaN;
   if (!session || Number.isNaN(start)) return { commits: [], pull_requests: [] };
-  const endIso = session.ended_at ?? session.last_item_at;
-  const end = endIso ? Date.parse(endIso) : Date.now();
+  const ends = [session.ended_at, session.last_item_at]
+    .map(iso => (iso ? Date.parse(iso) : Number.NaN))
+    .filter(ms => !Number.isNaN(ms));
+  const end = ends.length > 0 ? Math.max(...ends) : Date.now();
   // WHY: Multiple sessions can compete for one commit, so restricting the candidate calls to one
   // session could misattribute it.
   const rows = commitRows(start - COMMIT_CALL_WINDOW_MS, end + COMMIT_CALL_WINDOW_MS, true);
@@ -3896,19 +3896,15 @@ function frictionSignals(targetIds: string[]): Map<string, FrictionSignal[]> {
       run: number; runStart: number | null; runAt: string | null; best: number; bestStart: number | null; bestAt: string | null;
     }>();
     const idSet = new Set(ids);
-    // WHY: +event_type keeps SQLite on idx_events_session_reconcile instead of scanning idx_events_event_type.
+    // WHY: SQLite does not pick the partial tool-result index on its own, and a query only qualifies for it when its WHERE repeats the index's terms.
     const eventOutcomes = db.prepare(`
       SELECT id, session_id, status, event_id,
         json_extract(metadata, '$.call_id') AS call_id,
         COALESCE(client_timestamp, CASE WHEN created_at GLOB '????-??-?? ??:??:??' THEN replace(created_at, ' ', 'T') || 'Z' ELSE created_at END) AS created_at
-      FROM events
+      FROM ${codexToolResultEventsTable(db)}
       WHERE session_id IN (${marks(ids)})
-        AND agent_type = 'codex'
-        AND source = 'otel'
-        AND +event_type = 'tool_use'
+        AND ${CODEX_TOOL_RESULT_ROWS}
         AND status IN ('success', 'error')
-        AND instr(metadata, 'codex.tool_result') > 0
-        AND json_extract(metadata, '$.otel_event_name') = 'codex.tool_result'
       ORDER BY COALESCE(client_timestamp, created_at, ''), +id
     `).all(...ids) as Array<{
       id: number; session_id: string; status: string; event_id: string | null; call_id: string | null; created_at: string | null;
@@ -4391,6 +4387,7 @@ interface UsageDbRow {
   cache_write_tokens: number;
   /** The part of cache_write_tokens written for 1 hour, which bills higher. */
   cache_write_1h_tokens: number;
+  speed: UsageSpeed | null;
   timestamp: string | null;
 }
 
@@ -4642,7 +4639,12 @@ function usageRowsToSummaryValues(rows: UsageRow[]): {
 
 /** The usage-bearing rows every Usage rollup is computed from. */
 /** `extraConditions` narrow the rows further, over alias `e`, binding `extraValues` in order. */
-export function usageRowsStatement(params: UsageParams = {}, extraConditions: string[] = [], extraValues: unknown[] = []): { sql: string; values: unknown[] } {
+export function usageRowsStatement(
+  params: UsageParams = {},
+  extraConditions: string[] = [],
+  extraValues: unknown[] = [],
+  db: Database = getDb(),
+): { sql: string; values: unknown[] } {
   const filter = buildUsageFilterState(params, 'e', { windowLeads: true });
   const usageWhere = [
     ...filter.conditions,
@@ -4664,6 +4666,7 @@ export function usageRowsStatement(params: UsageParams = {}, extraConditions: st
       COALESCE(e.cache_read_tokens, 0) as cache_read_tokens,
       COALESCE(e.cache_write_tokens, 0) as cache_write_tokens,
       COALESCE(e.cache_write_1h_tokens, 0) as cache_write_1h_tokens,
+      ${eventSpeedExpr(db, 'e')} as speed,
       ${timestampExpr} as timestamp
     FROM events e
     WHERE ${usageWhere}
@@ -4683,7 +4686,7 @@ export function getUsageRows(
   extraValues: unknown[] = [],
   db: Database = getDb(),
 ): UsageRow[] {
-  const statement = usageRowsStatement(params, extraConditions, extraValues);
+  const statement = usageRowsStatement(params, extraConditions, extraValues, db);
   const rows = db.prepare(statement.sql).all(...statement.values) as UsageDbRow[];
 
   const selected: UsageRow[] = [];
@@ -4752,6 +4755,7 @@ function estimateCacheSavings(row: UsageRow): number {
     output: row.tokens_out,
     cacheRead: row.cache_read_tokens,
     cacheWrite: row.cache_write_tokens,
+    speed: row.speed,
   }, row.timestamp);
   if (!rates) return 0;
   const cacheWrite1h = Math.min(Math.max(row.cache_write_1h_tokens, 0), row.cache_write_tokens);

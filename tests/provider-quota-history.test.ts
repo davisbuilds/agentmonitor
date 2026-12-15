@@ -172,17 +172,29 @@ test('additive migration leaves legacy history untouched and does not infer old 
 });
 
 
-test('a failed collector switch preserves last-good display but ends source continuity', () => {
+test('a failure from another collector keeps the reading and its history, and a later success switches source', () => {
   write(0, { source: 'codex-statusline', account_key: 'same', primary: { used_percent: 40 } });
-  write(1, { source: 'codex-app-server', account_key: 'same', status: 'error', buckets: undefined });
+  write(1, { source: 'codex-app-server', account_key: 'same', status: 'error', buckets: undefined, error_message: 'poll failed' });
+  assert.equal(quota().status, 'available');
+  assert.equal(quota().source, 'codex-statusline');
+  assert.equal(quota().error_message, 'poll failed');
+  assert.equal(quota().updated_at, at(1));
   assert.equal(quota().buckets[0].used_percent, 40);
   assert.equal(quota().primary?.used_percent, 40);
   assert.equal(quota().buckets[0].observed_at, at(0));
-  assert.equal(quota().stale, true);
+  assert.deepEqual(history().map(row => [row.source, row.end_reason]), [['codex-statusline', null]]);
   write(2, { account_key: 'same' });
   assert.equal(history().length, 2);
   assert.equal(history()[0].end_reason, 'context_changed');
   assert.equal(history()[1].source, 'codex-app-server');
+});
+
+test('a failure from another collector that names a different account does not keep the old reading', () => {
+  write(0, { source: 'codex-statusline', account_key: 'first', primary: { used_percent: 40 } });
+  write(1, { source: 'codex-app-server', account_key: 'second', status: 'error', buckets: undefined });
+  assert.equal(quota().status, 'error');
+  assert.deepEqual(quota().buckets, []);
+  assert.equal(quota().primary, null);
 });
 
 

@@ -45,6 +45,24 @@ export function quotaShowsWindows(row: QuotaMonitorData): boolean {
 }
 
 /**
+ * The error of a refresh that failed after an available reading was taken: another
+ * collector for the same provider failed, and the reading itself is still current.
+ */
+export function quotaRefreshFailure(row: QuotaMonitorData): { message: string; tried_at: string } | null {
+  if (row.status !== 'available' || !row.error_message || !row.updated_at || !row.windows_observed_at) return null;
+  return Date.parse(row.updated_at) > Date.parse(row.windows_observed_at)
+    ? { message: row.error_message, tried_at: row.updated_at } : null;
+}
+
+/** The popover's footer: when the reading was taken, or when a failed refresh was last tried. */
+export function quotaUpdatedLine(row: QuotaMonitorData): { label: 'updated' | 'last tried'; at: string } | null {
+  if (!row.updated_at) return null;
+  if (row.status === 'error' && row.stale) return { label: 'last tried', at: row.updated_at };
+  if (quotaRefreshFailure(row)) return { label: 'updated', at: row.windows_observed_at! };
+  return { label: 'updated', at: row.updated_at };
+}
+
+/**
  * One entry per provider with a usable snapshot, for the header pill: the
  * provider's name and what is left of its most-used window.
  */

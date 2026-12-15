@@ -3,7 +3,7 @@ import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
 import { suspendModelUseRollup } from './model-use-rollup.js';
 import { writeRollbackCopy } from './backup.js';
-import { forgetPendingCostIndex } from './pending-cost-index.js';
+import { CODEX_TOOL_RESULT_ROWS, forgetEventsIndexes } from './events-index-hints.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import { REPARSE_REQUESTED_HASH } from './reparse-marker.js';
@@ -156,7 +156,8 @@ function initSchemaLocked(db: Database, target: number): void {
       study_id TEXT,
       study TEXT,
       cost_source TEXT CHECK (cost_source IN ('reported', 'estimated')),
-      source_ref TEXT
+      source_ref TEXT,
+      speed TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_events_event_type ON events(event_type);
@@ -418,6 +419,10 @@ function initSchemaLocked(db: Database, target: number): void {
   if (!eventColumns.has('source_ref')) {
     db.exec('ALTER TABLE events ADD COLUMN source_ref TEXT');
   }
+  // WHY: A Fast-mode request bills at premium rates, so a recalculation needs to know which rows ran fast.
+  if (!eventColumns.has('speed')) {
+    db.exec('ALTER TABLE events ADD COLUMN speed TEXT');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_events_study_id ON events(study_id) WHERE study_id IS NOT NULL');
 
   const providerQuotaColumns = new Set<string>(
@@ -547,7 +552,8 @@ function initSchemaLocked(db: Database, target: number): void {
         study_id TEXT,
         study TEXT,
         cost_source TEXT CHECK (cost_source IN ('reported', 'estimated')),
-        source_ref TEXT
+        source_ref TEXT,
+        speed TEXT
       );
 
       INSERT INTO events_migrated (
@@ -555,7 +561,7 @@ function initSchemaLocked(db: Database, target: number): void {
         status, tokens_in, tokens_out, branch, project, duration_ms,
         created_at, client_timestamp, metadata, payload_truncated,
         model, cost_usd, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, source, study_id, study,
-        cost_source, source_ref
+        cost_source, source_ref, speed
       )
       SELECT
         id, event_id, schema_version, session_id, agent_type, event_type, tool_name,
@@ -564,7 +570,7 @@ function initSchemaLocked(db: Database, target: number): void {
         model, cost_usd,
         COALESCE(cache_read_tokens, 0), COALESCE(cache_write_tokens, 0), COALESCE(cache_write_1h_tokens, 0),
         COALESCE(source, 'api'), study_id, study,
-        cost_source, source_ref
+        cost_source, source_ref, speed
       FROM events;
 
       DROP TABLE events;
@@ -589,7 +595,7 @@ function initSchemaLocked(db: Database, target: number): void {
   // equality lookups.
   const usageCovering = db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'idx_events_usage_covering'`)
     .get() as { sql: string } | undefined;
-  if (usageCovering && !usageCovering.sql.includes('cache_write_1h_tokens')) {
+  if (usageCovering && !/\bspeed\b/.test(usageCovering.sql)) {
     db.exec('DROP INDEX idx_events_usage_covering');
   }
   db.exec(`
@@ -599,6 +605,9 @@ function initSchemaLocked(db: Database, target: number): void {
     DROP INDEX IF EXISTS idx_events_created_model;
     CREATE INDEX IF NOT EXISTS idx_events_session_reconcile
       ON events(session_id, agent_type, source);
+    CREATE INDEX IF NOT EXISTS idx_events_codex_tool_results
+      ON events(session_id, status, event_id, json_extract(metadata, '$.call_id'))
+      WHERE ${CODEX_TOOL_RESULT_ROWS};
     DROP INDEX IF EXISTS idx_events_codex_import_usage_session_ts;
     CREATE INDEX IF NOT EXISTS idx_events_import_usage_session_ts
       ON events(session_id, agent_type, datetime(COALESCE(client_timestamp, created_at)))
@@ -626,7 +635,8 @@ function initSchemaLocked(db: Database, target: number): void {
         tokens_out,
         cache_read_tokens,
         cache_write_tokens,
-        cache_write_1h_tokens
+        cache_write_1h_tokens,
+        speed
       )
       WHERE (source IS NULL OR source != 'benchmark')
         AND (
@@ -1159,7 +1169,7 @@ export function initSchema(db = getDb(), options: { targetVersion?: number } = {
   } finally {
     claim?.release();
   }
-  forgetPendingCostIndex(db);
+  forgetEventsIndexes(db);
 }
 
 // WHY: Indexing raw JSON made formatting keys such as type and text match every message.
@@ -1251,7 +1261,7 @@ const REQUIRED_SCHEMA_TABLES = [
 const REQUIRED_SCHEMA_NAMES = sqlStringList([
   ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,
   'messages_search', 'messages_fts', 'idx_bs_file_path', 'idx_events_cost_pending',
-  'idx_retired_session_aliases_canonical',
+  'idx_retired_session_aliases_canonical', 'idx_events_codex_tool_results',
 ]);
 
 function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): boolean {
@@ -1271,12 +1281,14 @@ function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): b
     && /\bparser_version\s+INTEGER\b/i.test(stored('watched_files') ?? '')
     && /\bparser_version\s+INTEGER\b/i.test(stored('import_state') ?? '')
     && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
+    && /\bspeed\s+TEXT\b/i.test(stored('events') ?? '')
     && ITEM_REFERENCE_COLUMNS.every(column => new RegExp(`\\b${column}\\s+(INTEGER|TEXT)\\b`, 'i').test(stored('session_items') ?? ''))
     && /\bagent_handle\s+TEXT\b/i.test(stored('browsing_sessions') ?? '')
     && /\bsubagent_handle\s+TEXT\b/i.test(stored('tool_calls') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
     && hasIndex('idx_retired_session_aliases_canonical', 'retired_session_aliases')
+    && hasIndex('idx_events_codex_tool_results', 'events')
     && !hasLegacyExportForeignKeys(stored('trace_quality_export_state'));
 }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { QuotaMonitorData, QuotaMonitorWindow } from './api/client';
-import { quotaPillEntries, quotaPillLabel, quotaShowsWindows } from './quota-pill';
+import { quotaPillEntries, quotaPillLabel, quotaRefreshFailure, quotaShowsWindows, quotaUpdatedLine } from './quota-pill';
 
 function win(used: number, minutes = 300): QuotaMonitorWindow {
   return { used_percent: used, remaining_percent: 100 - used, resets_at: null, window_minutes: minutes };
@@ -86,6 +86,34 @@ describe('a stale quota reading', () => {
   });
 });
 
+describe('a failed refresh from another collector', () => {
+  const read = '2026-11-11T10:00:00.000Z';
+  const tried = '2026-11-11T10:05:00.000Z';
+
+  it('keeps an available reading current and reports the failure beside it', () => {
+    const reading = row('claude', {
+      primary: win(25), stale: false, updated_at: tried, windows_observed_at: read,
+      error_message: 'Claude quota request failed.',
+    });
+    expect(quotaPillEntries([reading])[0].stale).toBe(false);
+    expect(quotaRefreshFailure(reading)).toEqual({ message: 'Claude quota request failed.', tried_at: tried });
+    expect(quotaUpdatedLine(reading)).toEqual({ label: 'updated', at: read });
+  });
+
+  it('reports nothing when the message was written with the reading itself', () => {
+    const codex = row('codex', { primary: win(25), updated_at: read, windows_observed_at: read, error_message: 'rate_limit_reached' });
+    expect(quotaRefreshFailure(codex)).toBeNull();
+    expect(quotaUpdatedLine(codex)).toEqual({ label: 'updated', at: read });
+  });
+
+  it('leaves a failure of the reading\'s own collector to the stale notice', () => {
+    const failed = row('codex', {
+      status: 'error', stale: true, primary: win(40), updated_at: tried, windows_observed_at: read, error_message: 'timeout',
+    });
+    expect(quotaRefreshFailure(failed)).toBeNull();
+    expect(quotaUpdatedLine(failed)).toEqual({ label: 'last tried', at: tried });
+  });
+});
 
 describe('separate quota pools', () => {
   const bucket = (id: string, used: number | null, amount: number | null = null) => ({

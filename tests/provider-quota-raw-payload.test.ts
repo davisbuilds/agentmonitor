@@ -164,43 +164,45 @@ describe('sanitizeProviderQuotaRawPayload allowlist and byte cap', () => {
     assert.equal(MAX_PROVIDER_QUOTA_RAW_PAYLOAD_BYTES, 4096);
   });
 
-  test('writeProviderQuotaSnapshot enforces allowlist on write and re-sanitizes lastGood.raw_payload carry-forward', () => {
-    const db = getDb();
-    upsertProviderQuotaSnapshot({
-      provider: 'claude',
-      status: 'available',
-      source: 'claude-statusline',
-      updated_at: '2026-12-01T10:00:00.000Z',
-      primary: { used_percent: 15, resets_at: 1780000000, window_minutes: 300 },
-      raw_payload: {
-        version: '2.1.300',
-        session_id: 'must-not-persist',
-        prompt: 'secret prompt text',
-        rate_limits: { five_hour: { used_percentage: 15, resets_at: 1780000000 } },
-      },
+  for (const failingSource of ['claude-statusline', 'claude-oauth-usage']) {
+    test(`writeProviderQuotaSnapshot enforces allowlist on write and re-sanitizes the kept raw_payload after a ${failingSource} failure`, () => {
+      const db = getDb();
+      upsertProviderQuotaSnapshot({
+        provider: 'claude',
+        status: 'available',
+        source: 'claude-statusline',
+        updated_at: '2026-12-01T10:00:00.000Z',
+        primary: { used_percent: 15, resets_at: 1780000000, window_minutes: 300 },
+        raw_payload: {
+          version: '2.1.300',
+          session_id: 'must-not-persist',
+          prompt: 'secret prompt text',
+          rate_limits: { five_hour: { used_percentage: 15, resets_at: 1780000000 } },
+        },
+      });
+
+      const firstRow = db.prepare('SELECT raw_payload FROM provider_quotas WHERE provider = ?').get('claude') as { raw_payload: string };
+      assert.equal(firstRow.raw_payload.includes('must-not-persist'), false);
+      assert.equal(firstRow.raw_payload.includes('secret prompt text'), false);
+      assert.equal(JSON.parse(firstRow.raw_payload).version, '2.1.300');
+
+      db.prepare('UPDATE provider_quotas SET raw_payload = ? WHERE provider = ?').run(
+        JSON.stringify({ version: '2.1.300', legacy_secret: 'must-be-stripped-on-carry-forward' }),
+        'claude',
+      );
+
+      upsertProviderQuotaSnapshot({
+        provider: 'claude',
+        status: 'error',
+        source: failingSource,
+        updated_at: '2026-12-01T10:05:00.000Z',
+        error_message: 'timeout',
+      });
+
+      const carriedRow = db.prepare('SELECT raw_payload FROM provider_quotas WHERE provider = ?').get('claude') as { raw_payload: string };
+      assert.deepEqual(JSON.parse(carriedRow.raw_payload), { version: '2.1.300' });
     });
-
-    const firstRow = db.prepare('SELECT raw_payload FROM provider_quotas WHERE provider = ?').get('claude') as { raw_payload: string };
-    assert.equal(firstRow.raw_payload.includes('must-not-persist'), false);
-    assert.equal(firstRow.raw_payload.includes('secret prompt text'), false);
-    assert.equal(JSON.parse(firstRow.raw_payload).version, '2.1.300');
-
-    db.prepare('UPDATE provider_quotas SET raw_payload = ? WHERE provider = ?').run(
-      JSON.stringify({ version: '2.1.300', legacy_secret: 'must-be-stripped-on-carry-forward' }),
-      'claude',
-    );
-
-    upsertProviderQuotaSnapshot({
-      provider: 'claude',
-      status: 'error',
-      source: 'claude-oauth-usage',
-      updated_at: '2026-12-01T10:05:00.000Z',
-      error_message: 'timeout',
-    });
-
-    const carriedRow = db.prepare('SELECT raw_payload FROM provider_quotas WHERE provider = ?').get('claude') as { raw_payload: string };
-    assert.deepEqual(JSON.parse(carriedRow.raw_payload), { version: '2.1.300' });
-  });
+  }
 });
 
 describe('HTTP /api/provider-quotas body limits and route hardening', () => {

@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { config } from '../config.js';
+import { resolveAntigravityDir } from '../history-roots.js';
 import type { EventType } from '../contracts/event-contract.js';
 import { insertEvent, markStatsDirty, resolveEventGitBranch, truncateEventMetadata, type EventRow } from '../db/queries.js';
 import { pricingRegistry } from '../pricing/index.js';
@@ -27,7 +27,7 @@ import {
 const AGENT_TYPE = 'antigravity';
 
 function antigravityHome(dir?: string): string {
-  return dir ?? (process.env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim() || path.join(os.homedir(), '.gemini', 'antigravity-cli'));
+  return dir ?? resolveAntigravityDir();
 }
 
 export function discoverAntigravityLogs(
