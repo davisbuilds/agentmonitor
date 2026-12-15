@@ -16,6 +16,26 @@ below 200K.
 **Revisit when:** an ingested source exposes an authoritative numeric window or
 200K-versus-1M plan identity.
 
+## Keep one read worker free of slow reads (2026-12-14)
+
+**Decision:** the read pool classifies each named read by its recent duration
+(100 ms or more is bulk), lets bulk reads hold at most all but one worker, and
+dispatches queued quick reads before bulk ones. The default pool grows from three
+workers to four, so bulk reads keep the three they had.
+
+**Evidence:** on a 2026-12-14 snapshot of the local store, compiled servers
+alternated A/B over two rounds with unlimited client connections (Portless serves
+the app over HTTP/2). A 3 ms read issued while the Git view's three slow reads ran
+took 0.65-0.97 s; with the lane, 2-4 ms. During a warm Overview load the cheap
+cards (activity, projects, tools, agents, velocity, change markers) finished
+170-285 ms in; with the lane, 4-35 ms. The Overview's total stayed at about
+0.6 s, bounded by headlines. Reserving a worker out of three instead slowed the
+Git view from about 1.3 s to 1.8-2.2 s, since its three slow reads shared two
+workers. Server RSS after the runs rose about 100 MB with the fourth worker.
+
+**Revisit when:** a page's slow reads outnumber the bulk workers often enough to
+matter, or worker memory becomes a constraint.
+
 ## Serve Analytics reads from worker threads (2026-12-11)
 
 **Decision:** run the Analytics and Usage reads on a pool of `worker_threads`

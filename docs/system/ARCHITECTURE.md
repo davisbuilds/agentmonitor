@@ -52,11 +52,14 @@ stop listeners, timers, SSE clients, watchers, quota work, read workers, and
 SQLite before releasing ownership.
 
 The Analytics and Usage routes run their reads on a pool of worker threads
-(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 3). Each worker
+(`src/analytics/read-pool.ts`, `AGENTMONITOR_READ_WORKERS`, default 4). Each worker
 opens its own query-only connection, a WAL reader beside the main thread's writer,
 and runs the named reads in `src/analytics/read-tasks.ts`. A page's parallel
 requests therefore run side by side, and ingestion on the main thread does not
-wait behind them. Workers start on demand and exit after ten idle minutes,
+wait behind them. The pool learns how long each named read usually takes: reads
+over 100 ms are bulk and hold at most all but one worker, and a free worker takes
+the oldest quick read before any queued bulk read, so a page's cheap cards do not
+queue behind its slow ones. Workers start on demand and exit after ten idle minutes,
 returning their memory (each warm worker holds a few hundred MB). A read task must not write: the worker's connection rejects
 it, so the one write these routes need, the skill catalog snapshot refresh,
 runs on the main thread before dispatch. Without a running pool (tests, CLI, or
@@ -319,7 +322,10 @@ transcript reads while stale files still recover), yielding between files with
 `setImmediate`, honoring `AbortSignal`, and coordinating through
 `src/watcher/sync-coordinator.ts` so active/pending watcher files and active
 harness sweeps are skipped and watched Antigravity snapshots are not
-double-read. `amon import` acquires runtime ownership before opening the write
+double-read. A discovered transcript that is gone by the time its turn comes
+(deleted, or a Codex rollout replaced by its `.zst`) is reported with an
+`error` on that file's result, and the run continues with the remaining files
+and harnesses; the next pass picks up whatever replaced it. `amon import` acquires runtime ownership before opening the write
 database and refuses while a server owns the store (since the server already
 imports transcripts); `amon import --dry-run` and `amon sync sessions --dry-run`
 run read-only alongside a running server and preview pending `parser_upgrades`
@@ -646,7 +652,7 @@ Stored `cost_usd` is authoritative for an event, and `cost_source` says whose
 figure it is: `reported` by the producer, which a recalc never rewrites, or
 `estimated` from pricing metadata, which a recalc re-derives when rates change.
 Pricing metadata supplies estimates at ingestion/recalculation time and supports
-model aliases, date-aware schedules, and prompt-size tiers. Rates load once from
+model aliases, date-aware schedules, prompt-size tiers, and Fast-mode rates. Rates load once from
 the build, and startup prices any usage rows stored while their model had no
 rate. Claude Code reports cost on its own cost metric, so a token-metric row whose
 export also carries that cost gets a reported zero rather than a second,
@@ -660,6 +666,13 @@ storage to prevent cached tokens from being billed twice. `cache_write_1h_tokens
 is not a further bucket: it is the share of `cache_write_tokens` written to
 Anthropic's 1-hour cache, which bills at 2x input rather than 1.25x, so adding it
 to the other buckets counts those tokens twice.
+
+`events.speed` is `fast` on a request that ran in Fast mode, and null on one that
+ran at standard speed or did not record it. Every estimate must pass it to the
+pricing registry: a recalculation without it would silently halve a Fast cost.
+Only importers set it. A Codex request takes the tier its own thread's latest
+`thread_settings_applied` record put in force; settings in copied parent history
+belong to the parent.
 
 Claude and Codex can each produce both live OTEL usage and later imported
 transcript usage for the same session. Usage and stats reconcile that overlap at

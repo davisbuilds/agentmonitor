@@ -84,6 +84,8 @@ so later readers know what still needs checking.
   documents both roots. Sessions archived before their first ingestion, or
   before rebuilding a lost projection, can therefore be missed. This is a
   discovery gap, not evidence that previously ingested sessions are deleted.
+  A parser upgrade does not re-read archived sessions either, so a correction
+  like the Fast-mode repricing needs the manual step in OPERATIONS.
 - **Next**: cover both roots in event import, browser sync and verification
   discovery; test archive-before-first-import, moves between roots, compressed
   rollouts, exclusions and duplicate identity. Preserve existing session links.
@@ -265,6 +267,34 @@ credential fields.
   first request is billed one request at a time. The counter path also still
   leaves aborted-turn requests unbilled.
 
+#### A Claude transcript with a malformed line never records its import
+- **What**: `importClaudeBytes` (`src/harnesses/claude.ts`) writes
+  `import_state` only when the parse found no malformed line. A transcript
+  with one malformed line anywhere, not only a partial last line, takes the
+  insert-only path instead, so its import state is never committed.
+- **Why or evidence**: source inspection, 2026-12-14. Such a file is re-read
+  and re-parsed on every auto-import and sweep, the import scheduler logs
+  "did not commit import_state; backing off" for it on every attempt
+  indefinitely, and a parser upgrade is never recorded for it. How many
+  stored transcripts carry a malformed interior line is unmeasured.
+- **Decision needed**: whether a transcript whose malformed lines are all
+  before its last line should commit its import state (and reconcile, which
+  can delete rows the bad line no longer produces) or keep the insert-only
+  path while recording that it was seen, so the scheduler stops retrying.
+  Distinguish it from a partial last line, which is still being written.
+
+#### A file that grows during an unchanged-check is re-read on every pass
+- **What**: `isUnchanged` (`src/import/shared.ts`) refreshes the stored
+  `file_mtime` when the hash matches, but not `file_size`. When the file grew
+  between the stat and the read, the stored size stays stale, so
+  `isUnchangedOnDisk` never matches again and the file is re-read and
+  re-hashed on every later pass until its content changes.
+- **Why or evidence**: source inspection, 2026-12-14. Extra work only; stored
+  totals are unaffected. Frequency is unmeasured.
+- **Next**: pass the full stamp to `isUnchanged` and refresh `file_size` with
+  `file_mtime`, with a test that stats, grows the file, and checks the next
+  pass skips on disk.
+
 ### Pricing
 
 #### Verify historical GPT-5.6 Sol pricing
@@ -287,24 +317,16 @@ credential fields.
 - **Next** — Carry cache writes through the importer's usage accounting if Codex
   starts reporting nonzero values.
 
-#### Processing-service tier is not captured with usage events
-- **What**: cost estimation uses standard synchronous API rates. Event rows do not
-  record OpenAI Standard, Priority, Batch, or other processing-service tiers, so
-  the registry cannot select service-tier-specific pricing.
-- **Why it matters**: OpenAI renamed Priority processing Fast mode on 2026-07-30.
-  On 2026-12-14 its published rates were twice Standard for the GPT-5.6 and GPT-6
-  models, so Codex usage in Fast mode is understated by half. Do not infer the
-  tier from the model ID.
-- **Evidence (2026-12-14)**: Codex rollouts record the thread's requested tier as
-  `thread_settings.service_tier` in `event_msg/thread_settings_applied`, with the
-  value `priority` for Fast mode. A scan of one host's rollouts, compressed ones
-  included, found it from July 2026 on, changing within some threads. About 11% of
-  the cost with a recorded tier ran at `priority`, and about a quarter in
-  November. The parser lists that record as known-unused
-  (`src/parser/record-types.ts`). Whether the requested tier is always the billed
-  tier is unverified.
-- **Next**: Capture the tier on each usage row, add published Fast rates, and
-  backfill from retained rollouts. Usage before July 2026 has no recorded tier.
+#### Fast-mode pricing rests on the requested tier
+- **What**: A Codex request is priced Fast when its thread asked for that tier.
+  Whether OpenAI billed every such request as Fast is unverified. Batch and Flex
+  are priced at standard, and Codex OTEL exports carry no tier, so the live tail
+  of a Fast session reads low until import.
+- **Why it matters**: OpenAI's Fast rates are twice Standard on the GPT-5.6 and
+  GPT-6 models, so a request billed at another tier is wrong by that factor.
+- **Next**: Compare a Fast-mode period with OpenAI's own usage or billing figures
+  if they become available per request or per day. Read the tier from OTEL if
+  Codex starts exporting it.
 
 #### Imported Claude cost runs below Claude Code's own running cost, inside the main models
 - **What** — The 2026-10-27 comparison measured a few percent less imported
@@ -400,6 +422,49 @@ credential fields.
   in Stage A (`amon import` acquires exclusive runtime ownership and refuses
   while a server owns the store).
 
+#### The live items API orders by row id, not transcript order
+- **What**: `getSessionItems` (`src/db/v2-queries.ts`) pages and orders
+  session items by `id`, while the other item readers (trace quality, Git
+  result lookups) order by `ordinal, id`. An item inserted after a later one,
+  for example a live row written before an import fills an earlier gap, is
+  shown out of transcript order in the session viewer.
+- **Why or evidence**: source inspection, 2026-12-14. The `cursor` and
+  `before` values are item ids, and the client reads new items with `cursor`
+  as "after the newest id held". Ordering by `ordinal` under an id cursor
+  would skip or repeat items across pages. How often stored ids and ordinals
+  disagree is unmeasured.
+- **Decision needed**: whether to change the live items cursor contract to a
+  composite `(ordinal, id)` cursor (the frontend store and the `readers`
+  verification walk change with it), or keep id order and accept the
+  out-of-order display. Matters before any change that inserts items out of
+  ordinal order more often.
+
+#### `codex-import-twins` can no longer select anything
+- **What**: `prune-live-bloat --category codex-import-twins` finds a twin only
+  through a `rollout-` keyed browser row. The Codex native-identity migration
+  renamed or merged those rows into native-UUID sessions, so the category
+  selects nothing and `database storage --detailed` always reports zero
+  twins.
+- **Why or evidence**: source inspection of `src/db/live-bloat-codex-twins.ts`
+  and `src/db/migrations/codex-native-identity.ts`, 2026-12-14. A rollout row
+  the migration could not resolve keeps its `rollout-` id but also yields no
+  native identity, so it cannot form a twin either.
+- **Decision needed**: remove the category (and its storage report field and
+  CLI suggestion), or redefine it for whatever duplicate shape remains after
+  the migration, if one is measured on a real store.
+
+#### `database compact --backup` cannot write to the fixed rollback path
+- **What**: Manual backup retention in `docs/system/OPERATIONS.md` says to
+  point `amon database compact --backup` at the fixed rollback path, but
+  compact always refuses an existing backup file, and its error tells the
+  operator to pass `--replace`, a flag compact does not accept.
+- **Why or evidence**: source inspection of `src/db/compact.ts` (`replace:
+  false`) and `src/db/backup.ts`, 2026-12-14.
+- **Decision needed**: add `--replace` to `compact` (matching `database
+  backup`), or change the documented procedure to remove the previous
+  rollback copy first, and make compact's refusal message name the remedy that
+  applies to it. Update the rollback section of OPERATIONS.md with the choice.
+
 ### Cost per outcome
 
 Cost per outcome counts a pull request once it lands on main. The controlled
@@ -432,6 +497,25 @@ and the Git sub-view panel) is implemented.
   with license and provenance, and describe the quota-to-usage join and the
   window, identity and pool conditions it needs to attribute usage by model
   and plan.
+
+#### A merged pull request reported missing never gets its details
+- **What**: a merged pull request stored before its size and commits were read
+  stays due for them. If GitHub then answers `NOT_FOUND` (a transferred
+  repository, lost access), `syncPullRequestStates` keeps the merged state but
+  sets `details_at`, so its details are never asked for again, even if access
+  returns.
+- **Why or evidence**: fixture run, 2026-12-14: after one `NOT_FOUND` answer
+  the row reads `MERGED` with `details_at` set, and no lookup is made over the
+  next 30 days. Setting `details_at` was deliberate (a merged row is not asked
+  about on every pass), and a partial answer is retried on the next pass by
+  design; the store cannot tell the two apart, since both leave a merged row
+  awaiting details.
+- **Decision needed**: retry a merged row awaiting details only after
+  `PULL_REQUEST_RECHECK_MS` (no schema change, but partial answers would also
+  wait an hour instead of retrying on the next pass), or record why details
+  are missing in a new column so `NOT_FOUND` waits for the recheck interval
+  while a partial answer retries at once. Recommendation: the recheck interval
+  for both, unless partial answers are common.
 
 ### Implicit state machines (audit 2026-11-11)
 
@@ -716,40 +800,40 @@ Follow-ups deferred from skill trigger health's first phase.
   per session and keyed on that session's revision) over one global counter.
 
 #### History-wide reads on the Overview
-- **What**: the headlines' Codex tool outcomes read each Codex OTEL tool
-  event's metadata (most of headlines' cold time); since the model-use rollup,
-  headlines is the Overview's slowest card. Change markers read the rollup
-  (see ARCHITECTURE, Storage Ownership).
-- **Why or evidence**: measured 2026-12-11 on a snapshot: headlines about
-  0.6 s warm, 1.0 s on a fresh process.
-- **Next**:
-  - A partial index on the Codex OTEL tool-result fields the headlines and
-    the Git view filter on (`call_id`, `otel_event_name`), or typed columns
-    filled at ingest, so those reads stop parsing metadata JSON. It costs an
-    index write only on Codex OTEL tool rows. Check the plan with
-    `verify probe plans`: the `+event_type` hint may keep SQLite off it, and a
-    stored column must survive the `events_migrated` rebuild.
+- **What**: headlines remains the Overview's slowest card. Its Codex tool
+  outcomes now seek `idx_events_codex_tool_results`, a partial index over Codex
+  OTEL tool results, instead of reading every Codex OTEL event's metadata, and
+  deduplicate per session. What remains is mostly the range's usage rows, the
+  active-minutes message scan and folding them in JavaScript. Change markers
+  read the model-use rollup (see ARCHITECTURE, Storage Ownership).
+- **Why or evidence**: measured 2026-12-14 on a snapshot, 30-day range:
+  headlines about 285 ms warm (from about 545 ms), about 320 ms on a fresh
+  process (from about 580 ms).
 - **Revisit when**: Overview cold loads become a recurring problem, or a rollup
   store is built for these reads (see the usage overview entry above).
 
-#### Read workers: quick-read lane, cancellation and warming
-- **What**: three follow-ups to the Analytics read workers.
-  - Keep one worker for quick reads: agentsview keeps one of four reader
-    connections out of bulk work (`internal/db/db.go`, `bulkReadSlots`), so a
-    few slow reads cannot hold every worker. Today three slow Git or Overview
-    reads can briefly queue a fast one behind them.
+#### Read workers: cancellation and warming
+- **What**: two measured follow-ups to the Analytics read workers, not built.
+  The quick-read lane shipped (see DECISIONS, 2026-12-14).
   - Cancel superseded reads: a filter change starts new reads while the old ones
-    run to completion.
-  - Warm the store after startup or a long idle by running the Overview reads
-    once on the pool. agentsview prepares daily usage totals after each sync.
-    First loads after a while are 2-4x slower than repeats because pages come
-    off disk.
-- **Why or evidence**: measured 2026-12-11. A cold first load is 2-4x a warm one.
-  The quick-read lane and cancellation are **hypotheses, unmeasured** for this
-  workload.
-- **Next**: measure a first load after an idle hour with and without warming on
-  the live service before adding it, and the queueing of a fast read behind
-  three slow ones before reserving a worker.
+    run to completion. The frontend would abort superseded fetches and the pool
+    would drop reads still queued when their client disconnects; a running read
+    cannot be interrupted.
+  - Warm the store after startup or a long idle, as agentsview prepares daily
+    usage totals after each sync.
+- **Why or evidence**: measured 2026-12-14 on a snapshot with compiled servers.
+  With the quick-read lane, an Overview load issued 150 ms after another one
+  finished 40-140 ms later than alone, which bounds what cancellation could save
+  for an interaction that is itself occasional. On fresh workers with a warm OS
+  page cache, first reads cost 25-95% more than repeats on a handful of routes
+  (headlines 0.81 s against 0.65 s). The several-second first loads seen after a
+  while came from OS page cache evicted under memory pressure. Warming the
+  workers does not restore that cache; restoring it means re-running the reads
+  periodically, which costs CPU and keeps worker memory resident.
+- **Revisit when**: filter changes or tab switches feel sluggish in use, or first
+  loads after a while become a recurring complaint. Then build cancellation
+  first; for warming, measure a first load after an idle hour on the live
+  service before choosing a trigger.
 
 #### Analytics read wide event rows and filter on wrapped timestamps
 - **What**: two structural costs behind cold reads.

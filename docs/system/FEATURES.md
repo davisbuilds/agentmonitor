@@ -440,6 +440,13 @@ Monitor's today and 30-day figures.
   write at the 5-minute rate; Claude Code's own reported cost already includes
   the 1-hour price. The cache savings estimate charges each write the premium
   its stored split implies, the same way.
+- Fast mode is priced at the provider's published Fast rates, per request. Codex
+  rollouts record the thread's requested service tier from July 2026 on, and
+  Claude transcripts record each response's speed. Usage with no recorded speed
+  is priced at standard: earlier Codex rollouts, OTEL rows (so a live Codex
+  session in Fast mode reads low until its rollout is imported), and any model or
+  prompt size with no published Fast rate. The figure assumes OpenAI billed the
+  tier the thread asked for.
 - Unknown and deprecated models stay visible. A persistent warning identifies
   unpriced use or known pricing that has not yet been applied to zero-cost history.
   Every page's header also names models whose last week of usage has no rate

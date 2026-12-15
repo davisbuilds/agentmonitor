@@ -174,6 +174,43 @@ describe('upgrade-safe Node hook and Codex installers', () => {
     assert.equal(finalSettings.statusLine?.command, 'my-custom-statusline --short');
   });
 
+  test('installClaudeStatuslineBridge uninstall keeps a statusLine.command the user set after the bridge', () => {
+    const { claudeDir, env } = mkFixture('amon-hook-statusline-replaced-');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      statusLine: { type: 'command', command: 'original-statusline' },
+    }, null, 2));
+
+    const installed = installClaudeStatuslineBridge({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', env });
+    assert.equal(installed.action, 'install');
+
+    const replaced = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { statusLine: { command: string } };
+    replaced.statusLine.command = 'hand-picked-statusline --long';
+    fs.writeFileSync(settingsPath, JSON.stringify(replaced, null, 2));
+    const beforeUninstall = fs.readFileSync(settingsPath, 'utf8');
+
+    const preview = installClaudeStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      uninstall: true,
+      dryRun: true,
+      env,
+    });
+    assert.equal(preview.action, 'noop');
+    assert.equal(fs.existsSync(installed.forward_path), true);
+
+    const uninstalled = installClaudeStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      uninstall: true,
+      env,
+    });
+    assert.equal(uninstalled.action, 'noop');
+    assert.equal(uninstalled.backup_path, null);
+    assert.equal(fs.readFileSync(settingsPath, 'utf8'), beforeUninstall);
+    assert.equal(fs.existsSync(installed.forward_path), false);
+  });
+
   test('installCodexOtelConfig installs, updates idempotently, rejects unmanaged [otel], and uninstalls', () => {
     const { codexHome, env } = mkFixture('amon-hook-codex-');
     const configPath = path.join(codexHome, 'config.toml');
@@ -317,6 +354,21 @@ describe('upgrade-safe Node hook and Codex installers', () => {
       );
       assert.equal(blocked.exitCode, 2);
       assert.match(blockedErr.output, /requires --force/);
+
+      fs.writeFileSync(
+        path.join(claudeDir, 'settings.json'),
+        JSON.stringify({ statusLine: { type: 'command', command: 'hand-picked-statusline' } }),
+      );
+      fs.writeFileSync(path.join(claudeDir, 'agentmonitor-statusline-forward.txt'), 'older-statusline');
+      const staleOut = new CaptureStream();
+      const staleErr = new CaptureStream();
+      const stale = await main(
+        ['/usr/local/bin/node', '/repo/dist/cli.js', 'hooks', 'install', 'claude-statusline', '--uninstall', '--force'],
+        { stdout: staleOut, stderr: staleErr },
+      );
+      assert.equal(stale.exitCode, 0, staleErr.output);
+      assert.match(staleOut.output, /not the current statusLine\.command/);
+      assert.doesNotMatch(staleOut.output, /already installed|Restored/);
     } finally {
       if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = prevClaude;
@@ -325,5 +377,161 @@ describe('upgrade-safe Node hook and Codex installers', () => {
       if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = prevXdg;
     }
+  });
+});
+
+describe('installers write through symlinked config files', () => {
+  function mkLinkedFixture(prefix: string) {
+    const fixture = mkFixture(prefix);
+    const dotfiles = path.join(fixture.root, 'dotfiles');
+    fs.mkdirSync(dotfiles, { recursive: true });
+    return { ...fixture, dotfiles };
+  }
+
+  function siblingBackups(dir: string, base: string): string[] {
+    return fs.readdirSync(dir).filter(name => name.startsWith(`${base}.bak.`));
+  }
+
+  test('installClaudeHooks keeps a symlinked settings.json and edits its target in another directory', () => {
+    const { claudeDir, dotfiles, env } = mkLinkedFixture('amon-hook-link-claude-');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    const targetPath = path.join(dotfiles, 'settings.json');
+    fs.writeFileSync(targetPath, JSON.stringify({ theme: 'dark' }));
+    fs.symlinkSync(path.relative(claudeDir, targetPath), settingsPath);
+
+    const installed = installClaudeHooks({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', env });
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    const target = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as { theme?: string; hooks?: Record<string, unknown> };
+    assert.equal(target.theme, 'dark');
+    assert.ok(target.hooks?.SessionStart);
+    assert.ok(installed.backup_path);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
+    assert.equal(fs.readFileSync(installed.backup_path, 'utf8'), JSON.stringify({ theme: 'dark' }));
+    assert.deepEqual(siblingBackups(claudeDir, 'settings.json'), []);
+    assert.deepEqual(fs.readdirSync(dotfiles).filter(name => name.endsWith('.tmp')), []);
+
+    installClaudeHooks({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', uninstall: true, env });
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(targetPath, 'utf8')), { theme: 'dark' });
+    assert.deepEqual(siblingBackups(claudeDir, 'settings.json'), []);
+  });
+
+  test('installClaudeHooks creates the missing target of a dangling settings.json link', () => {
+    const { claudeDir, dotfiles, env } = mkLinkedFixture('amon-hook-link-dangling-claude-');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    const targetPath = path.join(dotfiles, 'claude', 'settings.json');
+    fs.symlinkSync(targetPath, settingsPath);
+
+    const installed = installClaudeHooks({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', env });
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    const target = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as { hooks?: Record<string, unknown> };
+    assert.ok(target.hooks?.SessionStart);
+    assert.ok(installed.backup_path);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(path.dirname(targetPath)));
+    assert.deepEqual(siblingBackups(claudeDir, 'settings.json'), []);
+  });
+
+  test('installClaudeStatuslineBridge keeps a symlinked settings.json through install and uninstall', () => {
+    const { claudeDir, dotfiles, env } = mkLinkedFixture('amon-hook-link-statusline-');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    const targetPath = path.join(dotfiles, 'settings.json');
+    fs.writeFileSync(targetPath, JSON.stringify({ statusLine: { type: 'command', command: 'my-statusline' } }));
+    fs.symlinkSync(targetPath, settingsPath);
+
+    const installed = installClaudeStatuslineBridge({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', env });
+    assert.equal(installed.action, 'install');
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    const wrapped = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as { statusLine?: { command?: string } };
+    assert.match(wrapped.statusLine?.command ?? '', /statusline_bridge\.sh/);
+    assert.ok(installed.backup_path);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
+
+    const restored = installClaudeStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      uninstall: true,
+      env,
+    });
+    assert.equal(restored.action, 'uninstall');
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    const final = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as { statusLine?: { command?: string } };
+    assert.equal(final.statusLine?.command, 'my-statusline');
+    assert.deepEqual(siblingBackups(claudeDir, 'settings.json'), []);
+  });
+
+  test('installCodexOtelConfig keeps a symlinked config.toml and edits its target in another directory', () => {
+    const { codexHome, dotfiles, env } = mkLinkedFixture('amon-hook-link-codex-');
+    const configPath = path.join(codexHome, 'config.toml');
+    const targetPath = path.join(dotfiles, 'config.toml');
+    fs.writeFileSync(targetPath, 'model = "gpt-5.4"\n');
+    fs.symlinkSync(path.relative(codexHome, targetPath), configPath);
+
+    const installed = installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env });
+    assert.equal(installed.action, 'install');
+    assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
+    assert.match(fs.readFileSync(targetPath, 'utf8'), /\/api\/otel\/v1\/logs/);
+    assert.ok(installed.backup_path);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
+    assert.deepEqual(siblingBackups(codexHome, 'config.toml'), []);
+
+    const uninstalled = installCodexOtelConfig({ url: 'http://127.0.0.1:3141', uninstall: true, env });
+    assert.equal(uninstalled.action, 'uninstall');
+    assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(targetPath, 'utf8'), 'model = "gpt-5.4"\n');
+    assert.deepEqual(siblingBackups(codexHome, 'config.toml'), []);
+  });
+
+  test('installCodexOtelConfig creates the missing target of a dangling config.toml link', () => {
+    const { codexHome, dotfiles, env } = mkLinkedFixture('amon-hook-link-dangling-codex-');
+    const configPath = path.join(codexHome, 'config.toml');
+    const targetPath = path.join(dotfiles, 'codex', 'config.toml');
+    fs.symlinkSync(targetPath, configPath);
+
+    const installed = installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env });
+    assert.equal(installed.action, 'install');
+    assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
+    assert.match(fs.readFileSync(targetPath, 'utf8'), /\/api\/otel\/v1\/logs/);
+    assert.equal(installed.backup_path, null);
+  });
+
+  test('installCodexOtelConfig follows a relative .. link from inside a symlinked config directory', () => {
+    const { home, dotfiles, env } = mkLinkedFixture('amon-hook-link-dotdot-');
+    const realCodexDir = path.join(dotfiles, 'codex');
+    fs.mkdirSync(realCodexDir, { recursive: true });
+    const linkedCodexHome = path.join(home, '.codex');
+    fs.symlinkSync(realCodexDir, linkedCodexHome);
+    const sharedPath = path.join(dotfiles, 'shared.toml');
+    fs.writeFileSync(sharedPath, 'model = "gpt-5.4"\n');
+    fs.symlinkSync(path.join('..', 'shared.toml'), path.join(realCodexDir, 'config.toml'));
+    const lexicalDecoy = path.join(home, 'shared.toml');
+    fs.writeFileSync(lexicalDecoy, 'decoy = true\n');
+
+    const installed = installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env: { ...env, CODEX_HOME: linkedCodexHome } });
+    assert.equal(installed.action, 'install');
+    assert.equal(fs.lstatSync(path.join(realCodexDir, 'config.toml')).isSymbolicLink(), true);
+    assert.match(fs.readFileSync(sharedPath, 'utf8'), /\/api\/otel\/v1\/logs/);
+    assert.equal(fs.readFileSync(lexicalDecoy, 'utf8'), 'decoy = true\n');
+    assert.ok(installed.backup_path);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
+    assert.deepEqual(siblingBackups(home, 'shared.toml'), []);
+  });
+
+  test('installers refuse a symlink loop instead of replacing it', () => {
+    const { claudeDir, codexHome, env } = mkLinkedFixture('amon-hook-link-loop-');
+    const settingsPath = path.join(claudeDir, 'settings.json');
+    const configPath = path.join(codexHome, 'config.toml');
+    fs.symlinkSync('settings.json', settingsPath);
+    fs.symlinkSync('config.toml', configPath);
+
+    assert.throws(
+      () => installClaudeHooks({ packageRoot: PACKAGE_ROOT, url: 'http://127.0.0.1:3141', env }),
+      /Too many levels of symbolic links/,
+    );
+    assert.throws(
+      () => installCodexOtelConfig({ url: 'http://127.0.0.1:3141', env }),
+      /Too many levels of symbolic links/,
+    );
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
   });
 });
