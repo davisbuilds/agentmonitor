@@ -156,6 +156,10 @@ export async function fetchCodexQuotaSnapshot(
       stderrBuffer += chunk.toString('utf8');
     });
 
+    // WHY: A peer that exits before reading its requests fails these writes with EPIPE. Unhandled,
+    // that error would crash the server; the exit or deadline handler reports the outcome instead.
+    child.stdin.on('error', () => {});
+
     child.on('exit', () => {
       successIfReady(true);
       if (settled) return;

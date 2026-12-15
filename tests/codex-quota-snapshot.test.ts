@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCodexQuotaSnapshot } from '../src/provider-quotas/codex.js';
@@ -161,4 +161,23 @@ test('usable quota survives account errors, missing metadata, and early peer exi
     assert.equal(snapshot.primary?.used_percent, 24, failure);
     assert.equal(snapshot.account_label, null, failure);
   }
+});
+
+test('a peer that exits before reading its requests reports the exit instead of crashing the collector', async () => {
+  const snapshot = await fetchCodexQuotaSnapshot(undefined, {
+    spawn: () => {
+      const stdin = new Writable({
+        write: (_chunk, _encoding, callback) => callback(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })),
+      });
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const emitter = new EventEmitter();
+      stderr.write("error: unrecognized subcommand 'app-server'\n");
+      setImmediate(() => emitter.emit('exit', 2, null));
+      return Object.assign(emitter, { stdin, stdout, stderr, kill: () => undefined });
+    },
+  });
+
+  assert.equal(snapshot.status, 'error');
+  assert.equal(snapshot.error_message, "error: unrecognized subcommand 'app-server'");
 });
