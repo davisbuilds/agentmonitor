@@ -121,7 +121,9 @@ put as they arrive. Scrolling to the bottom loads the page before. A tool call
 shows how long it took, from the call to its result.
 Instructions a harness injects for the model (Codex's developer-role messages:
 permissions, skills, memory) read as Instructions rather than as the assistant,
-and the prompt capture setting governs them as it does prompts. Its fidelity is
+and the prompt capture setting governs them as it does prompts. It governs
+Codex messages between agents too: with prompt capture off, such an item keeps
+its sender, recipient and type and reads as redacted. Its fidelity is
 explicit:
 
 - Claude session files provide `full`-fidelity transcript-capable live detail.
@@ -549,6 +551,13 @@ enter activity or usage totals.
 ## Privacy And Capture Controls
 
 - Live prompt, reasoning, and tool-argument capture can each be disabled.
+- These settings govern live items only. With prompt capture off, live prompts,
+  injected instructions, and the text of messages one agent sends another are
+  redacted; an inter-agent item keeps its sender, recipient, type, and encrypted
+  flag. The transcript and its search index still hold the text the session
+  file recorded, prompts and inter-agent messages alike, and session and live
+  turn titles can quote a prompt. Turning capture off redacts items written from
+  then on; it does not remove items already stored.
 - Tool names and structural evidence can remain visible while sensitive arguments
   are redacted. With tool-argument capture off, live tool calls and command
   executions keep no copy of their arguments anywhere in the item, including the

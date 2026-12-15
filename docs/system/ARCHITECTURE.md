@@ -445,6 +445,8 @@ paths, a `message_type` (`message`, `final_answer` or `new_task`), and either
 `spawn_agent` and `send_message` `message` argument; the parser replaces each
 Fernet token, in tool arguments or quoted in message text, with a size marker.
 The Codex adapter projects these blocks as `inter_agent_message` live items.
+Prompt capture governs their text: with it off, the item keeps `author`,
+`recipient`, `message_type` and `encrypted`, and is marked redacted.
 They stay inline: resolver v1 does not resolve an `agent_message` block. A
 subagent's copied parent history is cut before parsing, so it adds none.
 Agent rows count toward a transcript's length and its activity minimap. They
