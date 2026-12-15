@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCodexQuotaSnapshot } from '../src/provider-quotas/codex.js';
@@ -27,9 +27,10 @@ function makeFakeChild(opts: {
     setImmediate(() => emitter.emit('exit', 0, null));
   });
 
-  // WHY: Write after the consumer has installed its data listener so the fixture exercises the
-  // response path.
-  setImmediate(() => {
+  // WHY: Respond on a microtask, after the collector has installed its listeners and before any
+  // timer can fire. A later turn of the event loop lets a starved runner expire a short deadline
+  // before the peer has answered.
+  queueMicrotask(() => {
     if (stdinClosed) return;
     opts.emitStdout?.((line) => stdout.write(line + '\n'));
     if (opts.exitAfterMs != null) {
@@ -58,7 +59,7 @@ test('fetchCodexQuotaSnapshot parses rate limits from the JSON-RPC peer', async 
       }),
   });
 
-  assert.equal(snapshot.status, 'available');
+  assert.equal(snapshot.status, 'available', String(snapshot.error_message));
   assert.equal(snapshot.provider, 'codex');
   assert.equal(snapshot.account_label, 'operator@example.com');
   assert.equal(snapshot.plan_type, 'plus');
@@ -105,7 +106,7 @@ test('fetchCodexQuotaSnapshot does not close stdin before responses arrive', asy
     },
   });
 
-  assert.equal(snapshot.status, 'available', 'snapshot should succeed when the peer eventually responds');
+  assert.equal(snapshot.status, 'available', `snapshot should succeed when the peer eventually responds: ${snapshot.error_message}`);
   assert.equal(stdinEndedBeforeResponse, false, 'stdin must not close before responses arrive');
   if (endedAt != null && respondedAt != null) {
     assert.ok(endedAt >= respondedAt, 'stdin close, if any, follows the response');
@@ -141,23 +142,42 @@ test('quota responses arriving before account metadata retain the eventual ident
   const snapshot = await fetchCodexQuotaSnapshot(500, {
     spawn: () => makeFakeChild({ emitStdout: write => {
       write('{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":24}}}}');
-      setImmediate(() => write('{"id":2,"result":{"account":{"email":"operator@example.com"}}}'));
+      queueMicrotask(() => write('{"id":2,"result":{"account":{"email":"operator@example.com"}}}'));
     } }),
   });
-  assert.equal(snapshot.status, 'available');
+  assert.equal(snapshot.status, 'available', String(snapshot.error_message));
   assert.equal(snapshot.account_label, 'operator@example.com');
 });
 
 test('usable quota survives account errors, missing metadata, and early peer exits', async () => {
   for (const failure of ['error', 'timeout', 'exit']) {
-    const snapshot = await fetchCodexQuotaSnapshot(30, {
+    const snapshot = await fetchCodexQuotaSnapshot(failure === 'timeout' ? 30 : undefined, {
       spawn: () => makeFakeChild({ emitStdout: write => {
         write('{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":24}}}}');
         if (failure === 'error') write('{"id":2,"error":{"message":"account unavailable"}}');
       }, exitAfterMs: failure === 'exit' ? 5 : undefined }),
     });
-    assert.equal(snapshot.status, 'available', failure);
+    assert.equal(snapshot.status, 'available', `${failure}: ${snapshot.error_message}`);
     assert.equal(snapshot.primary?.used_percent, 24, failure);
     assert.equal(snapshot.account_label, null, failure);
   }
+});
+
+test('a peer that exits before reading its requests reports the exit instead of crashing the collector', async () => {
+  const snapshot = await fetchCodexQuotaSnapshot(undefined, {
+    spawn: () => {
+      const stdin = new Writable({
+        write: (_chunk, _encoding, callback) => callback(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })),
+      });
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const emitter = new EventEmitter();
+      stderr.write("error: unrecognized subcommand 'app-server'\n");
+      setImmediate(() => emitter.emit('exit', 2, null));
+      return Object.assign(emitter, { stdin, stdout, stderr, kill: () => undefined });
+    },
+  });
+
+  assert.equal(snapshot.status, 'error');
+  assert.equal(snapshot.error_message, "error: unrecognized subcommand 'app-server'");
 });
