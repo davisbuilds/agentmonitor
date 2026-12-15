@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -164,7 +165,8 @@ before(async () => {
 
   const { createApp } = await import('../src/app.js');
   const app = createApp();
-  server = app.listen(0);
+  server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as AddressInfo;
   baseUrl = `http://127.0.0.1:${addr.port}`;
 });

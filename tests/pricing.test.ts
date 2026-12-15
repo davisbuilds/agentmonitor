@@ -1006,7 +1006,7 @@ before(async () => {
   closeDb = dbModule.closeDb as () => void;
 
   initSchema();
-  server = createApp().listen(0);
+  server = createApp().listen(0, '127.0.0.1');
   await once(server, 'listening');
 
   const address = server.address() as AddressInfo | null;
