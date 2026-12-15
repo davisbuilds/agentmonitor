@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
@@ -9,6 +8,7 @@ import {
   hashFile as hashAntigravityFile,
   ingestAntigravitySnapshot,
 } from '../import/antigravity.js';
+import { resolveAntigravityDir } from '../history-roots.js';
 import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
 import {
   getImportState,
@@ -39,8 +39,7 @@ import type {
 import { waitForChokidarReady } from './watch-helpers.js';
 
 function resolveAntigravityRoot(overrides?: HarnessRootOverrides): string {
-  return overrides?.antigravityDir
-    ?? (process.env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim() || path.join(os.homedir(), '.gemini', 'antigravity-cli'));
+  return overrides?.antigravityDir ?? resolveAntigravityDir();
 }
 
 function isWithinDirectory(rootDir: string, candidatePath: string): boolean {
