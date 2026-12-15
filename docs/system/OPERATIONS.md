@@ -26,10 +26,23 @@ node dist/cli.js serve                 # http://127.0.0.1:3141/app/
 pnpm's global bin directory must be on `PATH` (`pnpm setup`). `amon <command>` and
 `node dist/cli.js <command>` are interchangeable from the checkout.
 
-Session reads such as `amon sessions list` and `amon sessions search` require an existing
-database file when you select one with `--db-path` or `AGENTMONITOR_DB_PATH`. A missing
-file produces exit code 4 and a diagnostic on stderr. An initialized empty store
-returns a successful, empty session list.
+Local reads require an existing database file when you select one with `--db-path` or
+`AGENTMONITOR_DB_PATH`: the `sessions`, `live`, `pins`, `monitor`, `usage`, `analytics`,
+`quality`, `insights`, and `benchmarks` reads and `amon ops metrics` all refuse a path
+that names no file.
+A missing file produces exit code 4, `Database not found: <path>` on stderr, and no
+output, and nothing is created at that path, so a typo or an unmounted volume cannot
+pass for an empty store. An initialized empty store returns a successful, empty result.
+With no path configured, the first read on a fresh install initializes the default store.
+
+Commands that only inspect or repair existing data refuse a missing database at any
+path with the same exit code: `database storage`; the previews of `import`, the `costs`
+commands, `sessions repair-projects`, and `warehouse publish`; and the applying forms
+of `costs recalc`, `costs repair-*-usage`, `sessions repair-projects`, and
+`warehouse publish`. The other `database` maintenance commands refuse a missing source
+with their own diagnostics. Only `amon serve`, `import`, `import benchmark`,
+`sync sessions`, and `sync git` create a store at a new path; `sync sessions --dry-run`
+previews a missing store as empty.
 
 `amon serve` runs Express directly on `http://127.0.0.1:3141` by default (redirecting
 `/` to `/app/`). Pass `--portless` (or set `AGENTMONITOR_PORTLESS=1`) to also expose
@@ -298,7 +311,7 @@ instead. Common controls include:
 | Concern | Variables |
 | --- | --- |
 | Listener and database | `AGENTMONITOR_HOST`, `AGENTMONITOR_PORT`, `AGENTMONITOR_DB_PATH` |
-| Analytics reads | `AGENTMONITOR_READ_WORKERS` (default 3; worker threads that serve Analytics and Usage reads on their own read-only connections; `0` serves them on the main thread) |
+| Analytics reads | `AGENTMONITOR_READ_WORKERS` (default 4; worker threads that serve Analytics and Usage reads on their own read-only connections, one of them kept free of slow reads; `0` serves them on the main thread) |
 | Event/SSE limits | `AGENTMONITOR_MAX_PAYLOAD_KB`, `AGENTMONITOR_SESSION_TIMEOUT`, `AGENTMONITOR_STATS_INTERVAL`, `AGENTMONITOR_MAX_SSE_CLIENTS`, `AGENTMONITOR_SSE_HEARTBEAT_MS` |
 | Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
@@ -338,6 +351,9 @@ amon hooks install claude --force
 (`${XDG_STATE_HOME:-~/.local/state}/agentmonitor/hooks/claude-code`) and merges
 `~/.claude/settings.json` natively in Node (no `jq` required, with a timestamped
 backup), so package upgrades or `npx` cache cleanups never break installed hooks.
+If `settings.json` or Codex's `config.toml` is a symlink (for example into a
+dotfiles repository), the installers edit the link's target and write the backup
+beside it, leaving the link in place.
 Pass `--python` for Python hooks or `--uninstall` to remove them. To wrap an
 existing Claude statusline for fallback quota and running-cost telemetry, run
 `amon hooks install claude-statusline --dry-run` followed by `--force`.
@@ -844,7 +860,8 @@ it and read low.
   and the checkpoint holds only totals. So a tiered model (Claude Haiku 5.5,
   for example) is priced only while its total prompt stays within the lowest
   threshold, where no request can have crossed it. Past that, it reports no
-  coverage, and neither does its session.
+  coverage, and neither does its session. A model with any Fast-mode request is
+  left unpriced for the same reason.
 - **Scope.** It reads only the newest `--limit` top-level transcripts, and
   writes nothing.
 
@@ -1664,6 +1681,28 @@ pnpm --silent verify probe outcome-comparison --json
 pnpm --silent verify probe outcome-comparison --from 2026-09-01 --to 2026-12-01 --min-cell-prs 3 --pair claude,codex --json
 ```
 
+Schema version 40 adds `events.speed`, and the same release raises the Codex
+import parser version. The first start re-reads every Codex rollout and corrects
+stored Fast-mode usage, which earlier builds priced at standard rates. It changes
+the speed and cost of those rows only: none is added or removed, and tokens stay
+the same. On a store of about 3 GB with 990 rollouts the re-read and its rollback
+copy took about 40 seconds.
+
+- **Preview first** with the new build, before it opens the store for writing:
+  `amon costs repair-codex-usage --json` classes these rows `repriced`.
+- **Archived rollouts are not scanned.** Correct those sessions by copying
+  `$CODEX_HOME/archived_sessions` to `sessions` inside a scratch directory and
+  passing that directory to `amon costs repair-codex-usage --codex-dir`. Preview,
+  then stop the server and add `--apply`.
+- **Claude usage** stored before this release keeps standard rates until
+  `amon import --source claude-code --force` re-reads its transcripts.
+- **To hand the store back to a v39 build,** set `PRAGMA user_version = 39`
+  while no server runs. A v39 build ignores the column, re-reads the rollouts
+  under its own parser version, and returns their Fast-mode rows to standard
+  rates. When the upgrade starts from v39, `data/backups/rollback.db` is written
+  after the column is added, so it holds the earlier costs but is itself at
+  version 40; restoring it needs the same `PRAGMA`.
+
 Schema version 36 adds `browsing_sessions.agent_handle` and
 `tool_calls.subagent_handle`, which link spawn calls to the subagent sessions
 they started. It also clears links on tools that never start a subagent. The
@@ -1769,8 +1808,9 @@ settings with the running service's scope marked `unknown`.
 
 `observations.antigravity` counts conversation databases using the Antigravity
 watcher's discovery scope. It compares each imported database's stored importer
-fingerprint with the current fingerprint, which includes WAL, SHM, and related
-summary and transcript data. Antigravity stores a null import mtime by design.
+fingerprint with the current fingerprint, which covers the database, its
+non-empty WAL, the conversation's summary row, and its transcripts, but not
+the SHM file. Antigravity stores a null import mtime by design.
 `fingerprint_unavailable` counts databases whose fingerprint read failed. These
 are observations of live files that can change during the scan. For all three
 providers, `missing_browser_projection` counts files marked parsed by the

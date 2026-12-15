@@ -5,6 +5,7 @@ import {
   normalizeCodexSessionId,
 } from '../util/codex-session-id.js';
 import { claudeInvocationMode, type InvocationMode } from '../util/invocation-mode.js';
+import type { UsageSpeed } from '../pricing/index.js';
 import { transcriptBaseName } from '../util/transcript-file.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 
@@ -67,6 +68,28 @@ export function decodeCodexTokenCount(
     ...(total !== undefined ? { total } : {}),
     ...(last !== undefined ? { last } : {}),
     ...(modelContextWindow !== undefined ? { modelContextWindow } : {}),
+  };
+}
+
+export interface DecodedCodexThreadSpeed {
+  threadId?: string;
+  speed?: UsageSpeed;
+}
+
+// WHY: OpenAI renamed Priority processing to Fast mode, and rollouts still record the older name.
+const CODEX_FAST_TIERS = new Set<unknown>(['priority', 'fast']);
+
+export function decodeCodexThreadSpeed(
+  line: { type?: unknown; payload?: unknown } | null | undefined,
+): DecodedCodexThreadSpeed | null {
+  if (line?.type !== 'event_msg' || !isPlainRecord(line.payload) || line.payload['type'] !== 'thread_settings_applied') {
+    return null;
+  }
+  const settings = line.payload['thread_settings'];
+  const threadId = line.payload['thread_id'];
+  return {
+    ...(typeof threadId === 'string' ? { threadId } : {}),
+    ...(isPlainRecord(settings) && CODEX_FAST_TIERS.has(settings['service_tier']) ? { speed: 'fast' as const } : {}),
   };
 }
 

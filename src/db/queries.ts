@@ -4,7 +4,8 @@ import type { CostSource } from '../pricing/cost-provenance.js';
 import { config } from '../config.js';
 import { getHarnessAdapter } from '../harnesses/registry.js';
 import type { LiveProjectionUpdate } from '../harnesses/types.js';
-import { pricingRegistry } from '../pricing/index.js';
+import { eventSpeedExpr } from './event-speed.js';
+import { pricingRegistry, type UsageSpeed } from '../pricing/index.js';
 import {
   canPreserveQuotaReading, normalizeQuotaBuckets, normalizeQuotaReset, readProviderQuotaBuckets, recordQuotaObservation,
   type ProviderQuotaBucket, type ProviderQuotaBucketInput,
@@ -90,6 +91,7 @@ export interface ImportedCodexRow {
   tokens_out: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  speed: UsageSpeed | null;
   model: string | null;
   cost_usd: number | null;
   client_timestamp: string | null;
@@ -101,7 +103,7 @@ export function listImportedCodexRows(sessionId: string, db = getDb()): Imported
   const sourceRefExpr = hasSourceRef ? 'source_ref' : 'NULL AS source_ref';
   return db.prepare(`
     SELECT id, event_id, ${sourceRefExpr}, event_type, tool_name, status, tokens_in, tokens_out, cache_read_tokens,
-           cache_write_tokens, model, cost_usd, client_timestamp, metadata
+           cache_write_tokens, ${eventSpeedExpr(db)} AS speed, model, cost_usd, client_timestamp, metadata
     FROM events
     WHERE session_id = ? AND source = 'import' AND agent_type = 'codex' AND event_id LIKE 'import-cdx-%'
   `).all(sessionId) as ImportedCodexRow[];
@@ -127,7 +129,7 @@ export function updateImportedCodexRow(
         source_ref = COALESCE(@sourceRef, source_ref),
         event_type = @eventType, tool_name = @toolName, status = @status,
         tokens_in = @tokensIn, tokens_out = @tokensOut,
-        cache_read_tokens = @cacheRead, cache_write_tokens = @cacheWrite,
+        cache_read_tokens = @cacheRead, cache_write_tokens = @cacheWrite, speed = @speed,
         model = @model, cost_usd = @cost,
         cost_source = CASE WHEN @cost IS NULL THEN NULL ELSE 'estimated' END,
         client_timestamp = @clientTimestamp, metadata = @metadata, payload_truncated = @truncated
@@ -144,6 +146,7 @@ export function updateImportedCodexRow(
     tokensOut: event.tokens_out,
     cacheRead: event.cache_read_tokens ?? 0,
     cacheWrite: event.cache_write_tokens ?? 0,
+    speed: event.speed ?? null,
     model: event.model ?? null,
     cost: event.cost_usd ?? null,
     clientTimestamp: event.client_timestamp ?? null,
@@ -323,6 +326,7 @@ export interface EventRow {
   cache_write_tokens: number;
   source: EventSource;
   source_ref?: string | null;
+  speed?: UsageSpeed | null;
 }
 
 function isHistoricalImportedEvent(event: {
@@ -471,14 +475,15 @@ export function refreshImportedUsage(event: {
   cache_read_tokens?: number;
   cache_write_tokens?: number;
   cache_write_1h_tokens?: number;
+  speed?: UsageSpeed;
 }, db: Database.Database = getDb()): number | null {
   const row = db.prepare(`
     SELECT id, session_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
-           cache_write_1h_tokens, cost_usd, cost_source, model, client_timestamp
+           cache_write_1h_tokens, speed, cost_usd, cost_source, model, client_timestamp
     FROM events WHERE event_id = ? AND source = 'import'
   `).get(event.event_id) as {
     id: number; session_id: string; tokens_in: number; tokens_out: number;
-    cache_read_tokens: number; cache_write_tokens: number; cache_write_1h_tokens: number;
+    cache_read_tokens: number; cache_write_tokens: number; cache_write_1h_tokens: number; speed: UsageSpeed | null;
     cost_usd: number | null; cost_source: CostSource | null; model: string | null; client_timestamp: string | null;
   } | undefined;
   if (!row || row.session_id !== event.session_id) return null;
@@ -488,10 +493,11 @@ export function refreshImportedUsage(event: {
     cacheRead: event.cache_read_tokens ?? 0,
     cacheWrite: event.cache_write_tokens ?? 0,
     cacheWrite1h: event.cache_write_1h_tokens ?? 0,
+    speed: event.speed ?? null,
   };
   if (row.tokens_in === tokens.input && row.tokens_out === tokens.output
     && row.cache_read_tokens === tokens.cacheRead && row.cache_write_tokens === tokens.cacheWrite
-    && row.cache_write_1h_tokens === tokens.cacheWrite1h) return null;
+    && row.cache_write_1h_tokens === tokens.cacheWrite1h && row.speed === tokens.speed) return null;
 
   let cost = row.cost_usd;
   let costSource = row.cost_source;
@@ -505,9 +511,9 @@ export function refreshImportedUsage(event: {
   db.prepare(`
     UPDATE events
     SET tokens_in = ?, tokens_out = ?, cache_read_tokens = ?, cache_write_tokens = ?, cache_write_1h_tokens = ?,
-        cost_usd = ?, cost_source = ?
+        speed = ?, cost_usd = ?, cost_source = ?
     WHERE id = ?
-  `).run(tokens.input, tokens.output, tokens.cacheRead, tokens.cacheWrite, tokens.cacheWrite1h, cost, costSource, row.id);
+  `).run(tokens.input, tokens.output, tokens.cacheRead, tokens.cacheWrite, tokens.cacheWrite1h, tokens.speed, cost, costSource, row.id);
   markStatsDirty();
   return row.id;
 }
@@ -550,6 +556,7 @@ export function insertEvent(event: {
   cache_read_tokens?: number;
   cache_write_tokens?: number;
   cache_write_1h_tokens?: number;
+  speed?: UsageSpeed;
   source?: string;
   mode?: 'interactive' | 'headless';
   /** Benchmark study grouping (source='benchmark' only). study_id = exact per-run key. */
@@ -611,6 +618,7 @@ export function insertEvent(event: {
       cacheRead: event.cache_read_tokens,
       cacheWrite: event.cache_write_tokens,
       cacheWrite1h: event.cache_write_1h_tokens,
+      speed: event.speed,
     }, event.client_timestamp);
     if (event.cost_usd !== null) costSource = 'estimated';
   }
@@ -640,8 +648,8 @@ export function insertEvent(event: {
         INSERT INTO events (event_id, session_id, agent_type, event_type, tool_name, status,
           tokens_in, tokens_out, branch, project, duration_ms, created_at, client_timestamp,
           metadata, payload_truncated, model, cost_usd, cache_read_tokens, cache_write_tokens,
-          cache_write_1h_tokens, source, study_id, study, cost_source, source_ref)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          cache_write_1h_tokens, source, study_id, study, cost_source, source_ref, speed)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         event.event_id || null,
         event.session_id,
@@ -666,7 +674,8 @@ export function insertEvent(event: {
         event.study_id ?? null,
         event.study ?? null,
         costSource,
-        sourceRef
+        sourceRef,
+        event.speed ?? null
       );
     } catch (err: unknown) {
       // WHY: Only a duplicate event ID proves a concurrent writer already ingested the event.
@@ -1468,6 +1477,15 @@ export interface ClaudeSessionCostCheck extends ClaudeSessionAccounting {
  * never reach a transcript, such as compaction; the split is unmeasured. A ratio near 2 would mean
  * imports are counting every content-block line, as Claude Code's `/stats` does.
  */
+interface ClaudeModelCostRow {
+  model: string | null;
+  cost: number;
+  unpriced: number;
+  cache_write: number;
+  cache_write_1h: number;
+  fast_rows: number;
+}
+
 /**
  * A Claude session's imported cost per model between two producer times, with
  * the rows that carry usage but no cost (an unpriced model), which a sum skips.
@@ -1477,9 +1495,9 @@ export function importedClaudeCostByModel(
   since: string,
   until: string,
   db = getDb(),
-): Array<{ model: string | null; cost: number; unpriced: number; cache_write: number; cache_write_1h: number }> {
+): ClaudeModelCostRow[] {
   return db.prepare(`
-    SELECT model, COALESCE(SUM(cost_usd), 0) AS cost,
+    SELECT model, COUNT(${eventSpeedExpr(db)}) AS fast_rows, COALESCE(SUM(cost_usd), 0) AS cost,
       COALESCE(SUM(cache_write_tokens), 0) AS cache_write, COALESCE(SUM(cache_write_1h_tokens), 0) AS cache_write_1h,
       SUM(CASE WHEN cost_usd IS NULL
         AND (tokens_in > 0 OR tokens_out > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0) THEN 1 ELSE 0 END) AS unpriced
@@ -1487,7 +1505,7 @@ export function importedClaudeCostByModel(
     WHERE session_id = ? AND agent_type = 'claude_code' AND source = 'import'
       AND client_timestamp >= ? AND client_timestamp <= ?
     GROUP BY model
-  `).all(sessionId, since, until) as Array<{ model: string | null; cost: number; unpriced: number; cache_write: number; cache_write_1h: number }>;
+  `).all(sessionId, since, until) as ClaudeModelCostRow[];
 }
 
 export function checkClaudeSessionCosts(limit = 20, db = getDb()): ClaudeSessionCostCheck[] {

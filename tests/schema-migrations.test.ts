@@ -81,6 +81,7 @@ test('initSchema upgrades legacy event and provider quota tables in place', () =
     'study',
     'cost_source',
     'source_ref',
+    'speed',
   ]) {
     assert.ok(eventColumns.has(column), `missing migrated events.${column}`);
   }
