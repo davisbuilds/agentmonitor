@@ -8,6 +8,7 @@ import { provenance, repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
 import { defaultDbPath } from '../../src/db-path.js';
+import { resolveAntigravityDir, resolveClaudeDir } from '../../src/history-roots.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -45,7 +46,7 @@ export const probes = [
     limits: [
       'Counts and resolved discovery scope only; no transcript content or individual file paths',
       'Claude and Codex record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
-      'Antigravity compares the importer fingerprint, including WAL, SHM, and related summary and transcript data; live inputs can change during the scan',
+      'Antigravity compares the importer fingerprint: the database, its non-empty WAL, the conversation summary row, and its transcripts, not the SHM file; live inputs can change during the scan',
       'Missing browser projections count files the watcher marked parsed; Antigravity can parse a conversation with no browsable messages',
     ],
     deadline_ms: 60_000,
@@ -332,9 +333,9 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
   if ((probe.id === 'index-audit' || probe.id === 'pipelines') && options.corpus) options = { ...options, corpus: options.corpus.map(absolute) };
   if (probe.id === 'ingestion') options = {
     ...options,
-    claudeDir: absolute(options.claudeDir ?? (process.env.AGENTMONITOR_CLAUDE_DIR?.trim() || path.join(os.homedir(), '.claude'))),
+    claudeDir: absolute(options.claudeDir ?? resolveClaudeDir()),
     codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
-    antigravityDir: absolute(options.antigravityDir ?? (process.env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim() || path.join(os.homedir(), '.gemini', 'antigravity-cli'))),
+    antigravityDir: absolute(options.antigravityDir ?? resolveAntigravityDir()),
   };
   const result = {
     schema_version: 1,

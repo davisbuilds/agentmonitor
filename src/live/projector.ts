@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import type { IntegrationMode } from '../contracts/integration-modes.js';
 import { OPEN_LIVE_STATUSES, RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
@@ -17,7 +18,7 @@ export interface ProjectionCapabilities {
 }
 
 export interface ProjectionContract {
-  integration_mode: string;
+  integration_mode: IntegrationMode;
   fidelity: ProjectionFidelity;
   capabilities: ProjectionCapabilities;
 }
@@ -281,12 +282,13 @@ export function upsertAntigravityStatuslineContext(
   input: AntigravityStatuslineContextInput,
 ): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
   const capabilitiesJson = serializeProjectionCapabilities(SUMMARY_LIVE_PROJECTION_CAPABILITIES);
+  const statuslineMode: IntegrationMode = 'antigravity-statusline';
   db.prepare(`
     INSERT INTO browsing_sessions (
       id, project, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
       live_status, last_item_at, integration_mode, fidelity, capabilities_json,
       context_used_tokens, context_window_tokens
-    ) VALUES (?, ?, 'antigravity', ?, ?, ?, NULL, 0, 0, 'live', ?, 'antigravity-statusline', 'summary', ?, ?, ?)
+    ) VALUES (?, ?, 'antigravity', ?, ?, ?, NULL, 0, 0, 'live', ?, ?, 'summary', ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(browsing_sessions.project, excluded.project),
       first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
@@ -306,6 +308,7 @@ export function upsertAntigravityStatuslineContext(
     input.title,
     input.observedAt,
     input.observedAt,
+    statuslineMode,
     capabilitiesJson,
     input.usedTokens,
     input.windowTokens,
@@ -318,7 +321,7 @@ export function upsertAntigravityStatuslineContext(
     last_item_at: string | null;
   };
   return {
-    integration_mode: stored.integration_mode ?? 'antigravity-statusline',
+    integration_mode: stored.integration_mode ?? statuslineMode,
     fidelity: stored.fidelity ?? 'summary',
     last_item_at: stored.last_item_at ?? input.observedAt,
   };

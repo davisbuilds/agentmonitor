@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { createConfig } from '../config.js';
+import type { IntegrationMode } from '../contracts/integration-modes.js';
 import type { EventRow } from '../db/queries.js';
 import type { ImportFileResult } from '../import/shared.js';
 import type { ProjectionFidelity } from '../live/projector.js';
@@ -78,7 +79,7 @@ export interface HarnessAdapter {
   readonly importParserVersion: number;
   readonly watcherParserVersion: number;
   readonly watcherImportsEvents: boolean;
-  readonly defaultIntegrationMode: string;
+  readonly defaultIntegrationMode: IntegrationMode;
   readonly defaultFidelity: ProjectionFidelity;
   resolveRootDir(overrides?: HarnessRootOverrides, runtimeConfig?: HarnessRuntimeConfig): string;
   discoverImportFiles(options?: HarnessDiscoveryOptions): string[];

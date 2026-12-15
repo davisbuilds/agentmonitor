@@ -31,7 +31,9 @@ test('runDoctor passes when runtime, SQLite, writable DB path, and bundled asset
     fs.writeFileSync(path.join(pkgRoot, 'dist', 'pricing', 'data', table), '{}');
   }
   fs.mkdirSync(path.join(fakeHome, '.claude', 'projects'), { recursive: true });
-  fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify({ hooks: { PostToolUse: [{ command: 'send_event.sh' }] } }));
+  fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify({
+    hooks: { PostToolUse: [{ matcher: '', hooks: [{ type: 'command', command: 'AGENTMONITOR_URL=http://127.0.0.1:3141 /opt/agentmonitor/hooks/claude-code/post_tool_use.sh' }] }] },
+  }));
 
   const report = await runDoctor({
     url: 'http://127.0.0.1:1',
@@ -198,4 +200,55 @@ test('amon doctor --json returns structured checks via the CLI', async () => {
   assert.ok(Array.isArray(parsed.checks));
   assert.equal(parsed.checks.find(c => c.id === 'native_sqlite')?.status, 'pass');
   assert.equal(result.exitCode, parsed.ok ? 0 : 1);
+});
+
+function writeBundledAssets(pkgRoot: string): void {
+  fs.mkdirSync(path.join(pkgRoot, 'frontend', 'dist'), { recursive: true });
+  fs.mkdirSync(path.join(pkgRoot, 'dist', 'pricing', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(pkgRoot, 'frontend', 'dist', 'index.html'), '<!doctype html>');
+  for (const table of ['claude.json', 'codex.json', 'gemini.json', 'openrouter.json']) {
+    fs.writeFileSync(path.join(pkgRoot, 'dist', 'pricing', 'data', table), '{}');
+  }
+}
+
+async function claudeHooksConfigured(env: NodeJS.ProcessEnv, pkgRoot: string): Promise<boolean> {
+  const report = await runDoctor({ url: 'http://127.0.0.1:1', env, cwd: tempDir, packageRoot: pkgRoot });
+  return report.checks.find(c => c.id === 'integrations')?.details.claude_hooks_configured as boolean;
+}
+
+test('runDoctor does not report Claude hooks for AgentMonitor mentions outside installed hook entries', async () => {
+  const pkgRoot = path.join(tempDir, 'pkg-hook-mentions');
+  const fakeHome = path.join(tempDir, 'home-hook-mentions');
+  writeBundledAssets(pkgRoot);
+  fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify({
+    statusLine: {
+      type: 'command',
+      command: 'AGENTMONITOR_URL="http://127.0.0.1:3141" "/opt/agentmonitor/hooks/claude-code/statusline_bridge.sh"',
+    },
+    permissions: { additionalDirectories: ['/work/agentmonitor'], allow: ['Read(/work/agentmonitor/**)'] },
+    hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo "agentmonitor send_event.sh"' }] }] },
+  }));
+
+  assert.equal(await claudeHooksConfigured({ HOME: fakeHome }, pkgRoot), false);
+});
+
+test('runDoctor inspects the Claude settings file that amon hooks install writes', async () => {
+  const { installClaudeHooks } = await import('../src/cli/hook-install.js');
+  const pkgRoot = path.join(tempDir, 'pkg-hook-target');
+  const fakeHome = path.join(tempDir, 'home-hook-target');
+  const archive = path.join(tempDir, 'claude-archive');
+  writeBundledAssets(pkgRoot);
+  fs.mkdirSync(path.join(archive, 'projects'), { recursive: true });
+  const env = {
+    HOME: fakeHome,
+    XDG_STATE_HOME: path.join(tempDir, 'xdg-hook-target'),
+    AGENTMONITOR_CLAUDE_DIR: archive,
+  };
+
+  installClaudeHooks({ packageRoot: process.cwd(), url: 'http://127.0.0.1:3141', env });
+  assert.equal(await claudeHooksConfigured(env, pkgRoot), true);
+
+  installClaudeHooks({ packageRoot: process.cwd(), url: 'http://127.0.0.1:3141', env, uninstall: true });
+  assert.equal(await claudeHooksConfigured(env, pkgRoot), false);
 });

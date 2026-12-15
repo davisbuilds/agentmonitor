@@ -398,7 +398,7 @@ export function registerMaintenanceCommands(): void {
       const claudeDir = parsed.values.get('--claude-dir') ?? runtimeConfig.claudeDir;
       const { repairClaudeImportUsage } = await import('../../import/claude-usage-repair.js');
       const apply = parsed.flags.has('--apply');
-      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
+      const { db, closeDb } = await (apply ? initWriteDb({ create: false }) : initReadOnlyDb());
       try {
         const report = repairClaudeImportUsage(db, {
           claudeDir,
@@ -437,7 +437,7 @@ export function registerMaintenanceCommands(): void {
       const { repairAntigravityImportUsage } = await import('../../import/antigravity-usage-repair.js');
       const { RuntimeOwnershipError } = await import('../../runtime-ownership.js');
       const apply = parsed.flags.has('--apply');
-      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
+      const { db, closeDb } = await (apply ? initWriteDb({ create: false }) : initReadOnlyDb());
       try {
         const report = repairAntigravityImportUsage(db, {
           antigravityDir: parsed.values.get('--antigravity-dir'),
@@ -629,7 +629,7 @@ export function registerMaintenanceCommands(): void {
       const { repairCodexImportUsage } = await import('../../import/codex-usage-repair.js');
       const { RuntimeOwnershipError } = await import('../../runtime-ownership.js');
       const apply = parsed.flags.has('--apply');
-      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
+      const { db, closeDb } = await (apply ? initWriteDb({ create: false }) : initReadOnlyDb());
       try {
         const report = repairCodexImportUsage(db, {
           codexDir: parsed.values.get('--codex-dir'),
@@ -684,7 +684,7 @@ export function registerMaintenanceCommands(): void {
       const runtimeConfig = createConfig();
       const { renameStoredProjects, repairProjectNames } = await import('../../import/project-repair.js');
       const apply = parsed.flags.has('--apply');
-      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
+      const { db, closeDb } = await (apply ? initWriteDb({ create: false }) : initReadOnlyDb());
       try {
         const report = names
           ? renameStoredProjects(db, { names, apply })
@@ -717,7 +717,7 @@ export function registerMaintenanceCommands(): void {
       rejectExtraPositionals(parsed.positionals, 'amon costs recalc [--dry-run] [--missing-only]');
       const { recalculateEventCosts } = await import('../../pricing/recalc.js');
       const apply = !parsed.flags.has('--dry-run');
-      const { db, closeDb } = await (apply ? initWriteDb() : initReadOnlyDb());
+      const { db, closeDb } = await (apply ? initWriteDb({ create: false }) : initReadOnlyDb());
       try {
         const report = recalculateEventCosts(db, {
           apply,

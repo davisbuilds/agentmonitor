@@ -2,6 +2,7 @@
   import { InfoTip } from '../ui';
   import { analytics } from '../../stores/analytics.svelte';
   import { formatCost, formatNumber } from '../../format';
+  import { uncomparedWork } from '../../outcome-comparison';
 
   const AGENT_LABELS: Record<string, string> = {
     claude: 'Claude',
@@ -32,6 +33,7 @@
 
   const data = $derived(analytics.outcomeComparison);
   const selectedPair = $derived(analytics.outcomeComparisonPair);
+  const uncompared = $derived(uncomparedWork(data));
 
   const pairOptions = $derived.by(() => {
     const observed = (data?.agents ?? []).map(entry => entry.agent);
@@ -183,10 +185,10 @@
     </div>
   {/if}
 
-  {#if data && (data.insufficient_cells.length > 0 || data.single_agent_cells.length > 0 || data.unknown_size.prs > 0)}
-    <details class="mt-2.5 text-meta text-text-muted">
+  {#if data && uncompared}
+    <details class="mt-2.5 text-meta text-text-muted" data-testid="outcome-comparison-uncompared">
       <summary class="cursor-pointer">
-        Uncompared cells ({data.insufficient_cells.length} below {data.min_cell_prs} PRs, {data.single_agent_cells.length} single-agent only{#if data.unknown_size.prs > 0}, {data.unknown_size.prs} unknown size{/if})
+        Uncompared cells ({uncompared.belowThreshold} below {data.min_cell_prs} PRs, {uncompared.singleAgentOnly} single-agent only{#if uncompared.unknownSize > 0}, {uncompared.unknownSize} unknown size{/if})
       </summary>
       {#if data.insufficient_cells.length > 0}
         <table class="mt-2 w-full text-meta">

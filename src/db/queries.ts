@@ -498,6 +498,11 @@ export function refreshImportedUsage(event: {
   if (row.tokens_in === tokens.input && row.tokens_out === tokens.output
     && row.cache_read_tokens === tokens.cacheRead && row.cache_write_tokens === tokens.cacheWrite
     && row.cache_write_1h_tokens === tokens.cacheWrite1h && row.speed === tokens.speed) return null;
+  // WHY: This path has no transcript lineage to tell a copy the usage repair zeroed from a stale
+  // row, so it never bills a row that bills nothing; the full-file reconcile decides those.
+  if (row.tokens_in === 0 && row.tokens_out === 0 && row.cache_read_tokens === 0 && row.cache_write_tokens === 0) {
+    return null;
+  }
 
   let cost = row.cost_usd;
   let costSource = row.cost_source;
@@ -1057,7 +1062,7 @@ export interface ProviderQuotaSnapshot {
   secondary: ProviderQuotaWindow | null;
   buckets: ProviderQuotaBucket[];
   credits: ProviderQuotaCredits | null;
-  /** The windows are last known after a refresh error, a reset, or the source's freshness limit. */
+  /** The windows are last known after their own collector's refresh error, a reset, or the source's freshness limit. */
   stale: boolean;
   /** When the windows were read; null without windows. */
   windows_observed_at: string | null;
@@ -1209,7 +1214,8 @@ function writeProviderQuotaSnapshot(
         balance: input.credits.balance ?? null,
       }
     : null;
-  const previous = db.prepare('SELECT updated_at FROM provider_quotas WHERE provider = ?').get(input.provider) as { updated_at: string | null } | undefined;
+  const previous = db.prepare('SELECT updated_at, status, source FROM provider_quotas WHERE provider = ?').get(input.provider) as
+    { updated_at: string | null; status: string; source: string | null } | undefined;
   const timestamp = normalizeQuotaTimestamp(input.updated_at);
   const lastTimestamp = Date.parse(previous?.updated_at ?? '');
   const updatedAt = input.updated_at ? timestamp
@@ -1231,6 +1237,17 @@ function writeProviderQuotaSnapshot(
           OR EXISTS (SELECT 1 FROM provider_quota_collection_state s WHERE s.provider = provider_quotas.provider AND s.buckets_json != '[]'))
       `).get(input.provider) as StoredQuotaReading | undefined
     : undefined;
+
+  // WHY: Error state is kept per provider, but Claude and Antigravity each have two collectors. A
+  // failure of one says nothing about a reading the other produced, so it must not stale that
+  // reading or end its history.
+  if (lastGood && previous?.status === 'available' && previous.source && input.source
+    && input.source !== previous.source) {
+    db.prepare('UPDATE provider_quotas SET updated_at = ?, error_message = ?, raw_payload = ? WHERE provider = ?')
+      .run(updatedAt, input.error_message ?? defaults.error_message,
+        sanitizeProviderQuotaRawPayload(input.provider, lastGood.raw_payload), input.provider);
+    return;
+  }
 
   const result = db.prepare(`
     INSERT INTO provider_quotas (

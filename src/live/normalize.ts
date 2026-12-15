@@ -103,6 +103,23 @@ export function applyLivePrivacyPolicy(
     };
   }
 
+  // WHY: One agent's message to another is often the task prompt the recipient runs, which the
+  // recipient's own user_message already redacts.
+  if (item.kind === 'inter_agent_message' && !policy.capturePrompts) {
+    const { author, recipient, message_type, encrypted } = item.payload;
+    return {
+      ...item,
+      payload: {
+        author,
+        recipient,
+        message_type,
+        ...(encrypted === true ? { encrypted: true } : {}),
+        redacted: true,
+        reason: 'prompt_capture_disabled',
+      },
+    };
+  }
+
   if (item.kind === 'reasoning' && !policy.captureReasoning) {
     return {
       ...item,

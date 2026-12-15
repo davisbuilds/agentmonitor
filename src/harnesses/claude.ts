@@ -155,6 +155,7 @@ export function importClaudeBytes(
       parserVersion: expectedParserVersion,
       dryRun: options.dryRun,
       ownsLegacyIdentity,
+      excludePatterns: options.excludePatterns,
     });
     return {
       path: filePath,

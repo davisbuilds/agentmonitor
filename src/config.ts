@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveDbPath } from './db-path.js';
+import { resolveClaudeDir } from './history-roots.js';
 import { isAgentMonitorPackageManifest } from './cli/package.js';
 import { resolveReportingTimeZone } from './util/time-zone.js';
 
@@ -127,12 +128,6 @@ function resolveProjectsDir(env: EnvMap, cwd: string): string {
   const override = env.AGENTMONITOR_PROJECTS_DIR?.trim();
   if (override) return path.resolve(cwd, override);
   return detectProjectsDir(cwd);
-}
-
-function resolveClaudeDir(env: EnvMap, cwd: string): string {
-  const override = env.AGENTMONITOR_CLAUDE_DIR?.trim();
-  if (override) return path.resolve(cwd, expandTilde(override));
-  return path.join(os.homedir(), '.claude');
 }
 
 function parseQuotaConfig(env: EnvMap): QuotaConfig {
@@ -269,7 +264,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     sessionTimeoutMinutes: parseEnvInt(env.AGENTMONITOR_SESSION_TIMEOUT, 5, 1),
     statsIntervalMs: parseEnvInt(env.AGENTMONITOR_STATS_INTERVAL, 5000, 250),
     maxSseClients: parseEnvInt(env.AGENTMONITOR_MAX_SSE_CLIENTS, 50, 1),
-    readWorkers: parseEnvInt(env.AGENTMONITOR_READ_WORKERS, 3, 0),
+    readWorkers: parseEnvInt(env.AGENTMONITOR_READ_WORKERS, 4, 0),
     sseHeartbeatMs: parseEnvInt(env.AGENTMONITOR_SSE_HEARTBEAT_MS, 30000, 1000),
     autoImportIntervalMinutes: parseEnvInt(env.AGENTMONITOR_AUTO_IMPORT_MINUTES, 10, 0),
     importThrottleSeconds: parseEnvInt(env.AGENTMONITOR_IMPORT_THROTTLE_SECONDS, 30, 1),

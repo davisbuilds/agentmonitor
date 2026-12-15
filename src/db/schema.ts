@@ -4,7 +4,7 @@ import type { Database } from 'better-sqlite3';
 import { getDb } from './connection.js';
 import { suspendModelUseRollup } from './model-use-rollup.js';
 import { rollbackCopyPath, writeRollbackCopy } from './backup.js';
-import { forgetPendingCostIndex } from './pending-cost-index.js';
+import { CODEX_TOOL_RESULT_ROWS, forgetEventsIndexes } from './events-index-hints.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import { REPARSE_REQUESTED_HASH } from './reparse-marker.js';
@@ -606,6 +606,9 @@ function initSchemaLocked(db: Database, target: number): void {
     DROP INDEX IF EXISTS idx_events_created_model;
     CREATE INDEX IF NOT EXISTS idx_events_session_reconcile
       ON events(session_id, agent_type, source);
+    CREATE INDEX IF NOT EXISTS idx_events_codex_tool_results
+      ON events(session_id, status, event_id, json_extract(metadata, '$.call_id'))
+      WHERE ${CODEX_TOOL_RESULT_ROWS};
     DROP INDEX IF EXISTS idx_events_codex_import_usage_session_ts;
     CREATE INDEX IF NOT EXISTS idx_events_import_usage_session_ts
       ON events(session_id, agent_type, datetime(COALESCE(client_timestamp, created_at)))
@@ -1187,7 +1190,7 @@ export function initSchema(db = getDb(), options: InitSchemaOptions = {}): void 
   } finally {
     claim?.release();
   }
-  forgetPendingCostIndex(db);
+  forgetEventsIndexes(db);
 }
 
 // WHY: Indexing raw JSON made formatting keys such as type and text match every message.
@@ -1279,7 +1282,7 @@ const REQUIRED_SCHEMA_TABLES = [
 const REQUIRED_SCHEMA_NAMES = sqlStringList([
   ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,
   'messages_search', 'messages_fts', 'idx_bs_file_path', 'idx_events_cost_pending',
-  'idx_retired_session_aliases_canonical',
+  'idx_retired_session_aliases_canonical', 'idx_events_codex_tool_results',
 ]);
 
 function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): boolean {
@@ -1306,6 +1309,7 @@ function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): b
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')
     && hasIndex('idx_retired_session_aliases_canonical', 'retired_session_aliases')
+    && hasIndex('idx_events_codex_tool_results', 'events')
     && !hasLegacyExportForeignKeys(stored('trace_quality_export_state'));
 }
 
