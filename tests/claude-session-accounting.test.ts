@@ -38,7 +38,7 @@ function seedEvent(sessionId: string, at: string, cost: number, source = 'import
 describe('Claude session accounting', () => {
   before(async () => {
     initSchema();
-    server = createApp().listen(0);
+    server = createApp().listen(0, '127.0.0.1');
     await once(server, 'listening');
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });

@@ -37,7 +37,7 @@ before(async () => {
   closeDb();
   removeDbFiles();
 
-  server = createApp().listen(0);
+  server = createApp().listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address() as AddressInfo | null;
   if (!address || typeof address === 'string') {
