@@ -1,15 +1,19 @@
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
-import { eventIdExists, markStatsDirty, serializeEventMetadata } from '../db/queries.js';
+import { eventIdExists, markStatsDirty, serializeEventMetadata, truncateEventMetadata } from '../db/queries.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { sameCost } from './codex-reconcile.js';
 import {
+  antigravityEventPricedForStoredRow,
+  antigravityRowMatches,
   antigravitySnapshotToEvents,
   discoverAntigravityLogs,
   generationIdentityMetadataByEventId,
+  loadExistingAntigravityRows,
   matchLegacyAntigravityRows,
+  planAntigravityReconcile,
   reconcileAntigravitySessionLifecycle,
   upsertAntigravityImportState,
   type GenerationIdentityMetadata,
@@ -195,6 +199,26 @@ function sessionRowNeedsReconcile(
   return false;
 }
 
+function importerWouldChangeNothing(
+  db: Database,
+  snapshot: AntigravityConversationSnapshot,
+  parsedEvents: readonly ParsedImportEvent[],
+): boolean {
+  const existingRows = loadExistingAntigravityRows(db, snapshot.sessionId);
+  const { matchedByEvent, staleRows } = planAntigravityReconcile(existingRows, parsedEvents, parsedEvents, snapshot, false);
+  if (staleRows.length > 0) return false;
+  return parsedEvents.every((event) => {
+    const existing = matchedByEvent.get(event);
+    if (!existing) return false;
+    return antigravityRowMatches(
+      existing,
+      antigravityEventPricedForStoredRow(event, existing),
+      truncateEventMetadata(event.metadata).value,
+      event.project ?? existing.project,
+    );
+  });
+}
+
 function pairStaleRows(
   sessionId: string,
   staleRows: readonly StoredAntigravityEventRow[],
@@ -297,7 +321,6 @@ function reconcileSessionInDb(
     );
 
     for (const row of storedLlms) addStoredUsage(counts.before, row);
-    for (const event of parsedGens) addParsedUsage(counts.after, event);
 
     const expectedById = new Map(parsedGens.map((e) => [e.event_id!, e]));
     const storedById = new Map(storedLlms.map((r) => [r.event_id, r]));
@@ -305,17 +328,25 @@ function reconcileSessionInDb(
     const matchedCanonical: Array<{ row: StoredAntigravityEventRow; event: ParsedImportEvent }> = [];
     for (const event of parsedGens) {
       const existing = storedById.get(event.event_id!);
-      if (existing) matchedCanonical.push({ row: existing, event });
+      if (existing) matchedCanonical.push({ row: existing, event: antigravityEventPricedForStoredRow(event, existing) });
     }
 
     const staleRows = storedLlms.filter((row) => !expectedById.has(row.event_id));
     const missingEvents = parsedGens.filter((e) => !storedById.has(e.event_id!));
-    const { paired, unpairedStale, unpairedMissing } = pairStaleRows(
+    const pairing = pairStaleRows(
       snapshot.sessionId,
       staleRows,
       missingEvents,
       generationIdentityMetadataByEventId(snapshot),
     );
+    const { unpairedStale, unpairedMissing } = pairing;
+    const paired = pairing.paired.map(({ stale, event }) => ({
+      stale,
+      event: antigravityEventPricedForStoredRow(event, stale),
+    }));
+    for (const { event } of matchedCanonical) addParsedUsage(counts.after, event);
+    for (const { event } of paired) addParsedUsage(counts.after, event);
+    for (const event of unpairedMissing) addParsedUsage(counts.after, event);
 
     const canonicalUpdates = matchedCanonical.filter(({ row, event }) => !llmRowMatches(row, event));
     const otherProjectUpdates = storedOther.flatMap(row => {
@@ -391,11 +422,9 @@ function reconcileSessionInDb(
     const updateOtherProject = db.prepare('UPDATE events SET project = ? WHERE id = ?');
     for (const { id, project } of otherProjectUpdates) updateOtherProject.run(project, id);
 
-    const storedOtherIds = new Set(storedOther.map((row) => row.event_id));
-    const hasMissingOther = [...parsedOtherById.keys()].some(id => !storedOtherIds.has(id));
     reconcileAntigravitySessionLifecycle(db, snapshot);
     maintainSessionTraceSummary(snapshot.sessionId, db);
-    if (!hasMissingOther) {
+    if (importerWouldChangeNothing(db, snapshot, parsedEvents)) {
       upsertAntigravityImportState(db, snapshot.filePath, fileHash, counts.inserted);
     }
 

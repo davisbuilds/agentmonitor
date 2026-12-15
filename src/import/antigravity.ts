@@ -6,7 +6,7 @@ import { config } from '../config.js';
 import { resolveAntigravityDir } from '../history-roots.js';
 import type { EventType } from '../contracts/event-contract.js';
 import { insertEvent, markStatsDirty, resolveEventGitBranch, truncateEventMetadata, type EventRow } from '../db/queries.js';
-import { pricingRegistry } from '../pricing/index.js';
+import { pricingRegistry, storedEventPricingInstant } from '../pricing/index.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import { discoverDbFilesRecursive } from '../util/file-discovery.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -182,19 +182,17 @@ export function antigravitySnapshotToEvents(
     if (!gm.usage) return;
     const b = deriveBillingTokens(gm.usage);
     const model = gm.model ?? sessionModel;
-    // WHY: Each generation can cross a pricing boundary even within one session; unattributed
-    // generations keep client_timestamp undefined so they stay out of dated windows.
     const at = iso(gen.timestampMs);
     const cost = model
-      ? pricingRegistry.calculate(
+      ? priceAntigravityGeneration(
           model,
           {
-            input: b.tokensIn,
-            output: b.tokensOut,
-            cacheRead: b.cacheReadTokens,
-            cacheWrite: b.cacheWriteTokens,
+            tokens_in: b.tokensIn,
+            tokens_out: b.tokensOut,
+            cache_read_tokens: b.cacheReadTokens,
+            cache_write_tokens: b.cacheWriteTokens,
           },
-          at,
+          { client_timestamp: at },
         )
       : null;
 
@@ -228,6 +226,35 @@ export function antigravitySnapshotToEvents(
   });
 
   return events;
+}
+
+// WHY: Each generation can cross a dated rate change even within one session. An unattributed
+// generation has no source instant, so it is priced at its stored row's created_at, the instant a
+// recalc uses and one that stays fixed across re-imports and repairs.
+function priceAntigravityGeneration(
+  model: string,
+  usage: Pick<ParsedImportEvent, 'tokens_in' | 'tokens_out' | 'cache_read_tokens' | 'cache_write_tokens'>,
+  row: { client_timestamp?: string | null; created_at?: string | null },
+): number | null {
+  return pricingRegistry.calculate(
+    model,
+    {
+      input: usage.tokens_in,
+      output: usage.tokens_out,
+      cacheRead: usage.cache_read_tokens ?? 0,
+      cacheWrite: usage.cache_write_tokens ?? 0,
+    },
+    storedEventPricingInstant(row),
+  );
+}
+
+export function antigravityEventPricedForStoredRow(
+  event: ParsedImportEvent,
+  row: { created_at: string },
+): ParsedImportEvent {
+  if (event.event_type !== 'llm_response' || event.client_timestamp != null || !event.model) return event;
+  const cost = priceAntigravityGeneration(event.model, event, { created_at: row.created_at });
+  return { ...event, cost_usd: cost ?? undefined, cost_source: cost != null ? 'estimated' : undefined };
 }
 
 function countGenerationIds(generations: AntigravityConversationSnapshot['generations']): {
@@ -484,6 +511,7 @@ export interface AntigravityIngestResult {
 
 interface ExistingAntigravityRow extends LegacyGenerationRowCandidate {
   source_ref: string | null;
+  created_at: string;
   event_type: string;
   tool_name: string | null;
   status: string;
@@ -611,7 +639,7 @@ export function upsertAntigravityImportState(
   `).run(filePath, fileHash, safeFileSize(filePath), eventsImported, parserVersion);
 }
 
-function antigravityRowMatches(
+export function antigravityRowMatches(
   existing: ExistingAntigravityRow,
   event: ParsedImportEvent,
   metadataValue: string,
@@ -634,7 +662,7 @@ function antigravityRowMatches(
     && (existing.metadata ?? '{}') === metadataValue;
 }
 
-function planAntigravityReconcile(
+export function planAntigravityReconcile(
   existingRows: readonly ExistingAntigravityRow[],
   events: readonly ParsedImportEvent[],
   fullEvents: readonly ParsedImportEvent[],
@@ -710,13 +738,13 @@ function planAntigravityReconcile(
   return { matchedByEvent, staleRows };
 }
 
-function loadExistingAntigravityRows(db: Database.Database, sessionId: string): ExistingAntigravityRow[] {
+export function loadExistingAntigravityRows(db: Database.Database, sessionId: string): ExistingAntigravityRow[] {
   const hasSourceRef = db.prepare(
     "SELECT 1 FROM pragma_table_info('events') WHERE name = 'source_ref'",
   ).get() !== undefined;
   const sourceRefExpr = hasSourceRef ? 'source_ref' : 'NULL AS source_ref';
   return db.prepare(`
-    SELECT id, event_id, ${sourceRefExpr}, event_type, tool_name, status, project, client_timestamp,
+    SELECT id, event_id, ${sourceRefExpr}, event_type, tool_name, status, project, client_timestamp, created_at,
            COALESCE(tokens_in, 0) AS tokens_in,
            COALESCE(tokens_out, 0) AS tokens_out,
            COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
@@ -768,7 +796,8 @@ export function ingestAntigravitySnapshot(
       if (existing) {
         const meta = truncateEventMetadata(event.metadata);
         const nextProject = event.project ?? existing.project;
-        if (!isDateScoped && !antigravityRowMatches(existing, event, meta.value, nextProject)) {
+        const priced = antigravityEventPricedForStoredRow(event, existing);
+        if (!isDateScoped && !antigravityRowMatches(existing, priced, meta.value, nextProject)) {
           eventsRefreshed++;
         }
         duplicates++;
@@ -883,7 +912,8 @@ export function ingestAntigravitySnapshot(
         if (!isDateScoped) {
           const meta = truncateEventMetadata(event.metadata);
           const nextProject = event.project ?? existing.project;
-          if (!antigravityRowMatches(existing, event, meta.value, nextProject)) {
+          const priced = antigravityEventPricedForStoredRow(event, existing);
+          if (!antigravityRowMatches(existing, priced, meta.value, nextProject)) {
             updateFullRow.run({
               id: existing.id,
               sessionId: snapshot.sessionId,
@@ -898,8 +928,8 @@ export function ingestAntigravitySnapshot(
               cacheWrite: event.cache_write_tokens ?? 0,
               model: event.model ?? null,
               project: nextProject,
-              costUsd: event.cost_usd ?? null,
-              costSource: event.cost_source ?? null,
+              costUsd: priced.cost_usd ?? null,
+              costSource: priced.cost_source ?? null,
               clientTimestamp: event.client_timestamp ?? null,
               metadata: meta.value,
               truncated: meta.truncated ? 1 : 0,

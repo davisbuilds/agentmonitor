@@ -1,6 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import { eventSpeedExpr } from '../db/event-speed.js';
-import { pricingRegistry, type UsageSpeed } from './index.js';
+import { pricingRegistry, storedEventPricingInstant, type UsageSpeed } from './index.js';
 
 /**
  * Where a stored cost came from. `reported` is the producer's own figure (a
@@ -46,7 +46,7 @@ function inferCostSource(row: UnattributedRow): CostSource {
         cacheWrite: row.cache_write_tokens,
         cacheWrite1h: row.cache_write_1h_tokens,
         speed: row.speed,
-      }, row.client_timestamp ?? row.created_at)
+      }, storedEventPricingInstant(row))
     : null;
   return estimate !== null && sameCost(row.cost_usd, estimate) ? 'estimated' : 'reported';
 }

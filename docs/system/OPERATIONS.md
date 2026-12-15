@@ -1184,8 +1184,11 @@ Options:
   `gen:pmsg:<providerAssignedMessageId>` / `gen:idx:<idx>` IDs, rewrites usage,
   model, project, cost, `cost_source`, `client_timestamp`, and metadata, updates
   `sessions` bounds/lifecycle (`reconcileAntigravitySessionLifecycle`), refreshes
-  `session_trace_summary`, and (when all step events are already stored) records
-  the current shared WAL-aware `import_state` hash in a single per-session transaction.
+  `session_trace_summary`, and records the current shared WAL-aware
+  `import_state` hash only when every row the importer reconciles (steps
+  included) already matches the conversation, all in a single per-session
+  transaction. Otherwise the next import or watcher pass re-reads the
+  conversation and brings the remaining rows up to date.
 - `--antigravity-dir <path>` and global `--db-path <path>` target an isolated
   source root or database snapshot.
 
