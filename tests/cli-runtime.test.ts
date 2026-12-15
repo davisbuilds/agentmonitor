@@ -282,7 +282,7 @@ test('serve starts a runtime that health and status can inspect', async () => {
 test('serve prices usage rows that have no cost yet and labels older costs before readiness', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-runtime-costs-'));
   const dbPath = path.join(tempDir, 'runtime.db');
-  const env = { ...process.env, AGENTMONITOR_DB_PATH: dbPath, AGENTMONITOR_AUTO_IMPORT_MINUTES: '0' };
+  const env = { ...process.env, AGENTMONITOR_DB_PATH: dbPath, AGENTMONITOR_AUTO_IMPORT_MINUTES: '0', PATH: '/usr/bin:/bin' };
   try {
     const port = await allocatePort();
     const first = spawnDirectServe(env, port);
@@ -330,6 +330,7 @@ test('serve rejects a second live runtime targeting the same database', async ()
     ...process.env,
     AGENTMONITOR_DB_PATH: dbPath,
     AGENTMONITOR_AUTO_IMPORT_MINUTES: '0',
+    PATH: '/usr/bin:/bin',
   };
   const first = spawnDirectServe(env, firstPort);
   let second: ChildProcessWithoutNullStreams | undefined;
@@ -405,6 +406,7 @@ test('different databases can run concurrently', async () => {
   const baseEnv = {
     ...process.env,
     AGENTMONITOR_AUTO_IMPORT_MINUTES: '0',
+    PATH: '/usr/bin:/bin',
   };
   const first = spawnDirectServe({
     ...baseEnv,
@@ -436,6 +438,7 @@ test('a failed HTTP bind releases database ownership for a later startup', async
     ...process.env,
     AGENTMONITOR_DB_PATH: dbPath,
     AGENTMONITOR_AUTO_IMPORT_MINUTES: '0',
+    PATH: '/usr/bin:/bin',
   };
   const failed = spawnDirectServe(env, port);
   let replacement: ChildProcessWithoutNullStreams | undefined;
