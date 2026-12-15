@@ -52,7 +52,25 @@ is_bridge_command() {
   [[ "$command" == *"$BRIDGE_PATH"* ]]
 }
 
-mkdir -p "$CLAUDE_DIR"
+resolve_symlink() {
+  local link_path="$1" target hops=0
+  while [[ -L "$link_path" ]]; do
+    if [[ "$hops" -ge 40 ]]; then
+      echo "Too many levels of symbolic links at $1" >&2
+      return 1
+    fi
+    target="$(readlink "$link_path")"
+    case "$target" in
+      /*) link_path="$target" ;;
+      *) link_path="$(dirname "$link_path")/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  printf '%s\n' "$link_path"
+}
+
+SETTINGS_FILE="$(resolve_symlink "$SETTINGS_FILE")"
+mkdir -p "$CLAUDE_DIR" "$(dirname "$SETTINGS_FILE")"
 
 if [[ ! -f "$SETTINGS_FILE" ]]; then
   echo "{}" >"$SETTINGS_FILE"
@@ -68,6 +86,13 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   if [[ ! -f "$FORWARD_FILE" ]]; then
     echo "No saved original statusline command found at $FORWARD_FILE" >&2
     exit 1
+  fi
+
+  current_command="$(jq -r '.statusLine.command // empty' "$SETTINGS_FILE")"
+  if [[ "$current_command" != *"/hooks/claude-code/statusline_bridge.sh"* ]]; then
+    rm -f "$FORWARD_FILE"
+    echo "Claude statusline bridge is not the current statusLine.command; left it unchanged."
+    exit 0
   fi
 
   original_command="$(cat "$FORWARD_FILE")"

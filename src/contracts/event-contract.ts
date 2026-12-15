@@ -1,4 +1,5 @@
 import type { CostSource } from '../pricing/cost-provenance.js';
+import type { UsageSpeed } from '../pricing/index.js';
 import { normalizeCodexSessionId } from '../util/codex-session-id.js';
 import { classifyProjectPath } from '../util/project-path.js';
 
@@ -62,6 +63,8 @@ export interface NormalizedIngestEvent {
   cache_write_tokens?: number;
   /** Of cache_write_tokens, the tokens written to Anthropic's 1-hour cache. */
   cache_write_1h_tokens?: number;
+  // WHY: Only importers read a request's speed; the ingest API does not accept one.
+  speed?: UsageSpeed;
   source?: EventSource;
   mode?: 'interactive' | 'headless';
   // WHY: Clients cannot claim that a supplied cost came from AgentMonitor's pricing tables.

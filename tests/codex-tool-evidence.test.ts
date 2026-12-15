@@ -207,6 +207,51 @@ describe('a receipt for a call stored by an earlier sync', () => {
     assert.deepEqual(after[0].classificationCapability, before[0].classificationCapability);
   });
 
+  test('a capped OTEL command whose full text reads no skill adds no consultation', async () => {
+    const { parseOtelLogs } = await import('../src/otel/parser.js');
+    const { insertEvent } = await import('../src/db/queries.js');
+    const { selectSkillInvocationOccurrences } = await import('../src/skills/invocation-ledger.js');
+
+    const nativeId = '019f1111-0000-7000-8000-000000000003';
+    const steps = Array.from({ length: 90 }, (_, index) => `echo step${index}`).join(' && ');
+    const command = `sed -n '1,200p' /example/skills/unread/SKILL.md && ${steps} && echo $(git rev-parse HEAD)`;
+    assert.ok(command.length > 1024);
+    const file = path.join(dir, `rollout-2026-10-26T10-00-00-${nativeId}.jsonl`);
+    const header = { ...meta, payload: { id: nativeId, cwd: '/work/alpha', source: 'cli' } };
+    const execution = {
+      ...call('unread-call', 2),
+      payload: { type: 'function_call', name: 'exec_command', call_id: 'unread-call', arguments: JSON.stringify({ cmd: command }) },
+    };
+    fs.writeFileSync(file, jsonl([header, prompt, execution, reply]) + '\n');
+    const db = getDb();
+    assert.equal(watcher.syncCodexSessionFileDetailed(db, file).result, 'parsed');
+    const consultations = () => selectSkillInvocationOccurrences(db, { agent: 'codex' })
+      .filter(read => read.canonicalSessionId === nativeId);
+    assert.deepEqual(consultations(), []);
+
+    const attr = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+    const events = parseOtelLogs({ resourceLogs: [{
+      resource: { attributes: [attr('service.name', 'codex_cli_rs'), attr('session.id', nativeId)] },
+      scopeLogs: [{ logRecords: [{
+        timeUnixNano: (BigInt(Date.parse(at(5))) * 1_000_000n).toString(),
+        attributes: [
+          attr('event.name', 'codex.tool_result'),
+          attr('tool_name', 'exec_command'),
+          attr('call_id', 'unread-call'),
+          attr('arguments', JSON.stringify({ cmd: command })),
+        ],
+      }] }],
+    }] });
+    assert.equal(events.length, 1);
+    const stored = insertEvent(events[0]);
+    assert.ok(stored);
+    const metadata = JSON.parse(stored.metadata);
+    assert.ok(metadata.arguments.cmd.length <= 1024);
+    assert.match(metadata.arguments.cmd, /\/example\/skills\/unread\/SKILL\.md/);
+
+    assert.deepEqual(consultations(), []);
+  });
+
   test('lands on the stored call message and its projected turn, in place', () => {
     const file = path.join(dir, `rollout-2026-10-26T10-00-00-${SESSION}.jsonl`);
     fs.writeFileSync(file, jsonl([meta, prompt, call('call-1', 2), reply]) + '\n');

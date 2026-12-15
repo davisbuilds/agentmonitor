@@ -2,6 +2,7 @@ import type { DetailedStorageReport } from '../../db/detailed-storage.js';
 import type { StorageReport } from '../../db/storage.js';
 import { parseOptionSet, rejectExtraPositionals } from '../args.js';
 import { registerCommand } from '../commands.js';
+import { requireExistingStore } from '../db.js';
 import { CliError, invalidUsage, messageForError } from '../errors.js';
 import { DatabaseSchemaTooNewError } from '../../db/schema-version.js';
 import { writeHuman, writeJson } from '../output.js';
@@ -63,11 +64,12 @@ export function registerDatabaseCommands(): void {
       const parsed = parseOptionSet(args, new Set(), new Set(['--detailed']));
       rejectExtraPositionals(parsed.positionals, 'amon database storage [--detailed]');
       const { resolveDbPath } = await import('../../db-path.js');
+      const dbPath = requireExistingStore(resolveDbPath(process.env));
       const { openReadOnlyDb } = await import('../../db/connection.js');
       const { readStorageReport } = await import('../../db/storage.js');
       let db: ReturnType<typeof openReadOnlyDb>;
       try {
-        db = openReadOnlyDb(resolveDbPath(process.env));
+        db = openReadOnlyDb(dbPath);
       } catch (error) {
         if (error instanceof DatabaseSchemaTooNewError) throw error;
         throw new CliError(`Cannot open the database: ${messageForError(error)}`);

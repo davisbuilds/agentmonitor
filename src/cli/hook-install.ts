@@ -162,7 +162,49 @@ function timestampSuffix(now: Date = new Date()): string {
   ].join('');
 }
 
-function backupFile(filePath: string): string {
+const MAX_SYMLINK_HOPS = 40;
+
+function isSymlink(filePath: string): boolean {
+  try {
+    return fs.lstatSync(filePath).isSymbolicLink();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+function symlinkLoopError(filePath: string): CliError {
+  return new CliError(`Too many levels of symbolic links at ${filePath}`);
+}
+
+function resolveSymlinkTarget(filePath: string): string {
+  if (!isSymlink(filePath)) return filePath;
+  try {
+    return fs.realpathSync.native(filePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') throw symlinkLoopError(filePath);
+    if (code !== 'ENOENT') throw error;
+  }
+  let current = filePath;
+  for (let hops = 0; isSymlink(current); hops += 1) {
+    if (hops >= MAX_SYMLINK_HOPS) throw symlinkLoopError(filePath);
+    const target = fs.readlinkSync(current);
+    current = path.isAbsolute(target)
+      ? target
+      : `${fs.realpathSync.native(path.dirname(current))}${path.sep}${target}`;
+  }
+  try {
+    return path.join(fs.realpathSync.native(path.dirname(current)), path.basename(current));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return path.resolve(current);
+  }
+}
+
+function backupFile(linkOrFilePath: string): string {
+  const filePath = resolveSymlinkTarget(linkOrFilePath);
   const sourceMode = fs.statSync(filePath).mode & 0o777;
   const content = fs.readFileSync(filePath);
   const base = `${filePath}.bak.${timestampSuffix()}`;
@@ -188,7 +230,8 @@ function backupFile(filePath: string): string {
   }
 }
 
-function atomicWrite(filePath: string, content: string): void {
+function atomicWrite(linkOrFilePath: string, content: string): void {
+  const filePath = resolveSymlinkTarget(linkOrFilePath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const targetMode = fs.existsSync(filePath) ? (fs.statSync(filePath).mode & 0o777) : 0o600;
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -306,7 +349,7 @@ export function installClaudeHooks(options: ClaudeHookInstallOptions): ClaudeHoo
   fs.mkdirSync(claudeDir, { recursive: true });
   const settings = readClaudeSettings(settingsPath);
   if (!fs.existsSync(settingsPath)) {
-    fs.writeFileSync(settingsPath, '{}\n', { encoding: 'utf8', mode: 0o600 });
+    atomicWrite(settingsPath, '{}\n');
   }
   const backupPath = backupFile(settingsPath);
 
@@ -446,12 +489,28 @@ export function installClaudeStatuslineBridge(
   const bridgeCommand = `AGENTMONITOR_URL="${url}" "${bridgePath}"`;
 
   const settings = readClaudeSettings(settingsPath);
+  const currentCommand = typeof settings.statusLine?.command === 'string'
+    ? settings.statusLine.command.trim()
+    : '';
+  const alreadyBridge = currentCommand.includes(STATUSLINE_BRIDGE_MARKER);
 
   if (uninstall) {
     if (!fs.existsSync(forwardPath)) {
       throw new CliError(`No saved original statusline command found at ${forwardPath}`);
     }
     const originalCommand = fs.readFileSync(forwardPath, 'utf8');
+    if (!alreadyBridge) {
+      if (!dryRun) fs.rmSync(forwardPath, { force: true });
+      return {
+        action: 'noop',
+        dry_run: dryRun,
+        url,
+        settings_path: settingsPath,
+        bridge_path: bridgePath,
+        forward_path: forwardPath,
+        backup_path: null,
+      };
+    }
     if (dryRun) {
       return {
         action: 'uninstall',
@@ -478,13 +537,9 @@ export function installClaudeStatuslineBridge(
     };
   }
 
-  const currentCommand = typeof settings.statusLine?.command === 'string'
-    ? settings.statusLine.command.trim()
-    : '';
   if (!currentCommand) {
     throw new CliError(`No existing Claude Code statusLine.command found in ${settingsPath}`);
   }
-  const alreadyBridge = currentCommand.includes(STATUSLINE_BRIDGE_MARKER);
   if (alreadyBridge && !fs.existsSync(forwardPath)) {
     throw new CliError(
       `Claude statusline bridge is already installed, but the saved original command is missing at ${forwardPath}`,

@@ -50,7 +50,10 @@ with accessible names and shows what is left of each provider's most-used window
 The last known reading stays visible in a muted style when a refresh fails,
 any window passes its reported reset time, or the reading ages past its
 source's freshness limit. The popover shows when the reading was taken and
-includes the refresh error when one occurred.
+includes the refresh error when one occurred. When the other collector for the
+same provider fails (the Claude OAuth poll beside a statusline reading, or the
+Antigravity CLI poll beside its statusline), the reading stays current and the
+popover notes that another refresh source failed, with its error.
 Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
 default using Claude Code's existing sign-in. The statusline bridge supplies
 quota readings as a fallback on every platform. Antigravity polls native
@@ -121,7 +124,9 @@ put as they arrive. Scrolling to the bottom loads the page before. A tool call
 shows how long it took, from the call to its result.
 Instructions a harness injects for the model (Codex's developer-role messages:
 permissions, skills, memory) read as Instructions rather than as the assistant,
-and the prompt capture setting governs them as it does prompts. Its fidelity is
+and the prompt capture setting governs them as it does prompts. It governs
+Codex messages between agents too: with prompt capture off, such an item keeps
+its sender, recipient and type and reads as redacted. Its fidelity is
 explicit:
 
 - Claude session files provide `full`-fidelity transcript-capable live detail.
@@ -334,8 +339,11 @@ Shell variables, glob paths, prose mentions, edits, and known failed reads do
 not count as Codex consultations. Qualified shell reads can be observed in
 OTEL or in a native rollout. An OTEL wrapper and its matching shell execution
 count once, as does a read reported by both OTEL and the rollout. Distinct
-executions of the same command can count separately. Historical clipped
-commands need enough retained read evidence or a readable native rollout.
+executions of the same command can count separately. When a shell command is
+capped, the stored row records the reads found in the full command, including
+an explicit none, so the clipped preview is never re-read. Historical clipped
+commands stored before that record need enough retained read evidence or a
+readable native rollout.
 Skills
 health distinguishes first reads, post-compaction rehydration, repeats without
 compaction, and unclassifiable observations by harness. Cross-harness evidence
@@ -437,6 +445,13 @@ Monitor's today and 30-day figures.
   write at the 5-minute rate; Claude Code's own reported cost already includes
   the 1-hour price. The cache savings estimate charges each write the premium
   its stored split implies, the same way.
+- Fast mode is priced at the provider's published Fast rates, per request. Codex
+  rollouts record the thread's requested service tier from July 2026 on, and
+  Claude transcripts record each response's speed. Usage with no recorded speed
+  is priced at standard: earlier Codex rollouts, OTEL rows (so a live Codex
+  session in Fast mode reads low until its rollout is imported), and any model or
+  prompt size with no published Fast rate. The figure assumes OpenAI billed the
+  tier the thread asked for.
 - Unknown and deprecated models stay visible. A persistent warning identifies
   unpriced use or known pricing that has not yet been applied to zero-cost history.
   Every page's header also names models whose last week of usage has no rate
@@ -539,6 +554,13 @@ enter activity or usage totals.
 ## Privacy And Capture Controls
 
 - Live prompt, reasoning, and tool-argument capture can each be disabled.
+- These settings govern live items only. With prompt capture off, live prompts,
+  injected instructions, and the text of messages one agent sends another are
+  redacted; an inter-agent item keeps its sender, recipient, type, and encrypted
+  flag. The transcript and its search index still hold the text the session
+  file recorded, prompts and inter-agent messages alike, and session and live
+  turn titles can quote a prompt. Turning capture off redacts items written from
+  then on; it does not remove items already stored.
 - Tool names and structural evidence can remain visible while sensitive arguments
   are redacted. With tool-argument capture off, live tool calls and command
   executions keep no copy of their arguments anywhere in the item, including the

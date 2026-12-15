@@ -4,7 +4,7 @@
   import { parseTimestamp, timeAgo } from '../../format';
   import { Popover, Bar } from '../ui';
   import AgentIcon from '../shared/AgentIcon.svelte';
-  import { quotaPillEntries, quotaPillLabel, quotaProviderLabel as providerLabel, quotaShowsWindows, quotaBuckets as buckets } from '../../quota-pill';
+  import { quotaPillEntries, quotaPillLabel, quotaProviderLabel as providerLabel, quotaRefreshFailure, quotaShowsWindows, quotaUpdatedLine, quotaBuckets as buckets } from '../../quota-pill';
 
   const rows = $derived(getQuotaMonitor());
   const entries = $derived(quotaPillEntries(rows));
@@ -87,6 +87,10 @@
                 Stale{#if row.windows_observed_at}: read {timeAgo(row.windows_observed_at)}{/if}{#if row.status === 'error' && row.error_message}. Refresh failed: {row.error_message}{/if}
               </p>
             {/if}
+            {@const failure = quotaRefreshFailure(row)}
+            {#if failure}
+              <p class="text-meta text-text-faint">Another refresh source failed {timeAgo(failure.tried_at)}: {failure.message}</p>
+            {/if}
             {#each buckets(row) as bucket (bucket.id)}
               <div class="space-y-1 text-meta {row.stale ? 'opacity-60' : ''}">
                 <div class="flex items-start justify-between gap-2">
@@ -113,8 +117,9 @@
             <p class="text-meta text-text-faint">{unavailableCopy(row)}</p>
           {/if}
 
-          {#if row.updated_at}
-            <p class="text-meta text-text-faint">{row.status === 'error' && row.stale ? 'last tried' : 'updated'} {timeAgo(row.updated_at)}</p>
+          {#if quotaUpdatedLine(row)}
+            {@const updated = quotaUpdatedLine(row)!}
+            <p class="text-meta text-text-faint">{updated.label} {timeAgo(updated.at)}</p>
           {/if}
         </div>
       {/each}
