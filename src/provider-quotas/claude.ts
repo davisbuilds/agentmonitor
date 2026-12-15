@@ -33,12 +33,10 @@ async function readAccessToken(securityPath: string, timeout: number): Promise<s
 function quotaWindow(window: unknown, minutes: number): ProviderQuotaSnapshotInput['primary'] {
   if (!window || typeof window !== 'object') return null;
   const { utilization, resets_at } = window as { utilization?: unknown; resets_at?: unknown };
-  if (typeof utilization !== 'number' || !Number.isFinite(utilization) || utilization < 0 || utilization > 100) {
-    return null;
-  }
+  if (typeof utilization !== 'number' || !Number.isFinite(utilization) || utilization < 0) return null;
   const resetTime = typeof resets_at === 'string' ? Date.parse(resets_at) : NaN;
   return {
-    used_percent: utilization,
+    used_percent: Math.min(utilization, 100),
     resets_at: Number.isFinite(resetTime) ? new Date(resetTime).toISOString() : null,
     window_minutes: minutes,
   };

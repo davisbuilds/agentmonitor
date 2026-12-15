@@ -50,7 +50,10 @@ with accessible names and shows what is left of each provider's most-used window
 The last known reading stays visible in a muted style when a refresh fails,
 any window passes its reported reset time, or the reading ages past its
 source's freshness limit. The popover shows when the reading was taken and
-includes the refresh error when one occurred.
+includes the refresh error when one occurred. When the other collector for the
+same provider fails (the Claude OAuth poll beside a statusline reading, or the
+Antigravity CLI poll beside its statusline), the reading stays current and the
+popover notes that another refresh source failed, with its error.
 Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
 default using Claude Code's existing sign-in. The statusline bridge supplies
 quota readings as a fallback on every platform. Antigravity polls native

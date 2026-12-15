@@ -77,9 +77,17 @@ source's freshness limit. The limit is three configured poll intervals for
 `antigravity-cli-usage` (15 minutes by default for each), and 60 minutes for
 statusline bridges and other sources. Native Claude and Antigravity polls use
 their start time: a poll finishing after a newer pushed reading cannot replace
-it. Failed refreshes retain the last good values and their observation time,
-set `status=error` and `stale=true`, and break history continuity. An explicitly
-different account does not inherit the previous account's stale values.
+it. When the collector that produced the current reading fails, the snapshot
+retains the last good values and their observation time, sets `status=error`
+and `stale=true`, and breaks history continuity. Claude (statusline bridge and
+OAuth poll) and Antigravity (statusline bridge and CLI poll) each have two
+collectors. A failure of the other collector leaves an `available` reading's
+`status`, `source`, `stale` and history unchanged. It sets only `error_message`
+and moves `updated_at` to the failed attempt, so on an `available` snapshot an
+`error_message` with `updated_at` later than `windows_observed_at` means another
+collector's refresh failed at `updated_at`. The reading's own collector clears
+it on its next write. An explicitly different account does not inherit the
+previous account's stale values.
 
 Snapshots add `buckets`, an array of named quota pools with `id`, `label`,
 `used_percent`, `remaining_percent`, `remaining_amount`, `resets_at`,

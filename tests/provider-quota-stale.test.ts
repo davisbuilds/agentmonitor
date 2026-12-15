@@ -107,6 +107,76 @@ test('a failed refresh keeps the last good windows, marked stale with when they 
   assert.equal(codex().primary?.used_percent, 55);
 });
 
+for (const [provider, readSource, pollSource] of [
+  ['claude', 'claude-statusline', 'claude-oauth-usage'],
+  ['antigravity', 'antigravity-statusline', 'antigravity-cli-usage'],
+] as const) {
+  test(`a failed ${pollSource} poll records its error without touching a ${readSource} reading`, (t) => {
+    const db = getDb();
+    db.exec('DELETE FROM provider_quota_bucket_history; DELETE FROM provider_quota_collection_state;');
+    const history = () => db.prepare(`SELECT bucket_id, source, observation_count, end_reason
+      FROM provider_quota_bucket_history WHERE provider = ? ORDER BY id`).all(provider);
+    const push = (minute: number) => upsertProviderQuotaSnapshot({
+      provider,
+      status: 'available',
+      source: readSource,
+      updated_at: at(minute),
+      primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
+      secondary: { used_percent: 10, resets_at: at(120), window_minutes: 10080 },
+    });
+    const read = () => getProviderQuotas().find(row => row.provider === provider)!;
+
+    t.mock.timers.setTime(Date.parse(at(0)));
+    push(0);
+    t.mock.timers.setTime(Date.parse(at(1)));
+    upsertProviderQuotaSnapshot({
+      provider, status: 'error', source: pollSource, updated_at: at(1), error_message: 'Quota request failed.',
+    });
+
+    const row = read();
+    assert.equal(row.status, 'available');
+    assert.equal(row.source, readSource);
+    assert.equal(row.stale, false);
+    assert.equal(row.error_message, 'Quota request failed.');
+    assert.equal(row.updated_at, at(1), 'the failed attempt is when the provider was last tried');
+    assert.equal(row.windows_observed_at, at(0));
+    assert.equal(row.primary?.used_percent, 20);
+    assert.deepEqual(history(), [
+      { bucket_id: 'primary', source: readSource, observation_count: 1, end_reason: null },
+      { bucket_id: 'secondary', source: readSource, observation_count: 1, end_reason: null },
+    ]);
+    assert.deepEqual(getMonitorStats().quota_monitor.find(quota => quota.provider === provider), row);
+
+    t.mock.timers.setTime(Date.parse(at(2)));
+    push(2);
+    assert.equal(read().error_message, null);
+    assert.equal(read().updated_at, at(2));
+    assert.deepEqual(history(), [
+      { bucket_id: 'primary', source: readSource, observation_count: 2, end_reason: null },
+      { bucket_id: 'secondary', source: readSource, observation_count: 2, end_reason: null },
+    ]);
+  });
+}
+
+test('a failure from the collector that produced the reading still marks it stale and ends its history', (t) => {
+  const db = getDb();
+  db.exec('DELETE FROM provider_quota_bucket_history; DELETE FROM provider_quota_collection_state;');
+  t.mock.timers.setTime(Date.parse(at(1)));
+  upsertProviderQuotaSnapshot({
+    provider: 'claude', status: 'available', source: 'claude-statusline', updated_at: at(0),
+    primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
+  });
+  upsertProviderQuotaSnapshot({
+    provider: 'claude', status: 'error', source: 'claude-statusline', updated_at: at(1), error_message: 'Bridge failed.',
+  });
+  const row = getProviderQuotas().find(quota => quota.provider === 'claude')!;
+  assert.equal(row.status, 'error');
+  assert.equal(row.stale, true);
+  assert.equal(row.primary?.used_percent, 20);
+  assert.deepEqual(db.prepare(`SELECT end_reason FROM provider_quota_bucket_history WHERE provider = 'claude'`)
+    .pluck().all(), ['failure']);
+});
+
 test('a failed refresh with no earlier reading has no windows and is not stale', () => {
   failedRead(0);
   const row = codex();
