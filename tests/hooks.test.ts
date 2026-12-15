@@ -755,19 +755,21 @@ describe('Instruction-load telemetry hooks', () => {
 
 // WHY: A refused connection returns quickly. A peer that accepts and stays silent exercises the
 // actual request deadline.
-async function withStalledServer<T>(fn: (url: string, bodies: string[]) => Promise<T>): Promise<T> {
+async function withStalledServer<T>(fn: (server: StalledServer) => Promise<T>): Promise<T> {
   const bodies: string[] = [];
   const held: Array<{ destroy: () => void }> = [];
+  let abandoned = 0;
   const server = createServer((request) => {
     const chunks: Buffer[] = [];
     request.on('data', chunk => chunks.push(Buffer.from(chunk)));
     request.on('end', () => bodies.push(Buffer.concat(chunks).toString('utf8')));
+    request.socket.once('end', () => { abandoned += 1; });
     held.push(request.socket);
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
-    return await fn(url, bodies);
+    return await fn({ url, bodies, abandoned: () => abandoned });
   } finally {
     for (const socket of held) socket.destroy();
     server.closeAllConnections();
@@ -775,23 +777,46 @@ async function withStalledServer<T>(fn: (url: string, bodies: string[]) => Promi
   }
 }
 
-/** Run a hook and time it until its stdout closes, which is what the agent waits on. */
-function timeUntilOutputCloses(
+interface StalledServer {
+  url: string;
+  bodies: string[];
+  abandoned: () => number;
+}
+
+function runUntilOutputCloses(
   executable: string,
   args: string[],
   stdin: string,
   env: Record<string, string>,
-): Promise<{ ms: number; stdout: string }> {
+  server: StalledServer,
+): Promise<{ ms: number; stdout: string; abandonedAtClose: number; killed: boolean }> {
   return new Promise((resolve, reject) => {
     const started = performance.now();
-    const child = spawn(executable, args, { env: { ...ENV, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(executable, args, { env: { ...ENV, ...env }, stdio: ['pipe', 'pipe', 'ignore'], detached: true });
     let stdout = '';
+    let killed = false;
+    const guard = setTimeout(() => {
+      killed = true;
+      try {
+        process.kill(-child.pid!, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    }, 10_000);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.on('error', reject);
-    child.on('close', () => resolve({ ms: performance.now() - started, stdout }));
+    child.on('close', () => {
+      clearTimeout(guard);
+      resolve({ ms: performance.now() - started, stdout, abandonedAtClose: server.abandoned(), killed });
+    });
     child.stdin.end(stdin);
   });
+}
+
+function assertClosedBeforePostEnded(label: string, run: { ms: number; abandonedAtClose: number; killed: boolean }) {
+  assert.equal(run.killed, false, `${label} was still running after ${Math.round(run.ms)}ms`);
+  assert.equal(run.abandonedAtClose, 0, `${label} closed only after its POST gave up (${Math.round(run.ms)}ms)`);
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 3_000): Promise<void> {
@@ -802,23 +827,28 @@ async function waitFor(condition: () => boolean, timeoutMs = 3_000): Promise<voi
   }
 }
 
-const HOT_PATH_BUDGET_MS = 600;
-
+// WHY: The agent waits for a hook's output to close. A hook coupled to its POST closes only after
+// the POST ends, and against a silent server that happens only when the client gives up and drops
+// the connection. Asserting the connection is still open at close tests the coupling itself; the
+// wall-clock budget this replaced mostly measured shell startup and runner load.
 describe('Hooks never make the agent wait on a slow server', () => {
   test('the statusline bridge renders without waiting for its POST', async () => {
     const claudeDir = mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-statusline-hot-'));
     try {
       writeFileSync(path.join(claudeDir, 'agentmonitor-statusline-forward.txt'), 'cat');
-      await withStalledServer(async (url, bodies) => {
+      await withStalledServer(async (server) => {
         const payload = JSON.stringify({ session_id: 'statusline-hot', rate_limits: {} });
-        const run = await timeUntilOutputCloses('bash', [path.join(HOOKS_DIR, 'statusline_bridge.sh')], payload, {
-          AGENTMONITOR_URL: url,
+        const run = await runUntilOutputCloses('bash', [path.join(HOOKS_DIR, 'statusline_bridge.sh')], payload, {
+          AGENTMONITOR_URL: server.url,
           CLAUDE_CONFIG_DIR: claudeDir,
-        });
-        assert.ok(run.ms < HOT_PATH_BUDGET_MS, `statusline took ${Math.round(run.ms)}ms`);
+          // WHY: The bridge forwards through a login shell. A CI runner's own profile took up to half
+          // of curl's one-second deadline under load, and this test must close before that deadline.
+          HOME: claudeDir,
+        }, server);
+        assertClosedBeforePostEnded('the statusline', run);
         assert.equal(run.stdout, payload, 'the forwarded statusline still renders');
-        await waitFor(() => bodies.length === 1);
-        assert.equal(bodies[0], payload, 'the quota snapshot is still delivered');
+        await waitFor(() => server.bodies.length === 1);
+        assert.equal(server.bodies[0], payload, 'the quota snapshot is still delivered');
       });
     } finally {
       rmSync(claudeDir, { recursive: true, force: true });
@@ -832,12 +862,12 @@ describe('Hooks never make the agent wait on a slow server', () => {
       t.skip('python3 not found');
       return;
     }
-    await withStalledServer(async (url, bodies) => {
-      const run = await timeUntilOutputCloses('python3', [path.join(PYTHON_DIR, 'post_tool_use.py')],
-        makePostToolUseInput('Bash', { command: 'ls' }), { AGENTMONITOR_URL: url });
-      assert.ok(run.ms < HOT_PATH_BUDGET_MS, `post_tool_use.py took ${Math.round(run.ms)}ms`);
-      await waitFor(() => bodies.length === 1);
-      assert.equal(JSON.parse(bodies[0]).event_type, 'tool_use');
+    await withStalledServer(async (server) => {
+      const run = await runUntilOutputCloses('python3', [path.join(PYTHON_DIR, 'post_tool_use.py')],
+        makePostToolUseInput('Bash', { command: 'ls' }), { AGENTMONITOR_URL: server.url }, server);
+      assertClosedBeforePostEnded('post_tool_use.py', run);
+      await waitFor(() => server.bodies.length === 1);
+      assert.equal(JSON.parse(server.bodies[0]).event_type, 'tool_use');
     });
   });
 });
