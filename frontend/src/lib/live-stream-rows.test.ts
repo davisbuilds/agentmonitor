@@ -151,6 +151,51 @@ describe('row content', () => {
     expect(rowBody(row)).toBe('total 8');
   });
 
+  it('extracts Antigravity PascalCase tool arguments case-insensitively', () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ CommandLine: 'pnpm test' }, 'pnpm test'],
+      [{ Path: '/repo/AGENTS.md' }, '/repo/AGENTS.md'],
+      [{ TargetFile: '/repo/src/app.ts', Description: 'Edit app' }, '/repo/src/app.ts'],
+      [{ AbsolutePath: '/repo/src/index.ts' }, '/repo/src/index.ts'],
+      [{ DirectoryPath: '/repo/src' }, '/repo/src'],
+      [{ SearchPath: '/repo/src' }, '/repo/src'],
+      [{ Query: 'toolArgument', SearchPath: '/repo/src' }, 'toolArgument'],
+      [{ Pattern: '*.svelte', SearchPath: '/repo/frontend' }, '*.svelte'],
+      [{ Url: 'https://example.com/docs' }, 'https://example.com/docs'],
+      [{ Description: 'Inspect build output' }, 'Inspect build output'],
+      [{ Prompt: 'Audit live stream rows', Role: 'Codebase Researcher' }, 'Audit live stream rows'],
+      [{ Task: 'Summarize diff' }, 'Summarize diff'],
+      [{ Recipient: '135a6e69-7170-4289-8e28-85ddfd6a1dea', Message: 'Done' }, '135a6e69-7170-4289-8e28-85ddfd6a1dea'],
+      [{ Role: 'Codebase Researcher' }, 'Codebase Researcher'],
+      [{ commandLine: 'git status' }, 'git status'],
+      [{ PATH: '/repo/README.md' }, '/repo/README.md'],
+    ];
+
+    for (const [input, expected] of cases) {
+      const call = item('tool_call', 'agy-call', { tool_name: 'antigravity_tool', input });
+      expect(toolArgument(call), JSON.stringify(input)).toBe(expected);
+    }
+  });
+
+  it('preserves priority order for Claude and Codex lowercase keys', () => {
+    expect(toolArgument(item('tool_call', 'p1', {
+      tool_name: 'Bash',
+      input: { Description: 'Run', CommandLine: 'echo agy', cmd: 'echo codex', command: 'echo claude' },
+    }))).toBe('echo claude');
+    expect(toolArgument(item('tool_call', 'p2', {
+      tool_name: 'Read',
+      input: { path: '/fallback', file_path: '/preferred' },
+    }))).toBe('/preferred');
+    expect(toolArgument(item('tool_call', 'p3', {
+      tool_name: 'Grep',
+      input: { query: 'q', pattern: 'pat', path: '/dir' },
+    }))).toBe('/dir');
+    expect(toolArgument(item('tool_call', 'p4', {
+      tool_name: 'Read',
+      input: { Path: '   ', path: '/real/path' },
+    }))).toBe('/real/path');
+  });
+
   it('shows no argument for redacted input and says the payload was redacted', () => {
     const call = item('tool_call', 'toolu_r', { tool_name: 'Bash', input: { redacted: true }, input_redacted: true });
     expect(toolArgument(call)).toBeNull();
