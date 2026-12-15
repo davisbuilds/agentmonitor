@@ -498,6 +498,11 @@ export function refreshImportedUsage(event: {
   if (row.tokens_in === tokens.input && row.tokens_out === tokens.output
     && row.cache_read_tokens === tokens.cacheRead && row.cache_write_tokens === tokens.cacheWrite
     && row.cache_write_1h_tokens === tokens.cacheWrite1h && row.speed === tokens.speed) return null;
+  // WHY: This path has no transcript lineage to tell a copy the usage repair zeroed from a stale
+  // row, so it never bills a row that bills nothing; the full-file reconcile decides those.
+  if (row.tokens_in === 0 && row.tokens_out === 0 && row.cache_read_tokens === 0 && row.cache_write_tokens === 0) {
+    return null;
+  }
 
   let cost = row.cost_usd;
   let costSource = row.cost_source;

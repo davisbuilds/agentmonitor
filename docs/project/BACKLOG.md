@@ -283,6 +283,19 @@ credential fields.
   transcript-only coverage. Require linkage to `call_id` and keep unknown
   outcomes explicit. The preview can help a human investigate a call.
 
+#### Claude import dry run over-reports re-keys across resumed transcripts
+- **What**: `amon import --dry-run` can report more refreshed Claude events than
+  the import then makes. A resumed transcript processed first re-keys its
+  positional copies to their uuid ids; the original processed later then
+  finds those ids taken and leaves its own rows alone. The dry run writes
+  nothing, so the original still looks re-keyable and is counted as refreshed.
+- **Why or evidence**: 2026-12-14, a disposable fixture of two resumed
+  families after `costs repair-claude-usage`: a forced re-read previewed 10
+  refreshed events and made 8, identically before and after the repaired-copy
+  re-bill fix. The extra refreshes are id re-keys only; no usage is involved.
+- **Next**: let a dry run carry the ids an earlier file in the same run would
+  take into later files' collision checks.
+
 #### Long-context tier is chosen per row, not per request
 - **What**: pricing picks the long-context tier from the size of one row's
   token change. A Codex import row that spans several requests can therefore

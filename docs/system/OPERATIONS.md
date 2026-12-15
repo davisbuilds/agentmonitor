@@ -811,6 +811,19 @@ The repair also bills each transcript line once when several rows hold it:
   bills nothing, and is otherwise left ambiguous rather than given the
   transcript's tokens under the child's provenance.
 
+Later imports keep these decisions. When a re-import would write a line's usage
+back onto a row that bills nothing (an append to the resumed transcript, or the
+full re-read after an import parser upgrade), it applies the same rule to the
+transcripts that hold the line. It leaves the row zeroed when another stored
+copy of the line bills it and the repair would zero this one or report the
+copies as ambiguous. Otherwise the row is corrected, so a line is never left
+unbilled. A date-scoped import, or one of a transcript with malformed lines,
+never writes usage onto a row that bills nothing; the next full import decides.
+Builds before this rule re-billed repaired copies on re-import, which billed the
+turn twice in costs and in the session trace summary. To recover such a store,
+upgrade, then run the repair again: the re-billed copies are reported as
+`rows_deduplicated` and zeroed, and later imports leave them zeroed.
+
 A row that now bills different, non-zero tokens keeps a reported cost; an
 estimated cost is recomputed from the new tokens. On a store older than cost
 provenance, the preview classifies unlabelled costs in memory using the same
