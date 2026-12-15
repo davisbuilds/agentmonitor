@@ -47,6 +47,16 @@ function runBuiltCliAsync(
   });
 }
 
+const MISSING_STORE_SPAWN_BATCH = 8;
+
+async function inBatches<T, R>(items: T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += size) {
+    results.push(...await Promise.all(items.slice(start, start + size).map(run)));
+  }
+  return results;
+}
+
 function createEmptyDatabaseFile(dbPath: string): void {
   new Database(dbPath).close();
 }
@@ -234,16 +244,19 @@ test('built reads and data repairs refuse a missing explicit store without creat
     AGENTMONITOR_ANTIGRAVITY_DIR: path.join(historyDir, 'antigravity'),
   };
 
-  const results = await Promise.all(COMMANDS_NEEDING_A_STORE.flatMap((command, index) => {
+  const runs = COMMANDS_NEEDING_A_STORE.flatMap((command, index) => {
     const flagged = path.join(tempDir, `typo-${index}.db`);
     const nested = path.join(tempDir, `unmounted-${index}`, 'store.db');
     return [
-      runBuiltCliAsync(['--db-path', flagged, ...command, '--json'], baseEnv)
-        .then(result => ({ command, missing: flagged, result })),
-      runBuiltCliAsync([...command, '--json'], { ...baseEnv, AGENTMONITOR_DB_PATH: nested })
-        .then(result => ({ command, missing: nested, result })),
+      { command, missing: flagged, args: ['--db-path', flagged, ...command, '--json'], env: baseEnv },
+      { command, missing: nested, args: [...command, '--json'], env: { ...baseEnv, AGENTMONITOR_DB_PATH: nested } },
     ];
-  }));
+  });
+  // WHY: Starting every command at once took the CPU from other test files for seconds, and their
+  // timing budgets failed.
+  const results = await inBatches(runs, MISSING_STORE_SPAWN_BATCH, async ({ command, missing, args, env }) => (
+    { command, missing, result: await runBuiltCliAsync(args, env) }
+  ));
 
   for (const { command, missing, result } of results) {
     const label = `${command.join(' ')} with ${path.relative(tempDir, missing)}`;
