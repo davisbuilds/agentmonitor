@@ -554,6 +554,24 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
 - **Next**: list the stored values per producer with a read-only probe before
   choosing a normalized vocabulary.
 
+#### Projected tool calls without a result default to `success`
+- **What**: the live adapters store `status = 'success'` on every projected
+  item that the source gave no status, including transcript `tool_call` items.
+  The trace projection now ignores that default when the call's result says
+  `outcome: unrecorded`, but an item-projected call with no result at all (a
+  Codex call that never returned, for example) still reports `success`. A
+  Claude hook `tool_call` item stores the hook event's real status in the same
+  column, so the projection cannot drop the default without dropping that
+  evidence. The message projection already reports such calls as unknown.
+- **Why or evidence**: 2026-12-14, on a disposable Codex rollout fixture of 8
+  calls, the 5 item-projected calls with no result kept `success` while the
+  messages-only projection of the same sessions reported all 8 as unknown. Trace tool-outcome coverage
+  already says `unrecorded` for those calls.
+- **Decision needed**: whether projected `tool_call` items without a source
+  status should store null instead of `success`. That changes stored rows and
+  the live item API, so it needs a reprojection plan and a check of every
+  `session_items.status` reader (see the entry above).
+
 #### Watcher error rows retry silently
 - **What** — A `watched_files` row with `status = 'error'` is eligible for retry
   on each resync. `amon sync sessions --json` and `verify probe ingestion`
