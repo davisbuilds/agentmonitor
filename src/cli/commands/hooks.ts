@@ -155,7 +155,9 @@ export function registerHookCommands(): void {
         return;
       }
       if (result.action === 'noop') {
-        writeHuman(ctx, 'Claude statusline bridge is already installed.');
+        writeHuman(ctx, uninstall
+          ? `Claude statusline bridge is not the current statusLine.command in ${result.settings_path}; left it unchanged and removed the saved original command.`
+          : 'Claude statusline bridge is already installed.');
         return;
       }
       writeHuman(ctx, [

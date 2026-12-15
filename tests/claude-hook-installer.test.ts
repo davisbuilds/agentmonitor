@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync } from 'node:child_process';
 import {
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -173,6 +175,39 @@ test('back-to-back installs keep the original settings in their own backup', {
       backups.some(name => readFileSync(path.join(configDir, name), 'utf8') === original),
       'one backup holds the settings from before any install',
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('install and uninstall keep a symlinked settings.json and back up its target', {
+  skip: hasJq ? false : 'jq not found',
+}, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-claude-hooks-link-'));
+  const configDir = path.join(root, 'claude');
+  const dotfiles = path.join(root, 'dotfiles');
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(dotfiles, { recursive: true });
+  const settingsPath = path.join(configDir, 'settings.json');
+  const targetPath = path.join(dotfiles, 'settings.json');
+  const original = JSON.stringify({ theme: 'dark' });
+  writeFileSync(targetPath, original);
+  symlinkSync(path.relative(configDir, targetPath), settingsPath);
+
+  try {
+    runInstaller([], configDir);
+    assert.equal(lstatSync(settingsPath).isSymbolicLink(), true);
+    const installed = JSON.parse(readFileSync(targetPath, 'utf8')) as ClaudeSettings;
+    assert.equal(installed.theme, 'dark');
+    assert.ok(commandsFor(installed, 'SessionStart').length > 0);
+    assert.deepEqual(readdirSync(configDir).filter(name => name.startsWith('settings.json.')), []);
+    const backups = readdirSync(dotfiles).filter(name => name.startsWith('settings.json.bak.'));
+    assert.equal(backups.length, 1);
+    assert.equal(readFileSync(path.join(dotfiles, backups[0]), 'utf8'), original);
+
+    runInstaller(['--uninstall'], configDir);
+    assert.equal(lstatSync(settingsPath).isSymbolicLink(), true);
+    assert.deepEqual(JSON.parse(readFileSync(targetPath, 'utf8')), { theme: 'dark' });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
