@@ -296,7 +296,13 @@ function defaultImportBytes(
   options?: { excludePatterns?: string[]; codexInventory?: CodexRolloutInventory },
 ): ImportFileResult {
   if (harnessId === 'claude') {
-    return importClaudeBytes(db, filePath, preRead, {}, importParserVersion);
+    return importClaudeBytes(
+      db,
+      filePath,
+      preRead,
+      options?.excludePatterns ? { excludePatterns: options.excludePatterns } : {},
+      importParserVersion,
+    );
   }
   if (harnessId === 'codex') {
     const resolvedPath = path.resolve(filePath);

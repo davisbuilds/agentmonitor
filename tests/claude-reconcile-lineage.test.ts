@@ -15,6 +15,7 @@ const { repairClaudeImportUsage } = await import('../src/import/claude-usage-rep
 const { runImport } = await import('../src/import/index.js');
 const { maintainSessionTraceSummary } = await import('../src/trace-quality/summary.js');
 const { pricingRegistry } = await import('../src/pricing/index.js');
+const { config } = await import('../src/config.js');
 
 const MODEL = 'claude-sonnet-4-5-20250929';
 const USAGE = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 3_000 };
@@ -291,6 +292,24 @@ describe('reconciling a transcript after the usage repair', () => {
 
     assert.equal(row(uuidId('disagree-u0'))!.tokens_in, 0, 'the copy is not billed a second time');
     assert.equal(row(legacyId(original, 0))!.tokens_in, USAGE.input_tokens, 'the original still bills the line');
+  });
+
+  test('an import that overrides the configured exclusions ranks copies over the transcripts it imports', () => {
+    const { claudeDir, original, resumed, kept, copy } = legacyOriginalUuidCopy('override');
+    const configured = config.sync.excludePatterns;
+    config.sync.excludePatterns = [`${original}.jsonl`];
+    try {
+      const repair = repairClaudeImportUsage(getDb(), { claudeDir, apply: true, excludePatterns: [] });
+      assert.equal(repair.rows_deduplicated, 1);
+
+      runImport({ source: 'claude-code', claudeDir, excludePatterns: [], parserVersion: 99 });
+    } finally {
+      config.sync.excludePatterns = configured;
+    }
+
+    assert.equal(row(kept)!.tokens_in, USAGE.input_tokens, 'the original keeps the line');
+    assert.equal(row(copy)!.tokens_in, 0, 'the resumed copy stays zeroed');
+    near(billed([original, resumed]).events.cost_usd, 2 * LINE_COST, 'the copied line and the resumed turn, once each');
   });
 
   test('a zeroed row that is the only stored copy of its line is still billed', () => {

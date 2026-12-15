@@ -270,7 +270,7 @@ function holdsAny(entry: TranscriptFingerprint, keys: number[]): boolean {
   return false;
 }
 
-function siblingTranscripts(transcriptPath: string): string[] {
+function siblingTranscripts(transcriptPath: string, excludePatterns: string[]): string[] {
   // WHY: The reconcile must see the same transcripts as the repair, or the two could rank copies
   // differently.
   let dir = path.dirname(path.resolve(transcriptPath));
@@ -279,7 +279,7 @@ function siblingTranscripts(transcriptPath: string): string[] {
     if (parent === dir) return [transcriptPath];
     dir = parent;
   }
-  return discoverClaudeCodeLogs(path.dirname(dir), { excludePatterns: config.sync.excludePatterns });
+  return discoverClaudeCodeLogs(path.dirname(dir), { excludePatterns });
 }
 
 export function claudeCopiesBilledElsewhere(
@@ -287,6 +287,7 @@ export function claudeCopiesBilledElsewhere(
   transcriptPath: string,
   events: ParsedImportEvent[],
   lines: string[],
+  excludePatterns: string[] = config.sync.excludePatterns,
 ): Set<string> {
   const withheld = new Set<string>();
   if (lines.length === 0) return withheld;
@@ -297,7 +298,7 @@ export function claudeCopiesBilledElsewhere(
   // text scan finds them.
   const self = path.resolve(transcriptPath);
   const scanned = new Map<string, TranscriptFingerprint>();
-  for (const file of siblingTranscripts(transcriptPath)) {
+  for (const file of siblingTranscripts(transcriptPath, excludePatterns)) {
     if (path.resolve(file) === self) continue;
     const entry = fingerprint(file);
     if (entry) scanned.set(file, entry);

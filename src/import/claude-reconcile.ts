@@ -49,6 +49,7 @@ export interface ClaudeReconcileOptions {
   parserVersion: number;
   dryRun?: boolean;
   ownsLegacyIdentity?: boolean;
+  excludePatterns?: string[];
 }
 
 export interface ClaudeReconcileResult {
@@ -264,7 +265,7 @@ export function reconcileClaudeImportFile(
       .map(([event]) => event.event_id!);
     // WHY: The usage repair zeroes a copy of a line another row already bills, and leaves copies it
     // cannot rank as stored; writing parsed usage onto either would bill the line twice.
-    const billedElsewhere = claudeCopiesBilledElsewhere(db, filePath, events, restoring);
+    const billedElsewhere = claudeCopiesBilledElsewhere(db, filePath, events, restoring, options.excludePatterns);
 
     const staleRows = ownedRows.filter(row => !claimedRowIds.has(row.id));
     const staleRowIds = new Set(staleRows.map(row => row.id));
