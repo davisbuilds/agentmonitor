@@ -1055,69 +1055,57 @@ reproduction.
   logs already produce. Ingest only what spans add, and deduplicate against
   those sources.
 
-#### `serve launches the runtime through Portless` flakes on shutdown under load
-- **What** — Keep investigating the Portless-backed `serve` shutdown timeout
-  if its five-second SIGTERM check in `tests/cli-runtime.test.ts` fails again.
-- **Why or evidence**: 1 of 4 full local runs on 2026-11-03, on a branch that
-  changed only GitHub sync code; it passed alone and on the other runs.
-  Whether shutdown is slow under load or something holds the process open is
-  **hypothesis, unmeasured**.
-- **Revisit when** — The timeout recurs. Record how long the child takes to
-  exit after SIGTERM (and what it is doing, e.g. `sample` on macOS) before
-  raising the wait.
+#### The statusline bridge pays the user's login profile on every render
 
-#### The Claude statusline timing test exceeded its budget in CI
+- **What** — `hooks/claude-code/statusline_bridge.sh` runs the forwarded
+  statusline command through `bash -lc`, so each render sources the user's
+  login profile.
+- **Why or evidence** — Measured 2026-12-15 on a hosted CI runner, whose
+  profile loads nvm: about 140 ms idle and up to 514 ms inside the four-worker
+  test shard, against 5 to 9 ms through `bash -c`. This was the cause of the
+  old 600 ms statusline test failures; PR #415 replaced that budget with a
+  check that the hook closes its output while its POST is still open. A plain
+  `-c` would lose whatever `PATH` and environment the login profile provides.
+- **Decision needed** — Keep the login shell, switch to `bash -c`, or make it
+  configurable. It matters to anyone whose login profile is slow.
 
-- **What** — `tests/hooks.test.ts` gives the statusline bridge 600 ms to finish
-  while a loopback server accepts its quota POST and withholds the response.
-  The test times from spawning Bash to Node's child `close` event, which
-  includes shell startup, the forwarded statusline command and stdout closure.
-- **Why or evidence** — The first `main` CI attempt at `561367a6` measured
-  679 ms on 2026-12-10 UTC. The timing assertion fired before the stdout and
-  delivery checks. The bridge redirects the background `curl` streams and
-  gives it a one-second deadline. The hosted shard passed on retry, and ten
-  isolated macOS runs of the unchanged test passed. The cause remains unverified.
-  [CI run](https://github.com/davisbuilds/agentmonitor/actions/runs/48468628752/attempts/1)
-  It recurred twice on 2026-12-15 UTC, at 657 ms on `293a3e8b` and 628 ms on
-  `928753ed`, each time with `Hooks never make the agent wait on a slow server`
-  failing in the same shard and both passing on retry.
-  [Run 1](https://github.com/davisbuilds/agentmonitor/actions/runs/49446500636/attempts/1),
-  [run 2](https://github.com/davisbuilds/agentmonitor/actions/runs/49450964813/attempts/1)
-- **Next** — The revisit condition is met. Record first stdout, stdout end,
-  shell exit and POST arrival against one monotonic clock on the failing
-  runner. Compare an isolated invocation with the four-worker shard and a fast
-  response control to distinguish forward-command latency, runner contention
-  and POST coupling.
+#### `amon serve` loads the runtime before checking database ownership
 
-#### Quota collector tests read `error` on a first attempt
+- **What** — The refusal path for a second `serve` on the same database imports
+  `runtime.js` in `src/cli/commands/runtime.ts` before
+  `acquireRuntimeOwnership` runs.
+- **Why or evidence** — Measured 2026-12-15: the refusal takes 152 to 188 ms
+  alone, of which the import is about 60%, and 2.1 to 2.6 s at about ten times
+  CPU oversubscription. PR #416 made the tests wait on the child's own events,
+  so they no longer depend on it.
+- **Next** — Refuse first with a read-only check through `readRuntimeOwner`
+  against `resolveDbPath()`, then load the runtime. The gain for a person is
+  about 0.1 s.
 
-- **What** — `Claude OAuth usage writes both plan windows and a history
-  sample` in `tests/claude-quota-poll.test.ts` gives its poll 2 seconds, which
-  covers a shell stub and one loopback request. `usable quota survives account
-  errors, missing metadata, and early peer exits` in
-  `tests/codex-quota-snapshot.test.ts` drives a stub peer process.
-- **Why or evidence** — Each returned status `error` where `available` was
-  expected, once, on 2026-12-15 UTC. The Claude test failed in one full local
-  suite run after 2,006 ms and passed three isolated runs. The Codex test
-  failed after 80 ms on the first `main` CI attempt at `04a61262` and passed on
-  retry. That CI run included a test that started 94 CLI processes at once,
-  since bounded to eight; the local run did not. Whether either failure is
-  CPU contention or a race in the stub is **hypothesis, unmeasured**.
-  [CI run](https://github.com/davisbuilds/agentmonitor/actions/runs/49447859927/attempts/1)
-- **Revisit when** — Either test fails again. Capture the snapshot's error
-  message in the assertion so the next failure says which step failed.
+#### Shutdown waits for an in-flight Codex quota request
 
-#### Test servers that bind every interface can be answered by another process
+- **What** — `stopProviderQuotaPolling` awaits `codexQuotaRefreshInFlight`,
+  and the Codex request has no abort, so `serve` can take up to that request's
+  10 s timeout to exit after SIGTERM. Antigravity's request is aborted.
+- **Why or evidence** — Measured 2026-12-15 against a stub that replies after
+  1 s: about 900 ms of the 0.9 to 1.0 s between the signal and exit was this
+  wait; every other shutdown step took 5 ms or less.
+- **Next** — Abort the Codex request on shutdown as Antigravity does. The
+  SSE-reconnect test in `tests/cli-runtime.test.ts` uses that wait to hold
+  shutdown open and would need another way to do so.
 
-- **What** — 15 test files start their server with `listen(0)`, which binds
-  every interface, and then request `127.0.0.1` on that port.
-- **Why or evidence** — In one full local suite run on 2026-12-15 UTC, all five
-  tests in `tests/v2-trace-quality-api.test.ts` received HTTP 401 within
-  milliseconds. The app has no 401 response. That another local process held
-  the same port on the loopback address is **hypothesis, unmeasured**; the next
-  run passed.
-- **Next** — Bind test servers to `127.0.0.1`, as the quota poll tests already
-  do.
+#### The Codex quota collector decides on `exit`, before stdout is drained
+
+- **What** — `fetchCodexQuotaSnapshot` in `src/provider-quotas/codex.ts`
+  settles on the child's `exit` event. Node allows stdout data to be unread
+  when `exit` fires, so output a peer writes just before exiting could be
+  missed.
+- **Why or evidence** — 0 occurrences in 2,500 real-peer runs under CPU
+  contention on 2026-12-15, so the risk is **hypothesis, unmeasured** in
+  practice. Switching to `close` would make the report wait while a grandchild
+  holds the pipes open and would put post-exit stderr in the message.
+- **Revisit when** — A quota snapshot reports `error` while the peer's output
+  contained a usable rate-limit response.
 
 #### Watcher live tests miss a chokidar event under load
 - **What**: `tests/watcher-service-live.test.ts` (`a file created after the
