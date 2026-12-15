@@ -26,10 +26,23 @@ node dist/cli.js serve                 # http://127.0.0.1:3141/app/
 pnpm's global bin directory must be on `PATH` (`pnpm setup`). `amon <command>` and
 `node dist/cli.js <command>` are interchangeable from the checkout.
 
-Session reads such as `amon sessions list` and `amon sessions search` require an existing
-database file when you select one with `--db-path` or `AGENTMONITOR_DB_PATH`. A missing
-file produces exit code 4 and a diagnostic on stderr. An initialized empty store
-returns a successful, empty session list.
+Local reads require an existing database file when you select one with `--db-path` or
+`AGENTMONITOR_DB_PATH`: the `sessions`, `live`, `pins`, `monitor`, `usage`, `analytics`,
+`quality`, `insights`, and `benchmarks` reads and `amon ops metrics` all refuse a path
+that names no file.
+A missing file produces exit code 4, `Database not found: <path>` on stderr, and no
+output, and nothing is created at that path, so a typo or an unmounted volume cannot
+pass for an empty store. An initialized empty store returns a successful, empty result.
+With no path configured, the first read on a fresh install initializes the default store.
+
+Commands that only inspect or repair existing data refuse a missing database at any
+path with the same exit code: `database storage`; the previews of `import`, the `costs`
+commands, `sessions repair-projects`, and `warehouse publish`; and the applying forms
+of `costs recalc`, `costs repair-*-usage`, `sessions repair-projects`, and
+`warehouse publish`. The other `database` maintenance commands refuse a missing source
+with their own diagnostics. Only `amon serve`, `import`, `import benchmark`,
+`sync sessions`, and `sync git` create a store at a new path; `sync sessions --dry-run`
+previews a missing store as empty.
 
 `amon serve` runs Express directly on `http://127.0.0.1:3141` by default (redirecting
 `/` to `/app/`). Pass `--portless` (or set `AGENTMONITOR_PORTLESS=1`) to also expose

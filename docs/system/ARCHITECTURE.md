@@ -788,7 +788,9 @@ Source is authoritative when this map drifts.
 
 - The default database follows the package installation, so invoking `amon` from a
   different working directory does not silently select a new database.
-- `AGENTMONITOR_DB_PATH` explicitly selects another database.
+- `AGENTMONITOR_DB_PATH` explicitly selects another database. CLI reads and data
+  repairs refuse one that does not exist; only the server, imports, and syncs create a
+  store (`src/cli/db.ts`).
 - `AGENTMONITOR_PROJECTS_DIR` controls the workspace root used for git identity.
 - `AGENTMONITOR_CLAUDE_DIR` controls Claude discovery and import independently.
 
