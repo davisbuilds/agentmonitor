@@ -364,6 +364,31 @@ export interface AnalyticsSessionDepth {
   agents: SessionDepthAgent[];
 }
 
+export interface ContextTokenSpread {
+  p25: number;
+  median: number;
+  p75: number;
+}
+
+export interface ContextAgent {
+  agent: string;
+  sessions: number;
+  short_sessions: number;
+  unobservable_sessions: number;
+  startup_tokens: ContextTokenSpread | null;
+  peak_tokens: ContextTokenSpread | null;
+  largest: Array<{
+    id: string; title: string | null; project: string | null; started_at: string | null;
+    startup_tokens: number; peak_tokens: number; requests: number;
+  }>;
+  daily: Array<{ date: string; sessions: number; median_startup_tokens: number | null }>;
+}
+
+export interface AnalyticsContext {
+  min_requests: number;
+  agents: ContextAgent[];
+}
+
 export interface DelegationSplit {
   started: number;
   subagent: number;
@@ -1408,6 +1433,11 @@ export async function fetchAnalyticsSkillsHealth(params: Record<string, string |
 export async function fetchAnalyticsHourOfWeek(params: Record<string, string | number | undefined> = {}): Promise<{ data: HourOfWeekDataPoint[]; coverage: AnalyticsCoverage }> {
   const res = await fetch(`/api/v2/analytics/hour-of-week${qs(params)}`);
   return checkedJson(res, 'fetchAnalyticsHourOfWeek');
+}
+
+export async function fetchAnalyticsContext(params: Record<string, string | number | undefined> = {}): Promise<AnalyticsContext> {
+  const res = await fetch(`/api/v2/analytics/context${qs(params)}`);
+  return checkedJson(res, 'fetchAnalyticsContext');
 }
 
 export async function fetchAnalyticsSessionDepth(params: Record<string, string | number | undefined> = {}): Promise<AnalyticsSessionDepth> {

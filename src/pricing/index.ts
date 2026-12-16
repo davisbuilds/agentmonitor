@@ -187,27 +187,83 @@ export const UNPRICEABLE_MODELS: ReadonlyMap<string, string> = new Map([
 ]);
 
 const BEDROCK_ANTHROPIC_ID = /^(?:(?:us|eu|apac|jp|au|ca|us-gov|global)\.)?anthropic\.(.+?)-v\d+(?::\d+)?$/;
+const EFFORT_TOKENS = new Set(['xhigh', 'high', 'medium', 'low', 'minimal']);
+const EFFORT_TOKEN = '(?:xhigh|high|medium|low|minimal)';
+const TRAILING_EFFORT_OR_THINKING = new RegExp(
+  `-(?:tiered-${EFFORT_TOKEN}|thinking-${EFFORT_TOKEN}|${EFFORT_TOKEN}-thinking|thinking|${EFFORT_TOKEN})$`,
+);
+
+function isParentheticalQualifier(inner: string): boolean {
+  const parts = inner.toLowerCase().split(/[\s,/-]+/).filter(Boolean);
+  if (parts.length === 1) return parts[0] === 'thinking' || EFFORT_TOKENS.has(parts[0]!);
+  if (parts.length === 2) {
+    return (parts[0] === 'thinking' && EFFORT_TOKENS.has(parts[1]!))
+      || (EFFORT_TOKENS.has(parts[0]!) && parts[1] === 'thinking')
+      || (parts[0] === 'tiered' && EFFORT_TOKENS.has(parts[1]!));
+  }
+  return false;
+}
+
+function stripParentheticalQualifier(value: string): string {
+  if (!value.endsWith(')')) return value;
+  const openIdx = value.lastIndexOf('(');
+  if (openIdx === -1) return value;
+  const inner = value.slice(openIdx + 1, -1).trim();
+  return isParentheticalQualifier(inner)
+    ? value.slice(0, openIdx).trimEnd()
+    : value;
+}
 
 /**
- * The rate-card spelling of a model ID: no `anthropic/`, `openai/` or `google/`
- * routing prefix, no Claude Code `[1m]` long-context suffix (Claude 4.6 and later
- * bill the full window at standard rates; Haiku 5.5's prompt-length tier lives
- * on its rate card, so dropping the suffix keeps it), and a Bedrock ID reduced to its
- * Anthropic model. Bedrock's regional-endpoint premium is not modeled.
+ * The rate-card spelling of a model ID: no `anthropic/`, `openai/`, `google/`,
+ * or `models/` routing prefix, no Claude Code `[1m]` long-context suffix (Claude
+ * 4.6 and later bill the full window at standard rates; Haiku 5.5's
+ * prompt-length tier lives on its rate card, so dropping the suffix keeps it),
+ * and a Bedrock ID reduced to its Anthropic model. Bedrock's regional-endpoint
+ * premium is not modeled.
  */
 export function normalizeModelId(model: string): string {
-  const id = model
-    .trim()
-    .replace(/\[1m\]$/i, '')
+  const trimmed = model.trim();
+  const withoutWindow = trimmed.toLowerCase().endsWith('[1m]')
+    ? trimmed.slice(0, -4).trimEnd()
+    : trimmed;
+  const id = withoutWindow
     .replace(/^anthropic\//, '')
     .replace(/^openai\//, '')
-    .replace(/^google\//, '');
+    .replace(/^google\//, '')
+    .replace(/^models\//, '');
   return BEDROCK_ANTHROPIC_ID.exec(id)?.[1] ?? id;
+}
+
+function fallbackModelCandidates(normalized: string): string[] {
+  const candidates: string[] = [];
+  const push = (value: string) => {
+    if (value && value !== normalized && !candidates.includes(value)) {
+      candidates.push(value);
+    }
+  };
+
+  const stripped = stripParentheticalQualifier(normalized);
+  const baseSlug = stripped.toLowerCase().replace(/\s+/g, '-');
+  const claudeSlug = baseSlug.startsWith('claude-')
+    ? baseSlug.replace(/(\d)\.(\d)/g, '$1-$2')
+    : baseSlug;
+
+  push(baseSlug);
+  push(claudeSlug);
+
+  const strippedBase = baseSlug.replace(TRAILING_EFFORT_OR_THINKING, '');
+  const strippedClaude = claudeSlug.replace(TRAILING_EFFORT_OR_THINKING, '');
+  push(strippedBase);
+  push(strippedClaude);
+
+  return candidates;
 }
 
 export class PricingRegistry {
   private models = new Map<string, ModelPricing>();
   private aliases = new Map<string, string>();
+  private aliasesLower = new Map<string, string>();
 
   constructor() {
     this.loadAll();
@@ -246,6 +302,7 @@ export class PricingRegistry {
       if (model.aliases) {
         for (const alias of model.aliases) {
           this.aliases.set(alias, canonicalName);
+          this.aliasesLower.set(alias.toLowerCase(), canonicalName);
         }
       }
     }
@@ -259,6 +316,21 @@ export class PricingRegistry {
     return this.resolve(model)?.pricing ?? null;
   }
 
+  private resolveDirect(candidate: string): ResolvedModelPricing | null {
+    const direct = this.models.get(candidate);
+    if (direct) {
+      return { canonicalModel: candidate, pricing: direct };
+    }
+
+    const canonical = this.aliases.get(candidate);
+    if (canonical) {
+      const pricing = this.models.get(canonical);
+      if (pricing) return { canonicalModel: canonical, pricing };
+    }
+
+    return null;
+  }
+
   /**
    * Resolve a model by canonical name or alias and return the canonical ID.
    */
@@ -266,15 +338,18 @@ export class PricingRegistry {
     const normalized = normalizeModelId(model);
     if (!normalized) return null;
 
-    const direct = this.models.get(normalized);
-    if (direct) {
-      return { canonicalModel: normalized, pricing: direct };
+    const exact = this.resolveDirect(normalized);
+    if (exact) return exact;
+
+    const lowerAlias = this.aliasesLower.get(normalized.toLowerCase());
+    if (lowerAlias) {
+      const pricing = this.models.get(lowerAlias);
+      if (pricing) return { canonicalModel: lowerAlias, pricing };
     }
 
-    const canonical = this.aliases.get(normalized);
-    if (canonical) {
-      const pricing = this.models.get(canonical);
-      if (pricing) return { canonicalModel: canonical, pricing };
+    for (const candidate of fallbackModelCandidates(normalized)) {
+      const resolved = this.resolveDirect(candidate);
+      if (resolved) return resolved;
     }
 
     return null;
