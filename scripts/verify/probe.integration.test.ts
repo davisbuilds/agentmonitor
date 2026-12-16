@@ -917,7 +917,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
         assert.equal(layout.even, (layout.ratio as number) >= 0.8);
         assert.equal(layout.ratio, Math.round((Math.min(...layout.columns.map(column => column.height)) / Math.max(...layout.columns.map(column => column.height))) * 100) / 100);
       }
-      assert.ok(overview[0].columns[0].panels.some(panel => panel.name === 'Tool Usage'));
+      assert.ok(overview[0].columns[1].panels.some(panel => panel.name === 'Tool Usage'));
       assert.equal(measurements.layouts_judged, observations.layouts.filter(layout => layout.ratio !== null).length);
       assert.deepEqual(measurements.uneven.map(entry => entry.name), observations.layouts.filter(layout => !layout.even).map(layout => layout.name));
       assert.equal(digest(fixture), before, 'only the snapshot copy is written');
