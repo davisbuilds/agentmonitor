@@ -1,9 +1,48 @@
 
+import { classifyModel } from './model-classification.js';
+
 export const CLAUDE_DEFAULT_CONTEXT_WINDOW = 1_000_000;
 export const CODEX_DEFAULT_CONTEXT_WINDOW = 256_000;
 export const ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW = 1_048_576;
 
-const WINDOW_TIERS = [200_000, 256_000, 400_000, 1_000_000, 1_048_576, 2_000_000] as const;
+const CLAUDE_200K_CONTEXT_WINDOW = 200_000;
+const WINDOW_TIERS = [128_000, 200_000, 256_000, 272_000, 400_000, 1_000_000, 1_048_576, 2_000_000] as const;
+
+const CLAUDE_1M_NATIVE = /^claude[- ](?:opus|sonnet|haiku|fable)[- ](?:4[-.](?:[6-9]|\d{2,})|(?:[5-9]|\d{2,})(?:[-. ]|$))/;
+
+function inferModelContextWindow(model: string | null | undefined): number | null {
+  const trimmed = model?.trim();
+  if (!trimmed) return null;
+
+  if (/\[1m\]$/i.test(trimmed)) return CLAUDE_DEFAULT_CONTEXT_WINDOW;
+
+  const classification = classifyModel(trimmed);
+  const canonical = classification.canonical_model.toLowerCase();
+
+  if (classification.provider === 'google' || classification.family === 'gemini') {
+    return ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW;
+  }
+
+  if (classification.provider === 'anthropic' || classification.family === 'claude') {
+    return CLAUDE_1M_NATIVE.test(canonical) ? CLAUDE_DEFAULT_CONTEXT_WINDOW : CLAUDE_200K_CONTEXT_WINDOW;
+  }
+
+  if (
+    classification.provider === 'openai'
+    || classification.family === 'gpt'
+    || classification.family === 'codex'
+    || classification.family === 'reasoning'
+  ) {
+    if (/^gpt[- ]4o(?:-|$| )/.test(canonical)) return 128_000;
+    if (/^o\d(?:-|$| )/.test(canonical)) return 200_000;
+    if (/^gpt[- ]4\.1(?:-|$| )/.test(canonical)) return 1_000_000;
+    if (/^gpt[- ](?:5\.4-(?:mini|nano)|5(?:\.[1-3])?(?:-|$| ))/.test(canonical)) return 400_000;
+    if (/^gpt[- ](?:5\.[4-9]|6(?:\.\d+)?)(?:-|$| )/.test(canonical)) return 272_000;
+    return CODEX_DEFAULT_CONTEXT_WINDOW;
+  }
+
+  return null;
+}
 
 function isClaudeAgent(agent: string): boolean {
   const a = agent.toLowerCase();
@@ -49,16 +88,27 @@ export function resolveContextWindow(input: ResolveContextWindowInput): number |
 
   if (isPositiveFinite(input.reportedWindow)) {
     base = input.reportedWindow;
-  } else if (isCodexAgent(input.agent)) {
-    base = isPositiveFinite(input.codexDefaultWindow)
-      ? input.codexDefaultWindow
-      : CODEX_DEFAULT_CONTEXT_WINDOW;
-  } else if (isClaudeAgent(input.agent)) {
-    base = CLAUDE_DEFAULT_CONTEXT_WINDOW;
-  } else if (isAntigravityAgent(input.agent)) {
-    base = ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW;
+  } else if (
+    isCodexAgent(input.agent)
+    && isPositiveFinite(input.codexDefaultWindow)
+    && input.codexDefaultWindow !== CODEX_DEFAULT_CONTEXT_WINDOW
+  ) {
+    base = input.codexDefaultWindow;
   } else {
-    base = null;
+    const modelWindow = inferModelContextWindow(input.model);
+    if (modelWindow !== null) {
+      base = modelWindow;
+    } else if (isCodexAgent(input.agent)) {
+      base = isPositiveFinite(input.codexDefaultWindow)
+        ? input.codexDefaultWindow
+        : CODEX_DEFAULT_CONTEXT_WINDOW;
+    } else if (isClaudeAgent(input.agent)) {
+      base = CLAUDE_DEFAULT_CONTEXT_WINDOW;
+    } else if (isAntigravityAgent(input.agent)) {
+      base = ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW;
+    } else {
+      base = null;
+    }
   }
 
   if (base === null) return null;

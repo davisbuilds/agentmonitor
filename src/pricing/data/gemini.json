@@ -1,15 +1,25 @@
 {
   "provider": "google",
-  "lastUpdated": "2026-11-25T00:00:00Z",
+  "lastUpdated": "2026-12-16T00:00:00Z",
   "models": {
     "gemini-4-carbon": {
       "aliases": [
+        "gemini-4-carbon-xhigh",
         "gemini-4-carbon-high",
         "gemini-4-carbon-medium",
         "gemini-4-carbon-low",
+        "gemini-4-carbon-tiered-xhigh",
+        "gemini-4-carbon-tiered-high",
+        "gemini-4-carbon-tiered-medium",
+        "gemini-4-carbon-tiered-low",
+        "Gemini 4 Carbon (XHigh)",
         "Gemini 4 Carbon (High)",
         "Gemini 4 Carbon (Medium)",
-        "Gemini 4 Carbon (Low)"
+        "Gemini 4 Carbon (Low)",
+        "Gemini 4 Carbon (Tiered XHigh)",
+        "Gemini 4 Carbon (Tiered High)",
+        "Gemini 4 Carbon (Tiered Medium)",
+        "Gemini 4 Carbon (Tiered Low)"
       ],
       "inputCostPerMTok": 2,
       "outputCostPerMTok": 10,
@@ -29,12 +39,22 @@
     },
     "gemini-4-argon": {
       "aliases": [
+        "gemini-4-argon-xhigh",
         "gemini-4-argon-high",
         "gemini-4-argon-medium",
         "gemini-4-argon-low",
+        "gemini-4-argon-tiered-xhigh",
+        "gemini-4-argon-tiered-high",
+        "gemini-4-argon-tiered-medium",
+        "gemini-4-argon-tiered-low",
+        "Gemini 4 Argon (XHigh)",
         "Gemini 4 Argon (High)",
         "Gemini 4 Argon (Medium)",
-        "Gemini 4 Argon (Low)"
+        "Gemini 4 Argon (Low)",
+        "Gemini 4 Argon (Tiered XHigh)",
+        "Gemini 4 Argon (Tiered High)",
+        "Gemini 4 Argon (Tiered Medium)",
+        "Gemini 4 Argon (Tiered Low)"
       ],
       "inputCostPerMTok": 2,
       "outputCostPerMTok": 10,
@@ -58,10 +78,18 @@
         "gemini-4-neon-high",
         "gemini-4-neon-medium",
         "gemini-4-neon-low",
+        "gemini-4-neon-tiered-xhigh",
+        "gemini-4-neon-tiered-high",
+        "gemini-4-neon-tiered-medium",
+        "gemini-4-neon-tiered-low",
         "Gemini 4 Neon (XHigh)",
         "Gemini 4 Neon (High)",
         "Gemini 4 Neon (Medium)",
-        "Gemini 4 Neon (Low)"
+        "Gemini 4 Neon (Low)",
+        "Gemini 4 Neon (Tiered XHigh)",
+        "Gemini 4 Neon (Tiered High)",
+        "Gemini 4 Neon (Tiered Medium)",
+        "Gemini 4 Neon (Tiered Low)"
       ],
       "inputCostPerMTok": 3,
       "outputCostPerMTok": 15,
@@ -82,7 +110,11 @@
         "Gemini 4 Hydrogen (XHigh)",
         "Gemini 4 Hydrogen (High)",
         "Gemini 4 Hydrogen (Medium)",
-        "Gemini 4 Hydrogen (Low)"
+        "Gemini 4 Hydrogen (Low)",
+        "Gemini 4 Hydrogen (Tiered XHigh)",
+        "Gemini 4 Hydrogen (Tiered High)",
+        "Gemini 4 Hydrogen (Tiered Medium)",
+        "Gemini 4 Hydrogen (Tiered Low)"
       ],
       "inputCostPerMTok": 1.5,
       "outputCostPerMTok": 7.5,

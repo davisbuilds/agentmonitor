@@ -20,44 +20,47 @@ const DEPRECATED_MODELS = new Set([
 ]);
 
 function inferProvider(model: string): string {
-  if (model.startsWith('anthropic/') || model.startsWith('claude-')) return 'anthropic';
-  if (model.startsWith('openai/') || model.startsWith('gpt-') || /^o\d/.test(model)) return 'openai';
-  if (model.startsWith('google/') || model.startsWith('gemini-')) return 'google';
+  const lower = model.toLowerCase();
+  if (lower.startsWith('anthropic/') || /^claude(?:[- ]|$)/.test(lower)) return 'anthropic';
+  if (lower.startsWith('openai/') || /^gpt(?:[- ]|$)/.test(lower) || /^o\d/.test(lower)) return 'openai';
+  if (lower.startsWith('google/') || /^gemini(?:[- ]|$)/.test(lower)) return 'google';
   return 'unknown';
 }
 
 function inferFamily(model: string, provider: string): string {
-  if (model.includes('claude')) return 'claude';
-  if (model.includes('gemini')) return 'gemini';
-  if (model.includes('codex')) return 'codex';
-  if (model.startsWith('gpt-')) return 'gpt';
-  if (/^o\d/.test(model)) return 'reasoning';
+  const lower = model.toLowerCase();
+  if (lower.includes('claude')) return 'claude';
+  if (lower.includes('gemini')) return 'gemini';
+  if (lower.includes('codex')) return 'codex';
+  if (/^gpt(?:[- ]|$)/.test(lower)) return 'gpt';
+  if (/^o\d/.test(lower)) return 'reasoning';
   return provider === 'unknown' ? 'unknown' : provider;
 }
 
 function inferTier(model: string, provider: string): string {
+  const lower = model.toLowerCase();
   if (provider === 'anthropic') {
-    if (model.includes('haiku')) return 'haiku';
-    if (model.includes('sonnet')) return 'sonnet';
-    if (model.includes('opus')) return 'opus';
-    if (model.includes('fable')) return 'fable';
+    if (lower.includes('haiku')) return 'haiku';
+    if (lower.includes('sonnet')) return 'sonnet';
+    if (lower.includes('opus')) return 'opus';
+    if (lower.includes('fable')) return 'fable';
     return 'unknown';
   }
 
   if (provider === 'google') {
-    for (const tier of ['flash', 'pro', 'ultra', 'carbon', 'argon', 'neon', 'hydrogen']) {
-      if (model.includes(tier)) return tier;
+    for (const tier of ['flash', 'pro', 'ultra', 'carbon', 'argon', 'neon', 'hydrogen', 'orchestrator']) {
+      if (lower.includes(tier)) return tier;
     }
     return 'unknown';
   }
 
   if (provider === 'openai') {
-    if (/^o\d/.test(model) || model.includes('reasoning')) return 'reasoning';
-    const namedTier = /^gpt-\d+(?:\.\d+)?-(astra|sol|terra|luna)$/.exec(model)?.[1];
+    if (/^o\d/.test(lower) || lower.includes('reasoning')) return 'reasoning';
+    const namedTier = /^gpt[- ]\d+(?:\.\d+)?[- ](astra|sol|terra|luna)(?:$|[ -])/.exec(lower)?.[1];
     if (namedTier) return namedTier;
-    if (model.includes('mini') || model.includes('nano')) return 'economy';
-    if (model.includes('pro') || model.includes('max')) return 'premium';
-    if (model.startsWith('gpt-')) return 'standard';
+    if (lower.includes('mini') || lower.includes('nano')) return 'economy';
+    if (lower.includes('pro') || lower.includes('max')) return 'premium';
+    if (/^gpt(?:[- ]|$)/.test(lower)) return 'standard';
     return 'unknown';
   }
 
@@ -100,7 +103,7 @@ export function classifyModel(
 
   const canonical = normalizeModelId(trimmed);
   const provider = inferProvider(canonical);
-  const deprecated = DEPRECATED_MODELS.has(canonical);
+  const deprecated = DEPRECATED_MODELS.has(canonical.toLowerCase());
   return {
     raw_model: rawModel,
     canonical_model: canonical || 'unknown',
