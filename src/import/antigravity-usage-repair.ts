@@ -20,10 +20,11 @@ import {
   type GenerationIdentityMetadata,
 } from './antigravity.js';
 import {
-  hashAntigravityConversation,
+  hashAntigravityImport,
   readAntigravityConversationSnapshot,
   type AntigravityConversationSnapshot,
 } from './antigravity/snapshot.js';
+import { createAntigravitySummaryLoader } from './antigravity/summary.js';
 
 export interface AntigravityUsageRepairOptions {
   antigravityDir?: string;
@@ -489,6 +490,8 @@ function repairWithin(
     if (!fileSessionIds.has(sessionId)) report.sessions_without_source++;
   }
 
+  const summaryLoader = createAntigravitySummaryLoader();
+
   for (const filePath of files) {
     report.files_scanned++;
     const sessionId = path.basename(filePath, '.db');
@@ -497,11 +500,12 @@ function repairWithin(
     let snapshot: AntigravityConversationSnapshot;
     let fileHash: string;
     try {
-      fileHash = hashAntigravityConversation(filePath);
+      fileHash = hashAntigravityImport(filePath, { summaryLoader });
       snapshot = readAntigravityConversationSnapshot(filePath, {
         includeTranscript: false,
         includeSummary: true,
         throwOnError: true,
+        summaryLoader,
       });
     } catch {
       report.files_unreadable++;
