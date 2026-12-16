@@ -246,6 +246,42 @@ export interface AnalyticsSessionDepth {
   agents: SessionDepthAgent[];
 }
 
+/** A spread of per-session prompt sizes in tokens: nearest-rank quartiles. */
+export interface ContextTokenSpread {
+  p25: number;
+  median: number;
+  p75: number;
+}
+
+/** One agent's context sizes: what its sessions hold before any work, and at their largest. */
+export interface ContextAgent {
+  agent: string;
+  /** Sessions someone started that recorded at least `min_requests` request sizes. */
+  sessions: number;
+  /** Started sessions that recorded fewer requests than that: one-shot runs, left out. */
+  short_sessions: number;
+  /** Started sessions with no recorded request size (telemetry only, or never imported). */
+  unobservable_sessions: number;
+  /** The first request's prompt size per session, over `sessions`; null with none. */
+  startup_tokens: ContextTokenSpread | null;
+  /** The largest request's prompt size per session, over `sessions`; null with none. */
+  peak_tokens: ContextTokenSpread | null;
+  /** Up to three sessions with the largest peak. */
+  largest: Array<{
+    id: string; title: string | null; project: string | null; started_at: string | null;
+    startup_tokens: number; peak_tokens: number; requests: number;
+  }>;
+  /** Every day of the range, by the day its sessions started; the median is null on a day with none. */
+  daily: Array<{ date: string; sessions: number; median_startup_tokens: number | null }>;
+}
+
+/** Per agent, never pooled: each harness loads its own prompt and has its own context window. */
+export interface AnalyticsContext {
+  /** A session counts once it has recorded this many requests. */
+  min_requests: number;
+  agents: ContextAgent[];
+}
+
 /** One measure split by who did the work: sessions someone started, or the work they delegated. */
 export interface DelegationSplit {
   started: number;

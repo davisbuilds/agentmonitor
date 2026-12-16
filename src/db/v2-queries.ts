@@ -52,6 +52,7 @@ import type {
   VelocityMetrics,
   AnalyticsHeadlines,
   AnalyticsSessionDepth,
+  AnalyticsContext,
   AnalyticsDelegation,
   DelegationDay,
   DelegationSplit,
@@ -4272,6 +4273,105 @@ export function getAnalyticsSessionDepth(params: AnalyticsParams = {}): Analytic
           .sort((a, b) => b.compactions - a.compactions || b.messages - a.messages || a.id.localeCompare(b.id))
           .slice(0, 3)
           .map(row => ({ id: row.id, title: row.title, project: row.project, started_at: row.started_at, compactions: row.compactions, messages: row.messages })),
+      };
+    }),
+  };
+}
+
+const CONTEXT_MIN_REQUESTS = 3;
+
+/**
+ * Per agent, what its started sessions held in context: the first request's
+ * prompt (what loads before any work) and the largest. Sizes are the prompt
+ * tokens each harness reported per request, as the transcript import stored
+ * them, so a session known only from telemetry has none.
+ */
+export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsContext {
+  const db = getDb();
+  const filter = buildAnalyticsFilterState(params);
+  const where = [...filter.conditions, startedSessionCondition].join(' AND ');
+  const sessions = db.prepare(`
+    SELECT id, agent, project, started_at, COALESCE(title, substr(first_message, 1, 120)) AS title
+    FROM browsing_sessions WHERE ${where}
+  `).all(...filter.values) as Array<{
+    id: string; agent: string; project: string | null; started_at: string | null; title: string | null;
+  }>;
+
+  const sizes = new Map<string, { startup: number; peak: number; requests: number }>();
+  const ids = sessions.map(row => row.id);
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    // WHY: Claude files a subagent's requests under its parent, and a Codex compaction is the
+    // harness's own request; neither is a turn of the session's own context. Only a compaction the
+    // import stored as its own row is marked: one folded into Codex's cumulative counter is an
+    // ordinary row and stays in. The unary `+` keeps SQLite off the event-type index, which holds
+    // every response in the store, so it seeks each session instead.
+    const rows = db.prepare(`
+      SELECT e.session_id,
+        COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0) AS prompt
+      FROM events e
+      WHERE e.session_id IN (${chunk.map(() => '?').join(', ')})
+        AND e.source = 'import'
+        AND ${usageMetricPresenceCondition('e')}
+        AND +e.event_type = 'llm_response'
+        AND COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0) > 0
+        AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.agent_id') END IS NULL
+        AND COALESCE(CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$._usage_source') END, '') != 'compaction'
+      ORDER BY e.session_id, datetime(COALESCE(e.client_timestamp, e.created_at)), e.id
+    `).all(...chunk) as Array<{ session_id: string; prompt: number }>;
+    for (const row of rows) {
+      const size = sizes.get(row.session_id);
+      if (!size) sizes.set(row.session_id, { startup: row.prompt, peak: row.prompt, requests: 1 });
+      else {
+        size.peak = Math.max(size.peak, row.prompt);
+        size.requests += 1;
+      }
+    }
+  }
+
+  const spread = (values: number[]) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const median = nearestRank(sorted, 0.5);
+    return median === null ? null : { p25: nearestRank(sorted, 0.25)!, median, p75: nearestRank(sorted, 0.75)! };
+  };
+  const activeDays = sessions.flatMap(row => (row.started_at ? [localDayOf(row.started_at)] : []))
+    .filter((day): day is string => day !== null).sort();
+  const from = rangeDay(params.date_from, 'from') ?? activeDays[0];
+  const to = rangeDay(params.date_to, 'to') ?? activeDays[activeDays.length - 1];
+  const days = from && to ? enumerateDateRange(from, to) : [];
+
+  const agents = [...new Set(sessions.map(row => row.agent))].sort();
+  return {
+    min_requests: CONTEXT_MIN_REQUESTS,
+    agents: agents.map(agent => {
+      const own = sessions.filter(row => row.agent === agent);
+      const measured = own.flatMap(row => {
+        const size = sizes.get(row.id);
+        return size && size.requests >= CONTEXT_MIN_REQUESTS ? [{ ...row, ...size }] : [];
+      });
+      const startupByDay = new Map<string, number[]>();
+      for (const row of measured) {
+        const day = row.started_at ? localDayOf(row.started_at) : null;
+        if (day) startupByDay.set(day, [...(startupByDay.get(day) ?? []), row.startup]);
+      }
+      return {
+        agent,
+        sessions: measured.length,
+        short_sessions: own.filter(row => (sizes.get(row.id)?.requests ?? CONTEXT_MIN_REQUESTS) < CONTEXT_MIN_REQUESTS).length,
+        unobservable_sessions: own.filter(row => !sizes.has(row.id)).length,
+        startup_tokens: spread(measured.map(row => row.startup)),
+        peak_tokens: spread(measured.map(row => row.peak)),
+        largest: [...measured]
+          .sort((a, b) => b.peak - a.peak || b.requests - a.requests || a.id.localeCompare(b.id))
+          .slice(0, 3)
+          .map(row => ({
+            id: row.id, title: row.title, project: row.project, started_at: row.started_at,
+            startup_tokens: row.startup, peak_tokens: row.peak, requests: row.requests,
+          })),
+        daily: days.map(date => {
+          const values = startupByDay.get(date) ?? [];
+          return { date, sessions: values.length, median_startup_tokens: spread(values)?.median ?? null };
+        }),
       };
     }),
   };
