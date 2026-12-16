@@ -294,3 +294,21 @@ test('CLI sessions repair-projects supports --antigravity-dir and rejects combin
   assert.equal(conflict.exitCode, 2);
   assert.match(conflictErr.output, /--antigravity-dir/);
 });
+
+test('repairProjectNames keeps excluded Antigravity conversations out of summary-only candidates', () => {
+  const report = repairProjectNames(getDb(), {
+    claudeDir,
+    codexDir,
+    antigravityDir: cliRoot,
+    env: { HOME: fakeHome },
+    excludePatterns: [`${CLI_ID}.db`],
+    apply: true,
+  });
+
+  assert.equal(report.sessions_changed, 3);
+  assert.equal(sessionProject('browsing_sessions', CLI_ID), 'app-task');
+  assert.deepEqual(eventProjects(CLI_ID), [null, 'app-task']);
+  assert.equal(sessionProject('browsing_sessions', SCRATCH_ID), null);
+  assert.equal(sessionProject('browsing_sessions', FALLBACK_DB_ID), 'app');
+  assert.equal(sessionProject('browsing_sessions', DUP_ID), 'app');
+});

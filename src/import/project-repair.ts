@@ -6,6 +6,7 @@ import { decodeCodexSessionId } from '../parser/shared-decoders.js';
 import type { Database } from 'better-sqlite3';
 
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
+import { discoverDbFilesRecursive } from '../util/file-discovery.js';
 import { normalizeExcludePatterns, shouldExcludePath } from '../util/path-excludes.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { discoverAntigravityDbFiles, resolveAntigravityRootDirs } from './antigravity/roots.js';
@@ -182,8 +183,25 @@ function discoverAntigravityCandidates(options: ProjectRepairOptions): Antigravi
   for (const rootDir of antigravityRoots) {
     const summaryDbPath = path.join(rootDir, 'conversation_summaries.db');
     if (shouldExcludePath(rootDir, summaryDbPath, excludePatterns)) continue;
+    const conversationsDir = path.join(rootDir, 'conversations');
+    const excludedSessionIds = new Set<string>();
+    if (excludePatterns.length > 0) {
+      for (const dbFile of discoverDbFilesRecursive(conversationsDir)) {
+        if (shouldExcludePath(conversationsDir, dbFile, excludePatterns)) {
+          const excludedId = path.basename(dbFile, '.db');
+          if (excludedId) excludedSessionIds.add(excludedId);
+        }
+      }
+    }
     const summaries = loadSummaries(summaryDbPath);
     for (const [sessionId, summary] of summaries) {
+      if (excludedSessionIds.has(sessionId)) continue;
+      if (
+        excludePatterns.length > 0
+        && shouldExcludePath(conversationsDir, path.join(conversationsDir, `${sessionId}.db`), excludePatterns)
+      ) {
+        continue;
+      }
       const existing = cwdBySessionId.get(sessionId);
       if (existing === undefined) {
         cwdBySessionId.set(sessionId, summary.cwd);
