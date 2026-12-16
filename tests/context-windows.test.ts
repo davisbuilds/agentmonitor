@@ -60,9 +60,15 @@ test('resolveContextWindow: Antigravity uses model-appropriate windows for 3P Cl
   assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'claude-sonnet-5-5-thinking' }), 1_000_000);
   assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'claude-opus-4-6' }), 1_000_000);
 
-  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-5.6-sol-xhigh' }), 272_000);
-  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'GPT-5.6 Sol (XHigh)' }), 272_000);
-  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-6.2-sol' }), 272_000);
+  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-5.4' }), 1_050_000);
+  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-5.4-pro' }), 1_050_000);
+  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-5.6-sol-xhigh' }), 1_050_000);
+  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'GPT-5.6 Sol (XHigh)' }), 1_050_000);
+  assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-6.2-sol' }), 1_050_000);
+  assert.deepEqual(
+    computeSessionOccupancy({ agent: 'antigravity', model: 'gpt-5.4-pro', usedTokens: 200_000 }),
+    { used: 200_000, window: 1_050_000, pct: 19 },
+  );
   assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-5.4-mini' }), 400_000);
   assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'o3' }), 200_000);
   assert.equal(resolveContextWindow({ agent: 'antigravity', model: 'gpt-4o' }), 128_000);

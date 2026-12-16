@@ -6,7 +6,8 @@ export const CODEX_DEFAULT_CONTEXT_WINDOW = 256_000;
 export const ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW = 1_048_576;
 
 const CLAUDE_200K_CONTEXT_WINDOW = 200_000;
-const WINDOW_TIERS = [128_000, 200_000, 256_000, 272_000, 400_000, 1_000_000, 1_048_576, 2_000_000] as const;
+const OPENAI_1050K_CONTEXT_WINDOW = 1_050_000;
+const WINDOW_TIERS = [128_000, 200_000, 256_000, 400_000, 1_000_000, 1_048_576, 2_000_000] as const;
 
 const CLAUDE_1M_NATIVE = /^claude[- ](?:opus|sonnet|haiku|fable)[- ](?:4[-.](?:[6-9]|\d{2,})|(?:[5-9]|\d{2,})(?:[-. ]|$))/;
 
@@ -37,7 +38,7 @@ function inferModelContextWindow(model: string | null | undefined): number | nul
     if (/^o\d(?:-|$| )/.test(canonical)) return 200_000;
     if (/^gpt[- ]4\.1(?:-|$| )/.test(canonical)) return 1_000_000;
     if (/^gpt[- ](?:5\.4-(?:mini|nano)|5(?:\.[1-3])?(?:-|$| ))/.test(canonical)) return 400_000;
-    if (/^gpt[- ](?:5\.[4-9]|6(?:\.\d+)?)(?:-|$| )/.test(canonical)) return 272_000;
+    if (/^gpt[- ](?:5\.[4-9]|6(?:\.\d+)?)(?:-|$| )/.test(canonical)) return OPENAI_1050K_CONTEXT_WINDOW;
     return CODEX_DEFAULT_CONTEXT_WINDOW;
   }
 
