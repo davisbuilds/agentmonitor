@@ -3,6 +3,7 @@ import {
   getAnalyticsAgents,
   getAnalyticsCoverage,
   getAnalyticsHeadlines,
+  getAnalyticsContext,
   getAnalyticsSessionDepth,
   getAnalyticsDelegation,
   getAnalyticsFriction,
@@ -28,6 +29,7 @@ import type {
   AnalyticsCoverage,
   AnalyticsDataResponse,
   AnalyticsHeadlines,
+  AnalyticsContext,
   AnalyticsSessionDepth,
   AnalyticsDelegation,
   AnalyticsFriction,
@@ -144,6 +146,10 @@ export function getAnalyticsVelocityResponse(params: AnalyticsParams = {}): Velo
 
 export function getAnalyticsSessionDepthResponse(params: AnalyticsParams = {}): AnalyticsSessionDepth {
   return getDb().transaction(() => getAnalyticsSessionDepth(params))();
+}
+
+export function getAnalyticsContextResponse(params: AnalyticsParams = {}): AnalyticsContext {
+  return getDb().transaction(() => getAnalyticsContext(params))();
 }
 
 export function getAnalyticsDelegationResponse(params: AnalyticsParams = {}): AnalyticsDelegation {

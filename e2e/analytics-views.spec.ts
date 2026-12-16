@@ -273,12 +273,36 @@ test('Overview opens on the headline row, with Velocity folded into it', async (
   }
   await expect(page.getByRole('heading', { name: 'Velocity' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Session Depth' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Context Size' })).toBeVisible();
   const delegated = page.getByRole('region', { name: 'Delegated Work' });
   await expect(delegated).toBeVisible();
   await delegated.getByRole('button', { name: 'Cost' }).click();
   await expect(delegated.getByRole('button', { name: 'Cost' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('region', { name: 'Friction' })).toBeVisible();
   await expect(page.getByText('Active filters')).toHaveCount(0);
+});
+
+test('Context Size shows what a session held at start-up and at its peak, and opens it', async ({ page }) => {
+  const request = getDb().prepare(`INSERT INTO events (session_id, agent_type, event_type, tokens_in, cache_read_tokens, client_timestamp, source)
+    VALUES ('e2e-analytics-views-session', 'claude_code', 'llm_response', ?, ?, ?, 'import')`);
+  const now = Date.now();
+  const ids = [[42_000, 0], [500, 119_500], [500, 79_500]]
+    .map(([input, cached], index) => request.run(input, cached, new Date(now + index * 1000).toISOString()).lastInsertRowid);
+  try {
+    await page.goto(`${baseUrl}/app/#analytics`);
+    const panel = page.getByRole('region', { name: 'Context Size' });
+    const claude = panel.getByTestId('context-size-claude');
+    await expect(claude.getByTestId('context-size-claude-startup')).toHaveText('42.0K');
+    await expect(claude.getByTestId('context-size-claude-peak')).toHaveText('120.0K');
+    await expect(claude).toContainText('Start-up is 35% of the median peak.');
+    await expect(claude.getByRole('button', { name: /tokens at start-up, median of 1 session/ })).toHaveCount(1);
+
+    await claude.getByRole('button', { name: 'Seeded analytics session' }).click();
+    await expect(page).toHaveURL(/#sessions\?.*e2e-analytics-views-session/);
+  } finally {
+    const remove = getDb().prepare('DELETE FROM events WHERE id = ?');
+    for (const id of ids) remove.run(id);
+  }
 });
 
 test('the shared project filter scopes the skill volume chart on Skills', async ({ page }) => {

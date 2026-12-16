@@ -240,7 +240,7 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
 
       const mainBytesBefore = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
 
-      const sync0 = syncAntigravitySessionFileDetailed(getDb(), dbPath);
+      const sync0 = syncAntigravitySessionFileDetailed(getDb(), dbPath, { importParserVersion: 1 });
       assert.equal(sync0.result, 'parsed');
       assert.equal(getLiveSession(id)?.message_count, 1);
 
@@ -264,7 +264,7 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
       assert.equal(imp1.files[0]?.skippedUnchanged, false);
       assert.ok(imp1.totalEventsImported >= 2, 'importer picked up uncheckpointed WAL step and generation');
 
-      const sync1 = syncAntigravitySessionFileDetailed(getDb(), dbPath);
+      const sync1 = syncAntigravitySessionFileDetailed(getDb(), dbPath, { importParserVersion: 1 });
       assert.equal(sync1.result, 'parsed');
       assert.equal(getLiveSession(id)?.message_count, 2);
 
@@ -278,7 +278,7 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
       convDb.pragma('wal_checkpoint(TRUNCATE)');
       const hashAfterCheckpoint = hashAntigravityDb(dbPath);
       assert.notEqual(hashAfterCheckpoint, hash1Watcher, 'checkpoint changes file hash');
-      syncAntigravitySessionFileDetailed(getDb(), dbPath);
+      syncAntigravitySessionFileDetailed(getDb(), dbPath, { importParserVersion: 1 });
       const impAfterCheckpoint = runImport({ source: 'antigravity', antigravityDir: home });
       assert.equal(impAfterCheckpoint.totalEventsImported, 0, 'checkpoint causes zero duplicate events');
       assert.equal(
@@ -411,13 +411,13 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
         undefined,
         'failed busy read must NOT cache import_state hash',
       );
-      const failedSync = syncAntigravitySessionFileDetailed(getDb(), dbPath);
+      const failedSync = syncAntigravitySessionFileDetailed(getDb(), dbPath, { importParserVersion: 1 });
       assert.equal(failedSync.result, 'error', 'watcher records error instead of skipping empty parse');
     } finally {
       await releaseLong();
     }
 
-    const recoveredSync = syncAntigravitySessionFileDetailed(getDb(), dbPath);
+    const recoveredSync = syncAntigravitySessionFileDetailed(getDb(), dbPath, { importParserVersion: 1 });
     assert.equal(recoveredSync.result, 'parsed', 'once lock clears, next sync retries and succeeds');
     assert.equal(
       (getDb().prepare("SELECT tokens_in FROM events WHERE session_id = ? AND event_type = 'llm_response'").get(id) as { tokens_in: number } | undefined)?.tokens_in,
