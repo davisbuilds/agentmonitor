@@ -107,12 +107,16 @@ const words = (count: number) => 'x'.repeat(count);
 messages('c1', [
   ['user', [{ type: 'text', text: words(1_600) }]],
   ['assistant', [{ type: 'text', text: words(100) }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: words(286) } }]],
-  ['user', [{ type: 'tool_result', tool_use_id: 't1', content: words(600) }]],
+  ['user', [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: words(573) }] }]],
 ]);
 messages('x1', [
   ['developer', [{ type: 'text', text: `<skills_instructions>${words(5_579)}` }]],
   ['user', [{ type: 'text', text: `# AGENTS.md instructions${words(2_776)}` }, { type: 'text', text: words(1_400) }]],
-  ['assistant', [{ type: 'tool_use', id: 't2', name: 'exec', input: words(250) }, { type: 'tool_result', tool_use_id: 't2', content: [{ type: 'text', text: words(723) }] }]],
+  ['assistant', [
+    { type: 'tool_use', id: 't2', name: 'exec', input: words(250) },
+    { type: 'tool_result', tool_use_id: 't2', content: 'é'.repeat(100), output_bytes: 1_000 },
+    { type: 'tool_result', tool_use_id: 't3', content: '', output_bytes: 250 },
+  ]],
 ]);
 
 const range = { date_from: '2026-03-02', date_to: '2026-03-05' };

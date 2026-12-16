@@ -4333,11 +4333,19 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
   const measuredIds = ids.filter(id => (sizes.get(id)?.requests ?? 0) >= CONTEXT_MIN_REQUESTS);
   for (let i = 0; i < measuredIds.length; i += 500) {
     const chunk = measuredIds.slice(i, i + 500);
+    // WHY: Codex's import keeps a preview of each tool result and the full output's size in bytes.
+    // The full size is the one that was in the context, so it is converted to characters at the
+    // preview's own bytes-per-character rate, and taken as is when no preview was kept.
     const rows = db.prepare(`
       SELECT m.session_id, m.ordinal, m.role, json_extract(j.value, '$.type') AS type,
         CASE json_extract(j.value, '$.type')
           WHEN 'tool_use' THEN length(json_extract(j.value, '$.input'))
-          WHEN 'tool_result' THEN length(json_extract(j.value, '$.content'))
+          WHEN 'tool_result' THEN CASE
+            WHEN COALESCE(json_type(j.value, '$.output_bytes'), '') NOT IN ('integer', 'real') THEN length(json_extract(j.value, '$.content'))
+            WHEN COALESCE(length(json_extract(j.value, '$.content')), 0) = 0 THEN json_extract(j.value, '$.output_bytes')
+            ELSE json_extract(j.value, '$.output_bytes') * length(json_extract(j.value, '$.content'))
+              / length(CAST(json_extract(j.value, '$.content') AS BLOB))
+          END
           ELSE length(json_extract(j.value, '$.text'))
         END AS chars,
         CASE WHEN json_extract(j.value, '$.type') = 'text' AND m.role IN ('user', 'developer', 'system')

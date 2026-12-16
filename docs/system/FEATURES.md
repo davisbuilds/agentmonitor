@@ -293,7 +293,10 @@ session's first reply on, its message blocks are shared out by length in
 characters into the user's messages and the agent's replies, tool calls, tool
 output, and notices the harness adds (developer messages and injected
 context, which includes instructions it sends again after a compaction);
-those shares split the growth from start-up to peak. At start-up, the user's
+those shares split the growth from start-up to peak. A Codex tool result is
+sized by the full output size its receipt records, not by the stored preview;
+an Antigravity field its own transcript clipped counts at the clipped length.
+At start-up, the user's
 instruction files, skill list and memory are sized at four characters a token
 against the first request where the transcript records them as blocks, which
 Codex's rollout does, and the remainder is the harness's own prompt and tool
