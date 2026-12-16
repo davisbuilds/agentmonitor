@@ -85,9 +85,10 @@ files.
 Antigravity sources include `~/.gemini/antigravity-cli/conversations/`,
 `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
 or its `transcript.jsonl` fallback, and `conversation_summaries.db` alongside the
-conversation databases. Live file and WAL updates and resyncs use the shared
-read-only snapshot reader (`src/import/antigravity/snapshot.ts`) to update browser
-tables and `events`/`sessions` in one pass. Conversations active within
+conversation databases. When auto-import is enabled, live file and WAL updates
+and resyncs use the shared read-only snapshot reader
+(`src/import/antigravity/snapshot.ts`) to update browser tables and
+`events`/`sessions` in one pass. Conversations active within
 `AGENTMONITOR_SESSION_TIMEOUT` become `active` and older imports stay `ended`.
 
 With auto-import enabled, Claude and Codex watcher passes check `import_state`
@@ -98,10 +99,10 @@ seconds after warmup attempts finish and every
 `AGENTMONITOR_AUTO_IMPORT_MINUTES` (default 10), keyed strictly on
 `import_state` stamps so current files are skipped without reading disk.
 `--no-import` or an interval of `0` disables both the watcher-triggered import
-scheduler and the periodic fallback. The Antigravity watcher imports its own
-events whatever these settings, so it still re-imports after an Antigravity
-import parser upgrade. Event import runs synchronously per file and a very
-large transcript can briefly delay requests.
+paths (including Antigravity watcher event ingestion) and the periodic
+fallback; `amon sync sessions --source antigravity` is likewise browse-only
+and does not write `events` or `import_state`. Event import runs synchronously
+per file and a very large transcript can briefly delay requests.
 
 ### Provider Quota Polling
 
@@ -1788,9 +1789,10 @@ Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
 `amon import` finds session files recorded under an older watcher or import
 parser version that the run will re-parse, `ensureParserUpgradeRollback` first
 makes sure `data/backups/rollback.db` holds the store as it was before that
-upgrade. An import upgrade counts when auto-import is on and for `amon import`.
-For Antigravity it always counts, because its watcher and `amon sync sessions`
-import its events themselves. An existing copy is kept in two cases:
+upgrade. An import upgrade counts when auto-import is on (including
+Antigravity live watcher runs) and for `amon import`, and does not count under
+`--no-import`, `AGENTMONITOR_AUTO_IMPORT_MINUTES=0`, or browse-only
+`amon sync sessions`. An existing copy is kept in two cases:
 
 - **It predates a schema migration** (its `PRAGMA user_version` is older than
   the store's), and no file waiting for the parser upgrade was parsed after it

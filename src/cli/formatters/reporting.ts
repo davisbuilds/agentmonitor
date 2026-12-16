@@ -1,5 +1,5 @@
 import { formatTable, sanitizeTerminal } from '../output.js';
-import type { AnalyticsOutcomeComparison, AnalyticsOverview, UsageFacets, UsageOverview } from '../../api/v2/types.js';
+import type { AnalyticsContext, AnalyticsOutcomeComparison, AnalyticsOverview, UsageFacets, UsageOverview } from '../../api/v2/types.js';
 
 export function formatCurrency(value: number | null | undefined): string {
   return `$${(value ?? 0).toFixed(4)}`;
@@ -25,6 +25,20 @@ export function formatUsageOverview(overview: UsageOverview): string {
     `Agents: ${overview.agents.length}`,
     `Top sessions: ${overview.top_sessions.length}`,
   ].join('\n');
+}
+
+/** One row per agent; sizes are prompt tokens. The per-day series stays in `--json`. */
+export function formatAnalyticsContext(context: AnalyticsContext): string {
+  return formatRows(context.agents.map(row => ({
+    agent: row.agent,
+    sessions: row.sessions,
+    startup_median: row.startup_tokens?.median,
+    peak_median: row.peak_tokens?.median,
+    peak_p25: row.peak_tokens?.p25,
+    peak_p75: row.peak_tokens?.p75,
+    short_sessions: row.short_sessions,
+    unobservable_sessions: row.unobservable_sessions,
+  })), ['agent', 'sessions', 'startup_median', 'peak_median', 'peak_p25', 'peak_p75', 'short_sessions', 'unobservable_sessions']);
 }
 
 export function formatAnalyticsOverview(overview: AnalyticsOverview): string {

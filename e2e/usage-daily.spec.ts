@@ -26,14 +26,14 @@ test.beforeAll(async () => {
 
   initSchema();
   const insert = getDb().prepare(`
-    INSERT INTO events (session_id, agent_type, event_type, status, model, project, tokens_in, tokens_out, cost_usd, created_at, source)
-    VALUES (?, ?, 'llm_response', 'success', ?, 'alpha', ?, ?, ?, ?, 'import')
+    INSERT INTO events (session_id, agent_type, event_type, status, model, project, tokens_in, tokens_out, cost_usd, client_timestamp, created_at, source)
+    VALUES (?, ?, 'llm_response', 'success', ?, 'alpha', ?, ?, ?, ?, ?, 'import')
   `);
-  insert.run('daily-a', 'claude_code', 'claude-haiku-4-5-20251001', 1000, 200, 3, '2026-09-10 12:00:00');
-  insert.run('daily-b', 'codex', 'openai/gpt-6-astra', 500, 100, 1, '2026-09-10 13:00:00');
-  insert.run('daily-a', 'claude_code', 'claude-haiku-4-5-20251001', 2000, 400, 5, '2026-09-11 12:00:00');
+  insert.run('daily-a', 'claude_code', 'claude-haiku-4-5-20251001', 1000, 200, 3, '2026-09-10 12:00:00', '2026-09-10 12:00:00');
+  insert.run('daily-b', 'codex', 'openai/gpt-6-astra', 500, 100, 1, '2026-09-10 13:00:00', '2026-09-10 13:00:00');
+  insert.run('daily-a', 'claude_code', 'claude-haiku-4-5-20251001', 2000, 400, 5, '2026-09-11 12:00:00', '2026-09-11 12:00:00');
   // WHY: Use tokens at zero cost so the fixture can distinguish unpriced activity from no activity.
-  insert.run('daily-c', 'codex', 'mystery-model-1', 1000, 200, 0, '2026-09-20 12:00:00');
+  insert.run('daily-c', 'codex', 'mystery-model-1', 1000, 200, 0, '2026-09-20 12:00:00', '2026-09-20 12:00:00');
 
   server = createApp().listen(0, '127.0.0.1');
   await once(server, 'listening');

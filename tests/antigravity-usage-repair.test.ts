@@ -698,4 +698,50 @@ describe('Antigravity usage repair', () => {
     const state = getDb().prepare('SELECT file_hash FROM import_state WHERE file_path = ?').get(file) as { file_hash: string };
     assert.equal(state.file_hash, hashFile(file), 'the unattributed row already matches at its stored instant');
   });
+
+  test('writes source_ref on inserted and updated LLM rows and advances import_state with canonical parser_version', () => {
+    const sessionId = 'agr-repair-source-ref';
+    const t0 = Date.UTC(2026, 10, 21, 9, 0, 0) / 1000;
+    const file = writeConversation(sessionId, t0, { toolStatus: 3, neonInput: 1000 });
+    runImport({ source: 'antigravity', antigravityDir: agrDir });
+
+    getDb().prepare("UPDATE events SET source_ref = NULL WHERE session_id = ? AND event_type = 'llm_response'").run(sessionId);
+
+    const convDb = new Database(file);
+    try {
+      convDb.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)').run(1, genMetaBlob({
+        model: 'gemini-4-neon',
+        modelEnum: 1531,
+        input: 750,
+        output: 80,
+        messageId: `msg-${sessionId}-1`,
+        createdSecs: t0 + 10,
+      }));
+    } finally {
+      convDb.close();
+    }
+
+    const report = repairAntigravityImportUsage(getDb(), { antigravityDir: agrDir, apply: true });
+    assert.equal(report.sessions_changed, 1);
+    assert.equal(report.rows_inserted, 1);
+    assert.equal(report.rows_updated, 1);
+
+    const llmRefs = getDb().prepare(`
+      SELECT source_ref FROM events
+      WHERE session_id = ? AND event_type = 'llm_response'
+      ORDER BY source_ref
+    `).pluck().all(sessionId) as Array<string | null>;
+    assert.deepEqual(llmRefs, ['agr:gen:0', 'agr:gen:1']);
+
+    const state = getDb().prepare('SELECT file_hash, parser_version FROM import_state WHERE file_path = ?').get(file) as {
+      file_hash: string;
+      parser_version: number;
+    } | undefined;
+    assert.equal(state?.file_hash, hashFile(file));
+    assert.equal(state?.parser_version, 1);
+
+    const next = runImport({ source: 'antigravity', antigravityDir: agrDir });
+    assert.equal(next.skippedFiles, 1);
+    assert.equal(next.totalEventsImported + next.totalEventsRefreshed + next.totalEventsRemoved, 0);
+  });
 });

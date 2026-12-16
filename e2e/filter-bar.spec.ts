@@ -31,12 +31,12 @@ test.beforeAll(async () => {
   initSchema();
   const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const insertEvent = getDb().prepare(`
-    INSERT INTO events (session_id, agent_type, event_type, tool_name, status, model, project, tokens_in, tokens_out, cost_usd, created_at, source)
-    VALUES (?, ?, ?, ?, 'success', ?, ?, 100, 10, ?, ?, 'import')
+    INSERT INTO events (session_id, agent_type, event_type, tool_name, status, model, project, tokens_in, tokens_out, cost_usd, client_timestamp, created_at, source)
+    VALUES (?, ?, ?, ?, 'success', ?, ?, 100, 10, ?, ?, ?, 'import')
   `);
-  insertEvent.run('e2e-bar-claude', 'claude_code', 'tool_use', LONG_TOOL, null, LONG_PROJECT, 0, now);
-  insertEvent.run('e2e-bar-claude', 'claude_code', 'llm_response', null, 'claude-opus-4-8', LONG_PROJECT, 2, now);
-  insertEvent.run('e2e-bar-codex', 'codex', 'llm_response', null, 'gpt-5.6', 'beta', 1, now);
+  insertEvent.run('e2e-bar-claude', 'claude_code', 'tool_use', LONG_TOOL, null, LONG_PROJECT, 0, now, now);
+  insertEvent.run('e2e-bar-claude', 'claude_code', 'llm_response', null, 'claude-opus-4-8', LONG_PROJECT, 2, now, now);
+  insertEvent.run('e2e-bar-codex', 'codex', 'llm_response', null, 'gpt-5.6', 'beta', 1, now, now);
 
   const insertMonitorSession = getDb().prepare(`
     INSERT INTO sessions (id, agent_id, agent_type, project, branch, status, started_at, last_event_at, metadata)

@@ -7,7 +7,7 @@ import path from 'node:path';
 import test, { after, before, beforeEach, describe } from 'node:test';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { PricingRegistry } from '../src/pricing/index.js';
+import { PricingRegistry, normalizeModelId } from '../src/pricing/index.js';
 import { classifyModel } from '../src/pricing/model-classification.js';
 
 
@@ -155,21 +155,63 @@ describe('PricingRegistry', () => {
         ['gemini-4-hydrogen-high', 'gemini-4-hydrogen'],
         ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen'],
         ['gemini-4-hydrogen-low', 'gemini-4-hydrogen'],
+        ['gemini-4-carbon-xhigh', 'gemini-4-carbon'],
         ['gemini-4-carbon-high', 'gemini-4-carbon'],
         ['gemini-4-carbon-medium', 'gemini-4-carbon'],
         ['gemini-4-carbon-low', 'gemini-4-carbon'],
+        ['gemini-4-carbon-tiered-xhigh', 'gemini-4-carbon'],
+        ['gemini-4-carbon-tiered-high', 'gemini-4-carbon'],
+        ['gemini-4-carbon-tiered-medium', 'gemini-4-carbon'],
+        ['gemini-4-carbon-tiered-low', 'gemini-4-carbon'],
+        ['Gemini 4 Carbon (XHigh)', 'gemini-4-carbon'],
         ['Gemini 4 Carbon (High)', 'gemini-4-carbon'],
         ['Gemini 4 Carbon (Medium)', 'gemini-4-carbon'],
         ['Gemini 4 Carbon (Low)', 'gemini-4-carbon'],
+        ['Gemini 4 Carbon (Tiered XHigh)', 'gemini-4-carbon'],
+        ['Gemini 4 Carbon (Tiered High)', 'gemini-4-carbon'],
+        ['Gemini 4 Carbon (Tiered Medium)', 'gemini-4-carbon'],
+        ['Gemini 4 Carbon (Tiered Low)', 'gemini-4-carbon'],
+        ['gemini-4-argon-xhigh', 'gemini-4-argon'],
         ['gemini-4-argon-high', 'gemini-4-argon'],
         ['gemini-4-argon-medium', 'gemini-4-argon'],
         ['gemini-4-argon-low', 'gemini-4-argon'],
+        ['gemini-4-argon-tiered-xhigh', 'gemini-4-argon'],
+        ['gemini-4-argon-tiered-high', 'gemini-4-argon'],
+        ['gemini-4-argon-tiered-medium', 'gemini-4-argon'],
+        ['gemini-4-argon-tiered-low', 'gemini-4-argon'],
+        ['Gemini 4 Argon (XHigh)', 'gemini-4-argon'],
         ['Gemini 4 Argon (High)', 'gemini-4-argon'],
         ['Gemini 4 Argon (Medium)', 'gemini-4-argon'],
         ['Gemini 4 Argon (Low)', 'gemini-4-argon'],
+        ['Gemini 4 Argon (Tiered XHigh)', 'gemini-4-argon'],
+        ['Gemini 4 Argon (Tiered High)', 'gemini-4-argon'],
+        ['Gemini 4 Argon (Tiered Medium)', 'gemini-4-argon'],
+        ['Gemini 4 Argon (Tiered Low)', 'gemini-4-argon'],
+        ['gemini-4-neon-tiered-xhigh', 'gemini-4-neon'],
+        ['gemini-4-neon-tiered-high', 'gemini-4-neon'],
+        ['gemini-4-neon-tiered-medium', 'gemini-4-neon'],
+        ['gemini-4-neon-tiered-low', 'gemini-4-neon'],
+        ['Gemini 4 Neon (Tiered XHigh)', 'gemini-4-neon'],
+        ['Gemini 4 Neon (Tiered High)', 'gemini-4-neon'],
+        ['Gemini 4 Neon (Tiered Medium)', 'gemini-4-neon'],
+        ['Gemini 4 Neon (Tiered Low)', 'gemini-4-neon'],
+        ['Gemini 4 Hydrogen (Tiered XHigh)', 'gemini-4-hydrogen'],
+        ['Gemini 4 Hydrogen (Tiered High)', 'gemini-4-hydrogen'],
+        ['Gemini 4 Hydrogen (Tiered Medium)', 'gemini-4-hydrogen'],
+        ['Gemini 4 Hydrogen (Tiered Low)', 'gemini-4-hydrogen'],
       ] as const) {
         assert.equal(registry.resolve(alias)?.canonicalModel, canonical, alias);
       }
+    });
+
+    test('strips Google API models/ prefix in normalizeModelId and resolve', () => {
+      assert.equal(normalizeModelId('models/gemini-4-neon'), 'gemini-4-neon');
+      assert.equal(normalizeModelId('google/models/gemini-4-neon'), 'gemini-4-neon');
+      assert.equal(registry.resolve('models/gemini-4-neon')?.canonicalModel, 'gemini-4-neon');
+      assert.equal(registry.resolve('google/models/gemini-4-neon')?.canonicalModel, 'gemini-4-neon');
+      assert.equal(registry.resolve('models/gemini-4-hydrogen-tiered-xhigh')?.canonicalModel, 'gemini-4-hydrogen');
+      const cost = registry.calculate('models/gemini-4-neon', { input: 1_000_000, output: 0 });
+      assert.equal(cost, 3);
     });
 
     test('finds Claude Opus 4 by alias', () => {
@@ -328,6 +370,53 @@ describe('PricingRegistry', () => {
       assert.equal(registry.resolve('claude-sonnet-5-v1'), null);
       assert.equal(registry.resolve('claude-sonnet-5-v1:0'), null);
     });
+
+    test('resolves Antigravity display names and effort/thinking suffixes on 3P Claude and GPT models', () => {
+      for (const [raw, canonical] of [
+        ['claude-opus-5-5-high', 'claude-opus-5-5'],
+        ['claude-opus-5-5-xhigh', 'claude-opus-5-5'],
+        ['claude-sonnet-5-5-thinking', 'claude-sonnet-5-5'],
+        ['claude-sonnet-5-5-thinking-high', 'claude-sonnet-5-5'],
+        ['gpt-5.6-sol-xhigh', 'gpt-5.6-sol'],
+        ['gpt-5.6-sol-high', 'gpt-5.6-sol'],
+        ['gpt-5.6-sol-medium', 'gpt-5.6-sol'],
+        ['gpt-5.6-sol-low', 'gpt-5.6-sol'],
+        ['gpt-6.2-sol-xhigh', 'gpt-6.2-sol'],
+        ['gpt-5.4-mini-high', 'gpt-5.4-mini'],
+        ['o3-mini-high', 'o3-mini'],
+        ['Claude Opus 5.5 (High)', 'claude-opus-5-5'],
+        ['Claude Sonnet 5.5 (Thinking)', 'claude-sonnet-5-5'],
+        ['Claude Sonnet 5.5 (Thinking, High)', 'claude-sonnet-5-5'],
+        ['Claude Sonnet 4.5 (Thinking)', 'claude-sonnet-4-5-20250929'],
+        ['Claude Opus 4.6 (Medium)', 'claude-opus-4-6'],
+        ['GPT-5.6 Sol (XHigh)', 'gpt-5.6-sol'],
+        ['GPT-5.4 Pro (High)', 'gpt-5.4-pro'],
+        ['anthropic/claude-opus-5-5-high', 'claude-opus-5-5'],
+        ['openai/gpt-5.6-sol-xhigh', 'gpt-5.6-sol'],
+      ] as const) {
+        assert.equal(registry.resolve(raw)?.canonicalModel, canonical, raw);
+      }
+
+      const claudeCost = registry.calculate('Claude Opus 5.5 (High)', { input: 1_000_000, output: 0 });
+      assert.equal(claudeCost, 4);
+      const gptCost = registry.calculate('gpt-5.6-sol-xhigh', { input: 100_000, output: 0 });
+      assert.ok(gptCost !== null && Math.abs(gptCost - 0.5) < 1e-9, `got ${gptCost}`);
+    });
+
+    test('never mis-maps distinct model SKUs or unknown models via effort/display fallback', () => {
+      for (const raw of [
+        'claude-opus-5-5-fast',
+        'claude-opus-5-5-pro',
+        'gpt-5.4-fast',
+        'gpt-5.2-codex-max',
+        'Claude Opus 5.5 (Pro)',
+        'Claude Opus 5.5 (Fast)',
+        'Claude Opus 9.9 (High)',
+        'Gemini 4 Orchestrator (High)',
+      ]) {
+        assert.equal(registry.resolve(raw), null, `${raw} must stay unpriced`);
+      }
+    });
   });
 
   describe('classification', () => {
@@ -443,6 +532,51 @@ describe('PricingRegistry', () => {
       assert.equal(classification.known, false);
       assert.equal(classification.deprecated, true);
       assert.equal(classification.pricing_status, 'deprecated');
+    });
+
+    test('classifies mixed-case display names and Google orchestrator tier case-insensitively', () => {
+      const orch = classifyModel('Gemini 4 Orchestrator (High)');
+      assert.equal(orch.provider, 'google');
+      assert.equal(orch.family, 'gemini');
+      assert.equal(orch.tier, 'orchestrator');
+      assert.equal(orch.known, false);
+      assert.equal(orch.pricing_status, 'unknown');
+
+      const claudeUnknown = classifyModel('Claude Opus 9 (High)');
+      assert.equal(claudeUnknown.provider, 'anthropic');
+      assert.equal(claudeUnknown.family, 'claude');
+      assert.equal(claudeUnknown.tier, 'opus');
+      assert.equal(claudeUnknown.pricing_status, 'unknown');
+
+      const gptUnknown = classifyModel('GPT-9 Sol (XHigh)');
+      assert.equal(gptUnknown.provider, 'openai');
+      assert.equal(gptUnknown.family, 'gpt');
+      assert.equal(gptUnknown.tier, 'sol');
+      assert.equal(gptUnknown.pricing_status, 'unknown');
+
+      const gptMini = classifyModel('GPT-9 Mini');
+      assert.equal(gptMini.provider, 'openai');
+      assert.equal(gptMini.family, 'gpt');
+      assert.equal(gptMini.tier, 'economy');
+
+      const reasoning = classifyModel('O9-mini');
+      assert.equal(reasoning.provider, 'openai');
+      assert.equal(reasoning.family, 'reasoning');
+      assert.equal(reasoning.tier, 'reasoning');
+
+      const knownClaude = classifyModel('Claude Opus 5.5 (High)');
+      assert.equal(knownClaude.canonical_model, 'claude-opus-5-5');
+      assert.equal(knownClaude.provider, 'anthropic');
+      assert.equal(knownClaude.family, 'claude');
+      assert.equal(knownClaude.tier, 'opus');
+      assert.equal(knownClaude.pricing_status, 'known');
+
+      const knownGpt = classifyModel('GPT-5.6 Sol (XHigh)');
+      assert.equal(knownGpt.canonical_model, 'gpt-5.6-sol');
+      assert.equal(knownGpt.provider, 'openai');
+      assert.equal(knownGpt.family, 'gpt');
+      assert.equal(knownGpt.tier, 'sol');
+      assert.equal(knownGpt.pricing_status, 'known');
     });
 
     test('keeps unknown and empty models visible', () => {

@@ -180,6 +180,7 @@ Both installers target the URL resolved from your current environment (`--url` o
   amon sessions search "rate limit" --json
   amon usage summary --json
   amon analytics outcome-comparison --json
+  amon analytics context --json
   amon monitor stats --json
   amon --help
   ```

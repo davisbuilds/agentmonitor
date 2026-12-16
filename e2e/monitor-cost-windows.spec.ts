@@ -21,9 +21,9 @@ function daysAgo(days: number): string {
 
 function seedCost(sessionId: string, cost: number, createdAt: string): void {
   getDb().prepare(`
-    INSERT INTO events (session_id, agent_type, event_type, status, tokens_in, tokens_out, cost_usd, created_at, source)
-    VALUES (?, 'claude_code', 'llm_response', 'success', 100, 10, ?, ?, 'import')
-  `).run(sessionId, cost, createdAt);
+    INSERT INTO events (session_id, agent_type, event_type, status, tokens_in, tokens_out, cost_usd, client_timestamp, created_at, source)
+    VALUES (?, 'claude_code', 'llm_response', 'success', 100, 10, ?, ?, ?, 'import')
+  `).run(sessionId, cost, createdAt, createdAt);
 }
 
 test.beforeAll(async () => {

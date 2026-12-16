@@ -13,6 +13,15 @@ export function usageTimestampExpression(alias: string): string {
 }
 
 /**
+ * Excludes imported rows without a source timestamp so DB import time (`created_at`)
+ * is never treated as the event instant while keeping expression indexes active.
+ */
+export function hasReliableUsageTimestampCondition(alias = ''): string {
+  const column = (name: string) => (alias ? `${alias}.${name}` : name);
+  return `(${column('client_timestamp')} IS NOT NULL OR ${column('source')} IS NULL OR ${column('source')} != 'import')`;
+}
+
+/**
  * An OTEL usage row the session's import already covers: the import holds
  * usage for the same session and agent at or after the row's time. Import is
  * authoritative for every source that has one (Claude transcripts, Codex
@@ -31,6 +40,7 @@ export function overlappingOtelUsageCondition(alias: string): string {
       WHERE imported_usage.session_id = ${alias}.session_id
         AND imported_usage.agent_type = ${alias}.agent_type
         AND imported_usage.source = 'import'
+        AND imported_usage.client_timestamp IS NOT NULL
         AND ${usageMetricPresenceCondition('imported_usage')}
         AND ${usageTimestampExpression('imported_usage')} >= ${usageTimestampExpression(alias)}
     )

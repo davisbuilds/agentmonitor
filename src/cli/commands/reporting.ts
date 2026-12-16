@@ -1,7 +1,7 @@
 import { parseDateOption, parseIntegerOption, parseOptionSet } from '../args.js';
 import { registerCommand } from '../commands.js';
 import { invalidUsage } from '../errors.js';
-import { formatAnalyticsOverview, formatCurrency, formatOutcomeComparison, formatRows, formatUsageFacets, formatUsageOverview, formatUsageSummary } from '../formatters/reporting.js';
+import { formatAnalyticsContext, formatAnalyticsOverview, formatCurrency, formatOutcomeComparison, formatRows, formatUsageFacets, formatUsageOverview, formatUsageSummary } from '../formatters/reporting.js';
 import { writeJson, writeStdout } from '../output.js';
 import type { CliContext } from '../output.js';
 import { initReadDb } from '../db.js';
@@ -290,6 +290,28 @@ export function registerReportingCommands(): void {
       },
     });
   }
+
+  registerCommand({
+    name: 'analytics context',
+    group: 'Analytics Commands',
+    summary: 'Show context size per agent: tokens loaded at start-up and at each session\'s peak',
+    usage: `analytics context ${ANALYTICS_FILTER_HELP} [--json]`,
+    examples: [
+      'analytics context --json',
+      'analytics context --date-from 2026-11-16 --date-to 2026-12-15 --agent claude',
+    ],
+    async handler(ctx, args) {
+      const params = parseAnalyticsParams(args);
+      const { closeDb } = await initReadDb();
+      try {
+        const { getAnalyticsContextResponse } = await import('../../analytics/responses.js');
+        const context = getAnalyticsContextResponse(params);
+        writeReport(ctx, context, formatAnalyticsContext(context));
+      } finally {
+        closeDb();
+      }
+    },
+  });
 
   registerCommand({
     name: 'analytics outcome-comparison',
