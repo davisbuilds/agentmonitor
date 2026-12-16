@@ -701,6 +701,27 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
   });
 
+  await t.test('layout reports a page whose read failed as unmeasured and keeps the other pages', async () => {
+    const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), snapshotPrefix));
+    try {
+      const copy = path.join(snapshot, 'agentmonitor.db');
+      fs.copyFileSync(fixture, copy);
+      const db = new Database(copy);
+      db.exec(`INSERT INTO sessions (id, agent_id, agent_type, status, last_event_at)
+        VALUES ('layout-failure', 'probe', 'codex', 'active', '2000-01-01');
+        CREATE TRIGGER fail_idle_session BEFORE UPDATE ON sessions
+        BEGIN SELECT RAISE(ABORT, 'verification route failure'); END;`);
+      db.close();
+      const result = await probe('layout', { db: copy, from: '2026-07-01', to: '2026-07-31' });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      const measurements = result.measurements as { unmeasured_pages: string[]; layouts_judged: number };
+      const observations = result.observations as { failed_pages: Record<string, string> };
+      assert.deepEqual(measurements.unmeasured_pages, ['1440:monitor', '1920:monitor']);
+      assert.match(observations.failed_pages['1440:monitor'], /\/api\/v2\/monitor\/sessions[^ ]* \(500\)/);
+      assert.equal(measurements.layouts_judged, 2);
+    } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
+  });
+
   await t.test('layout uses the configured browser, and is blocked when it cannot start', async () => {
     const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), snapshotPrefix));
     const configured = process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH;

@@ -127,7 +127,7 @@ export const probes = [
   {
     id: 'layout',
     target: 'snapshot',
-    description: 'Column balance: run the compiled app on a snapshot, open every page in a browser at desktop widths, and compare the heights of each layout marked `data-balanced-columns`. A layout whose shortest column is under four fifths of its tallest is listed as uneven. The CLI exits 1 on an uneven layout, a page it could not measure, or no measured layout at all',
+    description: 'Column balance: run the compiled app on a snapshot, open every page in a browser at desktop widths, and compare the heights of each layout marked `data-balanced-columns`. A layout whose shortest column is under four fifths of its tallest is listed as uneven. The CLI exits 1 on an uneven layout, a page that failed to load or had a read fail, or no measured layout at all',
     limits: [
       'Writes only to a snapshot made by this CLI: the app runs its startup migrations there',
       'Measures only layouts that carry `data-balanced-columns`, with the store\'s data in the default or given date range; another range, project or agent filter can change a panel\'s height',

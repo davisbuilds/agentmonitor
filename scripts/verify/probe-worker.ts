@@ -630,11 +630,13 @@ async function layout(options: ProbeOptions) {
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const range = [options.from && `from=${options.from}`, options.to && `to=${options.to}`].filter(Boolean).join('&');
   const routes = LAYOUT_ROUTES.map(route => (!range || !route.startsWith('analytics') ? route : `${route}${route.includes('?') ? '&' : '?'}${range}`));
-  const groups: Array<{ route: string; width: number; ratio: number | null; even: boolean } & MeasuredColumns> = [];
-  const failed: Record<string, string> = {};
+  type Judged = { route: string; width: number; ratio: number | null; even: boolean } & MeasuredColumns;
   const browser = await launchPatchedChromium({ timeout: 15_000 });
+  let perWidth: Array<{ groups: Judged[]; failed: Array<[string, string]> }>;
   try {
-    for (const width of LAYOUT_WIDTHS) {
+    perWidth = await Promise.all(LAYOUT_WIDTHS.map(async width => {
+      const groups: Judged[] = [];
+      const failed: Array<[string, string]> = [];
       const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
       await context.route('**/*', route => (new URL(route.request().url()).origin === base ? route.continue() : route.abort()));
       for (const route of routes) {
@@ -642,8 +644,20 @@ async function layout(options: ProbeOptions) {
         let pending = 0;
         const isRead = (url: string) => url.includes('/api/') && !url.includes('/stream');
         page.on('request', entry => { if (isRead(entry.url())) pending += 1; });
+        // WHY: A panel whose read failed renders a short error block, which would be measured as
+        // if it were the panel. A request the app itself cancelled is not a failure.
+        const failedReads: string[] = [];
+        const readName = (url: string) => new URL(url).pathname;
         page.on('requestfinished', entry => { if (isRead(entry.url())) pending -= 1; });
-        page.on('requestfailed', entry => { if (isRead(entry.url())) pending -= 1; });
+        page.on('requestfailed', entry => {
+          if (!isRead(entry.url())) return;
+          pending -= 1;
+          const reason = entry.failure()?.errorText ?? 'failed';
+          if (!reason.includes('ERR_ABORTED')) failedReads.push(`${readName(entry.url())} (${reason})`);
+        });
+        page.on('response', response => {
+          if (isRead(response.url()) && response.status() >= 400) failedReads.push(`${readName(response.url())} (${response.status()})`);
+        });
         const measure = () => page.evaluate(() => [...document.querySelectorAll('[data-balanced-columns]')].map(group => {
           const columns = [...group.children].map(column => {
             const panels = [...column.children].map(panel => ({ panel, box: panel.getBoundingClientRect() })).filter(entry => entry.box.height > 0);
@@ -681,16 +695,20 @@ async function layout(options: ProbeOptions) {
           for (const group of measured) {
             groups.push({ route, width, ...columnBalance(group.columns.map(column => column.height), group.side_by_side), ...group });
           }
-        } catch (error) { failed[`${width}:${route}`] = String(error).slice(0, 300); }
+          if (failedReads.length > 0) failed.push([`${width}:${route}`, `reads failed: ${[...new Set(failedReads)].join(', ')}`.slice(0, 300)]);
+        } catch (error) { failed.push([`${width}:${route}`, String(error).slice(0, 300)]); }
         await page.close();
       }
       await context.close();
-    }
+      return { groups, failed };
+    }));
   } finally {
     await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
     closeDb();
   }
+  const groups = perWidth.flatMap(entry => entry.groups);
+  const failed = Object.fromEntries(perWidth.flatMap(entry => entry.failed));
   const judged = groups.filter(group => group.ratio !== null);
   return {
     measurements: {

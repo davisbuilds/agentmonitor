@@ -54,8 +54,8 @@ Both report complete/partial coverage of their route sample and individual failu
 Layout opens every page of the compiled app on a snapshot at 1440 and 1920 px and
 measures each layout marked data-balanced-columns: it exits 1 when a layout's
 shortest column is under four fifths of its tallest (listed under uneven), when
-a page could not be measured, or when no layout was measured, and says which
-under errors.
+a page failed to load or one of its reads failed, or when no layout was
+measured, and says which under errors.
 Index-audit records every statement the unit test suite runs (a few minutes),
 checks an empty copy of the schema plans them as the database does, then
 reports a joint drop set that leaves no plan worse. Repeat --table to audit

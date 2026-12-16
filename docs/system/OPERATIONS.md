@@ -1537,9 +1537,11 @@ Analytics view except Insights, and Benchmarks in a browser at 1440 and 1920 px,
 waits until no read is in flight and three measurements agree, and measures every
 grid marked `data-balanced-columns`: each column's height and each panel's. A
 layout whose shortest column is under four fifths of its tallest is listed under
-`measurements.uneven`. The CLI exits 1 on an uneven layout, on a page it could
-not measure (`measurements.unmeasured_pages`), and when it measured no layout at
-all, and names each under `errors`. `observations.layouts` holds every
+`measurements.uneven`. The CLI exits 1 on an uneven layout, on a page that did
+not settle or had a read fail (`measurements.unmeasured_pages`, with the reason
+in `observations.failed_pages`: a panel whose read failed renders a short error
+block, not itself), and when it measured no layout at all, and names each under
+`errors`. `observations.layouts` holds every
 measurement, so the panel to move is visible. Panel heights depend on the data:
 run it on a snapshot of a real store, at the default range (no `--from`/`--to`),
 after adding, removing, moving or resizing a panel on a marked page. A fixture
