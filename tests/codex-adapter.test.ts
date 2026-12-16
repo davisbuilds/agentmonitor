@@ -11,7 +11,10 @@ let getDb: typeof import('../src/db/connection.js').getDb;
 let closeDb: typeof import('../src/db/connection.js').closeDb;
 let initSchema: typeof import('../src/db/schema.js').initSchema;
 let normalizeCodexExporterRecord: typeof import('../src/live/codex-adapter.js').normalizeCodexExporterRecord;
+let syncCodexLiveSession: typeof import('../src/live/codex-adapter.js').syncCodexLiveSession;
 let syncCodexSummaryLiveEvent: typeof import('../src/live/codex-adapter.js').syncCodexSummaryLiveEvent;
+let parseCodexSessionMessages: typeof import('../src/parser/codex-sessions.js').parseCodexSessionMessages;
+let config: typeof import('../src/config.js').config;
 /* eslint-enable @typescript-eslint/consistent-type-imports */
 
 before(async () => {
@@ -22,7 +25,9 @@ before(async () => {
   getDb = dbModule.getDb;
   closeDb = dbModule.closeDb;
   ({ initSchema } = await import('../src/db/schema.js'));
-  ({ normalizeCodexExporterRecord, syncCodexSummaryLiveEvent } = await import('../src/live/codex-adapter.js'));
+  ({ normalizeCodexExporterRecord, syncCodexLiveSession, syncCodexSummaryLiveEvent } = await import('../src/live/codex-adapter.js'));
+  ({ parseCodexSessionMessages } = await import('../src/parser/codex-sessions.js'));
+  ({ config } = await import('../src/config.js'));
 
   initSchema();
 });
@@ -496,4 +501,51 @@ test('a late Codex session_end older than the newest activity keeps the session 
     .get(sessionId) as { live_status: string; ended_at: string | null; last_item_at: string };
   assert.deepEqual(session, { live_status: 'live', ended_at: null, last_item_at: newer });
   assert.equal(result.live_status, 'live');
+});
+
+test('syncCodexLiveSession passes observed model into resolveContextWindow while preserving explicit codexDefault override', () => {
+  const db = getDb();
+  const jsonl = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-07-07T10:00:00.000Z',
+      payload: { id: 'codex-model-window-1', cwd: '/tmp/proj', timestamp: '2026-07-07T10:00:00.000Z' },
+    }),
+    JSON.stringify({
+      type: 'turn_context',
+      timestamp: '2026-07-07T10:00:01.000Z',
+      payload: { cwd: '/tmp/proj', model: 'gpt-5.4' },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-07-07T10:00:02.000Z',
+      payload: {
+        type: 'token_count',
+        info: {
+          last_token_usage: { input_tokens: 120_000, output_tokens: 500 },
+        },
+      },
+    }),
+  ].join('\n');
+
+  const parsed = parseCodexSessionMessages(jsonl, 'codex-model-window-1');
+  const originalDefault = config.contextWindow.codexDefault;
+  try {
+    config.contextWindow.codexDefault = 256_000;
+    syncCodexLiveSession(db, parsed);
+    const inferred = db.prepare('SELECT context_window_tokens FROM browsing_sessions WHERE id = ?')
+      .get('codex-model-window-1') as { context_window_tokens: number | null };
+    assert.equal(inferred.context_window_tokens, 1_050_000, 'gpt-5.4 infers 1.05M window when reportedWindow is absent');
+
+    config.contextWindow.codexDefault = 512_000;
+    syncCodexLiveSession(db, {
+      ...parsed,
+      metadata: { ...parsed.metadata, session_id: 'codex-model-window-override' },
+    });
+    const overridden = db.prepare('SELECT context_window_tokens FROM browsing_sessions WHERE id = ?')
+      .get('codex-model-window-override') as { context_window_tokens: number | null };
+    assert.equal(overridden.context_window_tokens, 512_000, 'explicit non-default codexDefault override still wins');
+  } finally {
+    config.contextWindow.codexDefault = originalDefault;
+  }
 });

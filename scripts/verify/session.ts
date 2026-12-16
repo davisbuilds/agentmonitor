@@ -80,7 +80,7 @@ export function readSession(directory: string): Session {
   return session;
 }
 
-export async function control(session: Session, action: 'status' | 'advance' | 'stop') {
+export async function control(session: Session, action: 'status' | 'advance' | 'advance-antigravity' | 'stop') {
   const token = fs.readFileSync(path.join(session.directory, 'control-token'), 'utf8');
   const response = await fetch(`${session.control_url}/${action}`, {
     method: action === 'status' ? 'GET' : 'POST',
@@ -106,12 +106,19 @@ export class StartupError extends Error {
   }
 }
 
-export async function startSession(signal?: AbortSignal): Promise<Session> {
+export async function startSession(
+  signal?: AbortSignal,
+  options?: { fixture?: 'default' | 'antigravity' },
+): Promise<Session> {
   signal?.throwIfAborted();
   const identity = provenance();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), sessionPrefix));
   fs.chmodSync(directory, 0o700);
-  writeJson(path.join(directory, 'startup.json'), { id: randomUUID(), provenance: identity });
+  writeJson(path.join(directory, 'startup.json'), {
+    id: randomUUID(),
+    provenance: identity,
+    fixture: options?.fixture ?? 'default',
+  });
   fs.writeFileSync(path.join(directory, 'control-token'), randomUUID(), { mode: 0o600 });
   const log = fs.openSync(path.join(directory, 'host.log'), 'a', 0o600);
   // WHY: A disposable server must not inherit credentials or paths to the live database.

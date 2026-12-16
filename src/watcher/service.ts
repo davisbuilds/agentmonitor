@@ -8,6 +8,11 @@ import {
 } from './index.js';
 import { syncCoordinator } from './sync-coordinator.js';
 import { ImportScheduler } from './import-scheduler.js';
+import {
+  AntigravitySyncScheduler,
+  DEFAULT_ANTIGRAVITY_THROTTLE_MS,
+} from './antigravity-sync-scheduler.js';
+import { LIVE_SQLITE_READ_OPTIONS, type SqliteReadRetryOptions } from '../import/antigravity/sqlite.js';
 import { broadcaster } from '../sse/emitter.js';
 import { broadcastLiveProjection } from '../api/v2/live-stream.js';
 import { config } from '../config.js';
@@ -27,6 +32,7 @@ let resyncTimer: ReturnType<typeof setInterval> | undefined;
 let sweepController: AbortController | undefined;
 let activeSweep: Promise<void> | undefined;
 let activeImportScheduler: ImportScheduler | undefined;
+let activeAntigravityScheduler: AntigravitySyncScheduler | undefined;
 let stopping: Promise<void> | undefined;
 
 const debounceMap = new Map<string, ReturnType<typeof setTimeout>>();
@@ -35,17 +41,32 @@ const DEBOUNCE_MS = 500;
 export interface SyncWatchedFileOptions {
   importScheduler?: ImportScheduler | null;
   excludePatterns?: string[];
+  sqliteReadOptions?: SqliteReadRetryOptions;
 }
 
 export interface StartWatcherOptions {
   noImport?: boolean;
   importScheduler?: ImportScheduler;
+  antigravityThrottleMs?: number;
+  antigravityScheduler?: AntigravitySyncScheduler;
 }
 
 function sweepImportOptions(adapter: HarnessAdapter, db: Database.Database) {
   const scheduler = activeImportScheduler;
   if (adapter.watcherImportsEvents) {
-    return scheduler?.isEnabled() ? { importParserVersion: adapter.importParserVersion } : {};
+    const sqliteReadOptions = adapter.id === 'antigravity' ? LIVE_SQLITE_READ_OPTIONS : undefined;
+    const onOutcome = adapter.id === 'antigravity'
+      ? (filePath: string, outcome: SyncSessionOutcome) => {
+          if (outcome.result === 'error' && outcome.retryable) {
+            activeAntigravityScheduler?.scheduleRetryableFailure(filePath);
+          }
+        }
+      : undefined;
+    return {
+      ...(scheduler?.isEnabled() ? { importParserVersion: adapter.importParserVersion } : {}),
+      ...(sqliteReadOptions ? { sqliteReadOptions } : {}),
+      ...(onOutcome ? { onOutcome } : {}),
+    };
   }
   if (!scheduler?.isEnabledFor(adapter.id)) return {};
   return {
@@ -76,13 +97,17 @@ export function syncWatchedFileNow(
   const useScheduler = Boolean(scheduler?.isEnabledFor(adapter.id));
   const importInWatcher = Boolean(adapter.watcherImportsEvents && scheduler?.isEnabled());
   const excludePatterns = options?.excludePatterns ?? config.sync.excludePatterns;
+  const sqliteReadOptions = options?.sqliteReadOptions
+    ?? (adapter.id === 'antigravity' ? LIVE_SQLITE_READ_OPTIONS : undefined);
   const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => {
     const synced = adapter.syncFile(
       db,
       filePath,
-      useScheduler || importInWatcher
-        ? { importParserVersion: adapter.importParserVersion, excludePatterns }
-        : { excludePatterns },
+      {
+        ...(useScheduler || importInWatcher ? { importParserVersion: adapter.importParserVersion } : {}),
+        excludePatterns,
+        ...(sqliteReadOptions ? { sqliteReadOptions } : {}),
+      },
     );
     if (synced.importDue && useScheduler && scheduler) {
       scheduler.requestImport({
@@ -165,6 +190,11 @@ function handleFileChange(adapter: HarnessAdapter, filePath: string): void {
   const signal = sweepController?.signal;
   if (!signal || signal.aborted) return;
 
+  if (adapter.id === 'antigravity' && activeAntigravityScheduler) {
+    activeAntigravityScheduler.notifyChange(filePath);
+    return;
+  }
+
   const debounceKey = `${adapter.id}:${filePath}`;
   const existing = debounceMap.get(debounceKey);
   if (existing) clearTimeout(existing);
@@ -222,6 +252,9 @@ async function syncHarnessOnReady(adapter: HarnessAdapter, signal: AbortSignal):
   } finally {
     releaseSweep();
     activeImportScheduler?.notifySweepComplete(adapter.id);
+    if (adapter.id === 'antigravity') {
+      activeAntigravityScheduler?.notifySweepComplete();
+    }
   }
 }
 
@@ -279,6 +312,22 @@ export async function startWatcher(
           enabled: true,
           excludePatterns: config.sync.excludePatterns,
           signal,
+        })
+      : undefined
+  );
+  const antigravityAdapter = getHarnessAdapter('antigravity');
+  activeAntigravityScheduler = options?.antigravityScheduler ?? (
+    antigravityAdapter
+      ? new AntigravitySyncScheduler({
+          throttleMs: options?.antigravityThrottleMs ?? DEFAULT_ANTIGRAVITY_THROTTLE_MS,
+          signal,
+          isSweepBusy: () => Boolean(
+            antigravityAdapter.isSweepBusy?.() || syncCoordinator.isHarnessSweepActive('antigravity'),
+          ),
+          isFileSyncing: filePath => syncCoordinator.isFileSyncing(filePath),
+          markFilePending: filePath => syncCoordinator.markFilePending('antigravity', filePath),
+          clearFilePending: filePath => syncCoordinator.clearFilePending('antigravity', filePath),
+          syncFile: filePath => syncWatchedFileNow(antigravityAdapter, filePath),
         })
       : undefined
   );
@@ -342,6 +391,9 @@ export async function startWatcher(
       } finally {
         releaseSweep();
         activeImportScheduler?.notifySweepComplete(adapter.id);
+        if (adapter.id === 'antigravity') {
+          activeAntigravityScheduler?.notifySweepComplete();
+        }
       }
       if (signal.aborted) return;
       statsById.set(adapter.id, stats);
@@ -412,6 +464,8 @@ export function stopWatcher(): Promise<void> {
   sweepController?.abort();
   activeImportScheduler?.stop();
   activeImportScheduler = undefined;
+  activeAntigravityScheduler?.stop();
+  activeAntigravityScheduler = undefined;
   const drain = activeSweep;
   const handles = [...watcherHandles.values()];
   watcherHandles.clear();

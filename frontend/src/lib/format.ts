@@ -70,17 +70,28 @@ export function formatDateRange(from: string, to: string, now = new Date()): str
 
 /**
  * The one way a model ID is shown: as its vendor names it, without a routing
- * prefix (`anthropic/`), Claude Code's `[1m]` suffix, a Bedrock wrapper or a
- * release date stamp. Mirrors the server's `normalizeModelId`, plus the date.
- * Show the raw ID in a tooltip where the exact spelling matters.
+ * prefix (`anthropic/`, `openai/`, `google/`, `models/`), Claude Code's `[1m]`
+ * suffix, a Bedrock wrapper or a release date stamp. Mirrors the server's
+ * `normalizeModelId`, plus the date. Show the raw ID in a tooltip where the
+ * exact spelling matters.
  */
 const BEDROCK_ANTHROPIC_ID = /^(?:(?:us|eu|apac|jp|au|ca|us-gov|global)\.)?anthropic\.(.+?)-v\d+(?::\d+)?$/;
+const MODEL_ROUTING_PREFIXES = ['anthropic/', 'openai/', 'google/'] as const;
 
 export function formatModelName(model: string): string {
-  const id = model
-    .trim()
-    .replace(/\[1m\]$/i, '')
-    .replace(/^(?:anthropic|openai|google)\//, '');
+  const trimmed = model.trim();
+  let id = trimmed.toLowerCase().endsWith('[1m]')
+    ? trimmed.slice(0, -4).trimEnd()
+    : trimmed;
+  for (const prefix of MODEL_ROUTING_PREFIXES) {
+    if (id.startsWith(prefix)) {
+      id = id.slice(prefix.length);
+      break;
+    }
+  }
+  if (id.startsWith('models/')) {
+    id = id.slice('models/'.length);
+  }
   // WHY: Normalize both compact and hyphenated vendor snapshot dates so display labels group the base
   // model.
   return (BEDROCK_ANTHROPIC_ID.exec(id)?.[1] ?? id).replace(/-20\d{2}-?\d{2}-?\d{2}$/, '');

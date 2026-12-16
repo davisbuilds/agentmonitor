@@ -77,6 +77,7 @@ test('plan flags single out an aggregate that looks up every match', () => {
 
 test('discovery rejects unsupported scenarios', () => {
   assert.equal(scenarioById('usage').fixture, 'usage-1000-v1');
+  assert.equal(scenarioById('antigravity-live').fixture, 'antigravity-live-v1');
   assert.throws(() => scenarioById('all'));
 });
 

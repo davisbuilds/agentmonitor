@@ -18,9 +18,10 @@ import {
 } from './source-ref.js';
 import { deriveBillingTokens } from './antigravity/proto.js';
 import {
-  hashAntigravityConversation,
+  hashAntigravityImport,
   readAntigravityConversationSnapshot,
   type AntigravityConversationSnapshot,
+  type AntigravityHashOptions,
   type AntigravitySnapshotOptions,
 } from './antigravity/snapshot.js';
 
@@ -38,8 +39,8 @@ export function discoverAntigravityLogs(
   return discoverDbFilesRecursive(root, { excludePatterns: options?.excludePatterns });
 }
 
-export function hashFile(filePath: string): string {
-  return hashAntigravityConversation(filePath);
+export function hashFile(filePath: string, options?: AntigravityHashOptions): string {
+  return hashAntigravityImport(filePath, options);
 }
 
 const USER_PROMPT_KINDS = new Set(['user_input', 'plan_input', 'ask_question']);
