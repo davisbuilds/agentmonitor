@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Badge } from '../ui';
+  import { Badge, DisclosureGlyph } from '../ui';
   import type { TraceQualityObservationTreeNode } from '../../api/client';
   import { isNotableStatus } from '../../status';
   import { formatModelName } from '../../format';
@@ -76,7 +76,7 @@
           onclick={(e) => { e.stopPropagation(); toggle(obs.id); }}
           onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggle(obs.id); } }}
           aria-label={isCollapsed ? 'Expand' : 'Collapse'}
-        >{isCollapsed ? '▸' : '▾'}</span>
+        ><DisclosureGlyph open={!isCollapsed} /></span>
       {:else}
         <span class="inline-block h-4 w-4 shrink-0" aria-hidden="true"></span>
       {/if}

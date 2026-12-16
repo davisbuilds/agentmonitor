@@ -26,8 +26,9 @@
   import ActivityMinimap from './ActivityMinimap.svelte';
   import MessageBlock from './MessageBlock.svelte';
   import { agentSessionFor, runHolding, transcriptRows } from '../../inter-agent';
-  import { Badge, Button, EmptyState, Select } from '../ui';
+  import { Badge, Button, DisclosureGlyph, EmptyState, Select } from '../ui';
   import TraceDrillInLink from '../trace-quality/TraceDrillInLink.svelte';
+  import { jumpScrollBehavior } from '../../motion';
 
   interface Props {
     sessionId: string;
@@ -215,7 +216,7 @@
     if (!targetEl) return;
 
     markHighlightedOrdinal(resolvedOrdinal);
-    targetEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    targetEl.scrollIntoView({ block: 'center', behavior: jumpScrollBehavior() });
     activeBucketIndex = findBucketIndexForOrdinal(resolvedOrdinal);
     scheduleActiveBucketSync();
   }
@@ -564,7 +565,7 @@
                     aria-expanded={expandedRuns[runId] ?? false}
                     onclick={() => (expandedRuns = { ...expandedRuns, [runId]: !expandedRuns[runId] })}
                   >
-                    <span>{expandedRuns[runId] ? '▾' : '▸'}</span>
+                    <DisclosureGlyph open={expandedRuns[runId] ?? false} />
                     <span>
                       {row.messages.length} encrypted {row.messages.length === 1 ? 'message' : 'messages'}
                       from <span class="font-mono">{row.agents.join(', ')}</span>

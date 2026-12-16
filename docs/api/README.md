@@ -106,6 +106,12 @@ be finite, percentages within 0–100, and amounts nonnegative. Invalid bounded
 fields return HTTP 400. Explicit older or equal snapshot timestamps are ignored.
 When no buckets are supplied, the existing primary/secondary inputs are used.
 
+`GET /api/v2/search` and `amon sessions search` read `q` as FTS5 query syntax
+(`AND`, `OR`, `NOT`, `"phrases"`, `prefix*`). When SQLite rejects it as syntax (a
+hyphenated name, an unmatched quote, a stray colon), each whitespace-separated
+word is matched literally instead, so the request returns results rather than
+HTTP 400.
+
 For `GET /api/v2/search` and `amon sessions search`, pass the response’s `cursor` to
 continue the same query and sort. Omit it to start over. A malformed cursor or one
 from the other sort produces HTTP 400 or CLI exit 2. A full page can return a cursor

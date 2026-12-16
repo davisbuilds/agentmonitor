@@ -214,6 +214,10 @@ product never substitutes a misleading `0%` for missing evidence.
   the results. The query rides the `#sessions?q=…` link, and starting a search
   adds one history entry, so Back returns to the list. Old `#search?…` links
   redirect there without adding a history entry.
+- A query that is not valid search syntax, such as a hyphenated file name, a
+  branch name or an unmatched quote, matches its words as typed instead of
+  failing. Operators (`AND`, `OR`, `NOT`), quoted phrases and `prefix*` keep their
+  meaning.
 - Search matches what a message says (its text, thinking, tool names, tool
   inputs and tool results), not the JSON it is stored as, so snippets read as
   text and a block key such as "type" matches only messages that use the word.

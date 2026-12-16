@@ -10,7 +10,9 @@ import path from 'node:path';
  * variable alone therefore left every later file in the worker on the first
  * file's database, with the first file's rows: exact totals failed on the first
  * attempt and passed on a retry, in a fresh worker. The open connection is
- * closed so the next query opens the new path.
+ * closed so the next query opens the new path. The hook and execution spool
+ * directories move into the same directory, so `/api/health` never lists the
+ * installed service's spool.
  */
 export async function useIsolatedDb(prefix: string): Promise<string> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -20,5 +22,7 @@ export async function useIsolatedDb(prefix: string): Promise<string> {
   const { config } = await import('../src/config.js');
   closeDb();
   config.dbPath = dbPath;
+  config.hookSpoolDir = path.join(tempDir, 'hook-spool');
+  config.executionSpoolDir = path.join(tempDir, 'executions');
   return tempDir;
 }

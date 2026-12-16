@@ -1063,7 +1063,26 @@ function encodeRelevanceCursor(cursor: RelevanceCursor): string {
   return Buffer.from(JSON.stringify(cursor), 'utf-8').toString('base64url');
 }
 
+/**
+ * Search message text. A query is read as FTS5 syntax first; when SQLite
+ * rejects it (a hyphenated name, an unmatched quote, a stray colon), each
+ * whitespace-separated word is matched literally instead.
+ */
 export function searchMessages(params: SearchParams): FtsSearchResult {
+  try {
+    return runMessageSearch(params, params.q);
+  } catch (err) {
+    const literal = literalMatchQuery(params.q);
+    if ((err as { code?: string }).code !== 'SQLITE_ERROR' || literal === params.q) throw err;
+    return runMessageSearch(params, literal);
+  }
+}
+
+function literalMatchQuery(q: string): string {
+  return q.trim().split(/\s+/).filter(Boolean).map(word => `"${word.replaceAll('"', '""')}"`).join(' ');
+}
+
+function runMessageSearch(params: SearchParams, match: string): FtsSearchResult {
   const db = getDb();
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
   const sort = params.sort === 'relevance' ? 'relevance' : 'recent';
@@ -1090,7 +1109,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
     JOIN browsing_sessions bs ON bs.id = m.session_id
     WHERE messages_fts MATCH ? ${joinFilter}
   `;
-  const total = (db.prepare(countSql).get(params.q, ...values) as CountResult).c;
+  const total = (db.prepare(countSql).get(match, ...values) as CountResult).c;
 
   if (sort === 'relevance') {
     const offsetCondition = cursorState
@@ -1126,7 +1145,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
     `;
 
     const rows = db.prepare(searchSql).all(
-      params.q, ...values, ...offsetValues, limit,
+      match, ...values, ...offsetValues, limit,
     ) as FtsSearchRow[];
 
     let cursor: string | undefined;
@@ -1172,7 +1191,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
   `;
 
   const data = db.prepare(searchSql).all(
-    params.q, ...values, ...offsetValues, limit,
+    match, ...values, ...offsetValues, limit,
   ) as FtsSearchResult['data'];
 
   let cursor: string | undefined;
