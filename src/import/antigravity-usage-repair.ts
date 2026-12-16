@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 import { eventIdExists, markStatsDirty, serializeEventMetadata, truncateEventMetadata } from '../db/queries.js';
+import { antigravityHarnessAdapter } from '../harnesses/antigravity.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import type { ParsedImportEvent } from './claude-code.js';
@@ -66,6 +67,7 @@ export type AntigravityUsageRepairReport = {
 interface StoredAntigravityEventRow {
   id: number;
   event_id: string;
+  source_ref: string | null;
   event_type: string;
   tokens_in: number;
   tokens_out: number;
@@ -130,6 +132,7 @@ function expectedCostSource(event: ParsedImportEvent): 'estimated' | null {
 function llmWriteValues(event: ParsedImportEvent) {
   return {
     event_id: event.event_id,
+    source_ref: event.source_ref ?? null,
     tokens_in: event.tokens_in,
     tokens_out: event.tokens_out,
     cache_read_tokens: event.cache_read_tokens ?? 0,
@@ -145,6 +148,7 @@ function llmWriteValues(event: ParsedImportEvent) {
 
 function llmRowMatches(row: StoredAntigravityEventRow, event: ParsedImportEvent): boolean {
   return row.event_id === event.event_id
+    && row.source_ref === (event.source_ref ?? null)
     && row.tokens_in === event.tokens_in
     && row.tokens_out === event.tokens_out
     && row.cache_read_tokens === (event.cache_read_tokens ?? 0)
@@ -303,7 +307,7 @@ function reconcileSessionInDb(
 
   return db.transaction(() => {
     const storedAll = db.prepare(`
-      SELECT id, event_id, event_type,
+      SELECT id, event_id, source_ref, event_type,
              COALESCE(tokens_in, 0) AS tokens_in,
              COALESCE(tokens_out, 0) AS tokens_out,
              COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
@@ -381,6 +385,7 @@ function reconcileSessionInDb(
     const updateLlmStmt = db.prepare(`
       UPDATE events
       SET event_id = @event_id,
+          source_ref = @source_ref,
           tokens_in = @tokens_in,
           tokens_out = @tokens_out,
           cache_read_tokens = @cache_read_tokens,
@@ -407,12 +412,12 @@ function reconcileSessionInDb(
         event_id, schema_version, session_id, agent_type, event_type, tool_name, status,
         tokens_in, tokens_out, branch, project, duration_ms, created_at, client_timestamp,
         metadata, payload_truncated, model, cost_usd, cache_read_tokens, cache_write_tokens,
-        cache_write_1h_tokens, source, cost_source
+        cache_write_1h_tokens, source, cost_source, source_ref
       ) VALUES (
         @event_id, 1, @session_id, 'antigravity', 'llm_response', NULL, 'success',
         @tokens_in, @tokens_out, NULL, @project, NULL, datetime('now'), @client_timestamp,
         @metadata, 0, @model, @cost_usd, @cache_read_tokens, @cache_write_tokens,
-        0, 'import', @cost_source
+        0, 'import', @cost_source, @source_ref
       )
     `);
     for (const event of unpairedMissing) {
@@ -425,7 +430,13 @@ function reconcileSessionInDb(
     reconcileAntigravitySessionLifecycle(db, snapshot);
     maintainSessionTraceSummary(snapshot.sessionId, db);
     if (importerWouldChangeNothing(db, snapshot, parsedEvents)) {
-      upsertAntigravityImportState(db, snapshot.filePath, fileHash, counts.inserted);
+      upsertAntigravityImportState(
+        db,
+        snapshot.filePath,
+        fileHash,
+        counts.inserted,
+        antigravityHarnessAdapter.importParserVersion,
+      );
     }
 
     return counts;
