@@ -254,9 +254,9 @@ function insertUsageEvent(
 ): void {
   getDb().prepare(
     `INSERT INTO events (id, event_id, session_id, agent_type, event_type, status, model, source,
-       tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, created_at)
-     VALUES (?, ?, ?, 'codex', 'llm_response', 'success', 'gpt-5', ?, ?, 1, 0, 0, ?, 100, ?)`,
-  ).run(id, `ov-${id}`, sessionId, source, tokensIn, cost, createdAt);
+       tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, created_at, client_timestamp)
+     VALUES (?, ?, ?, 'codex', 'llm_response', 'success', 'gpt-5', ?, ?, 1, 0, 0, ?, 100, ?, ?)`,
+  ).run(id, `ov-${id}`, sessionId, source, tokensIn, cost, createdAt, source === 'import' ? createdAt : null);
 }
 
 function storedSummary(sessionId: string): { observation_count: number; tokens_in: number; cost_usd: number; latency_ms_total: number } {

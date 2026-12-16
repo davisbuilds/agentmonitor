@@ -50,7 +50,7 @@ import type {
  * changes; the startup guard re-backfills every row whose stored version
  * differs, so derivation changes propagate without a manual reset.
  */
-const SESSION_TRACE_SUMMARY_VERSION = 'sts:v8';
+const SESSION_TRACE_SUMMARY_VERSION = 'sts:v9';
 
 /**
  * Stable, deterministic trace id for a session. The lean view presents one trace
@@ -568,13 +568,14 @@ function countedUsageDelta(db: Database, eventId: number, event: EventRowForSumm
     cache_write_tokens: event.cache_write_tokens,
     cost_usd: event.cost_usd ?? 0,
   };
-  if (event.source !== 'import') return own;
+  if (event.source !== 'import' || event.client_timestamp == null) return own;
   const window = db.prepare(`
     SELECT ${usageTimestampExpression('e')} AS upper,
            (SELECT ${usageTimestampExpression('i')} FROM events i
             WHERE i.session_id = e.session_id
               AND i.agent_type = e.agent_type
               AND i.source = 'import'
+              AND i.client_timestamp IS NOT NULL
               AND ${usageMetricPresenceCondition('i')}
               AND i.id != e.id
             ORDER BY ${usageTimestampExpression('i')} DESC

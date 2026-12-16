@@ -741,6 +741,36 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
   `analytics.changeMarkersSlice` does. Move a store's counter to
   `latestRequest()` when the store is next changed for another reason.
 
+### Interaction patterns not adopted (UI audit 2026-12-16)
+
+An audit of `/app/` against common interaction patterns shipped popover and
+disclosure motion, 24px pointer targets, and literal search fallback. These
+remain, each needing a decision or more than a small change:
+
+- **Pin waits on the server and fails silently.** The button shows "Saving…"
+  until the request returns, and a failure only logs to the console before the
+  button reverts to "Pin". **Next:** report the failure beside the button; an
+  optimistic flip with rollback is optional on a loopback server, where the
+  round trip is already short (**hypothesis, unmeasured** on large stores).
+- **Opening a Monitor card replaces the page.** The session view does not grow
+  from the card that opened it. **Decision needed:** whether to animate the card
+  into the session view with the browser's View Transitions API (no
+  dependency); the alternative is leaving navigation instant.
+- **No press acknowledgement on confirm actions** (Pin, Export CSV, Refresh).
+  The usual pulse overshoots, which DESIGN.md's "no bounce" rule forbids.
+  **Decision needed:** allow a non-overshooting press scale, or keep the label
+  change as the only acknowledgement.
+- **Narrow and touch screens.** At 390px the header shows only the Monitor tab;
+  the other tabs scroll out of view with no cue. The per-message Pin button
+  appears only on hover, so a touch screen never shows it, and targets are
+  sized for a mouse rather than 44px for touch. **Decision needed:** whether
+  touch use of a loopback dashboard matters enough to adapt the header and
+  per-row actions.
+- **Search does not say when it read a query literally.** A query that is not
+  valid search syntax is matched word by word without telling the reader.
+  **Decision needed:** add a field to the `/api/v2/search` response and a note
+  in the results, which changes the response contract.
+
 ## Deferred
 
 These follow-ups have a recorded revisit condition or an explicit place in

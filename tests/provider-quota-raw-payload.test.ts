@@ -69,7 +69,7 @@ describe('sanitizeProviderQuotaRawPayload allowlist and byte cap', () => {
     });
   });
 
-  test('sanitizes antigravity raw_payload to allowlisted fields only', () => {
+  test('sanitizes antigravity raw_payload to allowlisted fields and bounded safe bucket keys', () => {
     const result = sanitizeProviderQuotaRawPayload('antigravity', {
       product: 'antigravity',
       version: '1.5.15',
@@ -85,7 +85,10 @@ describe('sanitizeProviderQuotaRawPayload allowlist and byte cap', () => {
         'gemini-weekly': { remaining_fraction: 0.7, reset_time: '2026-12-07T00:00:00Z', reset_in_seconds: 90000 },
         '3p-5h': { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 },
         '3p-weekly': { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 },
-        'unlisted-bucket': { remaining_fraction: 0.1 },
+        'unlisted-bucket': { remaining_fraction: 0.1, token: 'drop-me' },
+        'argon-weekly': { remaining_amount: 42 },
+        'bad key with spaces': { remaining_fraction: 0.5 },
+        constructor: { remaining_fraction: 0.5 },
       },
     });
     assert.ok(result);
@@ -100,8 +103,19 @@ describe('sanitizeProviderQuotaRawPayload allowlist and byte cap', () => {
         'gemini-weekly': { remaining_fraction: 0.7, reset_time: '2026-12-07T00:00:00Z', reset_in_seconds: 90000 },
         '3p-5h': { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 },
         '3p-weekly': { remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z', reset_in_seconds: 0 },
+        'unlisted-bucket': { remaining_fraction: 0.1 },
+        'argon-weekly': { remaining_amount: 42 },
       },
     });
+
+    const manyBuckets: Record<string, unknown> = {};
+    for (let i = 0; i < 70; i += 1) {
+      manyBuckets[`pool-${i}`] = { remaining_fraction: 0.5 };
+    }
+    const capped = sanitizeProviderQuotaRawPayload('antigravity', { quota: manyBuckets }, 64 * 1024);
+    assert.ok(capped);
+    const parsedCapped = JSON.parse(capped) as { quota: Record<string, unknown> };
+    assert.equal(Object.keys(parsedCapped.quota).length, 64);
   });
 
   test('sanitizes codex raw_payload including nested account and rateLimitsByLimitId without retaining email', () => {

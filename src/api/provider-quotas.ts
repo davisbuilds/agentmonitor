@@ -11,6 +11,7 @@ import {
 } from '../db/queries.js';
 import { upsertAntigravityStatuslineContext, type AntigravityStatuslineContextInput } from '../live/projector.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
+import { antigravityBucketLabel } from '../provider-quotas/antigravity.js';
 import { broadcaster } from '../sse/emitter.js';
 import { deriveProjectNameFromPath } from '../util/project-path.js';
 import { notifyHarnessActivity } from '../watcher/service.js';
@@ -172,7 +173,7 @@ function statuslineQuotaBuckets(quota: Record<string, unknown>): ProviderQuotaBu
       ? Number(Math.max(0, Math.min(100, (1 - fraction) * 100)).toFixed(2)) : null;
     const remaining = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 ? amount : null;
     if (used === null && remaining === null && bucket.disabled !== true) return [];
-    return [{ id, label: id, used_percent: used, remaining_amount: remaining,
+    return [{ id, label: antigravityBucketLabel(id), used_percent: used, remaining_amount: remaining,
       resets_at: parseAntigravityResetTime(bucket),
       window_minutes: id.endsWith('-5h') ? 300 : id.endsWith('-weekly') ? 10080 : null,
       disabled: bucket.disabled === true }];

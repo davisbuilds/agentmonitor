@@ -20,9 +20,9 @@ const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
 function seedUsage(agent: string, tokensIn: number, tokensOut: number, cacheRead: number, cacheWrite: number): void {
   getDb().prepare(`
     INSERT INTO events (session_id, agent_type, event_type, status, tokens_in, tokens_out,
-      cache_read_tokens, cache_write_tokens, cost_usd, created_at, source)
-    VALUES (?, ?, 'llm_response', 'success', ?, ?, ?, ?, 0.01, ?, 'import')
-  `).run(`e2e-tokens-${agent}`, agent, tokensIn, tokensOut, cacheRead, cacheWrite, now);
+      cache_read_tokens, cache_write_tokens, cost_usd, client_timestamp, created_at, source)
+    VALUES (?, ?, 'llm_response', 'success', ?, ?, ?, ?, 0.01, ?, ?, 'import')
+  `).run(`e2e-tokens-${agent}`, agent, tokensIn, tokensOut, cacheRead, cacheWrite, now, now);
 }
 
 test.beforeAll(async () => {

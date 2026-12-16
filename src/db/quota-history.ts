@@ -40,6 +40,7 @@ interface CollectionState {
   plan_type: string | null;
   buckets_json: string;
   legacy_sample_id: number | null;
+  identity_observed_at?: string | null;
 }
 
 export function normalizeQuotaReset(value: string | number | null | undefined): string | null {
@@ -133,6 +134,71 @@ export function readProviderQuotaBuckets(db: Database.Database, provider: Provid
   return row ? JSON.parse(row.buckets_json) as ProviderQuotaBucket[] : [];
 }
 
+const ANTIGRAVITY_COMPANION_SOURCES = new Set(['antigravity-statusline', 'antigravity-cli-usage']);
+const ANTIGRAVITY_IDENTITY_CARRY_MS = 24 * 60 * 60_000;
+
+function readCollectionState(db: Database.Database, provider: ProviderName): CollectionState | undefined {
+  return db.prepare('SELECT * FROM provider_quota_collection_state WHERE provider = ?')
+    .get(provider) as CollectionState | undefined;
+}
+
+function resolveAntigravityCarry(
+  input: ProviderQuotaSnapshotInput,
+  previous: CollectionState | undefined,
+  observedAt: string,
+  status: CollectionStatus,
+): { account: string | null; plan: string | null; identityObservedAt: string | null } {
+  const explicitAccount = accountKey(input);
+  const explicitPlan = boundedText(input.plan_type, 128);
+  if (status !== 'available') {
+    return {
+      account: explicitAccount ?? previous?.account_key ?? null,
+      plan: explicitPlan ?? previous?.plan_type ?? null,
+      identityObservedAt: explicitAccount !== null ? observedAt : (previous?.identity_observed_at ?? null),
+    };
+  }
+  if (input.provider !== 'antigravity') {
+    return {
+      account: explicitAccount,
+      plan: explicitPlan,
+      identityObservedAt: explicitAccount !== null ? observedAt : null,
+    };
+  }
+  if (explicitAccount !== null) {
+    return {
+      account: explicitAccount,
+      plan: explicitPlan,
+      identityObservedAt: observedAt,
+    };
+  }
+  if (input.source !== 'antigravity-cli-usage' || !previous?.account_key
+    || !ANTIGRAVITY_COMPANION_SOURCES.has(previous.source ?? '')) {
+    return { account: null, plan: explicitPlan, identityObservedAt: null };
+  }
+  const anchorIso = previous.identity_observed_at ?? previous.observed_at;
+  const anchorMs = Date.parse(anchorIso);
+  const observedAtMs = Date.parse(observedAt);
+  if (Number.isFinite(anchorMs) && Number.isFinite(observedAtMs)
+    && observedAtMs >= anchorMs && observedAtMs - anchorMs <= ANTIGRAVITY_IDENTITY_CARRY_MS) {
+    return {
+      account: previous.account_key,
+      plan: explicitPlan ?? previous.plan_type,
+      identityObservedAt: anchorIso,
+    };
+  }
+  return { account: null, plan: explicitPlan, identityObservedAt: null };
+}
+
+export function resolveProviderQuotaPlanType(
+  db: Database.Database,
+  input: ProviderQuotaSnapshotInput,
+  observedAt: string,
+  status: CollectionStatus,
+): string | null {
+  const previous = readCollectionState(db, input.provider);
+  return resolveAntigravityCarry(input, previous, observedAt, status).plan;
+}
+
 export function recordQuotaObservation(
   db: Database.Database,
   input: ProviderQuotaSnapshotInput,
@@ -142,19 +208,23 @@ export function recordQuotaObservation(
   primary: ProviderQuotaWindow | null,
   secondary: ProviderQuotaWindow | null,
 ): void {
-  const previous = db.prepare('SELECT * FROM provider_quota_collection_state WHERE provider = ?')
-    .get(input.provider) as CollectionState | undefined;
-  const source = boundedText(input.source ?? (status !== 'available' ? previous?.source : null), 128);
+  const previous = readCollectionState(db, input.provider);
+  const inputSource = boundedText(input.source ?? (status !== 'available' ? previous?.source : null), 128);
   const sourceVersion = boundedText(input.source_version ?? (status !== 'available' ? previous?.source_version : null), 128);
-  const account = status !== 'available' ? accountKey(input) ?? previous?.account_key ?? null : accountKey(input);
-  const plan = boundedText(input.plan_type ?? (status !== 'available' ? previous?.plan_type : null), 128);
-  const contextChanged = !!previous && (previous.source !== source || previous.source_version !== sourceVersion
+  const { account, plan, identityObservedAt } = resolveAntigravityCarry(input, previous, observedAt, status);
+  const sameAntigravityCompanion = input.provider === 'antigravity'
+    && !!previous
+    && ANTIGRAVITY_COMPANION_SOURCES.has(previous.source ?? '')
+    && ANTIGRAVITY_COMPANION_SOURCES.has(inputSource ?? '');
+  const contextChanged = !!previous && ((!sameAntigravityCompanion && previous.source !== inputSource)
+    || previous.source_version !== sourceVersion
     || previous.account_key !== account || previous.plan_type !== plan);
   const gap = previous ? Date.parse(observedAt) - Date.parse(previous.observed_at) : 0;
   const boundary: BoundaryReason | null = !previous ? 'initial'
     : contextChanged ? 'context_changed'
       : previous.status !== 'available' ? previous.status === 'error' ? 'failure' : 'unavailable'
-        : gap > continuityLimit(source) ? 'gap' : null;
+        : gap > continuityLimit(inputSource) ? 'gap' : null;
+  const source = !boundary && sameAntigravityCompanion ? previous.source : inputSource;
   const close = (reason: Exclude<BoundaryReason, 'initial'>) => db.prepare(`
     UPDATE provider_quota_bucket_history SET end_reason = ? WHERE provider = ? AND end_reason IS NULL
   `).run(reason, input.provider);
@@ -209,12 +279,13 @@ export function recordQuotaObservation(
     }
   }
   db.prepare(`INSERT INTO provider_quota_collection_state
-    (provider, observed_at, status, source, source_version, account_key, plan_type, buckets_json, legacy_sample_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET
+    (provider, observed_at, status, source, source_version, account_key, plan_type, buckets_json, legacy_sample_id, identity_observed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET
     observed_at = excluded.observed_at, status = excluded.status, source = excluded.source,
     source_version = excluded.source_version, account_key = excluded.account_key, plan_type = excluded.plan_type,
-    buckets_json = excluded.buckets_json, legacy_sample_id = excluded.legacy_sample_id`)
-    .run(input.provider, observedAt, status, source, sourceVersion, account, plan, JSON.stringify(publicBuckets), legacySampleId);
+    buckets_json = excluded.buckets_json, legacy_sample_id = excluded.legacy_sample_id,
+    identity_observed_at = excluded.identity_observed_at`)
+    .run(input.provider, observedAt, status, source, sourceVersion, account, plan, JSON.stringify(publicBuckets), legacySampleId, identityObservedAt);
 }
 
 function recordLegacySample(

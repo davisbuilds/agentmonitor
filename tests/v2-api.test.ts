@@ -986,11 +986,13 @@ describe('GET /api/v2/search', () => {
     }
   });
 
-  test('returns 400 for invalid FTS5 syntax', async () => {
-    const res = await fetch(`${baseUrl}/api/v2/search?q=${encodeURIComponent('"unclosed')}`);
-    assert.equal(res.status, 400);
-    const body = await res.json() as { error: string };
-    assert.ok(body.error.includes('syntax'), 'error should mention syntax');
+  test('matches the words of a query that is not valid FTS5 syntax', async () => {
+    const literal = await fetch(`${baseUrl}/api/v2/search?q=${encodeURIComponent('"message')}`);
+    assert.equal(literal.status, 200);
+    const literalBody = await literal.json() as { data: Array<{ message_id: number }>; total: number };
+    const plain = await (await fetch(`${baseUrl}/api/v2/search?q=message`)).json() as { total: number };
+    assert.ok(literalBody.data.length > 0, 'the unmatched quote still finds the word');
+    assert.equal(literalBody.total, plain.total);
   });
 
   test('cursor pagination returns next page without overlap', async () => {
