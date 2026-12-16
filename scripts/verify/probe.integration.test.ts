@@ -88,6 +88,9 @@ test('ingestion reports Antigravity SQLite coverage and detects a WAL-only chang
     execFileSync(process.execPath, [
       'dist/cli.js', '--db-path', target, 'sync', 'sessions', '--source', 'antigravity', '--antigravity-dir', antigravityDir, '--json',
     ], { env, encoding: 'utf8' });
+    execFileSync(process.execPath, [
+      'dist/cli.js', '--db-path', target, 'import', '--source', 'antigravity', '--antigravity-dir', antigravityDir, '--json',
+    ], { env, encoding: 'utf8' });
     const db = new Database(target, { fileMustExist: true });
     try {
       assert.equal(db.prepare('SELECT count(*) FROM import_state WHERE source = ? AND file_mtime IS NULL').pluck().get('antigravity'), 2);
