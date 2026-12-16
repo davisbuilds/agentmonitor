@@ -1,5 +1,8 @@
 // WHY: Unknown record types otherwise disappear silently when a producer changes its format.
 
+import { STEP_FIELDS, STEP_PAYLOAD_KINDS } from '../import/antigravity/fieldmap.js';
+import { decodeMessage, getVarint } from '../import/antigravity/proto.js';
+
 export interface RecordTypeCatalog {
   read: Readonly<Record<string, string>>;
   knownUnused: Readonly<Record<string, string>>;
@@ -121,10 +124,191 @@ export function tallyRecordTypes(
       tally.untyped++;
       continue;
     }
-    const bucket = Object.hasOwn(catalog.read, kind) ? tally.read
-      : Object.hasOwn(catalog.knownUnused, kind) ? tally.known_unused
-        : tally.unknown;
-    bucket[kind] = (bucket[kind] ?? 0) + 1;
+    recordKind(kind, catalog, tally);
+  }
+  return tally;
+}
+
+function recordKind(kind: string, catalog: RecordTypeCatalog, tally: RecordTypeTally): void {
+  const bucket = Object.hasOwn(catalog.read, kind) ? tally.read
+    : Object.hasOwn(catalog.knownUnused, kind) ? tally.known_unused
+      : tally.unknown;
+  bucket[kind] = (bucket[kind] ?? 0) + 1;
+}
+
+// WHY: Fields 56 (requested_interaction), 133 (permissions), and 147 (completed_interactions) are
+// non-oneof Step envelope fields from trajectory.proto that the importer does not consume.
+const ANTIGRAVITY_STEP_ENVELOPE_FIELDS = new Set<number>([
+  ...Object.values(STEP_FIELDS),
+  56,
+  133,
+  147,
+]);
+
+const ANTIGRAVITY_TRANSCRIPT_BOOKKEEPING: Readonly<Record<string, string>> = {
+  CONVERSATION_HISTORY: 'compacted prior-context recap; skipped by transcript parser',
+  EPHEMERAL_MESSAGE: 'ephemeral harness notice; skipped by transcript parser',
+  SUGGESTED_RESPONSES: 'harness UI quick-reply suggestions; skipped by transcript parser',
+};
+
+const ANTIGRAVITY_TRANSCRIPT_EXPLICIT_READ: Readonly<Record<string, string>> = {
+  USER_INPUT: 'session browser user prompt',
+  PLAN_INPUT: 'session browser user plan input',
+  ASK_QUESTION: 'session browser user question response',
+  SYSTEM_MESSAGE: 'session browser system instruction',
+  DIRECTORY_RULES: 'session browser directory rules instruction',
+  NOTIFY_USER: 'session browser assistant message',
+  TASK_BOUNDARY: 'session browser task boundary assistant note',
+  ERROR_MESSAGE: 'session browser error message',
+  PLANNER_RESPONSE: 'session browser assistant response, thinking, and tool calls',
+  CHECKPOINT: 'session browser compaction context observation',
+  GENERIC: 'session browser generic tool result',
+  LIST_DIRECTORY: 'session browser tool result',
+  EDIT_FILE: 'session browser tool result',
+  WRITE_FILE: 'session browser tool result',
+  READ_FILE: 'session browser tool result',
+  LIST_DIR: 'session browser tool result',
+  FIND_BY_NAME: 'session browser tool result',
+  REPLACE_FILE_CONTENT: 'session browser tool result',
+  MULTI_REPLACE_FILE_CONTENT: 'session browser tool result',
+};
+
+const ANTIGRAVITY_TRANSCRIPT_FIELDS_READ: Readonly<Record<string, string>> = {
+  step_index: 'step ordering, deduplication, and SQLite step correlation',
+  type: 'transcript entry discriminator',
+  status: 'tool result error or running outcome',
+  created_at: 'message and session timestamp',
+  model: 'latest model fallback',
+  input_tokens: 'context occupancy fallback',
+  cache_read_tokens: 'context occupancy fallback',
+  thinking: 'assistant thinking block',
+  content: 'message text or tool result output',
+  error: 'error message or tool result error text',
+  tool_calls: 'assistant tool_use calls',
+  tool_call_id: 'tool result call correlation',
+  call_id: 'tool result call correlation',
+  conversationId: 'subagent conversation link',
+  conversation_id: 'subagent conversation link',
+  subagent_conversation_id: 'subagent conversation link',
+  truncated_fields: 'truncation marker and summary fidelity signal',
+};
+
+const ANTIGRAVITY_TRANSCRIPT_FIELDS_UNUSED: Readonly<Record<string, string>> = {
+  source: 'step emitter label; role comes from entry type',
+  output_tokens: 'per-step output count; usage and cost come from SQLite gen_metadata',
+  exit_code: 'command exit status (agy 1.5.31+); parser currently checks result text for non-zero exit',
+  media: 'attached media metadata (agy 1.5.31+); transcript parser keeps text only',
+};
+
+function buildAntigravityRecordTypes(): RecordTypeCatalog {
+  const read: Record<string, string> = {};
+  const knownUnused: Record<string, string> = {};
+
+  for (const kind of Object.values(STEP_PAYLOAD_KINDS)) {
+    read[`sqlite/${kind}`] = 'SQLite step envelope (import and summary projection)';
+    const upper = kind.toUpperCase();
+    if (Object.hasOwn(ANTIGRAVITY_TRANSCRIPT_BOOKKEEPING, upper)) {
+      knownUnused[`transcript/${upper}`] = ANTIGRAVITY_TRANSCRIPT_BOOKKEEPING[upper];
+    } else {
+      read[`transcript/${upper}`] = ANTIGRAVITY_TRANSCRIPT_EXPLICIT_READ[upper] ?? 'session browser tool result';
+    }
+  }
+  for (const [type, reason] of Object.entries(ANTIGRAVITY_TRANSCRIPT_EXPLICIT_READ)) {
+    read[`transcript/${type}`] = reason;
+  }
+  for (const [type, reason] of Object.entries(ANTIGRAVITY_TRANSCRIPT_BOOKKEEPING)) {
+    knownUnused[`transcript/${type}`] = reason;
+  }
+  for (const [field, reason] of Object.entries(ANTIGRAVITY_TRANSCRIPT_FIELDS_READ)) {
+    read[`transcript_field/${field}`] = reason;
+  }
+  for (const [field, reason] of Object.entries(ANTIGRAVITY_TRANSCRIPT_FIELDS_UNUSED)) {
+    knownUnused[`transcript_field/${field}`] = reason;
+  }
+
+  return { read, knownUnused };
+}
+
+/**
+ * Antigravity conversation SQLite step kinds (`sqlite/<kind>`), JSONL transcript
+ * entry types (`transcript/<TYPE>`), and JSONL top-level fields (`transcript_field/<key>`).
+ */
+export const ANTIGRAVITY_RECORD_TYPES: RecordTypeCatalog = buildAntigravityRecordTypes();
+
+export function antigravitySqliteStepKind(stepPayload: Buffer, stepType?: number): string | null {
+  if (!stepPayload || stepPayload.length === 0) return null;
+  const fields = decodeMessage(stepPayload);
+  if (fields.size === 0) return null;
+  for (const [num, name] of Object.entries(STEP_PAYLOAD_KINDS)) {
+    if (fields.has(Number(num))) return `sqlite/${name}`;
+  }
+  const unknownFields = [...fields.keys()]
+    .filter(fieldNum => !ANTIGRAVITY_STEP_ENVELOPE_FIELDS.has(fieldNum))
+    .sort((a, b) => a - b);
+  if (unknownFields.length > 0) return `sqlite/field:${unknownFields[0]}`;
+  const enumType = getVarint(fields, STEP_FIELDS.type) ?? stepType;
+  if (typeof enumType === 'number' && Number.isFinite(enumType)) {
+    return `sqlite/step_type:${enumType}`;
+  }
+  return null;
+}
+
+export function antigravityTranscriptRecordKind(line: unknown): string | null {
+  if (typeof line !== 'object' || line === null || Array.isArray(line)) return null;
+  const type = (line as { type?: unknown }).type;
+  if (typeof type !== 'string') return null;
+  const trimmed = type.trim();
+  return trimmed.length > 0 ? `transcript/${trimmed}` : null;
+}
+
+export function antigravityTranscriptFieldKinds(line: unknown): string[] {
+  if (typeof line !== 'object' || line === null || Array.isArray(line)) return [];
+  return Object.keys(line as Record<string, unknown>).map(key => `transcript_field/${key}`);
+}
+
+/** Add Antigravity SQLite step rows to `tally` using `ANTIGRAVITY_RECORD_TYPES`. */
+export function tallyAntigravitySqliteSteps(
+  steps: ReadonlyArray<{ step_payload: Buffer; step_type?: number }>,
+  tally: RecordTypeTally,
+  catalog: RecordTypeCatalog = ANTIGRAVITY_RECORD_TYPES,
+): RecordTypeTally {
+  for (const step of steps) {
+    tally.lines++;
+    const kind = antigravitySqliteStepKind(step.step_payload, step.step_type);
+    if (kind === null) {
+      tally.untyped++;
+      continue;
+    }
+    recordKind(kind, catalog, tally);
+  }
+  return tally;
+}
+
+/** Add one Antigravity JSONL transcript's entry types and top-level fields to `tally`. */
+export function tallyAntigravityTranscript(
+  content: string,
+  tally: RecordTypeTally,
+  catalog: RecordTypeCatalog = ANTIGRAVITY_RECORD_TYPES,
+): RecordTypeTally {
+  for (const raw of content.split('\n')) {
+    if (!raw.trim()) continue;
+    tally.lines++;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      tally.untyped++;
+      continue;
+    }
+    const kind = antigravityTranscriptRecordKind(parsed);
+    if (kind === null) {
+      tally.untyped++;
+      continue;
+    }
+    recordKind(kind, catalog, tally);
+    for (const fieldKind of antigravityTranscriptFieldKinds(parsed)) {
+      recordKind(fieldKind, catalog, tally);
+    }
   }
   return tally;
 }
