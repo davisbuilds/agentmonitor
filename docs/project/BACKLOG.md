@@ -334,18 +334,6 @@ credential fields.
   path while recording that it was seen, so the scheduler stops retrying.
   Distinguish it from a partial last line, which is still being written.
 
-#### A file that grows during an unchanged-check is re-read on every pass
-- **What**: `isUnchanged` (`src/import/shared.ts`) refreshes the stored
-  `file_mtime` when the hash matches, but not `file_size`. When the file grew
-  between the stat and the read, the stored size stays stale, so
-  `isUnchangedOnDisk` never matches again and the file is re-read and
-  re-hashed on every later pass until its content changes.
-- **Why or evidence**: source inspection, 2026-12-14. Extra work only; stored
-  totals are unaffected. Frequency is unmeasured.
-- **Next**: pass the full stamp to `isUnchanged` and refresh `file_size` with
-  `file_mtime`, with a test that stats, grows the file, and checks the next
-  pass skips on disk.
-
 ### Pricing
 
 #### Verify historical GPT-5.6 Sol pricing
@@ -1251,6 +1239,19 @@ reproduction.
   the accompanying detail, so `--json` consumers branch on it rather than on flag
   combinations.
 
+#### Service CLI tests fail on Node 26
+- **What**: the service-CLI tests in `tests/launchd-service.test.ts` and
+  `tests/systemd-service.test.ts` collect output with a single
+  `PassThrough.read()`. On Node 26 that call returns only the first buffered
+  chunk, and `writeStdout` writes the trailing newline as a second chunk. Both
+  tests then fail, for example `'Started the AgentMonitor service.'` against
+  the expected text plus `\n`.
+- **Why or evidence**: reproduced on 2026-12-16 with Node v26.13.1. The same
+  two-write `PassThrough` returns `"a"` on Node 26 and `"a\n"` on 24.24.0. CI
+  and `.nvmrc` pin 24.24.0, but `engines` allows `>=22.22.0`.
+- **Next**: drain the stream (read until `null`, or collect `data` chunks) in
+  both helpers.
+
 ### Frontend testing
 
 #### Cover component behavior (mount + reactivity)
@@ -1261,6 +1262,17 @@ reproduction.
   where a component holds real logic rather than markup over tested helpers.
 - **Revisit when** — A component-local interaction or reactive timing defect
   needs a focused regression check. Try the existing Svelte/Vitest setup first.
+
+#### The edited-file cap test runs at the edge of Vitest's 5 s timeout
+- **What**: `caps the sessions it tracks, dropping the least recently edited`
+  (`frontend/src/lib/stores/monitor.svelte.test.ts`) feeds
+  `EDITED_FILE_SESSION_CAP + 1` sessions through the store one event at a time.
+- **Why or evidence**: on 2026-12-16 it took 0.8 s in CI on `main`. On a
+  local macOS host it took 5.1–6.8 s: every run on Node 24.24.0 timed out,
+  and Node 26 passed when run alone. Its 34 sibling tests are unaffected.
+- **Next**: profile the per-event cost of `handleEventForSession` at that
+  session count. Shrink the fixture if the store exposes a smaller cap seam, or
+  give the test an explicit timeout if the cost is inherent.
 
 #### Frontend pure-module tests are split across two runners
 - **What**: most `frontend/src/lib` helper tests (`frontier-geometry`, chart
