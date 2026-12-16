@@ -135,6 +135,12 @@ Animate `transform`/`opacity` only. Default duration 140ms, `ease-out`
   labels (the ends aligned to the plot edges), a 2px gap between stacked segments, and a tooltip
   that hover and keyboard focus both open. Each day is a button named by its totals; clicking it
   narrows the page to that day. `PlotFrame` stays for small fixed-aspect SVG plots (Benchmarks).
+- **Even columns.** A page that stacks panels in side-by-side columns keeps the columns about
+  the same height on a real store: the shortest at least four fifths of the tallest at the
+  page's default range, so neither side scrolls on alone. Mark the grid
+  `data-balanced-columns="<name>"`; `verify probe layout` measures every marked grid and exits 1
+  on an uneven one (OPERATIONS.md → Verification). Place a new panel in the shorter column, or
+  move one, and re-measure.
 - **Name every cost's window.** A cost figure says which period it covers ("Cost today",
   "Sep 16 – Oct 15"); an unlabeled total invites comparison with a different window elsewhere.
 - **Constrain prose** to `max-w-[65ch]`; collapse stacked heading+subtitle+banner+pill into one
