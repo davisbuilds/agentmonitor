@@ -1571,7 +1571,9 @@ block, not itself), and when it measured no layout at all, and names each under
 `errors`. `observations.layouts` holds every
 measurement, so the panel to move is visible. Panel heights depend on the data:
 run it on a snapshot of a real store, at the default range (no `--from`/`--to`),
-after adding, removing, moving or resizing a panel on a marked page. A fixture
+after adding, removing, moving or resizing a panel on a marked page. Panel heights differ
+between stores, so when agentmonitor runs on more than one machine, measure on a snapshot from
+each. A fixture
 store shows whether the probe works, not whether the layout is even. A grid
 without the marker is not measured; DESIGN.md → Layout language says which
 grids carry it.

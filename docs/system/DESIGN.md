@@ -140,7 +140,8 @@ Animate `transform`/`opacity` only. Default duration 140ms, `ease-out`
   page's default range, so neither side scrolls on alone. Mark the grid
   `data-balanced-columns="<name>"`; `verify probe layout` measures every marked grid and exits 1
   on an uneven one (OPERATIONS.md → Verification). Place a new panel in the shorter column, or
-  move one, and re-measure.
+  move one, and re-measure. Panel heights differ between stores, so when agentmonitor runs on
+  more than one machine, measure on a snapshot from each.
 - **Name every cost's window.** A cost figure says which period it covers ("Cost today",
   "Sep 16 – Oct 15"); an unlabeled total invites comparison with a different window elsewhere.
 - **Constrain prose** to `max-w-[65ch]`; collapse stacked heading+subtitle+banner+pill into one

@@ -42,6 +42,7 @@
       <DelegatedWork />
       <ProjectBreakdown />
       <ToolUsage />
+      <AgentComparison />
       <HourOfWeekHeatmap />
     </div>
 
@@ -49,7 +50,6 @@
       <SessionDepth />
       <ContextSize />
       <SessionFriction />
-      <AgentComparison />
     </div>
   </div>
 </main>

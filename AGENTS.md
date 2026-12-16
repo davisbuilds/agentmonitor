@@ -84,7 +84,8 @@ remote settings. These references hold intent, boundaries, and procedures:
   moving or resizing a panel on a page whose columns stack panels, run
   `pnpm --silent verify probe layout --db <snapshot> --json` on a copy from
   `verify probe snapshot`. It must exit 0; give the column
-  heights in the PR's Evidence section. A new page with such columns marks its
+  heights in the PR's Evidence section. Panel heights differ between stores, so
+  when agentmonitor runs on more than one machine, measure on a snapshot from each. A new page with such columns marks its
   grid `data-balanced-columns` (DESIGN.md → Layout language).
 - **Never trust a test you haven't watched fail.** The bugs worth guarding here are
   silent (wrong costs, two chart series sharing a color, a test reading the real
