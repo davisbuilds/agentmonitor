@@ -15,7 +15,8 @@ possibilities.
   checked against its harness's own figures. Provenance and coverage matter as
   much as headline totals.
 - Analytics grew past usage. Overview opens on headlines against the period
-  before, with session depth, delegated work, friction and change markers.
+  before, with session depth, context size, delegated work, friction and change
+  markers.
   Quota readings are kept as a sampled history. A Git view credits commits and
   pull requests to the sessions that made them, and cost per outcome allocates
   spend along each session's timeline to what landed.

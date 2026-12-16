@@ -1035,11 +1035,36 @@ Follow-ups deferred from skill trigger health's first phase.
 
 ### Context occupancy
 
+#### What fills the context
+- **What**: Split the Context Size panel's start-up and peak totals by what
+  fills them: the harness's own prompt and tools, the user's instructions,
+  memory and skill list, conversation, tool calls, and tool output.
+- **Why or evidence**: The panel shows how large a context is and whether
+  start-up is growing, but not which part grew. On 2026-12-16 a one-off
+  character count over the maintainer's transcripts put tool output at more
+  than half of the conversation for both Claude Code and Codex; nothing in the
+  store can reproduce or track that.
+- **Decision needed**: The conversation split needs the size of each tool
+  result. The store dropped tool-result content and its length column, so
+  recording lengths again (sizes only, no content) is a schema migration and a
+  re-import. The alternative is to split start-up only, which needs no result
+  sizes.
+- **Next**: Size the Codex start-up blocks at import; the rollout carries each
+  one, and the session context view already labels them. Claude Code's
+  transcript records only the start-up total, so its split would be an
+  estimate from files on disk and must be labelled as one. Antigravity's
+  start-up contents wait on Task 4.4 of the
+  [parity plan](../plans/2026-12-15-antigravity-parity-v2-plan.md).
+
 #### Context occupancy over the session lifetime
 - **What**: session-lifetime occupancy fill over time with compaction drop-offs,
   in the detail/inspector surface.
 - **Why it matters** — A current reading cannot show whether and when a
   compaction decreased occupancy.
+- **Evidence** — For sessions with a transcript, the import already stores
+  every request's prompt size; the Context Size read (`analytics.context`)
+  takes a session's first and largest from them. A per-session chart of those
+  rows needs no new capture. The sample buffer below is for live sessions.
 - **Next** — When selected, design a bounded sample buffer in the projection
   and determine its retention.
 - **Revisit when** — The context occupancy trajectory in
