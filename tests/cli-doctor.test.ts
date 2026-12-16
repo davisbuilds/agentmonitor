@@ -252,3 +252,154 @@ test('runDoctor inspects the Claude settings file that amon hooks install writes
   installClaudeHooks({ packageRoot: process.cwd(), url: 'http://127.0.0.1:3141', env, uninstall: true });
   assert.equal(await claudeHooksConfigured(env, pkgRoot), false);
 });
+
+test('runDoctor checks conversations/ readiness per Antigravity root separately from root existence', async () => {
+  const pkgRoot = path.join(tempDir, 'pkg-agy-conv');
+  const fakeHome = path.join(tempDir, 'home-agy-conv');
+  writeBundledAssets(pkgRoot);
+  const cliRoot = path.join(fakeHome, '.gemini', 'antigravity-cli');
+  const desktopRoot = path.join(fakeHome, '.gemini', 'antigravity');
+  fs.mkdirSync(cliRoot, { recursive: true });
+
+  const rootOnlyReport = await runDoctor({
+    url: 'http://127.0.0.1:1',
+    env: { HOME: fakeHome, XDG_STATE_HOME: path.join(tempDir, 'xdg-agy-conv') },
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+    antigravityCliProbe: () => ({ available: false }),
+  });
+  const rootOnlyHistory = rootOnlyReport.checks.find(c => c.id === 'agent_history');
+  assert.equal(rootOnlyHistory?.status, 'warn');
+  assert.match(rootOnlyHistory?.summary ?? '', /conversations\//);
+  const rootOnlyAgr = rootOnlyHistory?.details.antigravity as {
+    path: string;
+    exists: boolean;
+    root_exists: boolean;
+    conversations_exists: boolean;
+    roots: Array<{ path: string; root_exists: boolean; conversations_path: string; conversations_exists: boolean; exists: boolean }>;
+  };
+  assert.equal(rootOnlyAgr.path, cliRoot);
+  assert.equal(rootOnlyAgr.root_exists, true);
+  assert.equal(rootOnlyAgr.conversations_exists, false);
+  assert.equal(rootOnlyAgr.exists, false);
+  assert.equal(rootOnlyAgr.roots.length, 2);
+  assert.equal(rootOnlyAgr.roots[0]?.root_exists, true);
+  assert.equal(rootOnlyAgr.roots[0]?.conversations_exists, false);
+  assert.equal(rootOnlyAgr.roots[0]?.conversations_path, path.join(cliRoot, 'conversations'));
+  assert.equal(rootOnlyAgr.roots[1]?.root_exists, false);
+  assert.equal(rootOnlyAgr.roots[1]?.conversations_exists, false);
+
+  fs.mkdirSync(path.join(desktopRoot, 'conversations'), { recursive: true });
+  const desktopReadyReport = await runDoctor({
+    url: 'http://127.0.0.1:1',
+    env: { HOME: fakeHome, XDG_STATE_HOME: path.join(tempDir, 'xdg-agy-conv') },
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+    antigravityCliProbe: () => ({ available: false }),
+  });
+  const desktopReadyHistory = desktopReadyReport.checks.find(c => c.id === 'agent_history');
+  assert.equal(desktopReadyHistory?.status, 'pass');
+  const desktopReadyAgr = desktopReadyHistory?.details.antigravity as typeof rootOnlyAgr;
+  assert.equal(desktopReadyAgr.exists, true);
+  assert.equal(desktopReadyAgr.conversations_exists, true);
+  assert.equal(desktopReadyAgr.roots[0]?.conversations_exists, false);
+  assert.equal(desktopReadyAgr.roots[1]?.conversations_exists, true);
+});
+
+test('runDoctor reports antigravity_cli availability and >= 1.5.22 quota-polling readiness hermetically', async () => {
+  const pkgRoot = path.join(tempDir, 'pkg-agy-cli');
+  const fakeHome = path.join(tempDir, 'home-agy-cli');
+  writeBundledAssets(pkgRoot);
+  const baseOpts = {
+    url: 'http://127.0.0.1:1',
+    env: { HOME: fakeHome, XDG_STATE_HOME: path.join(tempDir, 'xdg-agy-cli') },
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+  };
+
+  const missingReport = await runDoctor({
+    ...baseOpts,
+    antigravityCliProbe: () => ({ available: false, error: 'ENOENT' }),
+  });
+  assert.equal(missingReport.ok, true);
+  const missingCheck = missingReport.checks.find(c => c.id === 'antigravity_cli');
+  assert.equal(missingCheck?.status, 'warn');
+  assert.equal(missingCheck?.details.available, false);
+  assert.equal(missingCheck?.details.quota_polling_ready, false);
+  assert.match(missingCheck?.summary ?? '', /not found/i);
+
+  const oldReport = await runDoctor({
+    ...baseOpts,
+    antigravityCliProbe: () => ({ available: true, version: '1.5.21' }),
+  });
+  assert.equal(oldReport.ok, true);
+  const oldCheck = oldReport.checks.find(c => c.id === 'antigravity_cli');
+  assert.equal(oldCheck?.status, 'warn');
+  assert.equal(oldCheck?.details.available, true);
+  assert.equal(oldCheck?.details.version, '1.5.21');
+  assert.equal(oldCheck?.details.quota_polling_ready, false);
+  assert.match(oldCheck?.summary ?? '', /1\.5\.22/);
+
+  const readyReport = await runDoctor({
+    ...baseOpts,
+    antigravityCliProbe: () => ({ available: true, version: '1.5.22' }),
+  });
+  assert.equal(readyReport.ok, true);
+  const readyCheck = readyReport.checks.find(c => c.id === 'antigravity_cli');
+  assert.equal(readyCheck?.status, 'pass');
+  assert.equal(readyCheck?.details.available, true);
+  assert.equal(readyCheck?.details.version, '1.5.22');
+  assert.equal(readyCheck?.details.quota_polling_ready, true);
+  assert.match(readyCheck?.summary ?? '', /1\.5\.22/);
+
+  const newerReport = await runDoctor({
+    ...baseOpts,
+    antigravityCliProbe: () => ({ available: true, version: '1.5.32' }),
+  });
+  const newerCheck = newerReport.checks.find(c => c.id === 'antigravity_cli');
+  assert.equal(newerCheck?.status, 'pass');
+  assert.equal(newerCheck?.details.quota_polling_ready, true);
+});
+
+test('runDoctor detects installed Antigravity statusline bridge in integrations', async () => {
+  const { installAntigravityStatuslineBridge } = await import('../src/cli/hook-install.js');
+  const pkgRoot = path.join(tempDir, 'pkg-agy-statusline-doc');
+  const fakeHome = path.join(tempDir, 'home-agy-statusline-doc');
+  writeBundledAssets(pkgRoot);
+  const env = {
+    HOME: fakeHome,
+    XDG_STATE_HOME: path.join(tempDir, 'xdg-agy-statusline-doc'),
+  };
+
+  const beforeReport = await runDoctor({
+    url: 'http://127.0.0.1:1',
+    env,
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+    antigravityCliProbe: () => ({ available: false }),
+  });
+  assert.equal(beforeReport.checks.find(c => c.id === 'integrations')?.details.antigravity_statusline_configured, false);
+
+  installAntigravityStatuslineBridge({ packageRoot: process.cwd(), url: 'http://127.0.0.1:3141', env });
+  const afterInstall = await runDoctor({
+    url: 'http://127.0.0.1:1',
+    env,
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+    antigravityCliProbe: () => ({ available: false }),
+  });
+  const integrations = afterInstall.checks.find(c => c.id === 'integrations');
+  assert.equal(integrations?.status, 'pass');
+  assert.equal(integrations?.details.antigravity_statusline_configured, true);
+  assert.match(integrations?.summary ?? '', /Antigravity statusline/);
+
+  installAntigravityStatuslineBridge({ packageRoot: process.cwd(), url: 'http://127.0.0.1:3141', env, uninstall: true });
+  const afterUninstall = await runDoctor({
+    url: 'http://127.0.0.1:1',
+    env,
+    cwd: tempDir,
+    packageRoot: pkgRoot,
+    antigravityCliProbe: () => ({ available: false }),
+  });
+  assert.equal(afterUninstall.checks.find(c => c.id === 'integrations')?.details.antigravity_statusline_configured, false);
+});

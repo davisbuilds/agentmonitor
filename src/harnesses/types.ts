@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import type { createConfig } from '../config.js';
 import type { IntegrationMode } from '../contracts/integration-modes.js';
 import type { EventRow } from '../db/queries.js';
+import type { SqliteReadRetryOptions } from '../import/antigravity/sqlite.js';
 import type { ImportFileResult } from '../import/shared.js';
 import type { ProjectionFidelity } from '../live/projector.js';
 import type { SyncSessionOutcome, SyncStats } from '../watcher/index.js';
@@ -15,6 +16,7 @@ export interface HarnessRootOverrides {
   codexDir?: string;
   codexHome?: string;
   antigravityDir?: string;
+  antigravityDirs?: readonly string[];
 }
 
 export interface HarnessDiscoveryOptions extends HarnessRootOverrides {
@@ -39,6 +41,7 @@ export interface HarnessSyncOptions extends HarnessDiscoveryOptions {
   force?: boolean;
   parserVersion?: number;
   importParserVersion?: number;
+  sqliteReadOptions?: SqliteReadRetryOptions;
   onOutcome?: (filePath: string, outcome: SyncSessionOutcome) => void;
 }
 
@@ -48,6 +51,7 @@ export interface HarnessAsyncSyncOptions extends HarnessSyncOptions {
 
 export interface HarnessWatchContext {
   rootDir: string;
+  rootDirs?: readonly string[];
   excludePatterns: string[];
   onFileChange: (filePath: string) => void;
   onLateAttachSweep?: () => void;
@@ -82,6 +86,7 @@ export interface HarnessAdapter {
   readonly defaultIntegrationMode: IntegrationMode;
   readonly defaultFidelity: ProjectionFidelity;
   resolveRootDir(overrides?: HarnessRootOverrides, runtimeConfig?: HarnessRuntimeConfig): string;
+  resolveRootDirs?(overrides?: HarnessRootOverrides, runtimeConfig?: HarnessRuntimeConfig): string[];
   discoverImportFiles(options?: HarnessDiscoveryOptions): string[];
   discoverSessionFiles(options?: HarnessDiscoveryOptions): string[];
   importAll(db: Database.Database, options?: HarnessImportOptions): ImportFileResult[];
@@ -89,7 +94,13 @@ export interface HarnessAdapter {
   syncFile(
     db: Database.Database,
     filePath: string,
-    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number; excludePatterns?: string[] },
+    options?: {
+      force?: boolean;
+      parserVersion?: number;
+      importParserVersion?: number;
+      excludePatterns?: string[];
+      sqliteReadOptions?: SqliteReadRetryOptions;
+    },
   ): SyncSessionOutcome;
   syncAll(db: Database.Database, options?: HarnessSyncOptions): SyncStats;
   syncAllAsync(db: Database.Database, options?: HarnessAsyncSyncOptions): Promise<SyncStats>;

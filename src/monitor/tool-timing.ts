@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
+import { LIVE_SQLITE_READ_OPTIONS } from '../import/antigravity/sqlite.js';
 import type { AntigravityChatToolCall } from '../import/antigravity/proto.js';
 import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
 import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
@@ -446,6 +447,7 @@ function* readAntigravityEvents(
   if (input.antigravityDbPath) {
     try {
       const snapshot = readAntigravityConversationSnapshot(input.antigravityDbPath, {
+        ...LIVE_SQLITE_READ_OPTIONS,
         includeSummary: false,
         includeTranscript: false,
         throwOnError: false,

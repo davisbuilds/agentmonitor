@@ -6,13 +6,24 @@ import { decodeCodexSessionId } from '../parser/shared-decoders.js';
 import type { Database } from 'better-sqlite3';
 
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
+import { discoverDbFilesRecursive } from '../util/file-discovery.js';
+import { normalizeExcludePatterns, shouldExcludePath } from '../util/path-excludes.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
+import { discoverAntigravityDbFiles, resolveAntigravityRootDirs } from './antigravity/roots.js';
+import {
+  findAntigravitySummaryDbPath,
+  readAntigravityConversationSummaries,
+  type AntigravitySummaryMetadata,
+} from './antigravity/summary.js';
 import { discoverClaudeCodeLogs } from './claude-code.js';
 import { discoverCodexLogs } from './codex.js';
 
 export interface ProjectRepairOptions {
   claudeDir?: string;
   codexDir?: string;
+  antigravityDir?: string;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
   apply: boolean;
   excludePatterns?: string[];
 }
@@ -137,6 +148,74 @@ function prepareSessionProjectRename(
   };
 }
 
+interface AntigravityCandidate {
+  sessionId: string;
+  summaryCwd: string | null;
+}
+
+function discoverAntigravityCandidates(options: ProjectRepairOptions): AntigravityCandidate[] {
+  const antigravityRoots = resolveAntigravityRootDirs(options.antigravityDir, {
+    env: options.env,
+    cwd: options.cwd,
+  });
+  const excludePatterns = normalizeExcludePatterns(options.excludePatterns);
+  const dbFiles = discoverAntigravityDbFiles(antigravityRoots, { excludePatterns: options.excludePatterns });
+
+  const summariesByDbPath = new Map<string, Map<string, AntigravitySummaryMetadata>>();
+  const loadSummaries = (summaryDbPath: string): Map<string, AntigravitySummaryMetadata> => {
+    const resolved = path.resolve(summaryDbPath);
+    const cached = summariesByDbPath.get(resolved);
+    if (cached) return cached;
+    const loaded = readAntigravityConversationSummaries(resolved);
+    summariesByDbPath.set(resolved, loaded);
+    return loaded;
+  };
+
+  const cwdBySessionId = new Map<string, string | null>();
+  const dbBackedSessionIds = new Set<string>();
+  for (const filePath of dbFiles) {
+    const sessionId = path.basename(filePath, '.db');
+    if (!sessionId) continue;
+    dbBackedSessionIds.add(sessionId);
+    const summaryDbPath = findAntigravitySummaryDbPath(filePath);
+    const summary = summaryDbPath ? loadSummaries(summaryDbPath).get(sessionId) : undefined;
+    cwdBySessionId.set(sessionId, summary?.cwd ?? null);
+  }
+
+  for (const rootDir of antigravityRoots) {
+    const summaryDbPath = path.join(rootDir, 'conversation_summaries.db');
+    if (shouldExcludePath(rootDir, summaryDbPath, excludePatterns)) continue;
+    const conversationsDir = path.join(rootDir, 'conversations');
+    const excludedSessionIds = new Set<string>();
+    if (excludePatterns.length > 0) {
+      for (const dbFile of discoverDbFilesRecursive(conversationsDir)) {
+        if (shouldExcludePath(conversationsDir, dbFile, excludePatterns)) {
+          const excludedId = path.basename(dbFile, '.db');
+          if (excludedId) excludedSessionIds.add(excludedId);
+        }
+      }
+    }
+    const summaries = loadSummaries(summaryDbPath);
+    for (const [sessionId, summary] of summaries) {
+      if (dbBackedSessionIds.has(sessionId) || excludedSessionIds.has(sessionId)) continue;
+      if (
+        excludePatterns.length > 0
+        && shouldExcludePath(conversationsDir, path.join(conversationsDir, `${sessionId}.db`), excludePatterns)
+      ) {
+        continue;
+      }
+      const existing = cwdBySessionId.get(sessionId);
+      if (existing === undefined) {
+        cwdBySessionId.set(sessionId, summary.cwd);
+      } else if (existing === null && summary.cwd !== null) {
+        cwdBySessionId.set(sessionId, summary.cwd);
+      }
+    }
+  }
+
+  return [...cwdBySessionId.entries()].map(([sessionId, summaryCwd]) => ({ sessionId, summaryCwd }));
+}
+
 export function repairProjectNames(db: Database, options: ProjectRepairOptions): ProjectRepairReport {
   const transcripts: TranscriptProjects[] = [];
   let scanned = 0;
@@ -151,6 +230,8 @@ export function repairProjectNames(db: Database, options: ProjectRepairOptions):
       if (projects) transcripts.push(projects);
     }
   }
+  const antigravityCandidates = discoverAntigravityCandidates(options);
+  scanned += antigravityCandidates.length;
 
   const rows = emptyRowCounts();
   const renameCounts = new Map<string, { from: string | null; to: string | null; sessions: number }>();
@@ -160,6 +241,24 @@ export function repairProjectNames(db: Database, options: ProjectRepairOptions):
   const renameSession = prepareSessionProjectRename(db, 'sessions', options.apply);
   const readBrowser = db.prepare<[string], { project: string | null }>('SELECT project FROM browsing_sessions WHERE id = ?');
   const renameBrowser = options.apply ? db.prepare('UPDATE browsing_sessions SET project = ? WHERE id = ?') : undefined;
+  const readAntigravityBrowser = db.prepare<[string], { project: string | null; cwd: string | null }>(
+    "SELECT project, cwd FROM browsing_sessions WHERE id = ? AND agent = 'antigravity'",
+  );
+  const listAntigravityEventProjects = db.prepare<[string, string | null], { project: string | null; count: number }>(
+    "SELECT project, COUNT(*) AS count FROM events WHERE session_id = ? AND agent_type = 'antigravity' AND project IS NOT ? GROUP BY project",
+  );
+  const listAntigravitySessionProjects = db.prepare<[string, string | null], { project: string | null; count: number }>(
+    "SELECT project, COUNT(*) AS count FROM sessions WHERE id = ? AND agent_type = 'antigravity' AND project IS NOT ? GROUP BY project",
+  );
+  const updateAntigravityEvents = options.apply
+    ? db.prepare("UPDATE events SET project = ? WHERE session_id = ? AND agent_type = 'antigravity' AND project IS NOT ?")
+    : undefined;
+  const updateAntigravitySessions = options.apply
+    ? db.prepare("UPDATE sessions SET project = ? WHERE id = ? AND agent_type = 'antigravity' AND project IS NOT ?")
+    : undefined;
+  const updateAntigravityBrowser = options.apply
+    ? db.prepare("UPDATE browsing_sessions SET project = ? WHERE id = ? AND agent = 'antigravity'")
+    : undefined;
   const hasSummary = options.apply ? db.prepare('SELECT 1 FROM session_trace_summary WHERE session_id = ?') : undefined;
   const projectedBrowser = new Map<string, string | null>();
 
@@ -199,6 +298,56 @@ export function repairProjectNames(db: Database, options: ProjectRepairOptions):
         for (const id of new Set([...transcript.eventSessionIds, ...transcript.browserIds])) {
           if (hasSummary.get(id)) maintainSessionTraceSummary(id, db);
         }
+      }
+    }
+
+    for (const candidate of antigravityCandidates) {
+      const browserRow = readAntigravityBrowser.get(candidate.sessionId);
+      const cwd = candidate.summaryCwd ?? browserRow?.cwd ?? null;
+      if (!cwd || !cwd.trim()) continue;
+      const to = projectNameFromCwd(cwd);
+      const renamed = new Map<string, { from: string | null; to: string | null }>();
+
+      const eventGroups = listAntigravityEventProjects.all(candidate.sessionId, to);
+      if (eventGroups.length > 0) {
+        let count = 0;
+        for (const group of eventGroups) {
+          count += group.count;
+          renamed.set(JSON.stringify([group.project, to]), { from: group.project, to });
+        }
+        rows.events += updateAntigravityEvents
+          ? updateAntigravityEvents.run(to, candidate.sessionId, to).changes
+          : count;
+      }
+
+      const sessionGroups = listAntigravitySessionProjects.all(candidate.sessionId, to);
+      if (sessionGroups.length > 0) {
+        let count = 0;
+        for (const group of sessionGroups) {
+          count += group.count;
+          renamed.set(JSON.stringify([group.project, to]), { from: group.project, to });
+        }
+        rows.sessions += updateAntigravitySessions
+          ? updateAntigravitySessions.run(to, candidate.sessionId, to).changes
+          : count;
+      }
+
+      if (browserRow !== undefined && browserRow.project !== to) {
+        rows.browsing_sessions += updateAntigravityBrowser
+          ? updateAntigravityBrowser.run(to, candidate.sessionId).changes
+          : 1;
+        renamed.set(JSON.stringify([browserRow.project, to]), { from: browserRow.project, to });
+      }
+
+      if (renamed.size === 0) continue;
+      sessionsChanged += 1;
+      for (const [key, rename] of renamed) {
+        const entry = renameCounts.get(key) ?? { ...rename, sessions: 0 };
+        entry.sessions += 1;
+        renameCounts.set(key, entry);
+      }
+      if (hasSummary && hasSummary.get(candidate.sessionId)) {
+        maintainSessionTraceSummary(candidate.sessionId, db);
       }
     }
   });

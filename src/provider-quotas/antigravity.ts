@@ -71,7 +71,9 @@ function parseBuckets(payload: unknown): ProviderQuotaBucketInput[] | null {
   return buckets.length ? buckets : null;
 }
 
-function supportedVersion(version: string): boolean {
+export const MIN_ANTIGRAVITY_QUOTA_CLI_VERSION = '1.5.22';
+
+export function isSupportedAntigravityCliVersion(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   if (!match) return false;
   const [major, minor, patch] = match.slice(1).map(Number);
@@ -115,8 +117,12 @@ export async function fetchAntigravityQuotaSnapshot(
   };
   try {
     const version = (await run(['--version'])).trim();
-    if (!supportedVersion(version)) {
-      return { ...base, status: 'error', error_message: 'Antigravity quota polling requires agy 1.5.22 or later.' };
+    if (!isSupportedAntigravityCliVersion(version)) {
+      return {
+        ...base,
+        status: 'error',
+        error_message: `Antigravity quota polling requires agy ${MIN_ANTIGRAVITY_QUOTA_CLI_VERSION} or later.`,
+      };
     }
     base.source_version = version;
     const payload: unknown = JSON.parse(await run(['usage', '--json']));

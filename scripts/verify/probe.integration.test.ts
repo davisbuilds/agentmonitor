@@ -15,6 +15,42 @@ import { comparePipelines, PIPELINES_COPY_DIR, PIPELINES_DIR, PIPELINES_MODES, P
 
 const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
+function protoVarintBytes(n: number): number[] {
+  const out: number[] = [];
+  let big = n;
+  do {
+    let b = big & 0x7f;
+    big = Math.floor(big / 128);
+    if (big > 0) b |= 0x80;
+    out.push(b);
+  } while (big > 0);
+  return out;
+}
+const protoTag = (f: number, w: number) => protoVarintBytes((f << 3) | w);
+const protoVarint = (f: number, n: number) => [...protoTag(f, 0), ...protoVarintBytes(n)];
+const protoLen = (f: number, b: number[]) => [...protoTag(f, 2), ...protoVarintBytes(b.length), ...b];
+const protoStr = (f: number, s: string) => protoLen(f, [...Buffer.from(s, 'utf8')]);
+const agrStepBlob = (type: number, oneof: number) => Buffer.from([
+  ...protoVarint(1, type),
+  ...protoVarint(4, 3),
+  ...protoLen(5, protoVarint(1, 1)),
+  ...protoLen(oneof, protoVarint(1, 1)),
+]);
+const agrMetaBlob = (secs: number) => Buffer.from(protoLen(1, protoVarint(1, secs)));
+const agrGenBlob = (model: string, inputTokens: number, outputTokens: number, cacheReadTokens: number, createdSecs: number) =>
+  Buffer.from(protoLen(1, [
+    ...protoStr(19, model),
+    ...protoLen(4, [
+      ...protoVarint(1, 1020),
+      ...protoVarint(2, inputTokens),
+      ...protoVarint(3, outputTokens),
+      ...protoVarint(5, cacheReadTokens),
+      ...protoVarint(9, 0),
+      ...protoVarint(10, outputTokens),
+    ]),
+    ...protoLen(9, protoLen(4, protoVarint(1, createdSecs))),
+  ]));
+
 type StatementFailure = { route: string; sql: string; error: string };
 type Coverage = {
   status: string; scope: string;
@@ -117,19 +153,68 @@ test('ingestion reports Antigravity SQLite coverage and detects a WAL-only chang
       return result.observations;
     };
     const current = invoke([], antigravityDir);
-    assert.deepEqual(current.antigravity, {
+    type AntigravityRecordTypes = {
+      lines: number;
+      untyped: number;
+      read: Record<string, number>;
+      known_unused: Record<string, number>;
+      unknown: Record<string, number>;
+    };
+    type AntigravityObservation = {
+      discovered: number;
+      import_state: Record<string, number>;
+      watcher: Record<string, number>;
+      missing_browser_projection: number;
+      record_types: AntigravityRecordTypes;
+    };
+    const currentAgr = current.antigravity as AntigravityObservation;
+    assert.deepEqual({
+      discovered: currentAgr.discovered,
+      import_state: currentAgr.import_state,
+      watcher: currentAgr.watcher,
+      missing_browser_projection: currentAgr.missing_browser_projection,
+    }, {
       discovered: 3,
       import_state: { unchanged: 2, changed_since_import: 0, invalidated: 0, never_imported: 1, fingerprint_unavailable: 0 },
       watcher: { parsed: 2, skipped: 0, error: 0, unwatched: 1 },
       missing_browser_projection: 1,
     });
+    assert.equal(currentAgr.record_types.lines, 6);
+    assert.equal(currentAgr.record_types.untyped, 0);
+    assert.equal(currentAgr.record_types.read['sqlite/user_input'], 3);
+    assert.equal(currentAgr.record_types.read['transcript/USER_INPUT'], 3);
+    assert.equal(currentAgr.record_types.known_unused['transcript_field/source'], 3);
+    assert.deepEqual(currentAgr.record_types.unknown, {});
     assert.deepEqual(current.discovery, {
       claude_dir: claudeDir, codex_home: codexHome, antigravity_dir: antigravityDir,
       exclude_patterns: ['excluded'], matches_running_service: 'unknown',
     });
 
+    fs.appendFileSync(
+      path.join(antigravityDir, 'brain', currentId, '.system_generated', 'logs', 'transcript_full.jsonl'),
+      JSON.stringify({
+        step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE',
+        created_at: '2026-11-26T04:00:05Z', content: 'Transcript-only append',
+        exit_code: 0, media: [{ mime: 'image/png' }], future_drift_field: true,
+      }) + '\n'
+      + JSON.stringify({ step_index: 2, type: 'FUTURE_STEP_TYPE', content: 'drift' }) + '\n',
+    );
+    const afterTranscriptAppend = invoke([], antigravityDir);
+    const afterAgr = afterTranscriptAppend.antigravity as AntigravityObservation;
+    assert.deepEqual(afterAgr.import_state, currentAgr.import_state);
+    assert.deepEqual(afterAgr.watcher, currentAgr.watcher);
+    assert.equal(afterAgr.discovered, currentAgr.discovered);
+    assert.equal(afterAgr.missing_browser_projection, currentAgr.missing_browser_projection);
+    assert.equal(afterAgr.record_types.read['transcript/PLANNER_RESPONSE'], 1);
+    assert.equal(afterAgr.record_types.known_unused['transcript_field/exit_code'], 1);
+    assert.equal(afterAgr.record_types.known_unused['transcript_field/media'], 1);
+    assert.deepEqual(afterAgr.record_types.unknown, {
+      'transcript/FUTURE_STEP_TYPE': 1,
+      'transcript_field/future_drift_field': 1,
+    });
+
     const stamp = fs.statSync(currentFile, { bigint: true });
-    source.exec('INSERT INTO steps SELECT 1, step_type, status, step_payload, metadata FROM steps WHERE idx = 0');
+    source.prepare('INSERT INTO steps VALUES (1, 199, 3, ?, NULL)').run(agrStepBlob(199, 250));
     const changedStamp = fs.statSync(currentFile, { bigint: true });
     assert.equal(changedStamp.mtimeNs, stamp.mtimeNs);
     assert.equal(changedStamp.size, stamp.size);
@@ -137,14 +222,41 @@ test('ingestion reports Antigravity SQLite coverage and detects a WAL-only chang
     assert.ok(fs.statSync(wal).size > 0);
     const walBefore = digest(wal);
     const changed = invoke(['--antigravity-dir', path.relative(process.cwd(), antigravityDir), '--exclude', ''], path.join(home, 'empty'));
-    assert.deepEqual(changed.antigravity, {
+    const changedAgr = changed.antigravity as AntigravityObservation;
+    assert.deepEqual({
+      discovered: changedAgr.discovered,
+      import_state: changedAgr.import_state,
+      watcher: changedAgr.watcher,
+      missing_browser_projection: changedAgr.missing_browser_projection,
+    }, {
       discovered: 4,
       import_state: { unchanged: 1, changed_since_import: 1, invalidated: 0, never_imported: 2, fingerprint_unavailable: 0 },
       watcher: { parsed: 2, skipped: 0, error: 0, unwatched: 2 },
       missing_browser_projection: 1,
     });
+    assert.equal(changedAgr.record_types.unknown['sqlite/field:250'], 1);
+    assert.equal(changedAgr.record_types.read['sqlite/user_input'], 4);
     assert.equal(digest(wal), walBefore);
     assert.equal(digest(target), before);
+
+    const cliRoot = path.join(home, '.gemini', 'antigravity-cli');
+    const desktopRoot = path.join(home, '.gemini', 'antigravity');
+    const cliDefaultId = '55555555-0000-0000-0000-000000000000';
+    const desktopDefaultId = '66666666-0000-0000-0000-000000000000';
+    createConversation(cliDefaultId, path.join(cliRoot, 'conversations'));
+    createConversation(desktopDefaultId, path.join(desktopRoot, 'conversations'));
+    fs.writeFileSync(path.join(desktopRoot, 'conversations', 'legacy.pb'), 'opaque');
+    const multiRootRun = spawnSync(process.execPath, [
+      '--import', 'tsx', 'scripts/verify/cli.ts', 'probe', 'ingestion', '--db', target,
+      '--claude-dir', claudeDir, '--codex-home', codexHome, '--json',
+    ], { encoding: 'utf8', env: { ...env, AGENTMONITOR_SYNC_EXCLUDE_PATTERNS: 'excluded' } });
+    assert.ifError(multiRootRun.error);
+    const multiRootResult = JSON.parse(multiRootRun.stdout) as Awaited<ReturnType<typeof runProbe>>;
+    if (multiRootResult.directory) t.after(() => fs.rmSync(multiRootResult.directory, { recursive: true, force: true }));
+    assert.equal(multiRootRun.status, 0, multiRootResult.errors?.join(' ') ?? multiRootRun.stderr);
+    assert.equal(multiRootResult.status, 'observed', multiRootResult.errors.join(' '));
+    assert.deepEqual((multiRootResult.observations.discovery as Record<string, unknown>).antigravity_dirs, [cliRoot, desktopRoot]);
+    assert.equal((multiRootResult.observations.antigravity as { discovered: number }).discovered, 2);
   } finally { source.close(); }
 });
 
@@ -465,6 +577,80 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
         assert.match(fs.readFileSync(path.join(refused.directory, 'worker.log'), 'utf8'), /at least two lines/);
         assert.equal(refused.cleanup, 'complete');
       }
+
+      const agrRoot = path.join(dir, 'antigravity-resync');
+      const agrSessionId = '77777777-0000-4000-8000-000000000001';
+      const agrDbPath = path.join(agrRoot, 'conversations', `${agrSessionId}.db`);
+      fs.mkdirSync(path.dirname(agrDbPath), { recursive: true });
+      const agrDb = new Database(agrDbPath);
+      try {
+        agrDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+        agrDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+        const baseSecs = Math.floor(Date.UTC(2026, 9, 1, 12, 0, 0) / 1000);
+        const insStep = agrDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)');
+        for (let idx = 0; idx < 6; idx++) {
+          insStep.run(idx, idx % 2 === 0 ? 14 : 15, 3, agrStepBlob(idx % 2 === 0 ? 14 : 15, idx % 2 === 0 ? 19 : 20), agrMetaBlob(baseSecs + idx));
+        }
+        agrDb.prepare('INSERT INTO gen_metadata VALUES (0, ?)').run(agrGenBlob('gemini-4-neon', 500, 100, 20, baseSecs + 1));
+      } finally {
+        agrDb.close();
+      }
+      const agrLogsDir = path.join(agrRoot, 'brain', agrSessionId, '.system_generated', 'logs');
+      fs.mkdirSync(agrLogsDir, { recursive: true });
+      const agrTranscriptPath = path.join(agrLogsDir, 'transcript_full.jsonl');
+      fs.writeFileSync(agrTranscriptPath, Array.from({ length: 6 }, (_, idx) => JSON.stringify({
+        step_index: idx,
+        source: idx % 2 === 0 ? 'USER_EXPLICIT' : 'MODEL',
+        type: idx % 2 === 0 ? 'USER_INPUT' : 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date(Date.UTC(2026, 9, 1, 12, 0, idx)).toISOString(),
+        content: idx % 2 === 0 ? `<USER_REQUEST>\nPrompt ${idx}\n</USER_REQUEST>` : `Reply ${idx}`,
+      })).join('\n') + '\n');
+
+      const agrResync = await probe('resync', { transcript: agrDbPath, appendLines: 2 });
+      assert.equal(agrResync.status, 'observed', agrResync.errors.join(' '));
+      const agrObs = agrResync.observations as {
+        agent: string;
+        source_kind: string;
+        end_to_end_results: string[];
+        steady_result: string;
+        messages_after: number;
+        stored_bytes: { messages: number; item_payloads: number };
+      };
+      const agrAppend = (agrResync.measurements as {
+        end_to_end: { prefix_ms: number; append_ms: number; steady_ms: number };
+        phases: { append: { import_ms: number; write: { messagesKept: number; messagesWritten: number } } };
+      });
+      assert.equal(agrObs.agent, 'antigravity');
+      assert.equal(agrObs.source_kind, 'transcript');
+      assert.deepEqual(agrObs.end_to_end_results, ['parsed', 'parsed']);
+      assert.equal(agrObs.steady_result, 'skipped');
+      assert.equal(agrObs.messages_after, 6);
+      assert.ok(agrObs.stored_bytes.messages > 0 && agrObs.stored_bytes.item_payloads > 0);
+      assert.deepEqual(agrAppend.phases.append.write, { messagesKept: 4, messagesWritten: 2 });
+      assert.ok(agrAppend.phases.append.import_ms >= 0);
+      assert.ok(agrAppend.end_to_end.steady_ms >= 0);
+      assert.equal(agrResync.cleanup, 'complete');
+      assert.equal(fs.existsSync(path.join(agrResync.directory, 'transcripts')), false);
+
+      const agrSqliteOnlyId = '77777777-0000-4000-8000-000000000002';
+      const agrSqliteOnlyPath = path.join(agrRoot, 'conversations', `${agrSqliteOnlyId}.db`);
+      fs.copyFileSync(agrDbPath, agrSqliteOnlyPath);
+      const agrSqliteResync = await probe('resync', { transcript: agrSqliteOnlyPath, appendLines: 2 });
+      assert.equal(agrSqliteResync.status, 'observed', agrSqliteResync.errors.join(' '));
+      const agrSqliteObs = agrSqliteResync.observations as {
+        agent: string;
+        source_kind: string;
+        end_to_end_results: string[];
+        steady_result: string;
+        messages_after: number;
+      };
+      assert.equal(agrSqliteObs.agent, 'antigravity');
+      assert.equal(agrSqliteObs.source_kind, 'sqlite');
+      assert.deepEqual(agrSqliteObs.end_to_end_results, ['parsed', 'parsed']);
+      assert.equal(agrSqliteObs.steady_result, 'skipped');
+      assert.equal(agrSqliteObs.messages_after, 6);
+      assert.equal(agrSqliteResync.cleanup, 'complete');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -511,6 +697,25 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     try {
       const copy = path.join(snapshot, 'agentmonitor.db');
       fs.copyFileSync(fixture, copy);
+      const seedAgr = new Database(copy);
+      const agrSessionId = '88888888-0000-4000-8000-000000000001';
+      const recentIso = new Date(Date.now() - 3_600_000).toISOString();
+      const recentSql = recentIso.slice(0, 19).replace('T', ' ');
+      seedAgr.prepare(`INSERT INTO sessions (id, agent_id, agent_type, project, status, started_at, last_event_at)
+        VALUES (?, 'antigravity', 'antigravity', 'probe-agr', 'ended', ?, ?)`).run(agrSessionId, recentSql, recentSql);
+      seedAgr.prepare(`INSERT INTO browsing_sessions (id, agent, integration_mode, fidelity, project, title, started_at, ended_at, message_count, user_message_count, live_status, last_item_at)
+        VALUES (?, 'antigravity', 'antigravity-transcript', 'full', 'probe-agr', 'Antigravity plan probe', ?, ?, 1, 1, 'ended', ?)`).run(agrSessionId, recentIso, recentIso, recentIso);
+      seedAgr.prepare(`INSERT INTO messages (session_id, ordinal, role, content, timestamp)
+        VALUES (?, 0, 'user', '[{"type":"text","text":"Plan probe prompt"}]', ?)`).run(agrSessionId, recentIso);
+      seedAgr.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, tool_name, status, model, project, tokens_in, tokens_out, cost_usd, cost_source, client_timestamp, created_at, source, source_ref)
+        VALUES ('plan-agr-dated', ?, 'antigravity', 'llm_response', NULL, 'success', 'gemini-4-neon', 'probe-agr', 1000, 200, 0.05, 'estimated', ?, ?, 'import', 'agr:gen:0')`).run(agrSessionId, recentIso, recentSql);
+      seedAgr.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, tool_name, status, model, project, tokens_in, tokens_out, cost_usd, cost_source, client_timestamp, created_at, source, source_ref)
+        VALUES ('plan-agr-undated', ?, 'antigravity', 'llm_response', NULL, 'success', 'gemini-4-neon', 'probe-agr', 500, 100, 0.02, 'estimated', NULL, ?, 'import', 'agr:gen:1')`).run(agrSessionId, recentSql);
+      seedAgr.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, tool_name, status, model, project, tokens_in, tokens_out, client_timestamp, created_at, source, source_ref)
+        VALUES ('plan-agr-tool', ?, 'antigravity', 'tool_use', 'run_command', 'success', 'gemini-4-neon', 'probe-agr', 0, 0, ?, ?, 'import', 'agr:step:0')`).run(agrSessionId, recentIso, recentSql);
+      seedAgr.pragma('wal_checkpoint(TRUNCATE)');
+      seedAgr.close();
+
       const before = digest(fixture);
       const result = await probe('plans', { db: copy, index: 'idx_events_agent_created_order' });
       assert.equal(result.status, 'observed', result.errors.join(' '));
@@ -521,11 +726,19 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.deepEqual([observations.index, observations.table], ['idx_events_agent_created_order', 'events']);
       assert.deepEqual(observations.compare_errors, []);
       assert.equal(measurements.unchanged + measurements.changed.length, measurements.statements);
+      assert.ok(observations.attempted_routes.includes('/api/v2/monitor/events?agent=antigravity'));
+      assert.ok(observations.attempted_routes.includes(`/api/v2/sessions/${agrSessionId}`));
+      assert.ok(observations.attempted_routes.includes(`/api/v2/live/sessions/${agrSessionId}/items?limit=50`));
+      assert.ok(observations.attempted_routes.includes(`/api/v2/monitor/sessions/${agrSessionId}`));
       // WHY: This index exists for the agent-filtered feed.
       const page = measurements.changed.find(entry => entry.route === '/api/v2/monitor/events?agent=codex'
         && entry.plan_with.includes('idx_events_agent_created_order'));
       assert.ok(page, JSON.stringify(measurements.changed.map(entry => entry.route)));
       assert.match(page.plan_without, /TEMP B-TREE FOR ORDER BY/);
+      const agrPage = measurements.changed.find(entry => entry.route === '/api/v2/monitor/events?agent=antigravity'
+        && entry.plan_with.includes('idx_events_agent_created_order'));
+      assert.ok(agrPage, JSON.stringify(measurements.changed.map(entry => entry.route)));
+      assert.match(agrPage.plan_without, /TEMP B-TREE FOR ORDER BY/);
 
       const candidate = await probe('plans', { db: copy, indexSql: 'CREATE INDEX "idx_probe""candidate" ON events(branch, id)' });
       assert.equal(candidate.status, 'observed', candidate.errors.join(' '));
@@ -536,10 +749,19 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       // would hide missing evidence.
       const pinned = await probe('plans', { db: copy, index: 'idx_events_usage_covering' });
       assert.equal(pinned.status, 'observed', pinned.errors.join(' '));
+      const pinnedMeasurements = pinned.measurements as { changed: Changed[] };
       const partial = pinned.observations as RouteObservations & { compare_errors: StatementFailure[] };
       assertCoverage(partial, 'partial');
       assert.ok(partial.compare_errors.length > 0);
       assert.equal(partial.coverage.statements_failed, partial.compare_errors.length);
+      const agrUsagePlan = pinnedMeasurements.changed.find(entry => entry.route.includes('agent=antigravity')
+        && entry.plan_with.includes('idx_events_usage_covering'));
+      assert.ok(agrUsagePlan, JSON.stringify(pinnedMeasurements.changed.map(entry => entry.route)));
+      const routesCorpus = fs.readFileSync(path.join(pinned.directory, 'sql-corpus', 'routes.jsonl'), 'utf8');
+      assert.ok(
+        routesCorpus.includes("e.client_timestamp IS NOT NULL OR e.source IS NULL OR e.source != 'import'") && routesCorpus.includes('antigravity'),
+        'recorded route corpus must cover Antigravity undated-import usage queries',
+      );
       for (const failure of partial.compare_errors) {
         assert.ok(partial.attempted_routes.includes(failure.route));
         assert.ok(failure.sql.length > 0);
@@ -653,6 +875,8 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const measurements = result.measurements as { statements: number; flagged: Record<string, number>; slowest: Entry[] };
       const observations = result.observations as RouteObservations & { errors: StatementFailure[] };
       assertCoverage(observations, 'complete');
+      assert.ok(observations.attempted_routes.includes('/api/v2/monitor/stats?agent=antigravity'));
+      assert.ok(observations.attempted_routes.includes('/api/v2/live/sessions?agent=antigravity'));
       assertTimingName(measurements);
       assert.deepEqual(observations.errors, []);
       assert.deepEqual(observations.failed_routes, {});
@@ -1099,9 +1323,11 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
 
       const claudeCanary = 'CANARY_PROMPT_CLAUDE_NEVER_IN_EVIDENCE';
       const codexCanary = 'CANARY_PROMPT_CODEX_NEVER_IN_EVIDENCE';
+      const antigravityCanary = 'CANARY_PROMPT_ANTIGRAVITY_NEVER_IN_EVIDENCE';
       const codexUuid = '019c0000-0000-7000-8000-000000000777';
+      const antigravityUuid = '99999999-0000-4000-8000-000000000777';
 
-      const writeCorpus = (root: string, claudeInputTokens: number) => {
+      const writeCorpus = (root: string, claudeInputTokens: number, antigravityInputTokens = 1000) => {
         const claudeFile = path.join(root, 'claude', 'projects', 'probe-project', 'claude-pipe-01.jsonl');
         fs.mkdirSync(path.dirname(claudeFile), { recursive: true });
         fs.writeFileSync(claudeFile, [
@@ -1173,12 +1399,69 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
           },
           { timestamp: '2026-10-01T12:00:06Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done checking.' }] } },
         ].map(line => JSON.stringify(line)).join('\n') + '\n');
+
+        const agrRoot = path.join(root, 'antigravity');
+        const agrDbPath = path.join(agrRoot, 'conversations', `${antigravityUuid}.db`);
+        fs.mkdirSync(path.dirname(agrDbPath), { recursive: true });
+        const baseSecs = Math.floor(Date.UTC(2026, 9, 1, 12, 0, 0) / 1000);
+        const agrDb = new Database(agrDbPath);
+        try {
+          agrDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+          agrDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+          const insStep = agrDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)');
+          insStep.run(0, 14, 3, agrStepBlob(14, 19), agrMetaBlob(baseSecs));
+          insStep.run(1, 15, 3, agrStepBlob(15, 20), agrMetaBlob(baseSecs + 2));
+          insStep.run(2, 132, 3, agrStepBlob(132, 140), agrMetaBlob(baseSecs + 3));
+          insStep.run(3, 15, 3, agrStepBlob(15, 20), agrMetaBlob(baseSecs + 5));
+          agrDb.prepare('INSERT INTO gen_metadata VALUES (0, ?)').run(
+            agrGenBlob('gemini-4-neon', antigravityInputTokens, 250, 40, baseSecs + 2),
+          );
+        } finally {
+          agrDb.close();
+        }
+        const summaryDb = new Database(path.join(agrRoot, 'conversation_summaries.db'));
+        try {
+          summaryDb.exec(`
+            CREATE TABLE conversation_summaries (
+              conversation_id TEXT PRIMARY KEY,
+              title TEXT NOT NULL DEFAULT '',
+              preview TEXT NOT NULL DEFAULT '',
+              workspace_uris TEXT NOT NULL DEFAULT '[]',
+              parent_conversation_id TEXT NOT NULL DEFAULT '',
+              nesting_depth INTEGER NOT NULL DEFAULT 0,
+              agent_name TEXT NOT NULL DEFAULT ''
+            );
+          `);
+          summaryDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, 0, ?)')
+            .run(antigravityUuid, 'Antigravity pipeline session', 'Verify pipeline', JSON.stringify(['file:///probe-antigravity']), '', '');
+        } finally {
+          summaryDb.close();
+        }
+        const agrTranscript = path.join(agrRoot, 'brain', antigravityUuid, '.system_generated', 'logs', 'transcript_full.jsonl');
+        fs.mkdirSync(path.dirname(agrTranscript), { recursive: true });
+        fs.writeFileSync(agrTranscript, [
+          { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-10-01T12:00:00Z', content: `<USER_REQUEST>\n${antigravityCanary}\n</USER_REQUEST>` },
+          {
+            step_index: 1,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            created_at: '2026-10-01T12:00:02Z',
+            model: 'gemini-4-neon',
+            content: 'Running check.',
+            tool_calls: [{ id: 'agr_pipe_call_1', name: 'run_command', args: { CommandLine: 'echo ok' } }],
+          },
+          { step_index: 2, source: 'MODEL', type: 'GENERIC', call_id: 'agr_pipe_call_1', status: 'DONE', created_at: '2026-10-01T12:00:03Z', content: 'ok' },
+          { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-10-01T12:00:05Z', model: 'gemini-4-neon', content: 'Antigravity checks passed.' },
+        ].map(line => JSON.stringify(line)).join('\n') + '\n');
       };
 
       const corpusA = path.join(dir, 'corpus-a');
       const corpusEdited = path.join(dir, 'corpus-edited');
-      writeCorpus(corpusA, 1200);
-      writeCorpus(corpusEdited, 1201);
+      const corpusAgrEdited = path.join(dir, 'corpus-agr-edited');
+      writeCorpus(corpusA, 1200, 1000);
+      writeCorpus(corpusEdited, 1201, 1000);
+      writeCorpus(corpusAgrEdited, 1200, 1001);
 
       const first = await probe('pipelines', { db: source, corpus: [corpusA] });
       assert.equal(first.status, 'observed', first.errors.join(' '));
@@ -1187,12 +1470,23 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(digest(source), before, 'source snapshot is never written');
 
       const firstMeas = first.measurements as { steady_writes: number; rows: Record<string, Record<string, number>> };
-      const firstObs = first.observations as { coverage: { claude_files: number; codex_files: number; incremental_split_lines: number; steady_writes: number } };
+      const firstObs = first.observations as {
+        coverage: {
+          claude_files: number;
+          codex_files: number;
+          antigravity_files: number;
+          antigravity_sessions: number;
+          incremental_split_lines: number;
+          steady_writes: number;
+        };
+      };
       assert.equal(firstMeas.steady_writes, 0);
       assert.equal(firstObs.coverage.steady_writes, 0);
       assert.equal(firstObs.coverage.claude_files, 1);
       assert.equal(firstObs.coverage.codex_files, 1);
-      assert.ok(firstObs.coverage.incremental_split_lines >= 2, 'both transcripts exercised mid-line split replay');
+      assert.equal(firstObs.coverage.antigravity_files, 1);
+      assert.equal(firstObs.coverage.antigravity_sessions, 1);
+      assert.ok(firstObs.coverage.incremental_split_lines >= 3, 'all three harnesses exercised mid-line split replay');
       for (const mode of PIPELINES_MODES) {
         for (const table of PIPELINES_TABLES) {
           assert.ok(firstMeas.rows[mode][table] > 0, `expected non-zero rows for ${mode}/${table}`);
@@ -1200,6 +1494,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
           const dumpText = fs.readFileSync(dumpPath, 'utf8');
           assert.equal(dumpText.includes(claudeCanary), false, `${mode}/${table} must not leak raw Claude prompt`);
           assert.equal(dumpText.includes(codexCanary), false, `${mode}/${table} must not leak raw Codex prompt`);
+          assert.equal(dumpText.includes(antigravityCanary), false, `${mode}/${table} must not leak raw Antigravity prompt`);
         }
       }
 
@@ -1223,6 +1518,20 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
         const summaryDiff = diff.mismatches.find(entry => entry.mode === mode && entry.table === 'session_trace_summary');
         assert.ok(summaryDiff, `expected session_trace_summary mismatch in ${mode}`);
         assert.ok(summaryDiff.fields.includes('tokens_in'), `expected tokens_in in ${JSON.stringify(summaryDiff.fields)}`);
+      }
+
+      const agrEdited = await probe('pipelines', { db: source, corpus: [corpusAgrEdited] });
+      assert.equal(agrEdited.status, 'observed', agrEdited.errors.join(' '));
+      const agrDiff = comparePipelines(first.directory, agrEdited.directory);
+      assert.equal(agrDiff.equal, false);
+      for (const mode of PIPELINES_MODES) {
+        const eventDiff = agrDiff.mismatches.find(entry => entry.mode === mode && entry.table === 'events');
+        assert.ok(eventDiff, `expected Antigravity events mismatch in ${mode}: ${JSON.stringify(agrDiff.mismatches)}`);
+        assert.ok(eventDiff.fields.includes('tokens_in'), `expected Antigravity tokens_in in ${JSON.stringify(eventDiff.fields)}`);
+        assert.ok(eventDiff.fields.includes('cost_usd'), `expected Antigravity cost_usd in ${JSON.stringify(eventDiff.fields)}`);
+        const summaryDiff = agrDiff.mismatches.find(entry => entry.mode === mode && entry.table === 'session_trace_summary');
+        assert.ok(summaryDiff, `expected Antigravity session_trace_summary mismatch in ${mode}`);
+        assert.ok(summaryDiff.fields.includes('tokens_in'), `expected Antigravity tokens_in in ${JSON.stringify(summaryDiff.fields)}`);
       }
 
       const nonZeroSteady = path.join(dir, 'non-zero-steady');

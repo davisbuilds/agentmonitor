@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import test, { after, describe } from 'node:test';
 import {
+  installAntigravityStatuslineBridge,
   installClaudeHooks,
   installClaudeStatuslineBridge,
   installCodexOtelConfig,
+  resolveStagedAntigravityHooksDir,
   resolveStagedClaudeHooksDir,
 } from '../src/cli/hook-install.js';
 
@@ -533,5 +538,310 @@ describe('installers write through symlinked config files', () => {
     );
     assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
     assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
+  });
+});
+
+async function waitForCondition(condition: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition()) {
+    if (performance.now() > deadline) throw new Error('condition not met in time');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+describe('Antigravity statusline bridge installer and script', () => {
+  test('installAntigravityStatuslineBridge supports standalone dry-run, install, idempotency, update, and uninstall', () => {
+    const { home, env } = mkFixture('amon-hook-agy-standalone-');
+    const settingsPath = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
+
+    const preview = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      dryRun: true,
+      env,
+    });
+    assert.equal(preview.action, 'install');
+    assert.equal(preview.dry_run, true);
+    assert.equal(preview.forward_path, null);
+    assert.equal(preview.settings_path, settingsPath);
+    assert.equal(preview.bridge_path, path.join(resolveStagedAntigravityHooksDir(env), 'statusline_bridge.sh'));
+    assert.equal(fs.existsSync(settingsPath), false);
+
+    const installed = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      env,
+    });
+    assert.equal(installed.action, 'install');
+    assert.equal(installed.forward_path, null);
+    assert.equal(installed.backup_path, null);
+    assert.ok(fs.existsSync(installed.bridge_path));
+    assert.equal((fs.statSync(installed.bridge_path).mode & 0o111) !== 0, true);
+    const afterInstall = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
+      statusLine?: { type?: string; command?: string };
+    };
+    assert.equal(afterInstall.statusLine?.type, 'command');
+    assert.equal(afterInstall.statusLine?.command, `AGENTMONITOR_URL="http://127.0.0.1:3141" "${installed.bridge_path}"`);
+
+    const repeat = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      env,
+    });
+    assert.equal(repeat.action, 'noop');
+
+    const updated = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:4141',
+      env,
+    });
+    assert.equal(updated.action, 'update');
+    assert.ok(updated.backup_path && fs.existsSync(updated.backup_path));
+    const afterUpdate = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
+      statusLine?: { command?: string };
+    };
+    assert.match(afterUpdate.statusLine?.command ?? '', /AGENTMONITOR_URL="http:\/\/127\.0\.0\.1:4141"/);
+
+    const uninstalled = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:4141',
+      uninstall: true,
+      env,
+    });
+    assert.equal(uninstalled.action, 'uninstall');
+    assert.equal(uninstalled.forward_path, null);
+    const afterUninstall = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { statusLine?: unknown };
+    assert.equal(afterUninstall.statusLine, undefined);
+
+    const uninstallAgain = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:4141',
+      uninstall: true,
+      env,
+    });
+    assert.equal(uninstallAgain.action, 'noop');
+  });
+
+  test('installAntigravityStatuslineBridge wraps existing statusLine.command, restores it on uninstall, and leaves user replacements intact', () => {
+    const { home, env } = mkFixture('amon-hook-agy-wrap-');
+    const agyDir = path.join(home, '.gemini', 'antigravity-cli');
+    const settingsPath = path.join(agyDir, 'settings.json');
+    fs.mkdirSync(agyDir, { recursive: true });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      colorScheme: 'dark',
+      statusLine: { type: 'command', command: 'my-agy-statusline --compact' },
+    }, null, 2));
+
+    const installed = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      env,
+    });
+    assert.equal(installed.action, 'install');
+    assert.ok(installed.forward_path);
+    assert.ok(installed.backup_path && fs.existsSync(installed.backup_path));
+    assert.equal(fs.readFileSync(installed.forward_path, 'utf8'), 'my-agy-statusline --compact');
+
+    const updated = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3999',
+      env,
+    });
+    assert.equal(updated.action, 'update');
+    assert.equal(fs.readFileSync(installed.forward_path, 'utf8'), 'my-agy-statusline --compact');
+
+    const restored = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3999',
+      uninstall: true,
+      env,
+    });
+    assert.equal(restored.action, 'uninstall');
+    assert.equal(fs.existsSync(installed.forward_path), false);
+    const finalSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
+      colorScheme?: string;
+      statusLine?: { type?: string; command?: string };
+    };
+    assert.equal(finalSettings.colorScheme, 'dark');
+    assert.equal(finalSettings.statusLine?.type, 'command');
+    assert.equal(finalSettings.statusLine?.command, 'my-agy-statusline --compact');
+
+    const reInstalled = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      env,
+    });
+    assert.equal(reInstalled.action, 'install');
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      colorScheme: 'dark',
+      statusLine: { type: 'command', command: 'hand-picked-agy-statusline' },
+    }, null, 2));
+
+    const kept = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      uninstall: true,
+      env,
+    });
+    assert.equal(kept.action, 'noop');
+    assert.equal(fs.existsSync(reInstalled.forward_path!), false);
+    const afterKeep = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { statusLine?: { command?: string } };
+    assert.equal(afterKeep.statusLine?.command, 'hand-picked-agy-statusline');
+  });
+
+  test('CLI wires hooks install antigravity-statusline with --dry-run, --no-input guard, --force, and --uninstall', async () => {
+    const { main } = await import('../src/cli.js');
+    const { home, xdgState } = mkFixture('amon-hook-agy-cli-');
+    const prevHome = process.env.HOME;
+    const prevXdg = process.env.XDG_STATE_HOME;
+    process.env.HOME = home;
+    process.env.XDG_STATE_HOME = xdgState;
+    try {
+      const dryOut = new CaptureStream();
+      const dryErr = new CaptureStream();
+      const dry = await main(
+        ['/usr/local/bin/node', '/repo/dist/cli.js', 'hooks', 'install', 'antigravity-statusline', '--dry-run', '--json'],
+        { stdout: dryOut, stderr: dryErr },
+      );
+      assert.equal(dry.exitCode, 0, dryErr.output);
+      const dryParsed = JSON.parse(dryOut.output) as { action: string; dry_run: boolean };
+      assert.equal(dryParsed.action, 'install');
+      assert.equal(dryParsed.dry_run, true);
+
+      const blockedOut = new CaptureStream();
+      const blockedErr = new CaptureStream();
+      const blocked = await main(
+        ['/usr/local/bin/node', '/repo/dist/cli.js', '--no-input', 'hooks', 'install', 'antigravity-statusline'],
+        { stdout: blockedOut, stderr: blockedErr },
+      );
+      assert.equal(blocked.exitCode, 2);
+      assert.match(blockedErr.output, /requires --force/);
+
+      const forceOut = new CaptureStream();
+      const forceErr = new CaptureStream();
+      const forced = await main(
+        ['/usr/local/bin/node', '/repo/dist/cli.js', 'hooks', 'install', 'antigravity-statusline', '--force', '--json'],
+        { stdout: forceOut, stderr: forceErr },
+      );
+      assert.equal(forced.exitCode, 0, forceErr.output);
+      assert.equal((JSON.parse(forceOut.output) as { action: string }).action, 'install');
+
+      const unOut = new CaptureStream();
+      const unErr = new CaptureStream();
+      const removed = await main(
+        ['/usr/local/bin/node', '/repo/dist/cli.js', 'hooks', 'install', 'antigravity-statusline', '--uninstall', '--force', '--json'],
+        { stdout: unOut, stderr: unErr },
+      );
+      assert.equal(removed.exitCode, 0, unErr.output);
+      assert.equal((JSON.parse(unOut.output) as { action: string }).action, 'uninstall');
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = prevXdg;
+    }
+  });
+
+  test('hooks/antigravity/statusline_bridge.sh posts stdin JSON to /api/provider-quotas/antigravity/statusline and chains existing stdout', async () => {
+    const { home, env } = mkFixture('amon-hook-agy-script-');
+    const bridgeScript = path.join(PACKAGE_ROOT, 'hooks', 'antigravity', 'statusline_bridge.sh');
+    assert.ok(fs.existsSync(bridgeScript), 'hooks/antigravity/statusline_bridge.sh must exist');
+    assert.equal((fs.statSync(bridgeScript).mode & 0o111) !== 0, true, 'statusline_bridge.sh must be executable');
+
+    const received: Array<{ url: string; method: string; body: string }> = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk as Buffer));
+      req.on('end', () => {
+        received.push({
+          url: req.url ?? '',
+          method: req.method ?? '',
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+        res.statusCode = 202;
+        res.end('{"accepted":true}');
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${port}`;
+
+    try {
+      const payload = JSON.stringify({
+        conversation_id: 'agy-bridge-live-1',
+        context_window: { total_input_tokens: 12345, context_window_size: 1048576 },
+        quota: { 'gemini-5h': { remaining_fraction: 0.9 } },
+      });
+
+      const runBridge = (extraEnv: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+        new Promise((resolve, reject) => {
+          const child = spawn(bridgeScript, [], {
+            env: { PATH: process.env.PATH ?? '', ...env, AGENTMONITOR_URL: url, ...extraEnv },
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+          child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+          child.on('error', reject);
+          child.on('close', code => resolve({ code, stdout, stderr }));
+          child.stdin.end(payload);
+        });
+
+      const standalone = await runBridge({});
+      assert.equal(standalone.code, 0, standalone.stderr);
+      assert.equal(standalone.stdout, '');
+      await waitForCondition(() => received.length === 1);
+      assert.equal(received[0]?.method, 'POST');
+      assert.equal(received[0]?.url, '/api/provider-quotas/antigravity/statusline');
+      assert.equal(received[0]?.body, payload);
+
+      const agyDir = path.join(home, '.gemini', 'antigravity-cli');
+      fs.mkdirSync(agyDir, { recursive: true });
+      fs.writeFileSync(path.join(agyDir, 'agentmonitor-statusline-forward.txt'), 'printf "RENDERED:%s" "$(cat)"');
+
+      const chained = await runBridge({});
+      assert.equal(chained.code, 0, chained.stderr);
+      assert.equal(chained.stdout, `RENDERED:${payload}`);
+      await waitForCondition(() => received.length === 2);
+      assert.equal(received[1]?.url, '/api/provider-quotas/antigravity/statusline');
+      assert.equal(received[1]?.body, payload);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  test('installAntigravityStatuslineBridge keeps a symlinked settings.json through install and uninstall', () => {
+    const { root, home, env } = mkFixture('amon-hook-agy-link-');
+    const dotfiles = path.join(root, 'dotfiles');
+    const agyDir = path.join(home, '.gemini', 'antigravity-cli');
+    fs.mkdirSync(dotfiles, { recursive: true });
+    fs.mkdirSync(agyDir, { recursive: true });
+    const settingsPath = path.join(agyDir, 'settings.json');
+    const targetPath = path.join(dotfiles, 'agy-settings.json');
+    fs.writeFileSync(targetPath, JSON.stringify({ statusLine: { type: 'command', command: 'my-agy-status' } }));
+    fs.symlinkSync(targetPath, settingsPath);
+
+    const installed = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      env,
+    });
+    assert.equal(installed.action, 'install');
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    assert.ok(installed.backup_path);
+    assert.equal(path.dirname(installed.backup_path), fs.realpathSync(dotfiles));
+
+    const restored = installAntigravityStatuslineBridge({
+      packageRoot: PACKAGE_ROOT,
+      url: 'http://127.0.0.1:3141',
+      uninstall: true,
+      env,
+    });
+    assert.equal(restored.action, 'uninstall');
+    assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+    const final = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as { statusLine?: { command?: string } };
+    assert.equal(final.statusLine?.command, 'my-agy-status');
   });
 });

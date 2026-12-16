@@ -29,6 +29,7 @@ function runRow(overrides: Partial<WarehouseRunRow> = {}): WarehouseRunRow {
     cost_provenance: 'estimated',
     timestamp_coverage: 'exact',
     tool_outcome_coverage: 'complete',
+    latency_coverage: 'observed',
     has_full_transcript: true,
     ...overrides,
   };
@@ -152,4 +153,78 @@ test('publishing with nothing superseded deletes nothing', async () => {
   const result = await publishRuns([runRow()], lineage(), warehouseConfig({ dsn: 'postgresql://unused' }), { client });
   assert.equal(result.rows_retracted, 0);
   assert.equal(calls.some(call => call.sql.startsWith('DELETE')), false);
+});
+
+test('DDL defines bigint token and nullable latency columns, latency_coverage, and idempotent ALTER TABLE upgrades', () => {
+  const plan = planRuns([runRow()], lineage(), warehouseConfig(), { biRoleExists: true });
+
+  const createRuns = plan.statements.find(statement => statement.startsWith('CREATE TABLE IF NOT EXISTS agentmonitor.runs'));
+  assert.ok(createRuns);
+  assert.match(createRuns, /\binput_tokens bigint\b/i);
+  assert.match(createRuns, /\boutput_tokens bigint\b/i);
+  assert.match(createRuns, /\bcache_read_tokens bigint\b/i);
+  assert.match(createRuns, /\bcache_write_tokens bigint\b/i);
+  assert.match(createRuns, /\blatency_ms bigint,/i);
+  assert.doesNotMatch(createRuns, /\blatency_ms\s+(integer|bigint)\s+NOT NULL/i);
+  assert.match(createRuns, /\blatency_coverage text NOT NULL DEFAULT 'unavailable'/i);
+
+  const alterDropAdd = plan.statements.find(statement => statement.startsWith('ALTER TABLE agentmonitor.runs'));
+  assert.ok(alterDropAdd);
+  assert.match(alterDropAdd, /ALTER COLUMN latency_ms DROP NOT NULL/i);
+  assert.match(alterDropAdd, /ADD COLUMN IF NOT EXISTS latency_coverage text NOT NULL DEFAULT 'unavailable'/i);
+
+  const alterBigint = plan.statements.find(statement => /ALTER COLUMN input_tokens TYPE bigint/i.test(statement));
+  assert.ok(alterBigint);
+  assert.match(alterBigint, /information_schema\.columns/i);
+  assert.match(alterBigint, /data_type <> 'bigint'/i);
+  assert.match(alterBigint, /ALTER TABLE agentmonitor\.runs/i);
+  assert.match(alterBigint, /ALTER COLUMN output_tokens TYPE bigint/i);
+  assert.match(alterBigint, /ALTER COLUMN cache_read_tokens TYPE bigint/i);
+  assert.match(alterBigint, /ALTER COLUMN cache_write_tokens TYPE bigint/i);
+  assert.match(alterBigint, /ALTER COLUMN latency_ms TYPE bigint/i);
+
+  const upsert = plan.statements.find(statement => statement.startsWith('INSERT INTO agentmonitor.runs'));
+  assert.ok(upsert);
+  assert.match(upsert, /\blatency_coverage\b/);
+  assert.match(upsert, /latency_coverage = EXCLUDED\.latency_coverage/);
+});
+
+test('publishing binds bigint token counts and nullable latency values cleanly', async () => {
+  const large = 3_000_000_000;
+  const rows: WarehouseRunRow[] = [
+    runRow({
+      session_id: 'session-bigint',
+      input_tokens: large,
+      output_tokens: large + 1,
+      cache_read_tokens: large + 2,
+      cache_write_tokens: large + 3,
+      latency_ms: large + 4,
+      latency_coverage: 'observed',
+    }),
+    runRow({
+      session_id: 'session-null-latency',
+      latency_ms: null,
+      latency_coverage: 'unavailable',
+    }),
+  ];
+  const { calls, client } = recordingClient(0);
+  const result = await publishRuns(rows, lineage({ sessions_published: 2 }), warehouseConfig({ dsn: 'postgresql://unused' }), { client });
+  assert.equal(result.rows_published, 2);
+
+  const upserts = calls.filter(call => call.sql.startsWith('INSERT INTO agentmonitor.runs'));
+  assert.equal(upserts.length, 2);
+  assert.ok(upserts[0]?.values?.includes(large));
+  assert.ok(upserts[0]?.values?.includes(large + 1));
+  assert.ok(upserts[0]?.values?.includes(large + 2));
+  assert.ok(upserts[0]?.values?.includes(large + 3));
+  assert.ok(upserts[0]?.values?.includes(large + 4));
+  assert.ok(upserts[0]?.values?.includes('observed'));
+
+  const columns = upserts[1]!.sql.match(/\(([^)]+)\)\s+VALUES/)?.[1]?.split(',').map(col => col.trim()) ?? [];
+  const latencyIndex = columns.indexOf('latency_ms');
+  const latencyCoverageIndex = columns.indexOf('latency_coverage');
+  assert.ok(latencyIndex >= 0);
+  assert.ok(latencyCoverageIndex >= 0);
+  assert.equal(upserts[1]?.values?.[latencyIndex], null);
+  assert.equal(upserts[1]?.values?.[latencyCoverageIndex], 'unavailable');
 });

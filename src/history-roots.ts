@@ -17,8 +17,16 @@ export function resolveClaudeDir(env: NodeJS.ProcessEnv = process.env, cwd: stri
   return path.join(userHome(env), '.claude');
 }
 
-export function resolveAntigravityDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+export function resolveAntigravityDirs(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string[] {
   const override = env.AGENTMONITOR_ANTIGRAVITY_DIR?.trim();
-  if (override) return resolveOverride(override, env, cwd);
-  return path.join(userHome(env), '.gemini', 'antigravity-cli');
+  if (override) return [resolveOverride(override, env, cwd)];
+  const home = userHome(env);
+  return [...new Set([
+    path.join(home, '.gemini', 'antigravity-cli'),
+    path.join(home, '.gemini', 'antigravity'),
+  ])];
+}
+
+export function resolveAntigravityDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+  return resolveAntigravityDirs(env, cwd)[0]!;
 }

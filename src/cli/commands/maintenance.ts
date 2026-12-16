@@ -666,18 +666,18 @@ export function registerMaintenanceCommands(): void {
     name: 'sessions repair-projects',
     group: 'Data Commands',
     summary: 'Rename stored projects to their repository, re-derived from each session transcript',
-    usage: 'sessions repair-projects [--apply] [--claude-dir <path>] [--codex-dir <path>] [--names <file>]',
+    usage: 'sessions repair-projects [--apply] [--claude-dir <path>] [--codex-dir <path>] [--antigravity-dir <path>] [--names <file>]',
     examples: [
       'sessions repair-projects --json',
       'sessions repair-projects --apply',
       'sessions repair-projects --names names.json --json',
     ],
     async handler(ctx, args) {
-      const parsed = parseOptionSet(args, new Set(['--claude-dir', '--codex-dir', '--names']), new Set(['--apply']));
+      const parsed = parseOptionSet(args, new Set(['--claude-dir', '--codex-dir', '--antigravity-dir', '--names']), new Set(['--apply']));
       rejectExtraPositionals(parsed.positionals, 'amon sessions repair-projects [--apply]');
       const namesPath = parsed.values.get('--names');
-      if (namesPath !== undefined && (parsed.values.has('--claude-dir') || parsed.values.has('--codex-dir'))) {
-        throw invalidUsage('--names renames by its list and reads no transcripts; drop --claude-dir and --codex-dir');
+      if (namesPath !== undefined && (parsed.values.has('--claude-dir') || parsed.values.has('--codex-dir') || parsed.values.has('--antigravity-dir'))) {
+        throw invalidUsage('--names renames by its list and reads no transcripts; drop --claude-dir, --codex-dir, and --antigravity-dir');
       }
       const names = namesPath === undefined ? null : readProjectNames(namesPath);
       const { createConfig } = await import('../../config.js');
@@ -691,6 +691,7 @@ export function registerMaintenanceCommands(): void {
           : repairProjectNames(db, {
             claudeDir: parsed.values.get('--claude-dir') ?? runtimeConfig.claudeDir,
             codexDir: parsed.values.get('--codex-dir'),
+            antigravityDir: parsed.values.get('--antigravity-dir'),
             apply,
             excludePatterns: runtimeConfig.sync.excludePatterns,
           });

@@ -102,7 +102,11 @@ test('a listed rename previews chained names beside a writer with exact apply co
 });
 
 test('transcript repair previews overlapping transcripts beside a writer with exact apply counts', () => {
-  const options = { claudeDir, codexDir: path.join(tempDir, 'codex') };
+  const options = {
+    claudeDir,
+    codexDir: path.join(tempDir, 'codex'),
+    antigravityDir: path.join(tempDir, 'antigravity'),
+  };
   const report = previewBesideWriter(db => repairProjectNames(db, { ...options, apply: false }));
   assert.deepEqual(report, {
     apply: false,

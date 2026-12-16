@@ -50,6 +50,7 @@ Trace responses declare transcript, tool, usage (`observed`, `observed_zero`,
 `unavailable`), cost (`priced`, `partial`, `unpriced`, `unavailable` plus
 `cost_provenance`), timestamp (`exact`, `approximate`, `unavailable`),
 tool-outcome (`complete`, `partial`, `unrecorded`, `not_applicable`),
+latency (`observed`, `partial`, `unavailable`),
 parent/child, projection-source, and confidence coverage rather than inventing
 missing structure.
 
@@ -111,16 +112,29 @@ dashboards were removed with the old warehouse.
 
 `amon warehouse publish` writes the content-free session summary to
 `agentmonitor.runs` with one row per `(account, session_id)` and records invocation
-lineage in `agentmonitor.publish_run`. The schema stays separate from medallion's
-bronze/silver/gold ownership and should remain excluded from adoption KPIs unless a
-medallion-owned view explicitly models personal coding-agent usage.
+lineage in `agentmonitor.publish_run`. Sessions backed by `source = 'benchmark'`
+events are excluded (matching the local trace-quality list), and `agent_type` is
+normalized to canonical harness spellings (`claude`, `codex`, `antigravity`). The
+schema stays separate from medallion's bronze/silver/gold ownership and should remain
+excluded from adoption KPIs unless a medallion-owned view explicitly models personal
+coding-agent usage.
 
 Before publication, mapped keys must match the `WarehouseRunRow` allowlist,
 coverage provenance enums (`usage_coverage`, `cost_coverage`, `cost_provenance`,
-`timestamp_coverage`, `tool_outcome_coverage`, `has_full_transcript`) must match
-their closed sets, unavailable usage exports `NULL` token and cost fields rather
-than fabricated zeros, unpriced usage preserves token counts with `cost_usd = NULL`,
-and text-like values must satisfy bounded field shapes. Dry-run performs no network
+`timestamp_coverage`, `tool_outcome_coverage`, `latency_coverage`,
+`has_full_transcript`) must match their closed sets, unavailable usage exports
+`NULL` token and cost fields rather than fabricated zeros, unavailable latency
+exports `latency_ms = NULL` rather than a fabricated zero, unpriced usage preserves
+token counts with `cost_usd = NULL`, and text-like values must satisfy bounded field
+shapes. Token counts (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_write_tokens`) and `latency_ms` use Postgres `bigint` so high-volume sessions
+exceeding 32-bit signed integers publish cleanly. Schema initialization runs
+idempotent `ALTER TABLE` upgrades (`ALTER COLUMN latency_ms DROP NOT NULL`,
+`ADD COLUMN IF NOT EXISTS latency_coverage`, and a guarded `TYPE bigint` upgrade
+when any of those five columns is not yet `bigint`); if downstream Postgres views
+depend on `agentmonitor.runs`, drop and recreate them around the one-time `bigint`
+upgrade, and re-publish the desired window to backfill historical `latency_ms`,
+`latency_coverage`, and normalized `agent_type` values. Dry-run performs no network
 connection. Live publication is opt-in, idempotent for the account/session key, and
 does not retract rows when local sessions are later removed. It publishes one
 summary per session and deletes the account's rows for session ids a summary

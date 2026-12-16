@@ -9,6 +9,11 @@ export interface SqliteReadRetryOptions {
 
 const DEFAULT_RETRY_DELAYS_MS = [15, 30, 60, 120, 240] as const;
 
+export const LIVE_SQLITE_READ_OPTIONS: Readonly<SqliteReadRetryOptions> = Object.freeze({
+  retryDelaysMs: [],
+  busyTimeoutMs: 5,
+});
+
 const RETRYABLE_SQLITE_CODES = new Set([
   'SQLITE_BUSY',
   'SQLITE_BUSY_RECOVERY',

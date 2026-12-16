@@ -5,6 +5,7 @@ import type {
   TraceQualityCostCoverage,
   TraceQualityCostProvenance,
   TraceQualityCoverage,
+  TraceQualityLatencyCoverage,
   TraceQualityObservationRow,
   TraceQualityObservationType,
   TraceQualityPayloadPolicy,
@@ -780,6 +781,7 @@ export type EventCoverageInput = Pick<
   'tokens_in' | 'tokens_out' | 'cache_read_tokens' | 'cache_write_tokens' | 'cost_usd' | 'event_type' | 'tool_name'
 > & {
   cost_source?: string | null;
+  duration_ms?: number | null;
   status?: string | null;
   client_timestamp?: string | null;
   created_at?: string | null;
@@ -1049,6 +1051,20 @@ function deriveTimestampCoverageFromList(statuses: readonly TraceQualityTimestam
   return 'approximate';
 }
 
+function deriveLatencyCoverageForEvents(
+  events: readonly EventCoverageInput[],
+): TraceQualityLatencyCoverage {
+  if (events.length === 0) return 'unavailable';
+  let observed = 0;
+  for (const event of events) {
+    if (typeof event.duration_ms === 'number' && Number.isFinite(event.duration_ms)) {
+      observed += 1;
+    }
+  }
+  if (observed === 0) return 'unavailable';
+  return observed === events.length ? 'observed' : 'partial';
+}
+
 export function coverageForEvents(
   events: readonly EventCoverageInput[],
 ): TraceQualityCoverage {
@@ -1089,6 +1105,7 @@ export function coverageForEvents(
   );
   const timestampCoverage = deriveTimestampCoverageFromList(events.map(classifyEventTimestampCoverage));
   const toolOutcomeCoverage = deriveEventToolOutcomeCoverage(events);
+  const latencyCoverage = deriveLatencyCoverageForEvents(events);
 
   return {
     has_full_transcript: false,
@@ -1105,6 +1122,7 @@ export function coverageForEvents(
     cost_provenance: costProvenance,
     timestamp_coverage: timestampCoverage,
     tool_outcome_coverage: toolOutcomeCoverage,
+    latency_coverage: latencyCoverage,
     projection_source: 'events',
     projection_confidence: hasTokenUsage || hasCost ? 'medium' : 'low',
   };
@@ -1171,6 +1189,7 @@ function coverageForItems(
     cost_provenance: 'unavailable',
     timestamp_coverage: timestampCoverage,
     tool_outcome_coverage: toolOutcomeCoverage,
+    latency_coverage: 'unavailable',
     projection_source: source,
     projection_confidence: confidence === 'unknown' ? 'medium' : confidence,
   };
@@ -1217,6 +1236,7 @@ function coverageForMessages(
       recordedOutcomes,
       unrecordedResults,
     }),
+    latency_coverage: 'unavailable',
     projection_source: 'browsing_session',
     projection_confidence: confidence === 'unknown' ? 'medium' : confidence,
   };
