@@ -78,10 +78,9 @@ type FiltersSnapshot = {
 };
 
 class AnalyticsStore {
-  private readonly versions: Record<Exclude<PanelKey, 'git' | 'outcomeComparison' | ExportPanel>, number> = {
+  private readonly versions: Record<Exclude<PanelKey, 'git' | 'outcomeComparison' | 'context' | ExportPanel>, number> = {
     headlines: 0,
     depth: 0,
-    context: 0,
     delegation: 0,
     friction: 0,
     markers: 0,
@@ -100,6 +99,7 @@ class AnalyticsStore {
   };
   private exportSlices = $state<Partial<Record<ExportPanel, string>>>({});
   private readonly gitRequests = latestRequest();
+  private readonly contextRequests = latestRequest();
   private readonly outcomeComparisonRequests = latestRequest();
   private outcomeComparisonSlice: string | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -484,21 +484,19 @@ class AnalyticsStore {
   }
 
   async fetchContext(): Promise<void> {
-    const version = ++this.versions.context;
+    const isCurrent = this.contextRequests.begin();
     this.loading.context = true;
     this.errors.context = null;
     try {
       const result = await fetchAnalyticsContext(this.queryParams);
-      if (version !== this.versions.context) return;
+      if (!isCurrent()) return;
       this.context = result;
     } catch (err) {
-      if (version !== this.versions.context) return;
+      if (!isCurrent()) return;
       console.error('Failed to load context sizes:', err);
       this.errors.context = 'Failed to load context sizes.';
     } finally {
-      if (version === this.versions.context) {
-        this.loading.context = false;
-      }
+      if (isCurrent()) this.loading.context = false;
     }
   }
 
