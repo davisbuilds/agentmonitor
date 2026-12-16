@@ -323,8 +323,7 @@ const observedSessionsCte = `WITH browser AS (
       CASE WHEN b.started_at IS NOT NULL THEN 'projected_start' ELSE 'first_event' END AS time_basis,
       b.id IS NOT NULL AS has_browser_history, e.session_id IS NOT NULL AS has_events,
       COALESCE(e.has_usage, 0) AS has_usage,
-      (b.id IS NOT NULL AND ${analyticsCapabilityExpr('history', 'b')} != 'none'
-        AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = b.id)) AS transcript_available,
+      (b.id IS NOT NULL AND ${hasTranscriptHistoryCondition('b')}) AS transcript_available,
       b.integration_mode, b.fidelity
     FROM identities i
     LEFT JOIN browser b ON b.agent = i.agent AND b.session_id = i.session_id
@@ -687,7 +686,11 @@ export function listLiveSessions(params: LiveSessionsListParams = {}): LiveSessi
 export function getLiveSession(id: string): LiveSessionRow | undefined {
   const db = getDb();
   const row = db.prepare('SELECT * FROM browsing_sessions WHERE id = ?').get(id) as BrowsingSessionDbRow | undefined;
-  return row ? mapBrowsingSessionRow(row) : undefined;
+  if (!row) return undefined;
+  return {
+    ...mapBrowsingSessionRow(row),
+    trace_coverage: lookupSessionTraceCoverage(id),
+  };
 }
 
 export function getSessionTurns(sessionId: string): LiveTurnRow[] {
@@ -1225,7 +1228,7 @@ function analyticsFidelityExpr(alias?: string): string {
   return `CASE
     WHEN ${fidelityColumn} = 'full' THEN 'full'
     WHEN ${fidelityColumn} = 'summary' THEN 'summary'
-    WHEN ${integrationModeColumn} IN ('claude-jsonl', 'codex-jsonl') THEN 'full'
+    WHEN ${integrationModeColumn} IN ('claude-jsonl', 'codex-jsonl', 'antigravity-transcript') THEN 'full'
     ELSE 'unknown'
   END`;
 }
@@ -1240,11 +1243,22 @@ function analyticsCapabilityExpr(
   return `COALESCE(
     json_extract(${capabilitiesColumn}, '$.${capability}'),
     CASE
-      WHEN ${integrationModeColumn} IN ('claude-jsonl', 'codex-jsonl') OR ${fidelityColumn} = 'full' THEN 'full'
+      WHEN ${integrationModeColumn} IN ('claude-jsonl', 'codex-jsonl', 'antigravity-transcript') OR ${fidelityColumn} = 'full' THEN 'full'
       WHEN ${fidelityColumn} = 'summary' THEN 'none'
       ELSE 'unknown'
     END
   )`;
+}
+
+function hasTranscriptHistoryCondition(alias?: string): string {
+  const idCol = qualifyColumn(alias, 'id');
+  const agentCol = qualifyColumn(alias, 'agent');
+  const modeCol = qualifyColumn(alias, 'integration_mode');
+  const fidelityCol = qualifyColumn(alias, 'fidelity');
+  return `${analyticsCapabilityExpr('history', alias)} != 'none'
+    AND COALESCE(${modeCol}, '') != 'antigravity-sqlite'
+    AND NOT (${agentCol} = 'antigravity' AND ${fidelityCol} = 'summary' AND COALESCE(${modeCol}, '') != 'antigravity-transcript')
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = ${idCol})`;
 }
 
 function toolAnalyticsCapableCondition(alias?: string): string {
@@ -1568,6 +1582,21 @@ export function getMonitorToolStats(params: UsageParams = {}): MonitorToolStat[]
 
 export const MONITOR_SESSIONS_MAX_LIMIT = 500;
 
+const MONITOR_FILE_EDIT_TOOLS = [
+  'Edit', 'Write', 'MultiEdit', 'apply_patch', 'write_stdin',
+  'edit_file', 'write_file', 'write_to_file', 'replace_file_content',
+  'multi_replace_file_content', 'file_change', 'code_action',
+] as const;
+
+function monitorEditedFilePathExpr(alias: string): string {
+  return `COALESCE(
+    NULLIF(json_extract(${alias}.metadata, '$.file_path'), ''),
+    NULLIF(json_extract(${alias}.metadata, '$.Path'), ''),
+    NULLIF(json_extract(${alias}.metadata, '$.TargetFile'), ''),
+    NULLIF(json_extract(${alias}.metadata, '$.AbsolutePath'), '')
+  )`;
+}
+
 const MONITOR_BROWSING_COLUMNS = `
       bs.title AS title,
       bs.first_message AS first_message,
@@ -1656,9 +1685,8 @@ export function listMonitorSessions(params: MonitorSessionsParams = {}): { sessi
         SUM(CASE WHEN ${countedUsage} THEN e.cost_usd END) AS total_cost_usd,
         COUNT(DISTINCT CASE
           WHEN json_valid(e.metadata) = 1
-            AND e.tool_name IN ('Edit', 'Write', 'MultiEdit', 'apply_patch', 'write_stdin')
-            AND json_extract(e.metadata, '$.file_path') IS NOT NULL
-          THEN json_extract(e.metadata, '$.file_path')
+            AND e.tool_name IN (${sqlStringList(MONITOR_FILE_EDIT_TOOLS)})
+          THEN ${monitorEditedFilePathExpr('e')}
         END) AS files_edited,
         SUM(CASE
           WHEN json_valid(e.metadata) = 1 AND json_extract(e.metadata, '$.lines_added') IS NOT NULL
@@ -1967,7 +1995,7 @@ export function getMonitorSessionWithEvents(sessionId: string, eventLimit = 10):
       COALESCE((SELECT SUM(e.tokens_in) FROM events e WHERE e.session_id = s.id AND ${countedUsage}), 0) as tokens_in,
       COALESCE((SELECT SUM(e.tokens_out) FROM events e WHERE e.session_id = s.id AND ${countedUsage}), 0) as tokens_out,
       COALESCE((SELECT SUM(e.cost_usd) FROM events e WHERE e.session_id = s.id AND ${countedUsage}), 0) as total_cost_usd,
-      COALESCE((SELECT COUNT(DISTINCT json_extract(e.metadata, '$.file_path')) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND e.tool_name IN ('Edit', 'Write', 'MultiEdit', 'apply_patch', 'write_stdin') AND json_extract(e.metadata, '$.file_path') IS NOT NULL), 0) as files_edited,
+      COALESCE((SELECT COUNT(DISTINCT ${monitorEditedFilePathExpr('e')}) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND e.tool_name IN (${sqlStringList(MONITOR_FILE_EDIT_TOOLS)}) AND ${monitorEditedFilePathExpr('e')} IS NOT NULL), 0) as files_edited,
       COALESCE((SELECT SUM(CAST(json_extract(e.metadata, '$.lines_added') AS INTEGER)) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND json_extract(e.metadata, '$.lines_added') IS NOT NULL), 0) as lines_added,
       COALESCE((SELECT SUM(CAST(json_extract(e.metadata, '$.lines_removed') AS INTEGER)) FROM events e WHERE e.session_id = s.id AND json_valid(e.metadata) = 1 AND json_extract(e.metadata, '$.lines_removed') IS NOT NULL), 0) as lines_removed,
       ${MONITOR_BROWSING_COLUMNS}
@@ -2584,8 +2612,7 @@ export function getAnalyticsHeadlines(params: AnalyticsParams = {}): AnalyticsHe
 function transcriptSessionKeys(): Set<string> {
   return new Set((getDb().prepare(`
     SELECT b.id FROM browsing_sessions b
-    WHERE ${analyticsCapabilityExpr('history', 'b')} != 'none'
-      AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = b.id)
+    WHERE ${hasTranscriptHistoryCondition('b')}
   `).all() as Array<{ id: string }>).map(row => row.id.toLowerCase()));
 }
 
@@ -2917,6 +2944,91 @@ interface GitToolCall extends CommitCall {
   first_message: string | null;
 }
 
+const ANTIGRAVITY_BACKGROUND_TASK_ID = /Tool is running as a background task with task id:\s*"?([A-Za-z0-9][A-Za-z0-9_.:-]*)"?/gi;
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function antigravityBackgroundTaskIds(text: string): string[] {
+  const ids = new Set<string>();
+  for (const match of text.matchAll(ANTIGRAVITY_BACKGROUND_TASK_ID)) {
+    const cleaned = match[1].replace(/\.+$/, '');
+    if (cleaned) ids.add(cleaned);
+  }
+  return [...ids];
+}
+
+function isAntigravityStillRunningText(text: string): boolean {
+  return text.includes('Tool is running as a background task')
+    || /^\s*Status:\s*RUNNING\b/im.test(text)
+    || /"status"\s*:\s*"running"/i.test(text)
+    || /\b(?:command|task) is still running\b/i.test(text);
+}
+
+function isAntigravityBackgroundFailureText(text: string): boolean {
+  return hasAntigravityNonZeroExit(text)
+    || /\bexit(?:ed with)?\s+code[:\s]+(?!0\b)-?\d+/i.test(text)
+    || /^\s*Status:\s*(?:ERROR|FAILED|FAILURE|KILLED|CANCELLED|CANCELED)\b/im.test(text)
+    || /"status"\s*:\s*"(?:error|failed|failure|killed|cancelled|canceled)"/i.test(text)
+    || /\bnothing to commit\b/i.test(text);
+}
+
+function pollsAntigravityTask(toolName: string, input: string, taskId: string): boolean {
+  if (toolName !== 'command_status' && toolName !== 'manage_task') return false;
+  try {
+    const parsed = JSON.parse(input) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (toolName === 'manage_task') {
+        const action = record['Action'] ?? record['action'];
+        if (typeof action === 'string' && action.toLowerCase() !== 'status') return false;
+      }
+      for (const key of ['TaskId', 'taskId', 'task_id', 'CommandId', 'commandId', 'command_id', 'id']) {
+        if (record[key] === taskId) return true;
+      }
+      return false;
+    }
+  } catch {
+    const escaped = escapeRegexLiteral(taskId);
+    return new RegExp(`"(?:TaskId|taskId|task_id|CommandId|commandId|command_id|id)"\\s*:\\s*"${escaped}"`).test(input);
+  }
+  return false;
+}
+
+function extractMessageText(content: string): string {
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    if (typeof parsed === 'string') return parsed;
+    if (Array.isArray(parsed)) {
+      return parsed
+        .map(block => (block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string'
+          ? (block as { text: string }).text
+          : ''))
+        .filter(Boolean)
+        .join('\n');
+    }
+  } catch {
+    return content;
+  }
+  return content;
+}
+
+function extractAntigravityTaskCompletionResults(text: string, taskId: string): string[] {
+  const escaped = escapeRegexLiteral(taskId);
+  const pattern = new RegExp(`Task id ["']?${escaped}["']?\\s+finished with result:\\s*`, 'gi');
+  const boundary = /(?:\r?\n|^)\s*(?:Task id ["']?[A-Za-z0-9][A-Za-z0-9_.:-]*["']?\s+finished with result:|<\/SYSTEM_MESSAGE>)/i;
+  const results: string[] = [];
+  for (const match of text.matchAll(pattern)) {
+    const start = (match.index ?? 0) + match[0].length;
+    const rest = text.slice(start);
+    const nextBoundary = boundary.exec(rest);
+    const chunk = (nextBoundary ? rest.slice(0, nextBoundary.index) : rest).trim();
+    if (chunk) results.push(chunk);
+  }
+  return results;
+}
+
 /**
  * The `git commit` and `gh pr create` calls made between two instants, each
  * with its result, read from the session's items under the call's id on the
@@ -3028,22 +3140,107 @@ function gitToolCalls(
   };
   const resultOf = (sessionId: string, toolUseId: string | null, agent?: string): string =>
     resultInfoOf(sessionId, toolUseId, agent)?.payload ?? '';
-  const hasConfirmingAntigravityResult = (info: { status: string | null; payload: string } | null): boolean => {
-    if (!info || info.status !== 'success') return false;
-    let text: string;
+  const extractAntigravityResult = (info: { status: string | null; payload: string } | null): { status: string | null; text: string; isError: boolean } | null => {
+    if (!info) return null;
     try {
-      const parsed = JSON.parse(info.payload) as { content?: unknown; is_error?: unknown };
-      if (parsed.is_error === true) return false;
-      text = typeof parsed.content === 'string' ? parsed.content : '';
+      const parsed = JSON.parse(info.payload) as { content?: unknown; output?: unknown; is_error?: unknown };
+      const text = typeof parsed.content === 'string'
+        ? parsed.content
+        : typeof parsed.output === 'string'
+          ? parsed.output
+          : '';
+      return { status: info.status, text, isError: parsed.is_error === true || info.status === 'error' };
     } catch {
-      text = info.payload;
+      return { status: info.status, text: info.payload, isError: info.status === 'error' };
     }
-    const trimmed = text.trim();
+  };
+  const hasConfirmingAntigravityResult = (info: { status: string | null; payload: string } | null): boolean => {
+    const extracted = extractAntigravityResult(info);
+    if (!extracted || extracted.status !== 'success' || extracted.isError) return false;
+    const trimmed = extracted.text.trim();
     if (!trimmed) return false;
     if (trimmed.includes('Tool is running as a background task')) return false;
     if (hasAntigravityNonZeroExit(trimmed)) return false;
     if (/\bnothing to commit\b/i.test(trimmed)) return false;
     return true;
+  };
+  const antigravityPollRows = db.prepare(`
+    SELECT tc.tool_name, tc.input_json, tc.tool_use_id, m.timestamp FROM tool_calls tc JOIN messages m ON m.id = tc.message_id
+    WHERE tc.session_id = ? AND tc.tool_name IN ('command_status', 'manage_task')
+      AND m.timestamp IS NOT NULL AND julianday(m.timestamp) >= julianday(?) AND julianday(m.timestamp) <= julianday(?)
+    ORDER BY julianday(m.timestamp), tc.id
+  `);
+  const antigravityPollsBySession = new Map<string, Array<{ tool_name: string; input: string; tool_use_id: string | null; at: number }>>();
+  const antigravityPollsOf = (sessionId: string) => {
+    let found = antigravityPollsBySession.get(sessionId);
+    if (!found) {
+      const rows = antigravityPollRows.all(sessionId, from, new Date(toMs + PROCESS_POLL_WINDOW_MS).toISOString()) as Array<{
+        tool_name: string; input_json: string | null; tool_use_id: string | null; timestamp: string;
+      }>;
+      found = rows.map(row => ({ tool_name: row.tool_name, input: row.input_json ?? '', tool_use_id: row.tool_use_id, at: Date.parse(row.timestamp) }));
+      antigravityPollsBySession.set(sessionId, found);
+    }
+    return found;
+  };
+  const antigravityCompletionRows = db.prepare(`
+    SELECT m.content, m.timestamp FROM messages m
+    WHERE m.session_id = ? AND m.role IN ('system', 'user') AND m.content LIKE '%finished with result:%'
+      AND m.timestamp IS NOT NULL AND julianday(m.timestamp) >= julianday(?) AND julianday(m.timestamp) <= julianday(?)
+    ORDER BY julianday(m.timestamp), m.ordinal, m.id
+  `);
+  const antigravityCompletionsBySession = new Map<string, Array<{ text: string; at: number }>>();
+  const antigravityCompletionsOf = (sessionId: string) => {
+    let found = antigravityCompletionsBySession.get(sessionId);
+    if (!found) {
+      const rows = antigravityCompletionRows.all(sessionId, from, new Date(toMs + PROCESS_POLL_WINDOW_MS).toISOString()) as Array<{
+        content: string; timestamp: string;
+      }>;
+      found = rows.map(row => ({ text: extractMessageText(row.content), at: Date.parse(row.timestamp) }));
+      antigravityCompletionsBySession.set(sessionId, found);
+    }
+    return found;
+  };
+  const resolveAntigravityResult = (
+    sessionId: string,
+    at: number,
+    info: { status: string | null; payload: string } | null,
+  ): string | null => {
+    if (hasConfirmingAntigravityResult(info)) return info!.payload;
+    const extracted = extractAntigravityResult(info);
+    if (!extracted || extracted.isError) return null;
+    const taskIds = antigravityBackgroundTaskIds(extracted.text);
+    if (taskIds.length === 0) return null;
+
+    let failed = false;
+    const confirmingOutputs: string[] = [];
+    for (const poll of antigravityPollsOf(sessionId)) {
+      if (poll.at < at || poll.at > at + PROCESS_POLL_WINDOW_MS) continue;
+      if (!taskIds.some(taskId => pollsAntigravityTask(poll.tool_name, poll.input, taskId))) continue;
+      const pollExtracted = extractAntigravityResult(resultInfoOf(sessionId, poll.tool_use_id, 'antigravity'));
+      if (!pollExtracted) continue;
+      if (pollExtracted.isError || isAntigravityBackgroundFailureText(pollExtracted.text)) {
+        failed = true;
+        continue;
+      }
+      const trimmed = pollExtracted.text.trim();
+      if (pollExtracted.status !== 'success' || !trimmed || isAntigravityStillRunningText(trimmed)) continue;
+      confirmingOutputs.push(trimmed);
+    }
+    for (const msg of antigravityCompletionsOf(sessionId)) {
+      if (msg.at < at || msg.at > at + PROCESS_POLL_WINDOW_MS) continue;
+      for (const taskId of taskIds) {
+        for (const chunk of extractAntigravityTaskCompletionResults(msg.text, taskId)) {
+          if (isAntigravityBackgroundFailureText(chunk)) {
+            failed = true;
+            continue;
+          }
+          if (!chunk || isAntigravityStillRunningText(chunk)) continue;
+          confirmingOutputs.push(chunk);
+        }
+      }
+    }
+    if (failed || confirmingOutputs.length === 0) return null;
+    return JSON.stringify({ content: confirmingOutputs.join('\n') });
   };
   const pollRows = db.prepare(`
     SELECT tc.tool_name, tc.input_json, tc.tool_use_id, m.timestamp FROM tool_calls tc JOIN messages m ON m.id = tc.message_id
@@ -3087,8 +3284,12 @@ function gitToolCalls(
   for (const row of rows) {
     const at = Date.parse(row.timestamp);
     const info = resultInfoOf(row.session_id, row.tool_use_id, row.agent);
-    if (row.agent === 'antigravity' && !hasConfirmingAntigravityResult(info)) continue;
-    const own = info?.payload ?? '';
+    let own = info?.payload ?? '';
+    if (row.agent === 'antigravity') {
+      const resolved = resolveAntigravityResult(row.session_id, at, info);
+      if (resolved === null) continue;
+      own = resolved;
+    }
     const call: GitToolCall = {
       session_id: row.session_id,
       agent: row.agent,
@@ -3798,9 +3999,9 @@ export function getOutcomeComparison(
  *   days, by the events' own times: a model tried once is not a change.
  *   Benchmark runs, Codex's internal auto-review model, and Claude Code's
  *   `<synthetic>` notices (local errors and rate limits) are left out.
- * - A project's commits on one day that changed an AGENTS.md or CLAUDE.md, at
- *   any depth, merges left out; one marker per project and day, so a branch
- *   commit and its squash on the same day count once.
+ * - A project's commits on one day that changed an AGENTS.md, CLAUDE.md, or
+ *   GEMINI.md, at any depth, merges left out; one marker per project and day, so
+ *   a branch commit and its squash on the same day count once.
  * A model applies to every project, and instructions to every agent, so the
  * project filter narrows only instructions and the agent filter only models.
  */
@@ -3838,7 +4039,7 @@ export function getAnalyticsChangeMarkers(params: AnalyticsParams = {}): Analyti
     SELECT c.repo_root, c.sha, c.authored_at, c.subject, j.value AS file
     FROM git_commits c, json_each(c.files_json) j
     WHERE c.is_merge = 0 AND c.authored_at >= ? AND c.authored_at < ?
-      AND (j.value IN ('AGENTS.md', 'CLAUDE.md') OR j.value LIKE '%/AGENTS.md' OR j.value LIKE '%/CLAUDE.md')
+      AND (j.value IN ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md') OR j.value LIKE '%/AGENTS.md' OR j.value LIKE '%/CLAUDE.md' OR j.value LIKE '%/GEMINI.md')
     ORDER BY c.authored_at, c.sha, j.value
   `).all(from, to) as Array<{ repo_root: string; sha: string; authored_at: string; subject: string | null; file: string }>;
   const byProjectDay = new Map<string, Extract<ChangeMarker, { kind: 'instructions' }>>();

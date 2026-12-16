@@ -18,6 +18,7 @@ let initSchema: typeof import('../src/db/schema.js').initSchema;
 let getProviderQuotas: typeof import('../src/db/queries.js').getProviderQuotas;
 let getLiveSession: typeof import('../src/db/v2-queries.js').getLiveSession;
 let upsertProjectedSessionSnapshot: typeof import('../src/live/projector.js').upsertProjectedSessionSnapshot;
+let inferProjectionCapabilities: typeof import('../src/live/projector.js').inferProjectionCapabilities;
 let syncAntigravitySessionFileDetailed: typeof import('../src/watcher/index.js').syncAntigravitySessionFileDetailed;
 let parseAntigravitySessions: typeof import('../src/parser/antigravity-sessions.js').parseAntigravitySessions;
 let syncAntigravityLiveSession: typeof import('../src/live/antigravity-adapter.js').syncAntigravityLiveSession;
@@ -67,7 +68,7 @@ before(async () => {
   ({ initSchema } = await import('../src/db/schema.js'));
   ({ getProviderQuotas } = await import('../src/db/queries.js'));
   ({ getLiveSession } = await import('../src/db/v2-queries.js'));
-  ({ upsertProjectedSessionSnapshot } = await import('../src/live/projector.js'));
+  ({ upsertProjectedSessionSnapshot, inferProjectionCapabilities } = await import('../src/live/projector.js'));
   ({ syncAntigravitySessionFileDetailed } = await import('../src/watcher/index.js'));
   ({ parseAntigravitySessions } = await import('../src/parser/antigravity-sessions.js'));
   ({ syncAntigravityLiveSession } = await import('../src/live/antigravity-adapter.js'));
@@ -429,5 +430,129 @@ describe('Antigravity statusline bridge', () => {
     });
     assert.equal(advRes.status, 202);
     assert.equal(getLiveSession('agr-linear-slash-1')?.project, 'trailing-proj');
+  });
+
+  test('persists cwd from statusline payloads without clobbering existing cwd, protects live_status and monotonic last_item_at on older snapshot syncs, and infers full capabilities for antigravity-transcript', async () => {
+    const res1 = await postStatusline({
+      conversation_id: 'agr-cwd-project-dir',
+      workspace: { project_dir: '/Users/example/Dev/proj-from-project-dir', current_dir: '/Users/example/Dev/sub' },
+      context_window: { total_input_tokens: 12_000, context_window_size: 1_048_576 },
+    });
+    assert.equal(res1.status, 202);
+    const cwd1 = (getDb().prepare('SELECT cwd FROM browsing_sessions WHERE id = ?').get('agr-cwd-project-dir') as { cwd: string | null }).cwd;
+    assert.equal(cwd1, '/Users/example/Dev/proj-from-project-dir');
+
+    const res2 = await postStatusline({
+      conversation_id: 'agr-cwd-current-dir',
+      workspace: { current_dir: '/Users/example/Dev/proj-from-current-dir' },
+      context_window: { total_input_tokens: 12_000, context_window_size: 1_048_576 },
+    });
+    assert.equal(res2.status, 202);
+    const cwd2 = (getDb().prepare('SELECT cwd FROM browsing_sessions WHERE id = ?').get('agr-cwd-current-dir') as { cwd: string | null }).cwd;
+    assert.equal(cwd2, '/Users/example/Dev/proj-from-current-dir');
+
+    const res3 = await postStatusline({
+      conversation_id: 'agr-cwd-top-level',
+      cwd: '/Users/example/Dev/proj-from-cwd',
+      context_window: { total_input_tokens: 12_000, context_window_size: 1_048_576 },
+    });
+    assert.equal(res3.status, 202);
+    const cwd3 = (getDb().prepare('SELECT cwd FROM browsing_sessions WHERE id = ?').get('agr-cwd-top-level') as { cwd: string | null }).cwd;
+    assert.equal(cwd3, '/Users/example/Dev/proj-from-cwd');
+
+    const resNullCwd = await postStatusline({
+      conversation_id: 'agr-cwd-project-dir',
+      context_window: { total_input_tokens: 15_000, context_window_size: 1_048_576 },
+    });
+    assert.equal(resNullCwd.status, 202);
+    const cwdAfterNull = (getDb().prepare('SELECT cwd FROM browsing_sessions WHERE id = ?').get('agr-cwd-project-dir') as { cwd: string | null }).cwd;
+    assert.equal(cwdAfterNull, '/Users/example/Dev/proj-from-project-dir');
+
+    const beforeSync = getDb().prepare('SELECT live_status, last_item_at FROM browsing_sessions WHERE id = ?').get('agr-cwd-project-dir') as {
+      live_status: string | null;
+      last_item_at: string | null;
+    };
+    assert.equal(beforeSync.live_status, 'live');
+    assert.ok(beforeSync.last_item_at);
+
+    const olderIso = '2025-01-01T00:00:00.000Z';
+    upsertProjectedSessionSnapshot(getDb(), {
+      id: 'agr-cwd-project-dir',
+      agent: 'antigravity',
+      project: 'proj-from-project-dir',
+      first_message: 'Older snapshot',
+      started_at: olderIso,
+      ended_at: olderIso,
+      message_count: 5,
+      user_message_count: 2,
+      live_status: 'ended',
+      last_item_at: olderIso,
+    }, {
+      integration_mode: 'antigravity-sqlite',
+      fidelity: 'summary',
+      capabilities: { history: 'summary', search: 'summary', tool_analytics: 'summary', live_items: 'summary' },
+    });
+
+    const afterOlderSync = getDb().prepare('SELECT live_status, last_item_at FROM browsing_sessions WHERE id = ?').get('agr-cwd-project-dir') as {
+      live_status: string | null;
+      last_item_at: string | null;
+    };
+    assert.equal(afterOlderSync.live_status, 'live');
+    assert.equal(afterOlderSync.last_item_at, beforeSync.last_item_at);
+
+    const activeOlderIso = new Date(Date.now() - 8 * 60_000).toISOString();
+    upsertProjectedSessionSnapshot(getDb(), {
+      id: 'agr-cwd-project-dir',
+      agent: 'antigravity',
+      project: 'proj-from-project-dir',
+      first_message: 'Older active snapshot',
+      started_at: olderIso,
+      ended_at: activeOlderIso,
+      message_count: 5,
+      user_message_count: 2,
+      live_status: 'active',
+      last_item_at: activeOlderIso,
+    }, {
+      integration_mode: 'antigravity-sqlite',
+      fidelity: 'summary',
+      capabilities: { history: 'summary', search: 'summary', tool_analytics: 'summary', live_items: 'summary' },
+    });
+
+    const afterOlderActiveSync = getDb().prepare('SELECT live_status, last_item_at FROM browsing_sessions WHERE id = ?').get('agr-cwd-project-dir') as {
+      live_status: string | null;
+      last_item_at: string | null;
+    };
+    assert.equal(afterOlderActiveSync.live_status, 'live');
+    assert.equal(afterOlderActiveSync.last_item_at, beforeSync.last_item_at);
+
+    const newerIso = new Date(Date.now() + 60_000).toISOString();
+    upsertProjectedSessionSnapshot(getDb(), {
+      id: 'agr-cwd-project-dir',
+      agent: 'antigravity',
+      project: 'proj-from-project-dir',
+      first_message: 'Newer snapshot',
+      started_at: olderIso,
+      ended_at: newerIso,
+      message_count: 6,
+      user_message_count: 2,
+      live_status: 'active',
+      last_item_at: newerIso,
+    }, {
+      integration_mode: 'antigravity-transcript',
+      fidelity: 'full',
+      capabilities: { history: 'full', search: 'full', tool_analytics: 'full', live_items: 'full' },
+    });
+
+    const afterNewerSync = getDb().prepare('SELECT live_status, last_item_at FROM browsing_sessions WHERE id = ?').get('agr-cwd-project-dir') as {
+      live_status: string | null;
+      last_item_at: string | null;
+    };
+    assert.equal(afterNewerSync.live_status, 'active');
+    assert.equal(afterNewerSync.last_item_at, newerIso);
+
+    assert.deepEqual(
+      inferProjectionCapabilities({ integration_mode: 'antigravity-transcript' }),
+      { history: 'full', search: 'full', tool_analytics: 'full', live_items: 'full' },
+    );
   });
 });

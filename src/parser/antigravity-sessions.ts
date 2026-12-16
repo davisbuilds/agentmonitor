@@ -11,8 +11,22 @@ import {
   unavailableSkillContext,
   type ParsedSkillContext,
 } from '../skills/context-observations.js';
-import { categorizeAntigravityToolName } from './antigravity-transcript.js';
+import { isAntigravityShellExitTool } from '../skills/invocation-detection.js';
+import {
+  categorizeAntigravityToolName,
+  cleanAntigravitySummaryText,
+  matchAntigravityPendingToolCall,
+  type AntigravityPendingToolCall,
+} from './antigravity-transcript.js';
 import type { ContentBlock, ParsedMessage, ParsedSession, ParsedToolCall } from './claude-code.js';
+
+const STEP_STATUS_DONE = 3;
+const STEP_STATUS_ERROR = 7;
+
+const SYSTEM_STEP_KINDS = new Set([
+  'system_message',
+  'directory_rules',
+]);
 
 const iso = (ms: number | undefined): string | null => (ms === undefined ? null : new Date(ms).toISOString());
 
@@ -26,6 +40,60 @@ function maxIso(a: string | null, b: string | null): string | null {
   return a > b ? a : b;
 }
 
+function isToolSummaryStep(step: AntigravityStepRecord, eventType: string): boolean {
+  return (step.envelope.kind === 'generic' && Boolean(step.toolCall?.name))
+    || eventType === 'tool_use'
+    || eventType === 'file_change'
+    || eventType === 'git_commit';
+}
+
+function parseSummaryToolInput(argumentsJson: string | undefined): unknown {
+  if (!argumentsJson) return null;
+  try {
+    return JSON.parse(argumentsJson) as unknown;
+  } catch {
+    return argumentsJson;
+  }
+}
+
+function buildSummaryToolResultBlock(
+  step: AntigravityStepRecord,
+  toolName: string,
+  toolUseId: string | undefined,
+  timestamp: string | null,
+): ContentBlock {
+  const isError = step.status === STEP_STATUS_ERROR
+    || step.envelope.status === STEP_STATUS_ERROR
+    || step.envelope.hasError;
+  const isDone = step.status === STEP_STATUS_DONE || step.envelope.status === STEP_STATUS_DONE;
+
+  if (isError) {
+    return {
+      type: 'tool_result',
+      ...(toolUseId ? { tool_use_id: toolUseId } : {}),
+      content: '',
+      is_error: true,
+      ...(timestamp ? { timestamp } : {}),
+    };
+  }
+  if (isDone && !isAntigravityShellExitTool(toolName)) {
+    return {
+      type: 'tool_result',
+      ...(toolUseId ? { tool_use_id: toolUseId } : {}),
+      content: '',
+      is_error: false,
+      ...(timestamp ? { timestamp } : {}),
+    };
+  }
+  return {
+    type: 'tool_result',
+    ...(toolUseId ? { tool_use_id: toolUseId } : {}),
+    content: '',
+    outcome: 'unrecorded',
+    ...(timestamp ? { timestamp } : {}),
+  };
+}
+
 function stepRowToSummaryEntry(
   sessionId: string,
   step: AntigravityStepRecord,
@@ -37,49 +105,39 @@ function stepRowToSummaryEntry(
   label: string;
 } {
   const { type, toolName } = stepKindToEvent(step.envelope.kind);
-  const role = type === 'user_prompt' ? 'user' : 'assistant';
+  const role = type === 'user_prompt'
+    ? 'user'
+    : type === 'error'
+      ? 'error'
+      : step.envelope.kind && SYSTEM_STEP_KINDS.has(step.envelope.kind)
+        ? 'system'
+        : 'assistant';
   const timestamp = iso(step.timestampMs);
   const label = stepLabel(step.envelope.kind);
 
   let blocks: ContentBlock[];
   let hasToolUse = 0;
   let toolCall: ParsedToolCall | null = null;
-  if (step.envelope.kind === 'generic' && step.toolCall?.name) {
-    const name = step.toolCall.name;
-    let parsedInput: unknown = null;
-    if (step.toolCall.argumentsJson) {
-      try {
-        parsedInput = JSON.parse(step.toolCall.argumentsJson);
-      } catch {
-        parsedInput = step.toolCall.argumentsJson;
-      }
-    }
-    blocks = [{
-      type: 'tool_use',
-      ...(step.toolCall.id ? { id: step.toolCall.id } : {}),
-      name,
-      input: parsedInput,
-    }];
+  if (isToolSummaryStep(step, type)) {
+    const name = step.toolCall?.name ?? toolName ?? step.envelope.kind ?? 'tool';
+    const parsedInput = parseSummaryToolInput(step.toolCall?.argumentsJson);
+    const toolUseId = step.toolCall?.id ?? `antigravity:step:${step.idx}`;
+    blocks = [
+      {
+        type: 'tool_use',
+        id: toolUseId,
+        name,
+        input: parsedInput,
+      },
+      buildSummaryToolResultBlock(step, name, toolUseId, timestamp),
+    ];
     hasToolUse = 1;
     toolCall = {
       session_id: sessionId,
       tool_name: name,
       category: categorizeAntigravityToolName(name),
-      tool_use_id: step.toolCall.id ?? null,
-      input_json: step.toolCall.argumentsJson ?? null,
-      subagent_session_id: null,
-      message_ordinal: ordinal,
-    };
-  } else if (type === 'tool_use') {
-    const name = toolName ?? step.envelope.kind ?? 'tool';
-    blocks = [{ type: 'tool_use', name, input: null }];
-    hasToolUse = 1;
-    toolCall = {
-      session_id: sessionId,
-      tool_name: name,
-      category: categorizeAntigravityToolName(name),
-      tool_use_id: null,
-      input_json: null,
+      tool_use_id: toolUseId,
+      input_json: step.toolCall?.argumentsJson ?? null,
       subagent_session_id: null,
       message_ordinal: ordinal,
     };
@@ -105,6 +163,22 @@ function stepRowToSummaryEntry(
   };
 }
 
+interface TrailingStepContext {
+  pendingCalls: readonly AntigravityPendingToolCall[];
+  lateNativePendingCalls: readonly AntigravityPendingToolCall[];
+  emittedToolCallIds: ReadonlySet<string>;
+}
+
+function archiveTrailingPending(
+  pending: AntigravityPendingToolCall[],
+  lateNative: Map<string, AntigravityPendingToolCall>,
+): void {
+  for (const call of pending) {
+    if (call.nativeId) lateNative.set(call.nativeId, call);
+  }
+  pending.length = 0;
+}
+
 function appendStepSummaryRows(
   sessionId: string,
   steps: readonly AntigravityStepRecord[],
@@ -112,6 +186,7 @@ function appendStepSummaryRows(
   toolCalls: ParsedToolCall[],
   initialUserMessage: string | null,
   initialUserCount: number,
+  trailingContext?: TrailingStepContext,
 ): {
   firstUserMessage: string | null;
   userMessageCount: number;
@@ -125,7 +200,62 @@ function appendStepSummaryRows(
   let firstUserMessage = initialUserMessage;
   let userMessageCount = initialUserCount;
 
+  const pendingCalls = trailingContext ? [...trailingContext.pendingCalls] : [];
+  const lateNative = new Map<string, AntigravityPendingToolCall>();
+  if (trailingContext) {
+    for (const call of trailingContext.lateNativePendingCalls) {
+      if (call.nativeId) lateNative.set(call.nativeId, call);
+    }
+  }
+  let seenTrailingPlanner = false;
+
   for (const step of steps) {
+    if (trailingContext) {
+      const { type, toolName } = stepKindToEvent(step.envelope.kind);
+      if (step.envelope.kind === 'planner_response') {
+        seenTrailingPlanner = true;
+        archiveTrailingPending(pendingCalls, lateNative);
+      } else if (type === 'user_prompt' || type === 'error') {
+        archiveTrailingPending(pendingCalls, lateNative);
+      } else if (!seenTrailingPlanner && isToolSummaryStep(step, type)) {
+        const stepCallId = step.toolCall?.id;
+        const hasTranscriptCall = pendingCalls.length > 0
+          || Boolean(stepCallId && (lateNative.has(stepCallId) || trailingContext.emittedToolCallIds.has(stepCallId)));
+        if (hasTranscriptCall) {
+          const isError = step.status === STEP_STATUS_ERROR
+            || step.envelope.status === STEP_STATUS_ERROR
+            || step.envelope.hasError;
+          const isDone = step.status === STEP_STATUS_DONE || step.envelope.status === STEP_STATUS_DONE;
+          const isRunning = !isError && !isDone;
+          const matched = matchAntigravityPendingToolCall(
+            pendingCalls,
+            lateNative,
+            {},
+            (step.envelope.kind ?? '').toUpperCase(),
+            step.toolCall,
+            !isRunning,
+          );
+          const matchedId = matched?.id
+            ?? (stepCallId && trailingContext.emittedToolCallIds.has(stepCallId) ? stepCallId : undefined);
+          const resolvedToolName = matched?.name ?? step.toolCall?.name ?? toolName ?? step.envelope.kind ?? 'tool';
+          const timestamp = iso(step.timestampMs);
+          const block = buildSummaryToolResultBlock(step, resolvedToolName, matchedId, timestamp);
+          const content = JSON.stringify([block]);
+          messages.push({
+            session_id: sessionId,
+            ordinal: messages.length,
+            role: 'user',
+            content,
+            timestamp,
+            has_thinking: 0,
+            has_tool_use: 0,
+            content_length: content.length,
+          });
+          continue;
+        }
+      }
+    }
+
     const entry = stepRowToSummaryEntry(sessionId, step, messages.length);
     messages.push(entry.message);
     if (entry.toolCall) toolCalls.push(entry.toolCall);
@@ -153,6 +283,7 @@ function emptySession(sessionId: string): ParsedSession {
       user_message_count: 0,
       parent_session_id: null,
       relationship_type: null,
+      agent_handle: null,
       integration_mode: 'antigravity-sqlite',
       fidelity: 'summary',
     },
@@ -176,6 +307,10 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
   }
 
   const projectIdentity = projectIdentityFromCwd(summary?.cwd);
+  const summaryTitle = cleanAntigravitySummaryText(summary?.title);
+  const summaryPreview = summary?.title ? null : cleanAntigravitySummaryText(summary?.firstMessage);
+  const agentHandle = summary?.agentName ?? null;
+
   const skillContext: ParsedSkillContext = transcript
     ? {
         projectIdentity,
@@ -206,6 +341,9 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
   if (transcript) {
     const messages = [...transcript.messages];
     const toolCalls = [...transcript.toolCalls];
+    const emittedToolCallIds = new Set(
+      toolCalls.map(tc => tc.tool_use_id).filter((id): id is string => Boolean(id)),
+    );
     const trailingSteps = transcript.maxStepIndex !== null
       ? steps.filter((step) => step.idx > transcript.maxStepIndex!)
       : [];
@@ -216,6 +354,11 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
       toolCalls,
       transcript.firstUserMessage,
       transcript.userMessageCount,
+      {
+        pendingCalls: transcript.pendingCalls,
+        lateNativePendingCalls: transcript.lateNativePendingCalls,
+        emittedToolCallIds,
+      },
     );
     const fallbackStepTimes = !transcript.startedAt || !transcript.endedAt
       ? steps.map((s) => s.timestampMs).filter((t): t is number => t !== undefined)
@@ -230,15 +373,16 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
         session_id: sessionId,
         project: summary?.project ?? null,
         agent: 'antigravity',
-        first_message: summary?.firstMessage ?? merged.firstUserMessage,
+        first_message: summaryTitle ?? merged.firstUserMessage ?? summaryPreview ?? agentHandle,
         cwd: summary?.cwd ?? null,
-        title: summary?.title ?? null,
+        title: summaryTitle ?? null,
         started_at: transcript.startedAt ?? fallbackStart,
         ended_at: maxIso(transcript.endedAt ?? fallbackEnd, merged.sqliteEndedAt),
         message_count: messages.length,
         user_message_count: merged.userMessageCount,
         parent_session_id: summary?.parentSessionId ?? null,
         relationship_type: summary?.relationshipType ?? null,
+        agent_handle: agentHandle,
         context_used_tokens: contextUsedTokens ?? transcript.contextUsedTokens,
         model: latestModel ?? transcript.latestModel,
         integration_mode: 'antigravity-transcript',
@@ -261,15 +405,16 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
       session_id: sessionId,
       project: summary?.project ?? null,
       agent: 'antigravity',
-      first_message: summary?.firstMessage ?? summarySteps.firstUserMessage,
+      first_message: summaryTitle ?? summaryPreview ?? agentHandle ?? summarySteps.firstUserMessage,
       cwd: summary?.cwd ?? null,
-      title: summary?.title ?? null,
+      title: summaryTitle ?? null,
       started_at: summarySteps.sqliteStartedAt,
       ended_at: summarySteps.sqliteEndedAt,
       message_count: messages.length,
       user_message_count: summarySteps.userMessageCount,
       parent_session_id: summary?.parentSessionId ?? null,
       relationship_type: summary?.relationshipType ?? null,
+      agent_handle: agentHandle,
       context_used_tokens: contextUsedTokens,
       model: latestModel,
       integration_mode: 'antigravity-sqlite',

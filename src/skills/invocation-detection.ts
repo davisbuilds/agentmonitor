@@ -47,6 +47,12 @@ const ANTIGRAVITY_SHELL_TOOLS = new Set([
   'shell_exec',
 ]);
 
+const ANTIGRAVITY_SHELL_EXIT_TOOLS = new Set([
+  ...ANTIGRAVITY_SHELL_TOOLS,
+  'command_status',
+  'send_command_input',
+]);
+
 export const ANTIGRAVITY_SKILL_TOOL_NAMES = [
   'read_file',
   'view_file',
@@ -205,6 +211,10 @@ export function extractCodexEventCommandFingerprint(metadataJson: string | null)
 
 export function isAntigravityShellTool(toolName: string): boolean {
   return ANTIGRAVITY_SHELL_TOOLS.has(toolName);
+}
+
+export function isAntigravityShellExitTool(toolName: string): boolean {
+  return ANTIGRAVITY_SHELL_EXIT_TOOLS.has(toolName);
 }
 
 export function hasAntigravityNonZeroExit(text: string): boolean {

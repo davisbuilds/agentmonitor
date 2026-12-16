@@ -93,3 +93,37 @@ test('a telemetry-only session has a row but no transcript, so cost per session 
   const { cost } = queries.getAnalyticsHeadlines(range);
   assert.deepEqual([cost.per_session_usd, cost.sessions_with_transcript, cost.usage_sessions], [0.75, 2, 4]);
 });
+
+test('SQLite-only Antigravity summary sessions do not count as transcribed, while antigravity-transcript sessions do and default to full fidelity', () => {
+  const sqliteId = 'agr-sqlite-headline-1';
+  const transcriptId = 'agr-transcript-headline-1';
+  try {
+    db.prepare(`
+      INSERT INTO browsing_sessions (
+        id, agent, integration_mode, fidelity, capabilities_json, project, started_at, message_count, user_message_count
+      ) VALUES
+        (?, 'antigravity', 'antigravity-sqlite', 'summary', '{"history":"summary","search":"summary","tool_analytics":"summary","live_items":"summary"}', 'demo', '2026-03-03T10:00:00Z', 2, 1),
+        (?, 'antigravity', 'antigravity-transcript', NULL, NULL, 'demo', '2026-03-03T11:00:00Z', 2, 1)
+    `).run(sqliteId, transcriptId);
+    message.run(sqliteId, 0, '2026-03-03T10:00:00Z');
+    message.run(transcriptId, 0, '2026-03-03T11:00:00Z');
+    usage.run(sqliteId, 'antigravity', 0.4, '2026-03-03T10:01:00Z');
+    usage.run(transcriptId, 'antigravity', 0.6, '2026-03-03T11:01:00Z');
+
+    const { cost } = queries.getAnalyticsHeadlines({ ...range, agent: 'antigravity' });
+    assert.equal(cost.usage_sessions, 2);
+    assert.equal(cost.sessions_with_transcript, 1);
+    assert.equal(cost.per_session_usd, 0.6);
+
+    const summary = queries.getAnalyticsSummary({ ...range, agent: 'antigravity' });
+    assert.equal(summary.coverage.fidelity_breakdown.full, 1);
+    assert.equal(summary.coverage.fidelity_breakdown.summary, 1);
+    assert.equal(summary.coverage.capability_breakdown.history.full, 1);
+  } finally {
+    for (const id of [sqliteId, transcriptId]) {
+      db.prepare('DELETE FROM events WHERE session_id = ?').run(id);
+      db.prepare('DELETE FROM messages WHERE session_id = ?').run(id);
+      db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(id);
+    }
+  }
+});

@@ -10,6 +10,7 @@ import type { insertParsedSession as insertParsedFn } from '../src/parser/claude
 import type { parseAntigravitySessions as parseAgrFn } from '../src/parser/antigravity-sessions.js';
 import type { parseAntigravityFile as parseAgrEventsFn } from '../src/import/antigravity.js';
 import type { getLiveSession as getLiveSessionFn } from '../src/db/v2-queries.js';
+import type { readAntigravityConversationSummary as readAgrSummaryFn } from '../src/import/antigravity/summary.js';
 import type { hashAntigravityDb as hashAgrFn, syncAllAntigravityFiles as syncAllAgrFn } from '../src/watcher/index.js';
 
 function varint(n: number): number[] {
@@ -106,6 +107,7 @@ let hashAntigravityDb: typeof hashAgrFn;
 let syncAllAntigravityFiles: typeof syncAllAgrFn;
 let parseAntigravityFile: typeof parseAgrEventsFn;
 let getLiveSession: typeof getLiveSessionFn;
+let readAntigravityConversationSummary: typeof readAgrSummaryFn;
 
 before(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-agr-meta-'));
@@ -123,6 +125,7 @@ before(async () => {
   ({ hashAntigravityDb, syncAllAntigravityFiles } = await import('../src/watcher/index.js'));
   ({ parseAntigravityFile } = await import('../src/import/antigravity.js'));
   ({ getLiveSession } = await import('../src/db/v2-queries.js'));
+  ({ readAntigravityConversationSummary } = await import('../src/import/antigravity/summary.js'));
 });
 
 after(() => {
@@ -242,5 +245,68 @@ describe('Antigravity gen_metadata occupancy and conversation_summaries metadata
     assert.equal(row.first_message, 'Delayed Title');
     assert.equal(row.parent_session_id, 'parent-999');
     assert.equal(row.relationship_type, 'subagent');
+  });
+
+  test('reads optional status, not_fully_idle, and killed run-state columns when present and returns nulls on legacy schemas', () => {
+    const legacyHome = path.join(tempDir, 'home-legacy-summary');
+    const legacyId = '55555555-5555-5555-5555-555555555555';
+    const legacyDb = path.join(legacyHome, 'conversations', `${legacyId}.db`);
+    writeConversationDb(legacyDb, [{ model: 'gemini-4-neon', sys: 100, inp: 200, out: 50, cached: 0 }]);
+    writeSummaryDb(legacyHome, [{ conversation_id: legacyId, title: 'Legacy Summary' }]);
+
+    const legacyMeta = readAntigravityConversationSummary(legacyDb, legacyId);
+    assert.ok(legacyMeta);
+    assert.equal(legacyMeta.status, null);
+    assert.equal(legacyMeta.notFullyIdle, null);
+    assert.equal(legacyMeta.killed, null);
+
+    const modernHome = path.join(tempDir, 'home-modern-summary');
+    const runningId = '66666666-6666-6666-6666-666666666666';
+    const killedId = '77777777-7777-7777-7777-777777777777';
+    const runningDb = path.join(modernHome, 'conversations', `${runningId}.db`);
+    const killedDb = path.join(modernHome, 'conversations', `${killedId}.db`);
+    writeConversationDb(runningDb, [{ model: 'gemini-4-neon', sys: 100, inp: 200, out: 50, cached: 0 }]);
+    writeConversationDb(killedDb, [{ model: 'gemini-4-neon', sys: 100, inp: 200, out: 50, cached: 0 }]);
+
+    const summaryDb = new Database(path.join(modernHome, 'conversation_summaries.db'));
+    summaryDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        workspace_uris TEXT NOT NULL DEFAULT '[]',
+        parent_conversation_id TEXT NOT NULL DEFAULT '',
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        agent_name TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        not_fully_idle INTEGER NOT NULL DEFAULT 0,
+        killed INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    summaryDb.prepare(`
+      INSERT INTO conversation_summaries (
+        conversation_id, title, preview, workspace_uris, parent_conversation_id,
+        nesting_depth, agent_name, status, not_fully_idle, killed
+      ) VALUES (?, ?, '', '[]', '', 0, '', ?, ?, ?)
+    `).run(runningId, 'Running session', 'RUNNING', 1, 0);
+    summaryDb.prepare(`
+      INSERT INTO conversation_summaries (
+        conversation_id, title, preview, workspace_uris, parent_conversation_id,
+        nesting_depth, agent_name, status, not_fully_idle, killed
+      ) VALUES (?, ?, '', '[]', '', 0, '', ?, ?, ?)
+    `).run(killedId, 'Killed session', 'IDLE', 0, 1);
+    summaryDb.close();
+
+    const runningMeta = readAntigravityConversationSummary(runningDb, runningId);
+    assert.ok(runningMeta);
+    assert.equal(runningMeta.status, 'RUNNING');
+    assert.equal(runningMeta.notFullyIdle, true);
+    assert.equal(runningMeta.killed, false);
+
+    const killedMeta = readAntigravityConversationSummary(killedDb, killedId);
+    assert.ok(killedMeta);
+    assert.equal(killedMeta.status, 'IDLE');
+    assert.equal(killedMeta.notFullyIdle, false);
+    assert.equal(killedMeta.killed, true);
   });
 });

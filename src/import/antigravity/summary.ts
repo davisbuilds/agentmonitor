@@ -11,6 +11,9 @@ interface SummaryRow {
   parent_conversation_id: string | null;
   nesting_depth?: number | null;
   agent_name?: string | null;
+  status?: string | number | null;
+  not_fully_idle?: number | boolean | string | null;
+  killed?: number | boolean | string | null;
 }
 
 export interface AntigravitySummaryMetadata {
@@ -22,6 +25,9 @@ export interface AntigravitySummaryMetadata {
   relationshipType: 'subagent' | null;
   nestingDepth: number | null;
   agentName: string | null;
+  status: string | null;
+  notFullyIdle: boolean | null;
+  killed: boolean | null;
   rawSignature: string;
 }
 
@@ -29,6 +35,23 @@ function cleanSummaryText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const cleaned = value.replace(/\s+/g, ' ').trim();
   return cleaned ? cleaned.slice(0, 200) : null;
+}
+
+function parseOptionalBoolean(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value !== 0;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === '1' || normalized === 'true') return true;
+    if (normalized === '0' || normalized === 'false') return false;
+  }
+  return null;
+}
+
+function parseOptionalStatus(value: unknown): string | null {
+  if (typeof value === 'string') return cleanSummaryText(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return String(Math.trunc(value));
+  return null;
 }
 
 function workspacePathFromUris(raw: string | null): string | null {
@@ -99,6 +122,9 @@ export function readAntigravityConversationSummary(
         'parent_conversation_id',
         columns.has('nesting_depth') ? 'nesting_depth' : 'NULL AS nesting_depth',
         columns.has('agent_name') ? 'agent_name' : 'NULL AS agent_name',
+        columns.has('status') ? 'status' : 'NULL AS status',
+        columns.has('not_fully_idle') ? 'not_fully_idle' : 'NULL AS not_fully_idle',
+        columns.has('killed') ? 'killed' : 'NULL AS killed',
       ];
       const row = summaryDb.prepare(`
         SELECT ${selectCols.join(', ')}
@@ -119,6 +145,9 @@ export function readAntigravityConversationSummary(
         : null;
       const agentName = cleanSummaryText(row.agent_name);
       const relationshipType = parentSessionId || nestingDepth !== null ? 'subagent' : null;
+      const status = parseOptionalStatus(row.status);
+      const notFullyIdle = parseOptionalBoolean(row.not_fully_idle);
+      const killed = parseOptionalBoolean(row.killed);
 
       return {
         project,
@@ -129,6 +158,9 @@ export function readAntigravityConversationSummary(
         relationshipType,
         nestingDepth,
         agentName,
+        status,
+        notFullyIdle,
+        killed,
         rawSignature: JSON.stringify([
           row.title ?? '',
           row.preview ?? '',
@@ -136,6 +168,9 @@ export function readAntigravityConversationSummary(
           row.parent_conversation_id ?? '',
           row.nesting_depth ?? 0,
           row.agent_name ?? '',
+          row.status ?? '',
+          row.not_fully_idle ?? '',
+          row.killed ?? '',
         ]),
       };
     }, options);
