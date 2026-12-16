@@ -9,6 +9,10 @@ import {
   ingestAntigravitySnapshot,
 } from '../import/antigravity.js';
 import { resolveAntigravityDir } from '../history-roots.js';
+import {
+  isWinningAntigravityDbPath,
+  resolveAntigravityRootDirs,
+} from '../import/antigravity/roots.js';
 import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
 import {
   isRetryableSqliteError,
@@ -49,8 +53,14 @@ import type {
 } from './types.js';
 import { waitForChokidarReady } from './watch-helpers.js';
 
+function resolveAntigravityRoots(overrides?: HarnessRootOverrides): string[] {
+  return resolveAntigravityRootDirs(overrides?.antigravityDir, {
+    antigravityDirs: overrides?.antigravityDirs,
+  });
+}
+
 function resolveAntigravityRoot(overrides?: HarnessRootOverrides): string {
-  return overrides?.antigravityDir ?? resolveAntigravityDir();
+  return resolveAntigravityRoots(overrides)[0] ?? resolveAntigravityDir();
 }
 
 function isWithinDirectory(rootDir: string, candidatePath: string): boolean {
@@ -159,8 +169,18 @@ function processAntigravityFile(
   }
 }
 
-function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHandle {
-  const rootDir = ctx.rootDir;
+interface SingleRootAntigravityWatchHandle {
+  watchedTarget(): string | null;
+  waitForReady(signal: AbortSignal): Promise<void>;
+  ensureAttached(options?: { syncExisting?: boolean }): boolean;
+  close(): Promise<void>;
+}
+
+function createSingleRootAntigravityWatchers(
+  rootDir: string,
+  ctx: HarnessWatchContext,
+  emitChange: (dbPath: string) => void,
+): SingleRootAntigravityWatchHandle {
   const conversationsDir = path.join(rootDir, 'conversations');
   const brainDir = path.join(rootDir, 'brain');
   const summaryDbPath = path.join(rootDir, 'conversation_summaries.db');
@@ -272,7 +292,22 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
       ) {
         continue;
       }
-      ctx.onFileChange(dbPath);
+      emitChange(dbPath);
+    }
+  };
+
+  const closeDetached = (target: FSWatcher) => {
+    const closure = target.close().catch(error => {
+      console.error('[watcher] Antigravity root close failed:', error);
+    }).finally(() => detachedClosures.delete(closure));
+    detachedClosures.add(closure);
+  };
+
+  const maybeCloseRootWatcher = () => {
+    if (rootWatcher && conversationsWatcher && brainWatcher) {
+      const stale = rootWatcher;
+      rootWatcher = undefined;
+      closeDetached(stale);
     }
   };
 
@@ -313,44 +348,8 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
     return true;
   };
 
-  const closeDetached = (target: FSWatcher) => {
-    const closure = target.close().catch(error => {
-      console.error('[watcher] Antigravity root close failed:', error);
-    }).finally(() => detachedClosures.delete(closure));
-    detachedClosures.add(closure);
-  };
-
   const attachBrainWatcher = (options: { emitInitial?: boolean } = {}): boolean => {
-    if (closed || !ctx.isActive() || brainWatcher) return false;
-
-    if (!fs.existsSync(brainDir)) {
-      if (!rootWatcher && fs.existsSync(rootDir)) {
-        // WHY: Only watch top-level root creation so late brain/ setup attaches without traversing artifacts.
-        const nextRootWatcher = watch(rootDir, {
-          persistent: true,
-          ignoreInitial: true,
-          depth: 0,
-          ignored: candidatePath => candidatePath !== rootDir && candidatePath !== brainDir,
-        });
-        nextRootWatcher.on('addDir', dirPath => {
-          if (dirPath !== brainDir || rootWatcher !== nextRootWatcher) return;
-          rootWatcher = undefined;
-          closeDetached(nextRootWatcher);
-          attachBrainWatcher({ emitInitial: true });
-        });
-        nextRootWatcher.on('error', err => {
-          console.error('[watcher] Antigravity root error:', err);
-        });
-        rootWatcher = nextRootWatcher;
-      }
-      return false;
-    }
-
-    if (rootWatcher) {
-      const stale = rootWatcher;
-      rootWatcher = undefined;
-      closeDetached(stale);
-    }
+    if (closed || !ctx.isActive() || brainWatcher || !fs.existsSync(brainDir)) return false;
 
     const nextBrainWatcher = watch(brainDir, {
       persistent: true,
@@ -364,7 +363,7 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
     const onBrainFsEvent = (filePath: string) => {
       const agrDb = resolveAntigravityDbFromTranscriptPath(filePath, brainDir, conversationsDir);
       if (agrDb && !shouldExcludePath(conversationsDir, agrDb, ctx.excludePatterns)) {
-        ctx.onFileChange(agrDb);
+        emitChange(agrDb);
       }
     };
     nextBrainWatcher.on('add', onBrainFsEvent);
@@ -373,13 +372,11 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
       console.error('[watcher] Antigravity transcript error:', err);
     });
     brainWatcher = nextBrainWatcher;
+    maybeCloseRootWatcher();
     return true;
   };
 
-  const ensureAttached = (options: { syncExisting?: boolean } = {}): boolean => {
-    attachBrainWatcher({ emitInitial: options.syncExisting });
-    attachSummaryWatcher();
-
+  const attachConversationsWatcher = (options: { syncExisting?: boolean } = {}): boolean => {
     if (closed || !ctx.isActive() || conversationsWatcher || !fs.existsSync(conversationsDir)) {
       return false;
     }
@@ -401,7 +398,7 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
     const onFsEvent = (filePath: string) => {
       const agrDb = resolveAntigravityDbPath(filePath, conversationsDir);
       if (agrDb && !shouldExcludePath(conversationsDir, agrDb, ctx.excludePatterns)) {
-        ctx.onFileChange(agrDb);
+        emitChange(agrDb);
       }
     };
     nextWatcher.on('add', onFsEvent);
@@ -418,18 +415,57 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
       });
     }
     conversationsWatcher = nextWatcher;
+    maybeCloseRootWatcher();
     return true;
+  };
+
+  const attachRootWatcher = (): void => {
+    if (closed || !ctx.isActive() || rootWatcher || !fs.existsSync(rootDir)) return;
+    if (conversationsWatcher && brainWatcher) return;
+
+    // WHY: Only watch top-level root creation so late conversations/ or brain/ setup attaches without traversing artifacts.
+    const nextRootWatcher = watch(rootDir, {
+      persistent: true,
+      ignoreInitial: true,
+      depth: 0,
+      ignored: candidatePath => (
+        candidatePath !== rootDir
+        && candidatePath !== brainDir
+        && candidatePath !== conversationsDir
+      ),
+    });
+    nextRootWatcher.on('addDir', dirPath => {
+      if (rootWatcher !== nextRootWatcher) return;
+      if (dirPath === brainDir) {
+        attachBrainWatcher({ emitInitial: true });
+      } else if (dirPath === conversationsDir) {
+        attachConversationsWatcher({ syncExisting: true });
+      }
+    });
+    nextRootWatcher.on('error', err => {
+      console.error('[watcher] Antigravity root error:', err);
+    });
+    rootWatcher = nextRootWatcher;
+  };
+
+  const ensureAttached = (options: { syncExisting?: boolean } = {}): boolean => {
+    attachSummaryWatcher();
+    attachBrainWatcher({ emitInitial: options.syncExisting });
+    const attached = attachConversationsWatcher(options);
+    attachRootWatcher();
+    return attached;
   };
 
   ensureAttached({ syncExisting: false });
 
   return {
-    watchedTargets: () => (conversationsWatcher ? [conversationsDir] : []),
+    watchedTarget: () => (conversationsWatcher ? conversationsDir : null),
     waitForReady: async signal => {
       await Promise.all([
         waitForChokidarReady(conversationsWatcher, signal),
         waitForChokidarReady(brainWatcher, signal),
         waitForChokidarReady(summaryWatcher, signal),
+        waitForChokidarReady(rootWatcher, signal),
       ]);
     },
     ensureAttached,
@@ -451,6 +487,49 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
   };
 }
 
+function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHandle {
+  const rootDirs = ctx.rootDirs && ctx.rootDirs.length > 0 ? [...new Set(ctx.rootDirs)] : [ctx.rootDir];
+  let closed = false;
+
+  const emitChange = (candidateDbPath: string) => {
+    if (closed || !ctx.isActive()) return;
+    if (
+      rootDirs.length > 1
+      && !isWinningAntigravityDbPath(candidateDbPath, rootDirs, {
+        excludePatterns: ctx.excludePatterns,
+        sqliteReadOptions: LIVE_SQLITE_READ_OPTIONS,
+      })
+    ) {
+      return;
+    }
+    ctx.onFileChange(candidateDbPath);
+  };
+
+  const rootHandles = rootDirs.map(rootDir => createSingleRootAntigravityWatchers(rootDir, ctx, emitChange));
+
+  return {
+    watchedTargets: () => rootHandles
+      .map(handle => handle.watchedTarget())
+      .filter((target): target is string => target !== null),
+    waitForReady: async signal => {
+      await Promise.all(rootHandles.map(handle => handle.waitForReady(signal)));
+    },
+    ensureAttached: (options?: { syncExisting?: boolean }) => {
+      let attachedAny = false;
+      for (const handle of rootHandles) {
+        if (handle.ensureAttached(options)) attachedAny = true;
+      }
+      return attachedAny;
+    },
+    close: async () => {
+      closed = true;
+      const results = await Promise.allSettled(rootHandles.map(handle => handle.close()));
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure && failure.status === 'rejected') throw failure.reason;
+    },
+  };
+}
+
 export const antigravityHarnessAdapter: HarnessAdapter = {
   id: 'antigravity',
   eventAgentType: 'antigravity',
@@ -465,14 +544,18 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
     return resolveAntigravityRoot(overrides);
   },
 
+  resolveRootDirs(overrides?: HarnessRootOverrides): string[] {
+    return resolveAntigravityRoots(overrides);
+  },
+
   discoverImportFiles(options: HarnessDiscoveryOptions = {}): string[] {
-    return discoverAntigravityLogs(options.antigravityDir, {
+    return discoverAntigravityLogs(options.antigravityDir ?? options.antigravityDirs, {
       excludePatterns: options.excludePatterns,
     });
   },
 
   discoverSessionFiles(options: HarnessDiscoveryOptions = {}): string[] {
-    return discoverAntigravitySessionFiles(options.antigravityDir, {
+    return discoverAntigravitySessionFiles(options.antigravityDir ?? options.antigravityDirs, {
       excludePatterns: options.excludePatterns,
     });
   },
@@ -543,7 +626,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   },
 
   syncAll(db: Database.Database, options: HarnessSyncOptions = {}) {
-    return syncAllAntigravitySessions(db, options.antigravityDir, {
+    return syncAllAntigravitySessions(db, options.antigravityDir ?? options.antigravityDirs, {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
@@ -554,7 +637,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   },
 
   syncAllAsync(db: Database.Database, options: HarnessAsyncSyncOptions = {}) {
-    return syncAllAntigravityFilesAsync(db, options.antigravityDir, {
+    return syncAllAntigravityFilesAsync(db, options.antigravityDir ?? options.antigravityDirs, {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,

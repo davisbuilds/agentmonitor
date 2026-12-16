@@ -155,6 +155,25 @@ test('ingestion reports Antigravity SQLite coverage and detects a WAL-only chang
     });
     assert.equal(digest(wal), walBefore);
     assert.equal(digest(target), before);
+
+    const cliRoot = path.join(home, '.gemini', 'antigravity-cli');
+    const desktopRoot = path.join(home, '.gemini', 'antigravity');
+    const cliDefaultId = '55555555-0000-0000-0000-000000000000';
+    const desktopDefaultId = '66666666-0000-0000-0000-000000000000';
+    createConversation(cliDefaultId, path.join(cliRoot, 'conversations'));
+    createConversation(desktopDefaultId, path.join(desktopRoot, 'conversations'));
+    fs.writeFileSync(path.join(desktopRoot, 'conversations', 'legacy.pb'), 'opaque');
+    const multiRootRun = spawnSync(process.execPath, [
+      '--import', 'tsx', 'scripts/verify/cli.ts', 'probe', 'ingestion', '--db', target,
+      '--claude-dir', claudeDir, '--codex-home', codexHome, '--json',
+    ], { encoding: 'utf8', env: { ...env, AGENTMONITOR_SYNC_EXCLUDE_PATTERNS: 'excluded' } });
+    assert.ifError(multiRootRun.error);
+    const multiRootResult = JSON.parse(multiRootRun.stdout) as Awaited<ReturnType<typeof runProbe>>;
+    if (multiRootResult.directory) t.after(() => fs.rmSync(multiRootResult.directory, { recursive: true, force: true }));
+    assert.equal(multiRootRun.status, 0, multiRootResult.errors?.join(' ') ?? multiRootRun.stderr);
+    assert.equal(multiRootResult.status, 'observed', multiRootResult.errors.join(' '));
+    assert.deepEqual((multiRootResult.observations.discovery as Record<string, unknown>).antigravity_dirs, [cliRoot, desktopRoot]);
+    assert.equal((multiRootResult.observations.antigravity as { discovered: number }).discovered, 2);
   } finally { source.close(); }
 });
 

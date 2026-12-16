@@ -112,7 +112,8 @@ async function ingestion(probeOptions: ProbeOptions) {
   const options = { excludePatterns: normalizeExcludePatterns(probeOptions.excludePatterns ?? config.sync.excludePatterns) };
   const claudeDir = probeOptions.claudeDir!;
   const codexHome = probeOptions.codexHome!;
-  const antigravityDir = probeOptions.antigravityDir!;
+  const antigravityDir = probeOptions.antigravityDir;
+  const antigravityDirs = probeOptions.antigravityDirs;
   const files = {
     claude: discoverSessionFiles(claudeDir, options),
     codex: discoverCodexSessionFiles(codexHome, options),
@@ -152,7 +153,14 @@ async function ingestion(probeOptions: ProbeOptions) {
     for (const file of list) recordTypes.tallyRecordTypes(readTranscriptFile(file).toString('utf8'), kindOf, catalog, record_types);
     summary[source] = { ...coverage(list), import_state: imports, record_types };
   }
-  const antigravityFiles = antigravityHarnessAdapter.discoverSessionFiles({ ...options, antigravityDir });
+  const antigravityFiles = antigravityHarnessAdapter.discoverSessionFiles({
+    ...options,
+    ...(antigravityDirs && antigravityDirs.length > 1
+      ? { antigravityDirs }
+      : antigravityDir !== undefined
+        ? { antigravityDir }
+        : {}),
+  });
   const antigravitySummaryLoader = createAntigravitySummaryLoader();
   const antigravityImports = { unchanged: 0, changed_since_import: 0, invalidated: 0, never_imported: 0, fingerprint_unavailable: 0 };
   for (const file of antigravityFiles) {
@@ -174,7 +182,14 @@ async function ingestion(probeOptions: ProbeOptions) {
   `).get();
   db.close();
   return { measurements: {}, observations: {
-    discovery: { claude_dir: claudeDir, codex_home: codexHome, antigravity_dir: antigravityDir, exclude_patterns: options.excludePatterns, matches_running_service: 'unknown' },
+    discovery: {
+      claude_dir: claudeDir,
+      codex_home: codexHome,
+      antigravity_dir: antigravityDir,
+      ...(antigravityDirs && antigravityDirs.length > 1 ? { antigravity_dirs: antigravityDirs } : {}),
+      exclude_patterns: options.excludePatterns,
+      matches_running_service: 'unknown',
+    },
     ...summary, antigravity, ...(recency as object),
   } };
 }

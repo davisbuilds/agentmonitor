@@ -17,6 +17,7 @@ export interface ImportOptions {
   claudeDir?: string;
   codexDir?: string;
   antigravityDir?: string;
+  antigravityDirs?: readonly string[];
   excludePatterns?: string[];
   parserVersion?: number;
 }
