@@ -140,7 +140,9 @@ source inspection:
 - Wave 3 (`3.1`, `3.2`) depends on Task `1.3`'s sync/import contract.
 - Wave 4 (`4.2` live status consumer) consumes the `conversation_summaries`
   run-state fields added in Task `1.4`; Task `4.3` (`repair-projects`,
-  `doctor`) depends on Task `4.1`'s multi-root discovery helper.
+  `doctor`) depends on Task `4.1`'s multi-root discovery helper. Task `4.4`
+  (start-up context evidence) follows Task `4.2`, which owns the same
+  `fieldmap.ts` / `proto.ts` / `antigravity-transcript.ts` files.
 - Wave 5 (`5.2` `ingestion` probe) depends on Tasks `3.1` (hash contract) and
   `4.1` (multi-root discovery).
 
@@ -577,6 +579,42 @@ Tasks that do not depend on these decisions execute immediately. Tasks marked
 - **Proof:** CLI unit tests in `tests/` + `amon doctor` / `repair-projects` /
   `hooks install --dry-run` checks.
 
+#### Task 4.4: Start-up context evidence (rules, skill catalog, memory) (Depends on Task 4.2; added 2026-12-16)
+- **Why:** The session context view shows which instructions and skill catalog
+  a Claude Code or Codex session received. For Antigravity it has no start-up
+  evidence: `expected` is `null` in `src/skills/session-skill-context.ts`, and
+  nothing records which rule files, skill catalog, or memory the harness loaded
+  before the first request. That first request is not small (about 13k–14k
+  prompt tokens at the median across 25 top-level `agy` CLI sessions in the 30
+  days to 2026-12-15), so the gap blocks any per-agent comparison of how much
+  of a session's context is the user's own instructions. Whether the native
+  store holds this evidence is **unverified**, not known to be absent.
+- **Files:** `src/import/antigravity/{fieldmap,proto}.ts`,
+  `src/parser/antigravity-transcript.ts`, `src/skills/session-skill-context.ts`,
+  `docs/specs/baselines/antigravity-proto-fieldmap.md`,
+  `docs/system/FEATURES.md`
+- **Changes:**
+  - **Investigate first, read-only, on a snapshot copy.** Check the candidate
+    native sources and record what each holds in the field-map baseline: the
+    `directory_rules` (156), `ephemeral_message` (103) and
+    `conversation_history` (111) step kinds, the `ChatStartMetadata` fields
+    other than `created_at` (4) and `context_window_metadata` (10), and
+    whether `SYSTEM_MESSAGE` transcript steps before the first `USER_INPUT`
+    carry loaded rules. Record kinds, counts, paths and byte sizes only.
+  - **If a source identifies what was loaded:** project it into the existing
+    session context view (`instructions`, `catalog`) as content-free evidence
+    (source path or kind, byte size, first occurrence) with observed versus
+    unavailable provenance, matching the Claude and Codex shapes. Store no
+    rule or prompt text beyond what the transcript projection already keeps.
+  - **If none does:** return an explicit unavailable reason for Antigravity
+    start-up context instead of an empty result, and say so in
+    `docs/system/FEATURES.md`. Missing evidence must never read as "no
+    instructions loaded".
+- **Proof:** Fixture tests for each decoded source and for the unavailable
+  path; a v2 contract assertion for the session context response; and a
+  before/after count, on a snapshot copy, of Antigravity sessions with
+  start-up evidence.
+
 ---
 
 ### Wave 5 — Built-App Verification, Warehouse Hardening, and Documentation Reconciliation
@@ -641,3 +679,6 @@ Tasks that do not depend on these decisions execute immediately. Tasks marked
   Task 3.1 hash split, and `probe.integration.test.ts` +
   `rollback-copy-guards.test.ts` in Task 1.3) and folded into the revision.
 - Independent review round 3 (`2026-12-15`): `READY`, 0 blocking findings.
+- Task 4.4 was added on `2026-12-16`, after these rounds, and has not had an
+  independent review. Its first step is an investigation that may end in the
+  unavailable path.
