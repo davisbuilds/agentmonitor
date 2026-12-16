@@ -172,9 +172,11 @@ function discoverAntigravityCandidates(options: ProjectRepairOptions): Antigravi
   };
 
   const cwdBySessionId = new Map<string, string | null>();
+  const dbBackedSessionIds = new Set<string>();
   for (const filePath of dbFiles) {
     const sessionId = path.basename(filePath, '.db');
     if (!sessionId) continue;
+    dbBackedSessionIds.add(sessionId);
     const summaryDbPath = findAntigravitySummaryDbPath(filePath);
     const summary = summaryDbPath ? loadSummaries(summaryDbPath).get(sessionId) : undefined;
     cwdBySessionId.set(sessionId, summary?.cwd ?? null);
@@ -195,7 +197,7 @@ function discoverAntigravityCandidates(options: ProjectRepairOptions): Antigravi
     }
     const summaries = loadSummaries(summaryDbPath);
     for (const [sessionId, summary] of summaries) {
-      if (excludedSessionIds.has(sessionId)) continue;
+      if (dbBackedSessionIds.has(sessionId) || excludedSessionIds.has(sessionId)) continue;
       if (
         excludePatterns.length > 0
         && shouldExcludePath(conversationsDir, path.join(conversationsDir, `${sessionId}.db`), excludePatterns)

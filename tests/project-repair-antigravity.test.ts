@@ -312,3 +312,53 @@ test('repairProjectNames keeps excluded Antigravity conversations out of summary
   assert.equal(sessionProject('browsing_sessions', FALLBACK_DB_ID), 'app');
   assert.equal(sessionProject('browsing_sessions', DUP_ID), 'app');
 });
+
+test('repairProjectNames keeps winning DB browsing_sessions.cwd fallback instead of pulling losing root summary cwd', () => {
+  const winId = 'agr-win-null-summary';
+  const losingPath = path.join(cliRoot, 'conversations', `${winId}.db`);
+  const winningPath = path.join(desktopRoot, 'conversations', `${winId}.db`);
+  fs.writeFileSync(losingPath, 'db');
+  fs.writeFileSync(winningPath, 'db');
+  const older = new Date('2026-12-10T00:00:00Z');
+  const newer = new Date('2026-12-15T00:00:00Z');
+  fs.utimesSync(losingPath, older, older);
+  fs.utimesSync(winningPath, newer, newer);
+
+  const cliSummaryDb = new Database(path.join(cliRoot, 'conversation_summaries.db'));
+  try {
+    cliSummaryDb.prepare(
+      'INSERT OR REPLACE INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?, ?)',
+    ).run(winId, JSON.stringify([`file://${desktopRepo}`]));
+  } finally {
+    cliSummaryDb.close();
+  }
+  const desktopSummaryDb = new Database(path.join(desktopRoot, 'conversation_summaries.db'));
+  try {
+    desktopSummaryDb.prepare(
+      'INSERT OR REPLACE INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?, ?)',
+    ).run(winId, '[]');
+  } finally {
+    desktopSummaryDb.close();
+  }
+
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO browsing_sessions (id, agent, project, cwd, started_at, message_count, user_message_count)
+    VALUES (?, 'antigravity', 'stale-proj', ?, '2026-12-15T10:00:00Z', 1, 1)
+  `).run(winId, goneWorktree);
+  db.prepare(`
+    INSERT INTO events (session_id, agent_type, event_type, project, created_at)
+    VALUES (?, 'antigravity', 'session_start', 'stale-proj', '2026-12-15T10:00:00Z')
+  `).run(winId);
+
+  const report = repairProjectNames(db, {
+    claudeDir,
+    codexDir,
+    env: { HOME: fakeHome },
+    apply: true,
+  });
+
+  assert.equal(sessionProject('browsing_sessions', winId), 'app');
+  assert.deepEqual(eventProjects(winId), ['app']);
+  assert.ok(report.sessions_changed >= 1);
+});
