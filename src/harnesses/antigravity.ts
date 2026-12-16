@@ -11,6 +11,11 @@ import {
 import { resolveAntigravityDir } from '../history-roots.js';
 import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
 import {
+  isRetryableSqliteError,
+  LIVE_SQLITE_READ_OPTIONS,
+  type SqliteReadRetryOptions,
+} from '../import/antigravity/sqlite.js';
+import {
   createAntigravitySummaryLoader,
   readAntigravityConversationSummaries,
   readAntigravitySummaryDbStamp,
@@ -102,18 +107,25 @@ function processAntigravityFile(
   db: Database.Database,
   expectedParserVersion: number,
   summaryLoader: AntigravitySummaryLoader,
+  sqliteReadOptions?: SqliteReadRetryOptions,
 ): ImportFileResult {
   try {
     const checkOptions = { ...options, parserVersion: expectedParserVersion };
     const parserUpgrade = hasImportParserUpgrade(getImportState(filePath, db), expectedParserVersion);
     // WHY: Antigravity can write changes only to the WAL sidecar, leaving the main database's size and
     // mtime unchanged.
-    const currentHash = hashAntigravityFile(filePath, { summaryLoader });
+    const currentHash = hashAntigravityFile(filePath, {
+      summaryLoader,
+      retryDelaysMs: sqliteReadOptions?.retryDelaysMs,
+      busyTimeoutMs: sqliteReadOptions?.busyTimeoutMs,
+    });
     if (isUnchanged(filePath, currentHash, null, checkOptions, db)) return unchangedResult(filePath, 'antigravity');
 
     const snapshot = readAntigravityConversationSnapshot(filePath, {
       includeTranscript: false,
       includeSummary: true,
+      retryDelaysMs: sqliteReadOptions?.retryDelaysMs,
+      busyTimeoutMs: sqliteReadOptions?.busyTimeoutMs,
       throwOnError: true,
       summaryLoader,
     });
@@ -159,18 +171,51 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
   let summaryWatcher: FSWatcher | undefined;
   let lastSummarySignatures = new Map<string, string>();
   let lastSummaryStamp: string | null = null;
+  let summaryRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let summaryRetryAttempts = 0;
   let closed = false;
   const detachedClosures = new Set<Promise<void>>();
 
   const readSummaryStamp = () => readAntigravitySummaryDbStamp(summaryDbPath);
 
+  const clearSummaryRetry = () => {
+    if (summaryRetryTimer) {
+      clearTimeout(summaryRetryTimer);
+      summaryRetryTimer = undefined;
+    }
+  };
+
+  const scheduleSummaryRetry = () => {
+    if (closed || !ctx.isActive() || summaryRetryTimer || summaryRetryAttempts >= 8) return;
+    const delayMs = Math.min(100 * (2 ** summaryRetryAttempts), 5_000);
+    summaryRetryAttempts += 1;
+    summaryRetryTimer = setTimeout(() => {
+      summaryRetryTimer = undefined;
+      handleSummaryChange();
+    }, delayMs);
+  };
+
   const seedSummaryBaseline = () => {
-    lastSummaryStamp = readSummaryStamp();
     lastSummarySignatures = new Map<string, string>();
-    if (!fs.existsSync(summaryDbPath)) return;
-    const summaries = readAntigravityConversationSummaries(summaryDbPath, { throwOnError: false });
-    for (const [id, meta] of summaries) {
-      lastSummarySignatures.set(id, meta.rawSignature);
+    if (!fs.existsSync(summaryDbPath)) {
+      lastSummaryStamp = readSummaryStamp();
+      return;
+    }
+    const stampBefore = readSummaryStamp();
+    try {
+      const summaries = readAntigravityConversationSummaries(summaryDbPath, {
+        ...LIVE_SQLITE_READ_OPTIONS,
+        throwOnError: true,
+      });
+      for (const [id, meta] of summaries) {
+        lastSummarySignatures.set(id, meta.rawSignature);
+      }
+      lastSummaryStamp = stampBefore;
+    } catch (err) {
+      lastSummaryStamp = null;
+      if (isRetryableSqliteError(err)) {
+        scheduleSummaryRetry();
+      }
     }
   };
 
@@ -184,11 +229,19 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
       nextSummaries = new Map();
     } else {
       try {
-        nextSummaries = readAntigravityConversationSummaries(summaryDbPath, { throwOnError: true });
-      } catch {
+        nextSummaries = readAntigravityConversationSummaries(summaryDbPath, {
+          ...LIVE_SQLITE_READ_OPTIONS,
+          throwOnError: true,
+        });
+      } catch (err) {
+        if (isRetryableSqliteError(err)) {
+          scheduleSummaryRetry();
+        }
         return;
       }
     }
+    clearSummaryRetry();
+    summaryRetryAttempts = 0;
 
     const changedIds = new Set<string>();
     for (const [id, meta] of nextSummaries) {
@@ -244,6 +297,9 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
     });
     const onSummaryFsEvent = (changedPath: string) => {
       if (changedPath === summaryDbPath || changedPath === summaryWalPath) {
+        if (!summaryRetryTimer && summaryRetryAttempts >= 8) {
+          summaryRetryAttempts = 0;
+        }
         handleSummaryChange();
       }
     };
@@ -379,6 +435,7 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
     ensureAttached,
     close: async () => {
       closed = true;
+      clearSummaryRetry();
       const targets = [conversationsWatcher, brainWatcher, rootWatcher, summaryWatcher];
       conversationsWatcher = undefined;
       brainWatcher = undefined;
@@ -437,7 +494,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
     }
     const files = this.discoverImportFiles(options);
     const parserVersion = options.parserVersion ?? this.importParserVersion;
-    const summaryLoader = createAntigravitySummaryLoader();
+    const summaryLoader = createAntigravitySummaryLoader(LIVE_SQLITE_READ_OPTIONS);
     const results: ImportFileResult[] = [];
     for (const [index, filePath] of files.entries()) {
       if (index > 0 && !signal?.aborted) {
@@ -456,9 +513,9 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
         ? syncCoordinator.withFileSync(
             this.id,
             filePath,
-            () => processAntigravityFile(filePath, options, db, parserVersion, summaryLoader),
+            () => processAntigravityFile(filePath, options, db, parserVersion, summaryLoader, LIVE_SQLITE_READ_OPTIONS),
           )
-        : processAntigravityFile(filePath, options, db, parserVersion, summaryLoader);
+        : processAntigravityFile(filePath, options, db, parserVersion, summaryLoader, LIVE_SQLITE_READ_OPTIONS);
       results.push(next);
     }
     return results;
@@ -467,7 +524,13 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   syncFile(
     db: Database.Database,
     filePath: string,
-    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number; excludePatterns?: string[] },
+    options?: {
+      force?: boolean;
+      parserVersion?: number;
+      importParserVersion?: number;
+      excludePatterns?: string[];
+      sqliteReadOptions?: SqliteReadRetryOptions;
+    },
   ) {
     if (!fs.existsSync(filePath)) return { result: 'skipped' };
     return syncAntigravitySessionFileDetailed(db, filePath, {
@@ -475,6 +538,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
       parserVersion: options?.parserVersion ?? this.watcherParserVersion,
       importParserVersion: options?.importParserVersion,
       excludePatterns: options?.excludePatterns,
+      sqliteReadOptions: options?.sqliteReadOptions,
     });
   },
 
@@ -484,6 +548,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
       importParserVersion: options.importParserVersion,
+      sqliteReadOptions: options.sqliteReadOptions,
       onOutcome: options.onOutcome,
     });
   },
@@ -494,6 +559,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
       importParserVersion: options.importParserVersion,
+      sqliteReadOptions: options.sqliteReadOptions,
       onOutcome: options.onOutcome,
       signal: options.signal,
     });

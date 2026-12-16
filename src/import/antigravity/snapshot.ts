@@ -347,11 +347,12 @@ function loadSummaryForHash(
   if (!composite.summaryDbPath) {
     return { status: 'ok', summary: null };
   }
+  const throwOnError = options?.throwOnError ?? false;
   if (options?.summaryLoader) {
     return options.summaryLoader.getDetailed(filePath, composite.sessionId, {
       retryDelaysMs: options.retryDelaysMs,
       busyTimeoutMs: options.busyTimeoutMs,
-      throwOnError: false,
+      throwOnError,
       summaryDbPath: composite.summaryDbPath,
       summaryDbStamp: composite.summaryStamp,
     });
@@ -359,7 +360,7 @@ function loadSummaryForHash(
   return readAntigravityConversationSummaryDetailed(filePath, composite.sessionId, {
     retryDelaysMs: options?.retryDelaysMs,
     busyTimeoutMs: options?.busyTimeoutMs,
-    throwOnError: false,
+    throwOnError,
   });
 }
 

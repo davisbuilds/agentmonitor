@@ -23,6 +23,7 @@ import {
   readAntigravityConversationSnapshot,
   type AntigravityHashOptions,
 } from '../import/antigravity/snapshot.js';
+import { isRetryableSqliteError, type SqliteReadRetryOptions } from '../import/antigravity/sqlite.js';
 import { createAntigravitySummaryLoader, type AntigravitySummaryLoader } from '../import/antigravity/summary.js';
 import {
   diskStamp,
@@ -187,6 +188,7 @@ interface SyncOptions {
   codexInventory?: CodexRolloutInventory;
   /** Reuse one batched summary table read during an Antigravity sweep. */
   antigravitySummaryLoader?: AntigravitySummaryLoader;
+  sqliteReadOptions?: SqliteReadRetryOptions;
   parserVersion?: number;
   importParserVersion?: number;
   onOutcome?: (filePath: string, outcome: SyncSessionOutcome) => void;
@@ -211,6 +213,7 @@ export interface WatcherImportDue {
 
 export interface SyncSessionOutcome {
   result: SyncResult;
+  retryable?: boolean;
   live?: ClaudeLiveSyncResult;
   session_id?: string;
   /** Whether the parse read the whole file or continued from a checkpoint. */
@@ -1070,6 +1073,9 @@ export function syncAntigravitySessionFileDetailed(
     stamp = readFileStamp(filePath);
     const hashes = computeAntigravityHashes(filePath, {
       summaryLoader: options.antigravitySummaryLoader,
+      retryDelaysMs: options.sqliteReadOptions?.retryDelaysMs,
+      busyTimeoutMs: options.sqliteReadOptions?.busyTimeoutMs,
+      throwOnError: true,
     });
     watcherHash = hashes.watcherHash;
     const importHash = hashes.importHash;
@@ -1106,6 +1112,8 @@ export function syncAntigravitySessionFileDetailed(
       const snapshot = readAntigravityConversationSnapshot(filePath, {
         includeTranscript: false,
         includeSummary: true,
+        retryDelaysMs: options.sqliteReadOptions?.retryDelaysMs,
+        busyTimeoutMs: options.sqliteReadOptions?.busyTimeoutMs,
         throwOnError: true,
         ...summarySnapshotOption,
       });
@@ -1135,6 +1143,8 @@ export function syncAntigravitySessionFileDetailed(
     const snapshot = readAntigravityConversationSnapshot(filePath, {
       includeTranscript: true,
       includeSummary: true,
+      retryDelaysMs: options.sqliteReadOptions?.retryDelaysMs,
+      busyTimeoutMs: options.sqliteReadOptions?.busyTimeoutMs,
       throwOnError: true,
       ...summarySnapshotOption,
       ...(hashes.preReadTranscript ? { preReadTranscript: hashes.preReadTranscript } : {}),
@@ -1204,13 +1214,18 @@ export function syncAntigravitySessionFileDetailed(
       parserUpgrade,
     };
   } catch (err) {
-    console.error(`[watcher] Failed to sync Antigravity ${filePath}:`, err);
-    try {
-      upsertWatchedFile(db, filePath, watcherHash, stamp, 'error', existing?.parser_version ?? 1);
-    } catch (dbErr) {
-      console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
+    const retryable = isRetryableSqliteError(err);
+    const fastFail = options.sqliteReadOptions?.retryDelaysMs !== undefined
+      && options.sqliteReadOptions.retryDelaysMs.length === 0;
+    if (!retryable || !fastFail) {
+      console.error(`[watcher] Failed to sync Antigravity ${filePath}:`, err);
+      try {
+        upsertWatchedFile(db, filePath, watcherHash, stamp, 'error', existing?.parser_version ?? 1);
+      } catch (dbErr) {
+        console.error(`[watcher] Failed to record error state for ${filePath}:`, dbErr);
+      }
     }
-    return { result: 'error' };
+    return retryable ? { result: 'error', retryable: true } : { result: 'error' };
   }
 }
 
@@ -1219,7 +1234,7 @@ export function discoverAntigravitySessionFiles(dir?: string, options: SyncOptio
 }
 
 export function syncAllAntigravityFiles(db: Database.Database, dir?: string, options: SyncOptions = {}): SyncStats {
-  const antigravitySummaryLoader = options.antigravitySummaryLoader ?? createAntigravitySummaryLoader();
+  const antigravitySummaryLoader = options.antigravitySummaryLoader ?? createAntigravitySummaryLoader(options.sqliteReadOptions);
   const sweepOptions = { ...options, antigravitySummaryLoader };
   return syncFiles(
     discoverAntigravitySessionFiles(dir, options),
@@ -1230,7 +1245,7 @@ export function syncAllAntigravityFiles(db: Database.Database, dir?: string, opt
 
 export function syncAllAntigravityFilesAsync(db: Database.Database, dir?: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
   const files = options.signal?.aborted ? [] : discoverAntigravitySessionFiles(dir, options);
-  const antigravitySummaryLoader = options.antigravitySummaryLoader ?? createAntigravitySummaryLoader();
+  const antigravitySummaryLoader = options.antigravitySummaryLoader ?? createAntigravitySummaryLoader(options.sqliteReadOptions);
   const sweepOptions = { ...options, antigravitySummaryLoader };
   return syncFilesAsync(
     files,
