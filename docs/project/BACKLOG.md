@@ -1204,23 +1204,30 @@ reproduction.
 - **Revisit when** — A quota snapshot reports `error` while the peer's output
   contained a usable rate-limit response.
 
-#### Watcher live tests miss a chokidar event under load
-- **What**: `tests/watcher-service-live.test.ts` (`a file created after the
-  initial sweep begins is picked up live`, and once `a newly written headless
-  JSONL is parsed and its session marked`) sometimes waits out its poll with
-  no session row.
-- **Why or evidence**: on 2026-12-03, `main` failed 1 of 12 standalone runs. In
-  the failing run, logging in the watcher's change handler showed no change
-  event for the new file, so the sync path never ran. The PR #330 branch failed
-  3 of 10 runs while the host was busy, then 0 of 15. Whether fsevents drops
-  or delays the event is **hypothesis, unmeasured**.
-- **Recurrence (2026-12-11):** the browser/scanner CI qualification hit the
-  same initial-sweep assertion once in the full local Node suite after two
-  successful full runs. The watcher source was unchanged. Its isolated suite
-  was rerun without changing the polling limit; this does not establish a
-  cause or resolve the missed-event risk.
-- **Revisit when** — The failure recurs. Log chokidar's raw events and the
-  time from write to event before lengthening the poll.
+#### Live transcript events can be lost on macOS
+- **What**: the Claude Code, Codex, and Antigravity brain watchers use
+  chokidar's native backend (FSEvents on macOS). An event that FSEvents drops
+  never reaches the service, so the file waits for the next 15-minute sweep.
+- **Why or evidence**: measured 2026-12-16 on the Mac mini with chokidar 6.0.0
+  and Node 24.24.0, writing one JSONL file per trial and waiting 8 seconds for
+  its event:
+  - Idle host, two watchers in one process, write immediately after both
+    report `ready`: 9 of 10 missed. One watcher: 0 of 10. Two watchers with a
+    100 ms wait: 0 of 10. A newly attached watcher, such as a late Antigravity
+    `brain/` watcher, may briefly blind the others; that libuv rebuilds one
+    shared FSEventStream per process is **hypothesis, unmeasured**.
+  - Four processes creating and deleting files in a loop: one watcher, write
+    3 s after `ready`, missed 4 of 12. The polling backend, writing
+    immediately after `ready`, missed 0 of 20.
+  - The parallel test suite produced the same loss.
+    `tests/watcher-service-live.test.ts` failed 6 of 6 runs under that load;
+    it now forces polling with `CHOKIDAR_USEPOLLING`, so it no longer covers
+    the native backend.
+- **Decision needed**: whether faster recovery is worth its cost. Options are
+  polling for the JSONL roots (a stat of every watched file per interval), a
+  shorter reconciliation sweep, or a follow-up sweep after each watcher
+  attaches (covers only the attach window). Keep the 15-minute sweep as the
+  recovery path until missed live updates are noticed in use.
 
 #### Monitor status is swept on read
 - **What**: `sessions.status` advances when the sweep runs, and Monitor reads

@@ -82,6 +82,12 @@ reports watcher attachment. `[watcher] Initial sync complete` covers Claude Code
 only. `[watcher] Codex sync` and `[watcher] Antigravity sync` print when they find
 files.
 
+On macOS, the Claude Code, Codex, and Antigravity `brain/` watchers rely on
+FSEvents, which can drop events under heavy disk activity or while another
+watcher attaches. A file whose event was dropped updates at the next 15-minute
+sweep; see the
+[backlog entry](../project/BACKLOG.md#live-transcript-events-can-be-lost-on-macos).
+
 Antigravity sources include `~/.gemini/antigravity-cli/conversations/`,
 `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
 or its `transcript.jsonl` fallback, and `conversation_summaries.db` alongside the

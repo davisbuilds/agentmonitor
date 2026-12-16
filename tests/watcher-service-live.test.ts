@@ -17,6 +17,10 @@ import type { syncCodexSessionFileDetailed, syncSessionFileDetailed } from '../s
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-watcher-live-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(root, 'test.db');
 process.env.AGENTMONITOR_EXECUTIONS_DIR = path.join(root, 'executions');
+// WHY: macOS FSEvents drops events under filesystem load, such as the parallel test suite, and
+// while a newly added recursive watcher restarts the shared event stream; polling makes delivery
+// deterministic so these tests measure the service's ordering rather than the OS backend.
+process.env.CHOKIDAR_USEPOLLING = '1';
 
 const claudeDir = path.join(root, 'claude');
 const codexHome = path.join(root, 'codex');
