@@ -1421,6 +1421,7 @@ pnpm exec playwright test --project=chromium e2e/ui-*.spec.ts
 | Disclosure turns and reverses | Sessions viewer: a message's Thinking toggle | `ui-motion` | One glyph node rotates to 90deg; a second click mid-turn reverses from its current angle; `aria-expanded` follows |
 | Small controls have 24px targets | Analytics `ⓘ`; Monitor status dot and Tokens; viewer coverage button | `ui-hit-targets` | Every edge and corner point of the 24px box centred on the control hits it; the `ⓘ` still draws 20px and opens from a click 1.5px outside it |
 | Activity map has no dead gaps | Sessions viewer at desktop width | `ui-hit-targets` | The midpoint between two drawn bars hits one of the two bucket buttons |
+| Search accepts what people type | Sessions search box; the jump palette | `ui-search-input` | A hyphenated file name, a branch name and an unmatched quote each return their match and no syntax error |
 
 Timing assertions read the page's own animations one frame after a click made
 inside the page, so they do not depend on automation latency. Each check fails on
