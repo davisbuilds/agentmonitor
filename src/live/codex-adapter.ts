@@ -576,6 +576,7 @@ export function syncCodexLiveSession(
   const contextWindow = usedTokens != null
     ? resolveContextWindow({
         agent: 'codex',
+        model: parsed.metadata.model,
         reportedWindow: parsed.metadata.context_window_reported,
         observedTokens: usedTokens,
         codexDefaultWindow: config.contextWindow.codexDefault,

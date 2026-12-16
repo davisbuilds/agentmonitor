@@ -11,6 +11,12 @@ import {
 import { resolveAntigravityDir } from '../history-roots.js';
 import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
 import {
+  createAntigravitySummaryLoader,
+  readAntigravityConversationSummaries,
+  readAntigravitySummaryDbStamp,
+  type AntigravitySummaryLoader,
+} from '../import/antigravity/summary.js';
+import {
   getImportState,
   hasImportParserUpgrade,
   isUnchanged,
@@ -51,7 +57,6 @@ function resolveAntigravityDbPath(filePath: string, conversationsDir: string): s
   if (!isWithinDirectory(conversationsDir, filePath)) return null;
   if (filePath.endsWith('.db')) return filePath;
   if (filePath.endsWith('.db-wal')) return filePath.slice(0, -'-wal'.length);
-  if (filePath.endsWith('.db-shm')) return filePath.slice(0, -'-shm'.length);
   return null;
 }
 
@@ -96,19 +101,21 @@ function processAntigravityFile(
   options: HarnessImportOptions,
   db: Database.Database,
   expectedParserVersion: number,
+  summaryLoader: AntigravitySummaryLoader,
 ): ImportFileResult {
   try {
     const checkOptions = { ...options, parserVersion: expectedParserVersion };
     const parserUpgrade = hasImportParserUpgrade(getImportState(filePath, db), expectedParserVersion);
     // WHY: Antigravity can write changes only to the WAL sidecar, leaving the main database's size and
     // mtime unchanged.
-    const currentHash = hashAntigravityFile(filePath);
+    const currentHash = hashAntigravityFile(filePath, { summaryLoader });
     if (isUnchanged(filePath, currentHash, null, checkOptions, db)) return unchangedResult(filePath, 'antigravity');
 
     const snapshot = readAntigravityConversationSnapshot(filePath, {
       includeTranscript: false,
       includeSummary: true,
       throwOnError: true,
+      summaryLoader,
     });
     const isDateScoped = options.from !== undefined || options.to !== undefined;
     const result = ingestAntigravitySnapshot(db, snapshot, {
@@ -144,11 +151,111 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
   const rootDir = ctx.rootDir;
   const conversationsDir = path.join(rootDir, 'conversations');
   const brainDir = path.join(rootDir, 'brain');
+  const summaryDbPath = path.join(rootDir, 'conversation_summaries.db');
+  const summaryWalPath = `${summaryDbPath}-wal`;
   let conversationsWatcher: FSWatcher | undefined;
   let brainWatcher: FSWatcher | undefined;
   let rootWatcher: FSWatcher | undefined;
+  let summaryWatcher: FSWatcher | undefined;
+  let lastSummarySignatures = new Map<string, string>();
+  let lastSummaryStamp: string | null = null;
   let closed = false;
   const detachedClosures = new Set<Promise<void>>();
+
+  const readSummaryStamp = () => readAntigravitySummaryDbStamp(summaryDbPath);
+
+  const seedSummaryBaseline = () => {
+    lastSummaryStamp = readSummaryStamp();
+    lastSummarySignatures = new Map<string, string>();
+    if (!fs.existsSync(summaryDbPath)) return;
+    const summaries = readAntigravityConversationSummaries(summaryDbPath, { throwOnError: false });
+    for (const [id, meta] of summaries) {
+      lastSummarySignatures.set(id, meta.rawSignature);
+    }
+  };
+
+  const handleSummaryChange = () => {
+    if (closed || !ctx.isActive()) return;
+    const nextStamp = readSummaryStamp();
+    if (nextStamp === lastSummaryStamp) return;
+
+    let nextSummaries: Map<string, { rawSignature: string }>;
+    if (!fs.existsSync(summaryDbPath)) {
+      nextSummaries = new Map();
+    } else {
+      try {
+        nextSummaries = readAntigravityConversationSummaries(summaryDbPath, { throwOnError: true });
+      } catch {
+        return;
+      }
+    }
+
+    const changedIds = new Set<string>();
+    for (const [id, meta] of nextSummaries) {
+      if (lastSummarySignatures.get(id) !== meta.rawSignature) {
+        changedIds.add(id);
+      }
+    }
+    for (const id of lastSummarySignatures.keys()) {
+      if (!nextSummaries.has(id)) {
+        changedIds.add(id);
+      }
+    }
+
+    const updatedSignatures = new Map<string, string>();
+    for (const [id, meta] of nextSummaries) {
+      updatedSignatures.set(id, meta.rawSignature);
+    }
+    lastSummarySignatures = updatedSignatures;
+    lastSummaryStamp = nextStamp;
+
+    for (const id of changedIds) {
+      const dbPath = path.join(conversationsDir, `${id}.db`);
+      if (
+        !isWithinDirectory(conversationsDir, dbPath)
+        || path.basename(dbPath) !== `${id}.db`
+        || !fs.existsSync(dbPath)
+        || shouldExcludePath(conversationsDir, dbPath, ctx.excludePatterns)
+      ) {
+        continue;
+      }
+      ctx.onFileChange(dbPath);
+    }
+  };
+
+  const attachSummaryWatcher = (): boolean => {
+    if (closed || !ctx.isActive() || summaryWatcher || !fs.existsSync(rootDir)) return false;
+
+    seedSummaryBaseline();
+    // WHY: Summary updates land in conversation_summaries.db-wal on already-open descriptors,
+    // which macOS directory watchers miss; shallow polling catches live summary metadata updates.
+    const nextSummaryWatcher = watch(rootDir, {
+      persistent: true,
+      ignoreInitial: true,
+      depth: 0,
+      backend: 'polling',
+      pollingInterval: 500,
+      pollingBinaryInterval: 500,
+      ignored: candidatePath => (
+        candidatePath !== rootDir
+        && candidatePath !== summaryDbPath
+        && candidatePath !== summaryWalPath
+      ),
+    });
+    const onSummaryFsEvent = (changedPath: string) => {
+      if (changedPath === summaryDbPath || changedPath === summaryWalPath) {
+        handleSummaryChange();
+      }
+    };
+    nextSummaryWatcher.on('add', onSummaryFsEvent);
+    nextSummaryWatcher.on('change', onSummaryFsEvent);
+    nextSummaryWatcher.on('unlink', onSummaryFsEvent);
+    nextSummaryWatcher.on('error', err => {
+      console.error('[watcher] Antigravity summary error:', err);
+    });
+    summaryWatcher = nextSummaryWatcher;
+    return true;
+  };
 
   const closeDetached = (target: FSWatcher) => {
     const closure = target.close().catch(error => {
@@ -215,6 +322,7 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
 
   const ensureAttached = (options: { syncExisting?: boolean } = {}): boolean => {
     attachBrainWatcher({ emitInitial: options.syncExisting });
+    attachSummaryWatcher();
 
     if (closed || !ctx.isActive() || conversationsWatcher || !fs.existsSync(conversationsDir)) {
       return false;
@@ -265,15 +373,17 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
       await Promise.all([
         waitForChokidarReady(conversationsWatcher, signal),
         waitForChokidarReady(brainWatcher, signal),
+        waitForChokidarReady(summaryWatcher, signal),
       ]);
     },
     ensureAttached,
     close: async () => {
       closed = true;
-      const targets = [conversationsWatcher, brainWatcher, rootWatcher];
+      const targets = [conversationsWatcher, brainWatcher, rootWatcher, summaryWatcher];
       conversationsWatcher = undefined;
       brainWatcher = undefined;
       rootWatcher = undefined;
+      summaryWatcher = undefined;
       const results = await Promise.allSettled([
         ...targets.map(target => target?.close()),
         ...detachedClosures,
@@ -313,7 +423,8 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   importAll(db: Database.Database, options: HarnessImportOptions = {}): ImportFileResult[] {
     const files = this.discoverImportFiles(options);
     const parserVersion = options.parserVersion ?? this.importParserVersion;
-    return files.map(filePath => processAntigravityFile(filePath, options, db, parserVersion));
+    const summaryLoader = createAntigravitySummaryLoader();
+    return files.map(filePath => processAntigravityFile(filePath, options, db, parserVersion, summaryLoader));
   },
 
   async importAllAsync(db: Database.Database, options: HarnessAsyncImportOptions = {}): Promise<ImportFileResult[]> {
@@ -326,6 +437,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
     }
     const files = this.discoverImportFiles(options);
     const parserVersion = options.parserVersion ?? this.importParserVersion;
+    const summaryLoader = createAntigravitySummaryLoader();
     const results: ImportFileResult[] = [];
     for (const [index, filePath] of files.entries()) {
       if (index > 0 && !signal?.aborted) {
@@ -341,8 +453,12 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
         continue;
       }
       const next = options.coordinateWithWatcher
-        ? syncCoordinator.withFileSync(this.id, filePath, () => processAntigravityFile(filePath, options, db, parserVersion))
-        : processAntigravityFile(filePath, options, db, parserVersion);
+        ? syncCoordinator.withFileSync(
+            this.id,
+            filePath,
+            () => processAntigravityFile(filePath, options, db, parserVersion, summaryLoader),
+          )
+        : processAntigravityFile(filePath, options, db, parserVersion, summaryLoader);
       results.push(next);
     }
     return results;
