@@ -17,6 +17,7 @@ import {
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { isFailedCodexToolResult } from '../util/codex-tool-result.js';
 import { isCodexUuid } from '../util/codex-session-id.js';
+import { TOOL_OUTPUT_PREVIEW_CHARS, truncateToolOutputHeadTail } from './tool-output.js';
 
 interface CodexTokenUsage {
   input_tokens?: number;
@@ -156,8 +157,6 @@ function extractReasoningText(payload: CodexPayload): string | null {
   return deduped.length > 0 ? deduped.join('\n\n') : null;
 }
 
-/** Longest tool-output preview a receipt keeps, in characters. */
-const TOOL_OUTPUT_PREVIEW_CHARS = 2_000;
 /** Calls kept waiting for an output across continued parses; older ones are given up. */
 const OPEN_CALL_LIMIT = 1_000;
 const SOURCE_ORDINAL_WIDTH = 1_000;
@@ -454,7 +453,7 @@ export function parseCodexSessionChunk(
       const receipt: ContentBlock = {
         type: 'tool_result',
         tool_use_id: callId,
-        content: captureToolOutput ? text.slice(0, TOOL_OUTPUT_PREVIEW_CHARS) : '',
+        content: captureToolOutput ? truncateToolOutputHeadTail(text, TOOL_OUTPUT_PREVIEW_CHARS) : '',
         ...(timestamp ? { timestamp } : {}),
         output_bytes: Buffer.byteLength(text, 'utf8'),
         ...(failedReads.has(callId) ? { is_error: true } : { outcome: 'unrecorded' }),

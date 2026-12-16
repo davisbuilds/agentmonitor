@@ -81,6 +81,7 @@ test('registry resolves every harness by id, eventAgentType, and importSource', 
   assert.ok(antigravity);
   assert.equal(antigravity.eventAgentType, 'antigravity');
   assert.equal(antigravity.importSource, 'antigravity');
+  assert.equal(antigravity.watcherParserVersion, 3);
   assert.equal(antigravity.watcherImportsEvents, true);
   assert.equal(antigravity.defaultIntegrationMode, 'antigravity-sqlite');
   assert.equal(antigravity.defaultFidelity, 'summary');

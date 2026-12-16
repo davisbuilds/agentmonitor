@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { config } from '../config.js';
 import type { AntigravityChatToolCall } from '../import/antigravity/proto.js';
 import {
   projectIdentityFromCwd,
@@ -14,6 +15,7 @@ import {
 import { stripInlineImages } from '../util/inline-images.js';
 import { categorizeToolName, type ContentBlock, type ParsedMessage, type ParsedToolCall } from './claude-code.js';
 import { promptTitleFromTexts } from './session-title.js';
+import { truncateToolOutputHeadTail } from './tool-output.js';
 
 interface AntigravityToolCallEntry {
   id?: unknown;
@@ -55,6 +57,8 @@ export interface AntigravityTranscriptParseOptions {
   cwd?: string | null;
   extraSkillRoots?: readonly string[];
   rawContent?: string;
+  /** Keep a bounded preview of each tool output. Defaults to the live tool-argument capture setting. */
+  captureToolOutput?: boolean;
 }
 
 export interface AntigravityPendingToolCall {
@@ -728,6 +732,7 @@ export function parseAntigravityTranscript(
   const lateNativePending = new Map<string, PendingToolCall>();
   const contextObservations: SessionContextObservation[] = [];
   const projectIdentity = projectIdentityFromCwd(options?.cwd);
+  const captureToolOutput = options?.captureToolOutput ?? config.live.capture.toolArguments;
   let nextObservationOrdinal = 0;
   let firstUserMessage: string | null = null;
   let userMessageCount = 0;
@@ -971,6 +976,7 @@ export function parseAntigravityTranscript(
       !(isRunning && !hasEntryError),
     );
     const resultText = formatToolResultContent(entry, truncatedFields);
+    const outputBytes = Buffer.byteLength(resultText, 'utf8');
     const shellToolName = matchedCall?.name ?? (entryType ? entryType.toLowerCase() : '');
     const isShellFailure = Boolean(
       shellToolName
@@ -1014,10 +1020,14 @@ export function parseAntigravityTranscript(
         }
       }
     }
+    const storedContent = captureToolOutput
+      ? truncateToolOutputHeadTail(stripInlineImages(resultText))
+      : '';
     const block: ContentBlock = {
       type: 'tool_result',
       ...(matchedCall ? { tool_use_id: matchedCall.id } : {}),
-      content: resultText,
+      content: storedContent,
+      output_bytes: outputBytes,
       is_error: isError,
       ...(isRunning && !isError ? { outcome: 'unrecorded' as const } : {}),
       ...(timestamp ? { timestamp } : {}),
