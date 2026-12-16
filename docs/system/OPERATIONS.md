@@ -1419,6 +1419,7 @@ pnpm --silent verify probe snapshot --json                   # disposable copy f
 pnpm --silent verify probe resync <transcript.jsonl> [--db <snapshot>] --json
 pnpm --silent verify probe plans --db <snapshot> --index-sql 'CREATE INDEX ...' --json  # index impact
 pnpm --silent verify probe hotspots --db <snapshot> --json   # slowest reads behind the routes
+pnpm --silent verify probe layout --db <snapshot> --json     # column heights of each page's panel layout
 pnpm --silent verify probe reclaim --json                    # what database compact would free
 pnpm --silent verify probe index-audit --json                # which events indexes statements still need
 pnpm --silent verify probe readers --db <snapshot-file> --json  # digests of what every payload reader serves
@@ -1529,6 +1530,20 @@ filters, so every match costs a table lookup), `row_lookups`, `temp_btree`, and
 `full_scan`. The hints rank what to look at; they are not verdicts. Run it after an
 index or query change, and when a route is slow but its own statements look fast in
 isolation. The same snapshot and route-list limits as `plans` apply.
+
+`layout` checks that a page's side-by-side columns of panels stay about the same
+height. It runs the compiled app on a snapshot, opens Monitor, Sessions, each
+Analytics view except Insights, and Benchmarks in a browser at 1440 and 1920 px,
+waits until no read is in flight and three measurements agree, and measures every
+grid marked `data-balanced-columns`: each column's height and each panel's. A
+layout whose shortest column is under four fifths of its tallest is listed under
+`measurements.uneven`, and the CLI exits 1. `observations.layouts` holds every
+measurement, so the panel to move is visible. Panel heights depend on the data:
+run it on a snapshot of a real store, at the default range (no `--from`/`--to`),
+after adding, removing, moving or resizing a panel on a marked page. A fixture
+store shows whether the probe works, not whether the layout is even. A grid
+without the marker is not measured; DESIGN.md → Layout language says which
+grids carry it.
 
 Both probes report `attempted_routes`, HTTP failures in `failed_routes` (`-1`
 means the request failed without a response), and an explicit `coverage` summary.

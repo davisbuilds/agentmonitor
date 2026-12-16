@@ -26,6 +26,7 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify probe resync <transcript.jsonl> [--db SNAPSHOT] [--append-lines N] [--retain-transcripts] [--json]
   pnpm --silent verify probe plans --db SNAPSHOT (--index NAME | --index-sql 'CREATE INDEX ...') [--json]
   pnpm --silent verify probe hotspots --db SNAPSHOT [--json]
+  pnpm --silent verify probe layout --db SNAPSHOT [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
   pnpm --silent verify probe index-audit [--table NAME ...] [--corpus DIR ...] [--db PATH] [--json]
   pnpm --silent verify probe readers --db SNAPSHOT [--json]
   pnpm --silent verify probe pipelines --db SNAPSHOT --corpus DIR [--json]
@@ -49,6 +50,9 @@ there) and compares each recorded read's plan with and without the index.
 use --index for an existing index. SQL scripts and other operations are rejected.
 Hotspots runs the same routes on a snapshot and ranks every read they ran by time.
 Both report complete/partial coverage of their route sample and individual failures.
+Layout opens every page of the compiled app on a snapshot at 1440 and 1920 px and
+measures each layout marked data-balanced-columns: it exits 1 when a layout's
+shortest column is under four fifths of its tallest, and lists it under uneven.
 Index-audit records every statement the unit test suite runs (a few minutes),
 checks an empty copy of the schema plans them as the database does, then
 reports a joint drop set that leaves no plan worse. Repeat --table to audit
@@ -99,9 +103,12 @@ try {
     const discoveryOptions = ['claude-dir', 'codex-home', 'antigravity-dir', 'exclude'] as const;
     const probeOptions = ['assume-single-account', 'retain-transcripts', ...discoveryOptions, 'db', 'url', 'agent', 'since', 'from', 'to', 'project', 'min-cell-prs', 'pair', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
     if (command !== 'probe' && probeOptions.some(name => values[name] !== undefined)) throw new Error('Probe options require probe');
-    if ((values.from !== undefined || values.to !== undefined || values.project !== undefined || values['min-cell-prs'] !== undefined || values.pair !== undefined)
+    if ((values.from !== undefined || values.to !== undefined) && (command !== 'probe' || (target !== 'outcome-comparison' && target !== 'layout'))) {
+      throw new Error('--from and --to require probe outcome-comparison or probe layout');
+    }
+    if ((values.project !== undefined || values['min-cell-prs'] !== undefined || values.pair !== undefined)
       && (command !== 'probe' || target !== 'outcome-comparison')) {
-      throw new Error('--from, --to, --project, --min-cell-prs, and --pair require probe outcome-comparison');
+      throw new Error('--project, --min-cell-prs, and --pair require probe outcome-comparison');
     }
     if (values['assume-single-account'] !== undefined && (command !== 'probe' || target !== 'quota-forecast')) throw new Error('--assume-single-account requires probe quota-forecast');
     if (values['assume-single-account']?.some(provider => !['claude', 'codex', 'antigravity'].includes(provider))) throw new Error('--assume-single-account requires claude, codex, or antigravity');
@@ -180,7 +187,8 @@ try {
           convertCopy: values['convert-copy'] ? path.resolve(values['convert-copy']) : undefined,
         });
         output = result;
-        process.exitCode = result.status === 'observed' ? 0 : 2;
+        const uneven = result.probe === 'layout' && Array.isArray(result.measurements.uneven) && result.measurements.uneven.length > 0;
+        process.exitCode = result.status !== 'observed' ? 2 : uneven ? 1 : 0;
         break;
       }
       case 'start': output = await startSession(abort.signal); break;

@@ -80,6 +80,12 @@ remote settings. These references hold intent, boundaries, and procedures:
   parity results, and any limits. State whether existing data needs a backfill
   and distinguish future-write savings from historical cleanup and file-size
   recovery. Keep raw telemetry and private identifiers out of the PR.
+- **Measure panel layout changes before opening the PR.** After adding, removing,
+  moving or resizing a panel on a page whose columns stack panels, run
+  `pnpm --silent verify probe layout --db <snapshot> --json` on a copy from
+  `verify probe snapshot`. It must list nothing under `uneven`; give the column
+  heights in the PR's Evidence section. A new page with such columns marks its
+  grid `data-balanced-columns` (DESIGN.md → Layout language).
 - **Never trust a test you haven't watched fail.** The bugs worth guarding here are
   silent (wrong costs, two chart series sharing a color, a test reading the real
   DB) and still render plausibly. Reintroduce the bug and confirm the test goes red;

@@ -667,6 +667,39 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
   });
 
+  await t.test('layout measures the marked columns of every page in a browser, on a snapshot copy only', async () => {
+    const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), snapshotPrefix));
+    try {
+      const copy = path.join(snapshot, 'agentmonitor.db');
+      fs.copyFileSync(fixture, copy);
+      const before = digest(fixture);
+      const result = await probe('layout', { db: copy, from: '2026-07-01', to: '2026-07-31' });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      type Layout = { route: string; width: number; name: string; side_by_side: boolean; ratio: number | null; even: boolean; columns: Array<{ height: number; panels: Array<{ name: string; height: number }> }> };
+      const measurements = result.measurements as { min_ratio: number; widths: number[]; pages: number; layouts_judged: number; uneven: Array<{ name: string; ratio: number }> };
+      const observations = result.observations as { layouts: Layout[]; failed_pages: Record<string, string> };
+      assert.deepEqual(observations.failed_pages, {});
+      assert.deepEqual([measurements.min_ratio, measurements.widths, measurements.pages], [0.8, [1440, 1920], 8]);
+      const overview = observations.layouts.filter(layout => layout.name === 'Overview');
+      assert.deepEqual(overview.map(layout => [layout.route, layout.width, layout.side_by_side]), [
+        ['analytics?from=2026-07-01&to=2026-07-31', 1440, true],
+        ['analytics?from=2026-07-01&to=2026-07-31', 1920, true],
+      ]);
+      for (const layout of overview) {
+        assert.equal(layout.columns.length, 2);
+        assert.ok(layout.columns.every(column => column.height > 0 && column.panels.length >= 4), 'both columns hold measured panels');
+        assert.equal(layout.columns[0].height >= layout.columns[0].panels.reduce((sum, panel) => sum + panel.height, 0), true);
+        assert.equal(layout.even, (layout.ratio as number) >= 0.8);
+        assert.equal(layout.ratio, Math.round((Math.min(...layout.columns.map(column => column.height)) / Math.max(...layout.columns.map(column => column.height))) * 100) / 100);
+      }
+      assert.ok(overview[0].columns[0].panels.some(panel => panel.name === 'Tool Usage'));
+      assert.equal(measurements.layouts_judged, observations.layouts.filter(layout => layout.ratio !== null).length);
+      assert.deepEqual(measurements.uneven.map(entry => entry.name), observations.layouts.filter(layout => !layout.even).map(layout => layout.name));
+      assert.equal(digest(fixture), before, 'only the snapshot copy is written');
+      assert.deepEqual(result.content_artifacts, [fs.realpathSync(copy)]);
+    } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
+  });
+
   await t.test('failed routes make coverage partial without discarding the successful observations', async () => {
     const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), snapshotPrefix));
     try {
