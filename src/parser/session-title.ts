@@ -7,6 +7,7 @@ const HARNESS_TAGS = new Set([
   'system-reminder', 'task-notification', 'local-command-caveat', 'local-command-stdout',
   'local-command-stderr', 'command-name', 'command-message', 'command-args',
   'bash-input', 'bash-stdout', 'bash-stderr',
+  'ADDITIONAL_METADATA', 'USER_SETTINGS_CHANGE', 'SYSTEM_MESSAGE', 'EPHEMERAL_MESSAGE',
 ]);
 const OPENING_TAG_RE = /^<([A-Za-z][\w-]*)(?:\s[^>]*)?>/;
 const IMAGE_TAG_RE = /^<\/?image\b[^>]*>$/;

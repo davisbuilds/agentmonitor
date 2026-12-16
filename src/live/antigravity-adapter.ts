@@ -40,10 +40,21 @@ export function syncAntigravityLiveSession(
   const sourceTurnPrefix = 'antigravity-message:';
   let startOrdinal = nextMessageTurnOrdinal(db, sessionId, sourceTurnPrefix);
   let reset = false;
+  const hasForeignProjectedStream = db.prepare(`
+    SELECT EXISTS (
+      SELECT 1 FROM session_turns
+      WHERE session_id = ?
+        AND (source_turn_id IS NULL OR source_turn_id NOT LIKE 'antigravity-message:%')
+    ) OR EXISTS (
+      SELECT 1 FROM session_items
+      WHERE session_id = ? AND turn_id IS NULL
+    )
+  `).pluck().get(sessionId, sessionId) === 1;
 
   // WHY: A rewritten earlier step invalidates an appended projection even when some final steps
   // still match.
   if (options.forceResetLive
+    || hasForeignProjectedStream
     || parsed.metadata.message_count < startOrdinal
     || (options.keptMessages !== undefined && options.keptMessages < startOrdinal)) {
     clearProjectedSessionStream(db, sessionId);
@@ -78,7 +89,7 @@ export function syncAntigravityLiveSession(
     const turnId = insertProjectedTurn(db, sessionId, {
       agent_type: 'antigravity',
       source_turn_id: sourceTurnId,
-      status: 'completed',
+      status: message.role === 'error' ? 'error' : 'completed',
       title,
       started_at: message.timestamp,
       ended_at: message.timestamp,
@@ -88,6 +99,9 @@ export function syncAntigravityLiveSession(
     for (const [itemOrdinal, normalizedItem] of items.entries()) {
       if (message.role === 'system' && normalizedItem.kind === 'assistant_message') {
         normalizedItem.kind = 'instructions';
+      } else if (message.role === 'error' && normalizedItem.kind === 'assistant_message') {
+        normalizedItem.kind = 'status_change';
+        normalizedItem.status = 'error';
       }
       const normalized = applyLivePrivacyPolicy(normalizedItem, privacyPolicy);
 
