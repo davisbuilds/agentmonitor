@@ -48,6 +48,37 @@ describe('Overview requests', () => {
   });
 });
 
+describe('Context Size requests', () => {
+  it('loads with Overview, and a response that lands after a newer request changes nothing', async () => {
+    const pending: Array<{ url: URL; respond: (body: unknown, ok?: boolean) => void }> = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => new Promise<Response>(resolve => {
+      const url = new URL(String(input), 'http://localhost');
+      requested.push(url);
+      const respond = (body: unknown, ok = true) => resolve({ ok, status: ok ? 200 : 500, json: async () => body, text: async () => '' } as unknown as Response);
+      if (url.pathname === '/api/v2/analytics/context') pending.push({ url, respond });
+      else respond({ data: [], coverage: null, consultations: null });
+    })));
+    const answer = (agent: string) => ({ min_requests: 3, agents: [{ agent }] });
+
+    const first = analytics.fetchContext();
+    analyticsFilters.agent = 'codex';
+    const second = analytics.fetchContext();
+    expect(pending.map(request => request.url.searchParams.get('agent'))).toEqual([null, 'codex']);
+
+    pending[1].respond(answer('codex'));
+    await second;
+    expect(analytics.loading.context).toBe(false);
+    pending[0].respond(answer('claude'), false);
+    await first;
+    expect(analytics.context).toEqual(answer('codex'));
+    expect(analytics.errors.context).toBeNull();
+
+    requested.length = 0;
+    void analytics.fetchAll();
+    expect(paths()).toContain('/api/v2/analytics/context');
+  });
+});
+
 describe('Skills requests', () => {
   it('loads daily invocation volume alongside consultation evidence', async () => {
     await analytics.initializeSkills();

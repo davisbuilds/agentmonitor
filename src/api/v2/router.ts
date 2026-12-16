@@ -886,6 +886,16 @@ v2Router.get('/analytics/session-depth', async (req: Request, res: Response) => 
   }
 });
 
+v2Router.get('/analytics/context', async (req: Request, res: Response) => {
+  try {
+    const params = readAnalyticsParams(req);
+    res.json(await runRead('analytics.context', params));
+  } catch (err) {
+    console.error('[v2/analytics/context] Error:', err);
+    res.status(500).json({ error: 'Failed to get context sizes' });
+  }
+});
+
 v2Router.get('/analytics/delegation', async (req: Request, res: Response) => {
   try {
     const params = readAnalyticsParams(req);

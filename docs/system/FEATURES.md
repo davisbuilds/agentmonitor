@@ -262,13 +262,33 @@ failures (Claude Code transcripts, Codex telemetry), and are never pooled.
 Active hours are inferred from message times on one timeline across sessions,
 each gap counting up to 15 minutes, so parallel sessions add no time. Below
 them, Overview covers activity over time, projects, agents, tools,
-hour-of-week patterns, and session depth. Session depth reads compactions as
+hour-of-week patterns, session depth, and context size. Session depth reads compactions as
 depth (a session that outgrew its context), not trouble: per agent, since each
 compacts at its own context window, over the started sessions whose transcript
 records compactions, with the share that compacted, their spread, messages per
 session at the median and p90, and the deepest sessions. Sessions that can't
 show compactions (telemetry only, or a transcript with malformed records) are
-counted apart. Friction counts the started sessions where the agent got stuck,
+counted apart. Context Size, below it, shows how much those sessions held in
+context, in the prompt tokens each agent reported per request (input plus
+cache reads and writes) as the transcript import stored them. Start-up is a
+session's first request: the system prompt, tool definitions, instructions,
+memory and skill list, before any work. Peak is its largest request. Per agent
+and never pooled, it gives the median of each over the started sessions with
+three or more requests, the middle half of their peaks, the three sessions
+that grew largest, and the median start-up by the day sessions started, under
+the same change markers as the timelines, with an agent's own model changes
+only. A day far above the rest (past Tukey's upper fence over the charted
+days) is drawn at the top of the scale in a neutral colour and keeps its true
+value in the tooltip, so one session that inherited a large context cannot
+flatten the chart. A Claude subagent's requests, filed under its parent, and
+the Codex compaction requests the import stores as their own rows are not
+counted as the session's. A compaction that Codex folded into its cumulative
+counter is stored as an ordinary request and is counted: its prompt is the
+context it summarized, so it adds a request and can lift a peak slightly.
+Sessions
+with fewer than three requests, and sessions with no stored request size
+(telemetry only), are counted apart. The sizes are totals: what fills them is
+not split. `amon analytics context --json` returns the same read. Friction counts the started sessions where the agent got stuck,
 by two signals that do not grow with how long a session ran: three or more
 tool calls failing in a row (in the order their outcomes arrived, across a
 Codex session's rollout and UUID rows), and the user interrupting the agent.
