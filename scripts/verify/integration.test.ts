@@ -25,7 +25,7 @@ test('verification pilot lifecycle, real workflows, and negative controls', { ti
     const invoke = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args, '--json'], { cwd: repoRoot, encoding: 'utf8' });
     const listing = invoke('list');
     assert.equal(listing.status, 0);
-    assert.equal(JSON.parse(listing.stdout).scenarios.length, 2);
+    assert.equal(JSON.parse(listing.stdout).scenarios.length, 3);
     for (const args of [['run', 'bogus'], ['start', '--session', 'oops'], ['run', 'usage', '--max-api-ms', '-1']]) {
       const rejected = invoke(...args);
       assert.equal(rejected.status, 2);
@@ -77,6 +77,14 @@ test('verification pilot lifecycle, real workflows, and negative controls', { ti
       if (previous === undefined) delete process.env.AGENTMONITOR_DB_PATH; else process.env.AGENTMONITOR_DB_PATH = previous;
       fs.rmSync(sentinel, { recursive: true });
     }
+  });
+  await t.test('one-shot antigravity-live verifies Sessions, Search, Usage, Live, and live WAL updates', async () => {
+    const result = await scenario('antigravity-live');
+    assert.equal(result.status, 'passed', JSON.stringify(result.errors));
+    assert.equal(result.cleanup, 'stopped');
+    assert.equal(result.checks.every(check => check.status === 'passed'), true);
+    assert.ok(result.artifacts.some(file => file.endsWith('after.png') && fs.statSync(file).size > 0));
+    t.diagnostic(`Antigravity evidence: ${result.directory}`);
   });
   await t.test('one-shot usage records API/UI evidence and closes its host', async () => {
     const result = await scenario('usage');

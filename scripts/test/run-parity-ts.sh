@@ -28,6 +28,7 @@ PORT="$(
 mkdir -p "$TMP_DIR/home"
 mkdir -p "$TMP_DIR/home/.claude/projects"
 mkdir -p "$TMP_DIR/home/.codex"
+mkdir -p "$TMP_DIR/home/.gemini/antigravity-cli"
 
 cd "$ROOT_DIR"
 
@@ -35,16 +36,20 @@ if [[ -n "$TEST_SETUP_CMD" ]]; then
   env \
     HOME="$TMP_DIR/home" \
     CODEX_HOME="$TMP_DIR/home/.codex" \
+    AGENTMONITOR_CLAUDE_DIR="$TMP_DIR/home/.claude" \
+    AGENTMONITOR_ANTIGRAVITY_DIR="$TMP_DIR/home/.gemini/antigravity-cli" \
     bash -c "$TEST_SETUP_CMD"
 fi
 
 env \
   HOME="$TMP_DIR/home" \
   CODEX_HOME="$TMP_DIR/home/.codex" \
+  AGENTMONITOR_CLAUDE_DIR="$TMP_DIR/home/.claude" \
+  AGENTMONITOR_ANTIGRAVITY_DIR="$TMP_DIR/home/.gemini/antigravity-cli" \
   AGENTMONITOR_HOST="127.0.0.1" \
   AGENTMONITOR_PORT="$PORT" \
   AGENTMONITOR_DB_PATH="$TMP_DIR/agentmonitor.db" \
-  AGENTMONITOR_AUTO_IMPORT_MINUTES="0" \
+  AGENTMONITOR_AUTO_IMPORT_MINUTES="${AGENTMONITOR_AUTO_IMPORT_MINUTES:-0}" \
   node --import tsx scripts/test/parity-server.ts >"$SERVER_LOG" 2>&1 &
 SERVER_PID="$!"
 
@@ -52,6 +57,8 @@ for _ in $(seq 1 30); do
   if curl -sf "http://127.0.0.1:$PORT/api/health" >/dev/null; then
     HOME="$TMP_DIR/home" \
     CODEX_HOME="$TMP_DIR/home/.codex" \
+    AGENTMONITOR_CLAUDE_DIR="$TMP_DIR/home/.claude" \
+    AGENTMONITOR_ANTIGRAVITY_DIR="$TMP_DIR/home/.gemini/antigravity-cli" \
     AGENTMONITOR_BASE_URL="http://127.0.0.1:$PORT" \
       node --import tsx --test "$TEST_GLOB"
     exit 0
