@@ -597,25 +597,11 @@ export function matchAntigravityPendingToolCall<T extends AntigravityPendingTool
   return undefined;
 }
 
-export function parseAntigravityTranscript(
-  transcriptPath: string,
-  sessionId: string,
-  options?: AntigravityTranscriptParseOptions,
-): AntigravityTranscriptResult | null {
-  let raw: string;
-  if (options?.rawContent !== undefined) {
-    if (options.rawContent.length === 0) return null;
-    raw = options.rawContent;
-  } else {
-    try {
-      const stat = fs.statSync(transcriptPath);
-      if (!stat.isFile() || stat.size === 0) return null;
-      raw = fs.readFileSync(transcriptPath, 'utf-8');
-    } catch {
-      return null;
-    }
-  }
-
+function parseTranscriptLines(raw: string): {
+  parsedEntries: Array<{ entry: AntigravityTranscriptEntry; lineOrder: number }>;
+  maxStepIndex: number | null;
+  malformedRecords: number;
+} {
   const entriesByStepIndex = new Map<number, { entry: AntigravityTranscriptEntry; lineOrder: number }>();
   const unindexedEntries: Array<{ entry: AntigravityTranscriptEntry; lineOrder: number }> = [];
   let lineOrder = 0;
@@ -646,8 +632,83 @@ export function parseAntigravityTranscript(
       // WHY: Skip partial or corrupt trailing lines during live writes.
     }
   }
+  return {
+    parsedEntries: [...entriesByStepIndex.values(), ...unindexedEntries],
+    maxStepIndex,
+    malformedRecords,
+  };
+}
 
-  const parsedEntries = [...entriesByStepIndex.values(), ...unindexedEntries];
+function entryProducesTranscriptMessage(entry: AntigravityTranscriptEntry): boolean {
+  const entryType = typeof entry.type === 'string' ? entry.type : '';
+  if (entryType === 'CHECKPOINT' || BOOKKEEPING_ENTRY_TYPES.has(entryType)) return false;
+  const truncatedFields = extractTruncatedFields(entry.truncated_fields);
+
+  if (USER_INPUT_ENTRY_TYPES.has(entryType)) {
+    const rawText = typeof entry.content === 'string' ? extractAntigravityUserText(entry.content) : '';
+    return Boolean(appendTruncationNote(rawText, truncatedFields));
+  }
+  if (SYSTEM_INSTRUCTION_ENTRY_TYPES.has(entryType)) {
+    const rawText = typeof entry.content === 'string' ? entry.content : '';
+    const cleanText = entryType === 'SYSTEM_MESSAGE' ? extractAntigravitySystemText(rawText) : rawText.trim();
+    return Boolean(appendTruncationNote(cleanText, truncatedFields));
+  }
+  if (entryType === 'ERROR_MESSAGE') {
+    const rawText = typeof entry.content === 'string' && entry.content.trim()
+      ? entry.content
+      : typeof entry.error === 'string'
+        ? entry.error
+        : '';
+    return Boolean(appendTruncationNote(rawText.trim(), truncatedFields));
+  }
+  if (ASSISTANT_TEXT_ENTRY_TYPES.has(entryType)) {
+    const rawText = typeof entry.content === 'string' ? entry.content.trim() : '';
+    return Boolean(appendTruncationNote(rawText, truncatedFields));
+  }
+  if (entryType === 'PLANNER_RESPONSE') {
+    if (typeof entry.thinking === 'string' && entry.thinking.trim()) return true;
+    if (typeof entry.content === 'string' && entry.content.trim()) return true;
+    if (truncatedFields.length > 0) return true;
+    if (Array.isArray(entry.tool_calls)) {
+      return entry.tool_calls.some((rawCall) => (
+        Boolean(rawCall && typeof rawCall === 'object' && !Array.isArray(rawCall))
+        && typeof (rawCall as AntigravityToolCallEntry).name === 'string'
+        && ((rawCall as AntigravityToolCallEntry).name as string).trim().length > 0
+      ));
+    }
+    return false;
+  }
+  return typeof entry.content === 'string'
+    || (typeof entry.error === 'string' && entry.error.trim().length > 0)
+    || truncatedFields.length > 0;
+}
+
+export function hasUsableAntigravityTranscriptContent(raw: string): boolean {
+  if (raw.length === 0) return false;
+  const { parsedEntries } = parseTranscriptLines(raw);
+  return parsedEntries.some(({ entry }) => entryProducesTranscriptMessage(entry));
+}
+
+export function parseAntigravityTranscript(
+  transcriptPath: string,
+  sessionId: string,
+  options?: AntigravityTranscriptParseOptions,
+): AntigravityTranscriptResult | null {
+  let raw: string;
+  if (options?.rawContent !== undefined) {
+    if (options.rawContent.length === 0) return null;
+    raw = options.rawContent;
+  } else {
+    try {
+      const stat = fs.statSync(transcriptPath);
+      if (!stat.isFile() || stat.size === 0) return null;
+      raw = fs.readFileSync(transcriptPath, 'utf-8');
+    } catch {
+      return null;
+    }
+  }
+
+  const { parsedEntries, maxStepIndex, malformedRecords } = parseTranscriptLines(raw);
   if (parsedEntries.length === 0) return null;
 
   // WHY: Antigravity can flush step N+1 slightly before step N (e.g., FINISH before PLANNER_RESPONSE).

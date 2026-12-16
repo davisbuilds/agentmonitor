@@ -13,6 +13,7 @@ import { readAntigravityConversationSnapshot } from '../import/antigravity/snaps
 import {
   createAntigravitySummaryLoader,
   readAntigravityConversationSummaries,
+  readAntigravitySummaryDbStamp,
   type AntigravitySummaryLoader,
 } from '../import/antigravity/summary.js';
 import {
@@ -57,26 +58,6 @@ function resolveAntigravityDbPath(filePath: string, conversationsDir: string): s
   if (filePath.endsWith('.db')) return filePath;
   if (filePath.endsWith('.db-wal')) return filePath.slice(0, -'-wal'.length);
   return null;
-}
-
-function hasNonEmptyFile(filePath: string): boolean {
-  try {
-    const stat = fs.statSync(filePath, { bigint: true });
-    return stat.isFile() && stat.size > 0n;
-  } catch {
-    return false;
-  }
-}
-
-function statToken(filePath: string, skipEmpty = false): string {
-  try {
-    const stat = fs.statSync(filePath, { bigint: true });
-    if (!stat.isFile()) return 'absent';
-    if (skipEmpty && stat.size === 0n) return 'absent';
-    return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
-  } catch {
-    return 'absent';
-  }
 }
 
 function shouldIgnoreAntigravityBrainPath(
@@ -181,7 +162,7 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
   let closed = false;
   const detachedClosures = new Set<Promise<void>>();
 
-  const readSummaryStamp = () => `${statToken(summaryDbPath)}|${statToken(summaryWalPath, true)}`;
+  const readSummaryStamp = () => readAntigravitySummaryDbStamp(summaryDbPath);
 
   const seedSummaryBaseline = () => {
     lastSummaryStamp = readSummaryStamp();
@@ -325,12 +306,6 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
       },
     });
     const onBrainFsEvent = (filePath: string) => {
-      if (
-        path.basename(filePath) === 'transcript.jsonl'
-        && hasNonEmptyFile(path.join(path.dirname(filePath), 'transcript_full.jsonl'))
-      ) {
-        return;
-      }
       const agrDb = resolveAntigravityDbFromTranscriptPath(filePath, brainDir, conversationsDir);
       if (agrDb && !shouldExcludePath(conversationsDir, agrDb, ctx.excludePatterns)) {
         ctx.onFileChange(agrDb);

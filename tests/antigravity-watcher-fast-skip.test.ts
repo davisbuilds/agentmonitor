@@ -11,6 +11,9 @@ import type {
   hashAntigravityWatcher as hashAgrWatcherFn,
   resetAntigravityHashCache as resetHashCacheFn,
 } from '../src/import/antigravity/snapshot.js';
+import type {
+  createAntigravitySummaryLoader as createSummaryLoaderFn,
+} from '../src/import/antigravity/summary.js';
 import type { repairAntigravityImportUsage as repairFn } from '../src/import/antigravity-usage-repair.js';
 import type { antigravityHarnessAdapter as adapterVal } from '../src/harnesses/antigravity.js';
 import type {
@@ -171,6 +174,7 @@ let closeDb: typeof closeDbFn;
 let hashImport: typeof hashAgrImportFn;
 let hashWatcher: typeof hashAgrWatcherFn;
 let resetAntigravityHashCache: typeof resetHashCacheFn;
+let createAntigravitySummaryLoader: typeof createSummaryLoaderFn;
 let hashImportViaImporter: typeof hashImportFileFn;
 let hashWatcherViaWatcher: typeof hashWatcherFn;
 let syncAllAntigravityFiles: typeof syncAllFn;
@@ -195,6 +199,7 @@ before(async () => {
     hashAntigravityWatcher: hashWatcher,
     resetAntigravityHashCache,
   } = await import('../src/import/antigravity/snapshot.js'));
+  ({ createAntigravitySummaryLoader } = await import('../src/import/antigravity/summary.js'));
   ({ repairAntigravityImportUsage } = await import('../src/import/antigravity-usage-repair.js'));
   ({ antigravityHarnessAdapter } = await import('../src/harnesses/antigravity.js'));
   ({
@@ -495,6 +500,188 @@ describe('Wave 3.1: Antigravity hash split, stat-stamp fast-skip, batched summar
       } finally {
         writerB.close();
       }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  test('batched summary loader reloads when conversation_summaries.db changes mid-sweep', () => {
+    const home = path.join(tempDir, 'summary-loader-invalidation');
+    const id1 = '50000000-0000-4000-8000-000000000001';
+    const id2 = '50000000-0000-4000-8000-000000000002';
+    const db1 = createConversationDb(home, id1, { wal: true });
+    const db2 = createConversationDb(home, id2, { wal: true });
+    const summaryPath = writeSummaryRows(
+      home,
+      [
+        { id: id1, title: 'Sweep Conv 1' },
+        { id: id2, title: 'Sweep Conv 2 v1' },
+      ],
+      { wal: true, checkpoint: true },
+    );
+
+    const loader = createAntigravitySummaryLoader();
+    assert.equal(loader.get(db1, id1)?.title, 'Sweep Conv 1');
+    const hashBeforeUpdate = hashWatcher(db2, { summaryLoader: loader });
+
+    const summaryDb = new Database(summaryPath);
+    try {
+      summaryDb.pragma('journal_mode = WAL');
+      summaryDb.pragma('wal_autocheckpoint = 0');
+      summaryDb.prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?')
+        .run('Sweep Conv 2 v2', id2);
+
+      assert.equal(
+        loader.get(db2, id2)?.title,
+        'Sweep Conv 2 v2',
+        'summary loader reloads when conversation_summaries.db-wal changes mid-sweep',
+      );
+      assert.notEqual(
+        hashWatcher(db2, { summaryLoader: loader }),
+        hashBeforeUpdate,
+        'mid-sweep hash uses fresh summary rather than stale batched map',
+      );
+    } finally {
+      summaryDb.close();
+    }
+  });
+
+  test('failed summary read is not cached and does not pass preloadedSummary=null into snapshot sync', () => {
+    const home = path.join(tempDir, 'summary-read-failure');
+    const id = '60000000-0000-4000-8000-000000000001';
+    const dbPath = createConversationDb(home, id);
+    const summaryPath = writeSummaryRows(home, [{ id, title: 'Protected Title', workspace: 'file:///Users/example/Dev/protected-proj' }]);
+
+    const db = getDb();
+    const initial = syncAntigravitySessionFileDetailed(db, dbPath, {
+      parserVersion: antigravityHarnessAdapter.watcherParserVersion,
+      importParserVersion: antigravityHarnessAdapter.importParserVersion,
+    });
+    assert.equal(initial.result, 'parsed');
+    const expectedWatcherHash = hashWatcher(dbPath);
+    const expectedImportHash = hashImport(dbPath);
+
+    const beforeRow = db.prepare('SELECT project, first_message FROM browsing_sessions WHERE id = ?')
+      .get(id) as { project: string | null; first_message: string | null };
+    assert.equal(beforeRow.project, 'protected-proj');
+    assert.equal(beforeRow.first_message, 'Protected Title');
+
+    resetAntigravityHashCache();
+    const locker = new Database(summaryPath);
+    try {
+      locker.exec('BEGIN EXCLUSIVE');
+
+      const lockedWatcherHash = hashWatcher(dbPath, { retryDelaysMs: [], busyTimeoutMs: 1 });
+      const lockedImportHash = hashImport(dbPath, { retryDelaysMs: [], busyTimeoutMs: 1 });
+      assert.notEqual(lockedWatcherHash, expectedWatcherHash);
+      assert.notEqual(lockedImportHash, expectedImportHash);
+
+      resetAntigravityHashCache();
+      const failedSync = syncAntigravitySessionFileDetailed(db, dbPath, {
+        force: true,
+        parserVersion: antigravityHarnessAdapter.watcherParserVersion,
+        importParserVersion: antigravityHarnessAdapter.importParserVersion,
+      });
+      assert.equal(failedSync.result, 'error', 'locked summary DB must fail snapshot sync instead of passing preloadedSummary=null');
+
+      const duringLockRow = db.prepare('SELECT project, first_message FROM browsing_sessions WHERE id = ?')
+        .get(id) as { project: string | null; first_message: string | null };
+      assert.equal(duringLockRow.project, 'protected-proj', 'existing project metadata preserved on summary lock');
+      assert.equal(duringLockRow.first_message, 'Protected Title', 'existing title metadata preserved on summary lock');
+    } finally {
+      locker.exec('ROLLBACK');
+      locker.close();
+    }
+
+    assert.equal(
+      hashWatcher(dbPath),
+      expectedWatcherHash,
+      'failed summary read must not poison watcher stat-stamp cache',
+    );
+    assert.equal(
+      hashImport(dbPath),
+      expectedImportHash,
+      'failed summary read must not poison import stat-stamp cache',
+    );
+  });
+
+  test('unparseable non-empty transcript_full.jsonl falls back to transcript.jsonl for hashing, fast-skip, sync, and brain watcher', async () => {
+    const home = path.join(tempDir, 'transcript-full-fallback');
+    const id = '70000000-0000-4000-8000-000000000001';
+    const dbPath = createConversationDb(home, id);
+    const compactPath = writeTranscriptFile(home, id, 'transcript.jsonl', 'compact fallback v1');
+    const fullPath = path.join(home, 'brain', id, '.system_generated', 'logs', 'transcript_full.jsonl');
+    fs.writeFileSync(fullPath, '{truncated-incomplete-json-line');
+
+    const db = getDb();
+    const initial = syncAntigravitySessionFileDetailed(db, dbPath, {
+      parserVersion: antigravityHarnessAdapter.watcherParserVersion,
+      importParserVersion: antigravityHarnessAdapter.importParserVersion,
+    });
+    assert.equal(initial.result, 'parsed');
+    const initialMessages = db.prepare('SELECT COUNT(*) AS c FROM messages WHERE session_id = ?')
+      .get(id) as { c: number };
+    assert.equal(initialMessages.c, 2);
+
+    const hashBeforeAppend = hashWatcher(dbPath);
+    const changed: string[] = [];
+    const handle = antigravityHarnessAdapter.createWatchers({
+      rootDir: home,
+      excludePatterns: [],
+      onFileChange: (filePath) => {
+        changed.push(filePath);
+      },
+      isActive: () => true,
+    });
+    const controller = new AbortController();
+    try {
+      await handle.waitForReady(controller.signal);
+      changed.length = 0;
+
+      fs.appendFileSync(compactPath, JSON.stringify({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-01T10:00:09Z',
+        content: 'compact fallback v2 appended',
+      }) + '\n');
+
+      await waitFor(() => changed.includes(dbPath), 4000, 50);
+
+      const hashAfterAppend = hashWatcher(dbPath);
+      assert.notEqual(
+        hashAfterAppend,
+        hashBeforeAppend,
+        'appending transcript.jsonl must flip watcherHash when transcript_full.jsonl is unparseable',
+      );
+
+      const resync = syncAntigravitySessionFileDetailed(db, dbPath, {
+        parserVersion: antigravityHarnessAdapter.watcherParserVersion,
+        importParserVersion: antigravityHarnessAdapter.importParserVersion,
+      });
+      assert.equal(resync.result, 'parsed');
+      const afterMessages = db.prepare('SELECT COUNT(*) AS c FROM messages WHERE session_id = ?')
+        .get(id) as { c: number };
+      assert.equal(afterMessages.c, 3, 'sync picks up appended compact transcript message');
+
+      writeTranscriptFile(home, id, 'transcript_full.jsonl', 'full recovered v1');
+      const hashAfterFullFixed = hashWatcher(dbPath);
+      assert.notEqual(hashAfterFullFixed, hashAfterAppend, 'fixing transcript_full.jsonl flips watcherHash');
+
+      fs.appendFileSync(compactPath, JSON.stringify({
+        step_index: 3,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-01T10:00:12Z',
+        content: 'ignored once full is usable',
+      }) + '\n');
+      assert.equal(
+        hashWatcher(dbPath),
+        hashAfterFullFixed,
+        'once transcript_full.jsonl is parseable, further transcript.jsonl edits do not flip watcherHash',
+      );
     } finally {
       await handle.close();
     }

@@ -32,6 +32,33 @@ export interface AntigravitySummaryMetadata {
   rawSignature: string;
 }
 
+export type AntigravitySummaryReadResult =
+  | { status: 'ok'; summary: AntigravitySummaryMetadata | null }
+  | { status: 'failed'; error: unknown };
+
+function safeBigIntStat(targetPath: string): fs.BigIntStats | null {
+  try {
+    return fs.statSync(targetPath, { bigint: true });
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+function formatStatToken(stat: fs.BigIntStats | null, skipEmpty = false): string {
+  if (!stat || !stat.isFile()) return 'absent';
+  if (skipEmpty && stat.size === 0n) return 'absent';
+  return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+}
+
+export function readAntigravitySummaryDbStamp(summaryDbPath: string): string {
+  const resolved = path.resolve(summaryDbPath);
+  const dbStat = safeBigIntStat(resolved);
+  const walStat = safeBigIntStat(`${resolved}-wal`);
+  return `${resolved}:${formatStatToken(dbStat)}|${formatStatToken(walStat, true)}`;
+}
+
 function cleanSummaryText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const cleaned = value.replace(/\s+/g, ' ').trim();
@@ -154,12 +181,16 @@ function summaryRowToMetadata(sessionId: string, row: SummaryRow): AntigravitySu
   };
 }
 
-export function readAntigravityConversationSummaries(
+type SummaryBatchReadResult =
+  | { status: 'ok'; summaries: Map<string, AntigravitySummaryMetadata> }
+  | { status: 'failed'; error: unknown };
+
+function readAntigravityConversationSummariesDetailed(
   summaryDbPath: string,
   options?: SqliteReadRetryOptions,
-): Map<string, AntigravitySummaryMetadata> {
+): SummaryBatchReadResult {
   const summaries = new Map<string, AntigravitySummaryMetadata>();
-  if (!fs.existsSync(summaryDbPath)) return summaries;
+  if (!fs.existsSync(summaryDbPath)) return { status: 'ok', summaries };
 
   try {
     openReadOnlySqliteWithRetry(summaryDbPath, (summaryDb) => {
@@ -186,65 +217,91 @@ export function readAntigravityConversationSummaries(
         summaries.set(row.conversation_id, summaryRowToMetadata(row.conversation_id, row));
       }
     }, options);
+    return { status: 'ok', summaries };
   } catch (err) {
     if (options?.throwOnError && isRetryableSqliteError(err)) throw err;
-    return new Map<string, AntigravitySummaryMetadata>();
+    return { status: 'failed', error: err };
   }
+}
 
-  return summaries;
+export function readAntigravityConversationSummaries(
+  summaryDbPath: string,
+  options?: SqliteReadRetryOptions,
+): Map<string, AntigravitySummaryMetadata> {
+  const result = readAntigravityConversationSummariesDetailed(summaryDbPath, options);
+  return result.status === 'ok' ? result.summaries : new Map<string, AntigravitySummaryMetadata>();
 }
 
 export interface AntigravitySummaryLoader {
   get(
     conversationDbPath: string,
     sessionId: string,
-    options?: SqliteReadRetryOptions & { summaryDbPath?: string | null },
+    options?: SqliteReadRetryOptions & { summaryDbPath?: string | null; summaryDbStamp?: string },
   ): AntigravitySummaryMetadata | null;
+  getDetailed(
+    conversationDbPath: string,
+    sessionId: string,
+    options?: SqliteReadRetryOptions & { summaryDbPath?: string | null; summaryDbStamp?: string },
+  ): AntigravitySummaryReadResult;
 }
 
 export function createAntigravitySummaryLoader(
   defaultOptions?: SqliteReadRetryOptions,
 ): AntigravitySummaryLoader {
-  const loadedByDbPath = new Map<string, Map<string, AntigravitySummaryMetadata>>();
+  const loadedByDbPath = new Map<string, { stamp: string; summaries: Map<string, AntigravitySummaryMetadata> }>();
+
+  const getDetailed: AntigravitySummaryLoader['getDetailed'] = (conversationDbPath, sessionId, callOptions) => {
+    const summaryDbPath = callOptions?.summaryDbPath !== undefined
+      ? callOptions.summaryDbPath
+      : findAntigravitySummaryDbPath(conversationDbPath);
+    if (!summaryDbPath) return { status: 'ok', summary: null };
+
+    const resolved = path.resolve(summaryDbPath);
+    const currentStamp = callOptions?.summaryDbStamp ?? readAntigravitySummaryDbStamp(resolved);
+    const cached = loadedByDbPath.get(resolved);
+    if (cached && cached.stamp === currentStamp) {
+      return { status: 'ok', summary: cached.summaries.get(sessionId) ?? null };
+    }
+
+    const shouldThrow = callOptions?.throwOnError ?? defaultOptions?.throwOnError ?? false;
+    const mergedOptions: SqliteReadRetryOptions = {
+      retryDelaysMs: callOptions?.retryDelaysMs ?? defaultOptions?.retryDelaysMs,
+      busyTimeoutMs: callOptions?.busyTimeoutMs ?? defaultOptions?.busyTimeoutMs,
+      throwOnError: shouldThrow,
+    };
+    const stampBefore = readAntigravitySummaryDbStamp(resolved);
+    const batch = readAntigravityConversationSummariesDetailed(resolved, mergedOptions);
+    if (batch.status === 'failed') {
+      return { status: 'failed', error: batch.error };
+    }
+    const stampAfter = readAntigravitySummaryDbStamp(resolved);
+    if (stampBefore === stampAfter) {
+      loadedByDbPath.set(resolved, { stamp: stampAfter, summaries: batch.summaries });
+    } else {
+      loadedByDbPath.delete(resolved);
+    }
+    return { status: 'ok', summary: batch.summaries.get(sessionId) ?? null };
+  };
+
   return {
     get(conversationDbPath, sessionId, callOptions) {
-      const summaryDbPath = callOptions?.summaryDbPath !== undefined
-        ? callOptions.summaryDbPath
-        : findAntigravitySummaryDbPath(conversationDbPath);
-      if (!summaryDbPath) return null;
-
-      const resolved = path.resolve(summaryDbPath);
-      let loaded = loadedByDbPath.get(resolved);
-      if (!loaded) {
-        const mergedOptions: SqliteReadRetryOptions = {
-          retryDelaysMs: callOptions?.retryDelaysMs ?? defaultOptions?.retryDelaysMs,
-          busyTimeoutMs: callOptions?.busyTimeoutMs ?? defaultOptions?.busyTimeoutMs,
-          throwOnError: true,
-        };
-        try {
-          loaded = readAntigravityConversationSummaries(resolved, mergedOptions);
-          loadedByDbPath.set(resolved, loaded);
-        } catch (err) {
-          const shouldThrow = callOptions?.throwOnError ?? defaultOptions?.throwOnError ?? false;
-          if (shouldThrow && isRetryableSqliteError(err)) throw err;
-          return null;
-        }
-      }
-      return loaded.get(sessionId) ?? null;
+      const result = getDetailed(conversationDbPath, sessionId, callOptions);
+      return result.status === 'ok' ? result.summary : null;
     },
+    getDetailed,
   };
 }
 
-export function readAntigravityConversationSummary(
+export function readAntigravityConversationSummaryDetailed(
   conversationDbPath: string,
   sessionId: string,
   options?: SqliteReadRetryOptions,
-): AntigravitySummaryMetadata | null {
+): AntigravitySummaryReadResult {
   const summaryDbPath = findAntigravitySummaryDbPath(conversationDbPath);
-  if (!summaryDbPath) return null;
+  if (!summaryDbPath) return { status: 'ok', summary: null };
 
   try {
-    return openReadOnlySqliteWithRetry(summaryDbPath, (summaryDb) => {
+    const summary = openReadOnlySqliteWithRetry(summaryDbPath, (summaryDb) => {
       const table = summaryDb.prepare(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'",
       ).get();
@@ -264,8 +321,18 @@ export function readAntigravityConversationSummary(
 
       return summaryRowToMetadata(sessionId, row);
     }, options);
+    return { status: 'ok', summary };
   } catch (err) {
     if (options?.throwOnError && isRetryableSqliteError(err)) throw err;
-    return null;
+    return { status: 'failed', error: err };
   }
+}
+
+export function readAntigravityConversationSummary(
+  conversationDbPath: string,
+  sessionId: string,
+  options?: SqliteReadRetryOptions,
+): AntigravitySummaryMetadata | null {
+  const result = readAntigravityConversationSummaryDetailed(conversationDbPath, sessionId, options);
+  return result.status === 'ok' ? result.summary : null;
 }
