@@ -257,6 +257,7 @@ function parseAntigravityStatuslineContext(
   return {
     sessionId,
     project,
+    cwd: workspaceDir,
     firstMessage: title,
     title,
     usedTokens: Math.round(usedTokens),

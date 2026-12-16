@@ -6,6 +6,7 @@ import test, { after, before } from 'node:test';
 
 import type { closeDb as closeDbType, getDb as getDbType } from '../src/db/connection.js';
 import type {
+  getLiveSession as getLiveSessionType,
   getMonitorSessionWithEvents as getMonitorSessionWithEventsType,
   getMonitorStats as getMonitorStatsType,
   getMonitorToolStats as getMonitorToolStatsType,
@@ -20,6 +21,7 @@ let getMonitorToolStats: typeof getMonitorToolStatsType;
 let listMonitorSessions: typeof listMonitorSessionsType;
 let listMonitorEvents: typeof listMonitorEventsType;
 let getMonitorStats: typeof getMonitorStatsType;
+let getLiveSession: typeof getLiveSessionType;
 let getMonitorSessionWithEvents: typeof getMonitorSessionWithEventsType;
 let monitorDate = '';
 let monitorSince = '';
@@ -43,6 +45,7 @@ before(async () => {
   listMonitorSessions = queries.listMonitorSessions;
   listMonitorEvents = queries.listMonitorEvents;
   getMonitorStats = queries.getMonitorStats;
+  getLiveSession = queries.getLiveSession;
   getMonitorSessionWithEvents = queries.getMonitorSessionWithEvents;
   initSchema();
 
@@ -194,4 +197,75 @@ test('monitor sessions carry the browsing session title, occupancy, and projecti
   assert.equal(unknownWindow?.context_pct, null);
   assert.equal(unknownWindow?.context_used_tokens, 64_000);
   db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run('monitor-a');
+});
+
+test('monitor sessions count Antigravity file-edit tools and PascalCase file path keys', () => {
+  const db = getDb();
+  assert.equal(fs.realpathSync(db.name), fs.realpathSync(path.join(tempDir, 'test.db')));
+  const startedAt = `${monitorDate}T14:00:00Z`;
+  const lastEventAt = `${monitorDate}T14:10:00Z`;
+  const createdAt = sqliteDateTime(monitorDate, '14:05:00');
+  db.prepare("INSERT OR IGNORE INTO agents (id, agent_type, name) VALUES ('agr-default', 'antigravity', 'Antigravity')").run();
+  db.prepare(`
+    INSERT INTO sessions (id, agent_id, agent_type, project, branch, status, started_at, last_event_at)
+    VALUES ('monitor-agr', 'agr-default', 'antigravity', 'alpha', 'main', 'active', ?, ?)
+  `).run(startedAt, lastEventAt);
+  const ins = db.prepare(`
+    INSERT INTO events (
+      event_id, session_id, agent_type, event_type, tool_name, status, tokens_in, tokens_out,
+      branch, project, duration_ms, created_at, metadata, model, cost_usd, source
+    ) VALUES (?, 'monitor-agr', 'antigravity', 'tool_use', ?, 'success', 10, 5, 'main', 'alpha', 100, ?, ?, 'gemini-4-neon', 0.01, 'import')
+  `);
+  ins.run('evt-agr-1', 'edit_file', createdAt, JSON.stringify({ Path: '/repo/a.ts' }));
+  ins.run('evt-agr-2', 'write_file', createdAt, JSON.stringify({ Path: '/repo/a.ts' }));
+  ins.run('evt-agr-3', 'write_to_file', createdAt, JSON.stringify({ TargetFile: '/repo/b.ts' }));
+  ins.run('evt-agr-4', 'replace_file_content', createdAt, JSON.stringify({ TargetFile: '/repo/c.ts' }));
+  ins.run('evt-agr-5', 'multi_replace_file_content', createdAt, JSON.stringify({ TargetFile: '/repo/d.ts' }));
+  ins.run('evt-agr-6', 'file_change', createdAt, JSON.stringify({ AbsolutePath: '/repo/e.ts' }));
+  ins.run('evt-agr-7', 'code_action', createdAt, JSON.stringify({ file_path: '/repo/f.ts' }));
+  ins.run('evt-agr-8', 'read_file', createdAt, JSON.stringify({ Path: '/repo/ignored.ts' }));
+
+  try {
+    const listed = listMonitorSessions({ agent: 'antigravity', project: 'alpha', limit: 0 });
+    assert.equal(listed.total, 1);
+    assert.equal(listed.sessions[0]?.files_edited, 6);
+
+    const detail = getMonitorSessionWithEvents('monitor-agr', 10);
+    assert.equal(detail.session?.files_edited, 6);
+  } finally {
+    db.prepare("DELETE FROM events WHERE session_id = 'monitor-agr'").run();
+    db.prepare("DELETE FROM sessions WHERE id = 'monitor-agr'").run();
+  }
+});
+
+test('getLiveSession attaches trace_coverage from session_trace_summary', () => {
+  const db = getDb();
+  assert.equal(fs.realpathSync(db.name), fs.realpathSync(path.join(tempDir, 'test.db')));
+  const sessionId = 'live-trace-coverage-1';
+  const coverage = {
+    source_kinds: ['antigravity-transcript'],
+    transcript_coverage: 'full',
+    usage_coverage: 'complete',
+    tool_outcome_coverage: 'complete',
+    prompt_coverage: 'complete',
+    subagent_coverage: 'complete',
+    compaction_coverage: 'complete',
+  };
+  try {
+    db.prepare(`
+      INSERT INTO browsing_sessions (id, agent, integration_mode, fidelity, started_at)
+      VALUES (?, 'antigravity', 'antigravity-transcript', 'full', '2026-07-01T10:00:00.000Z')
+    `).run(sessionId);
+    assert.equal(getLiveSession(sessionId)?.trace_coverage, null);
+
+    db.prepare(`
+      INSERT INTO session_trace_summary (
+        session_id, trace_id, agent_type, coverage_json, projection_version
+      ) VALUES (?, 'trace-live-1', 'antigravity', ?, 'v1')
+    `).run(sessionId, JSON.stringify(coverage));
+    assert.deepEqual(getLiveSession(sessionId)?.trace_coverage, coverage);
+  } finally {
+    db.prepare('DELETE FROM session_trace_summary WHERE session_id = ?').run(sessionId);
+    db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(sessionId);
+  }
 });

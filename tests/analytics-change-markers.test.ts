@@ -107,3 +107,15 @@ test("a model's first use is its earliest instant, whichever column holds the ti
   assert.equal(marker?.kind === 'model' && marker.model, 'claude-mixed');
   assert.equal(marker.at, '2026-05-04T07:00:00.000Z');
 });
+
+test('GEMINI.md instruction changes produce change markers at root and nested depths', () => {
+  const gamma = path.join(tempDir, 'gamma');
+  commits(gamma, 'g1', '2026-06-03T10:00:00Z', 'docs: gemini rules', ['GEMINI.md', 'README.md']);
+  commits(gamma, 'g2', '2026-06-03T14:00:00Z', 'docs: nested gemini rules', ['packages/app/GEMINI.md']);
+  commits(gamma, 'g3', '2026-06-04T10:00:00Z', 'docs: draft about gemini', ['notes/revised-GEMINI.md']);
+
+  assert.deepEqual(
+    summary(queries.getAnalyticsChangeMarkers({ date_from: '2026-06-01', date_to: '2026-06-30' }).markers),
+    ['2026-06-03 instructions gamma GEMINI.md,packages/app/GEMINI.md g1,g2'],
+  );
+});

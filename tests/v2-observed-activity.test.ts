@@ -212,3 +212,35 @@ test('execution receipts replay safely and never fabricate native sessions or us
   fs.symlinkSync(path.join(tempDir, 'test.db'), file);
   assert.equal(syncExecutionReceipts(db, spool).errors, 1, 'symlinks cannot redirect receipt reads');
 });
+
+test('SQLite-only Antigravity summary rows with synthetic messages are not transcript_available, while antigravity-transcript rows are', async () => {
+  const { getDb } = await import('../src/db/connection.js');
+  const db = getDb();
+  const sqliteId = 'agr-sqlite-synthetic-1';
+  const transcriptFullId = 'agr-transcript-full-1';
+  const transcriptTruncatedId = 'agr-transcript-truncated-1';
+  try {
+    db.prepare(`
+      INSERT INTO browsing_sessions (id, agent, integration_mode, fidelity, capabilities_json, started_at)
+      VALUES
+        (?, 'antigravity', 'antigravity-sqlite', 'summary', '{"history":"summary","search":"summary","tool_analytics":"summary","live_items":"summary"}', '2026-03-01T10:00:00Z'),
+        (?, 'antigravity', 'antigravity-transcript', NULL, NULL, '2026-03-01T11:00:00Z'),
+        (?, 'antigravity', 'antigravity-transcript', 'summary', '{"history":"summary","search":"summary","tool_analytics":"summary","live_items":"summary"}', '2026-03-01T12:00:00Z')
+    `).run(sqliteId, transcriptFullId, transcriptTruncatedId);
+    const insMsg = db.prepare("INSERT INTO messages (session_id, ordinal, role, content) VALUES (?, 0, 'user', 'step label or prompt')");
+    insMsg.run(sqliteId);
+    insMsg.run(transcriptFullId);
+    insMsg.run(transcriptTruncatedId);
+
+    const result = await list('?agent=antigravity');
+    const byId = new Map(result.data.map((row: { session_id: string; transcript_available: boolean }) => [row.session_id, row.transcript_available]));
+    assert.equal(byId.get(sqliteId), false);
+    assert.equal(byId.get(transcriptFullId), true);
+    assert.equal(byId.get(transcriptTruncatedId), true);
+  } finally {
+    for (const id of [sqliteId, transcriptFullId, transcriptTruncatedId]) {
+      db.prepare('DELETE FROM messages WHERE session_id = ?').run(id);
+      db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(id);
+    }
+  }
+});

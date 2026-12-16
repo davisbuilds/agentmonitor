@@ -75,7 +75,7 @@ function capabilities(options: {
 
 function insertSession(
   id: string,
-  harness: 'claude' | 'codex',
+  harness: 'claude' | 'codex' | 'antigravity',
   capabilityJson: string,
   options: { endedAt?: string | null; liveStatus?: string | null } = {},
 ): void {
@@ -829,4 +829,92 @@ test('legacy unverified Codex context is unavailable even when old rows exceed p
   assert.equal(result.catalog.observable, false);
   if (!result.catalog.observable) assert.equal(result.catalog.reason, 'codex_context_evidence_unverified');
   assert.deepEqual(result.instructions, { observable: false, reason: 'codex_context_evidence_unverified', occurrences: [] });
+});
+
+test('surfaces recognized diagnostics for Antigravity sessions', () => {
+  const sessionId = 'antigravity-malformed-diagnostics';
+  insertSession(sessionId, 'antigravity', JSON.stringify({
+    orderedConsultations: { observable: false, reason: 'malformed_source_record' },
+    compactionVisibility: { observable: false, reason: 'malformed_source_record' },
+    catalogPresentation: { observable: false, reason: 'harness_signal_unavailable' },
+    instructionLoads: { observable: false, reason: 'instruction_load_signal_absent' },
+    diagnostics: ['malformed_source_record', 'unrecognized_noise'],
+  }));
+  const result = getSessionSkillContext(db, sessionId);
+  assert.ok(result);
+  assert.deepEqual(result.diagnostics, ['malformed_source_record']);
+});
+
+test('Antigravity invocation ledger matches observations by metadata.toolUseId before falling back to positional index', async () => {
+  const { selectSkillInvocationOccurrences } = await import('../src/skills/invocation-ledger.js');
+  const { fingerprintAntigravitySkillCall } = await import('../src/skills/invocation-detection.js');
+
+  const sessionId = 'antigravity-tool-use-id-match';
+  const legacySessionId = 'antigravity-tool-use-id-legacy-fallback';
+  const skillPath = '/Users/example/.gemini/config/skills/diagnose/SKILL.md';
+  const inputJson = JSON.stringify({ Path: skillPath });
+  const fp = fingerprintAntigravitySkillCall('read_file', inputJson);
+  assert.ok(fp);
+
+  insertSession(sessionId, 'antigravity', capabilities());
+  const msg1 = Number(db.prepare(`
+    INSERT INTO messages (session_id, ordinal, role, content, timestamp)
+    VALUES (?, 0, 'assistant', '[]', '2026-07-02T10:00:00.000Z')
+  `).run(sessionId).lastInsertRowid);
+  const msg2 = Number(db.prepare(`
+    INSERT INTO messages (session_id, ordinal, role, content, timestamp)
+    VALUES (?, 1, 'assistant', '[]', '2026-07-02T10:05:00.000Z')
+  `).run(sessionId).lastInsertRowid);
+  db.prepare(`
+    INSERT INTO tool_calls (message_id, session_id, tool_name, tool_use_id, input_json)
+    VALUES (?, ?, 'read_file', 'agr-call-second', ?), (?, ?, 'read_file', 'agr-call-unmatched', ?)
+  `).run(msg1, sessionId, inputJson, msg2, sessionId, inputJson);
+  db.prepare(`
+    INSERT INTO session_items (session_id, ordinal, source_item_id, kind, status, payload_json)
+    VALUES (?, 0, 'agr-call-second', 'tool_result', 'success', '{"content":"# diagnose"}'),
+           (?, 1, 'agr-call-unmatched', 'tool_result', 'success', '{"content":"# diagnose"}')
+  `).run(sessionId, sessionId);
+
+  const obs1 = db.prepare(`
+    INSERT INTO session_context_observations (
+      session_id, ordinal, kind, source, observed_at, skill_name, command_fingerprint, project_identity, metadata_json
+    ) VALUES (?, 0, 'consultation', 'antigravity_transcript', '2026-07-02T09:59:00.000Z', 'diagnose', ?, 'cwd:project', ?)
+  `).run(sessionId, fp, JSON.stringify({ toolUseId: 'agr-call-missing-in-tool-calls', toolName: 'read_file' }));
+  const obs2 = db.prepare(`
+    INSERT INTO session_context_observations (
+      session_id, ordinal, kind, source, observed_at, skill_name, command_fingerprint, project_identity, metadata_json
+    ) VALUES (?, 5, 'consultation', 'antigravity_transcript', '2026-07-02T10:00:00.000Z', 'diagnose', ?, 'cwd:project', ?)
+  `).run(sessionId, fp, JSON.stringify({ toolUseId: 'agr-call-second', toolName: 'read_file' }));
+
+  insertSession(legacySessionId, 'antigravity', capabilities());
+  const legacyMsg = Number(db.prepare(`
+    INSERT INTO messages (session_id, ordinal, role, content, timestamp)
+    VALUES (?, 0, 'assistant', '[]', '2026-07-02T10:10:00.000Z')
+  `).run(legacySessionId).lastInsertRowid);
+  db.prepare(`
+    INSERT INTO tool_calls (message_id, session_id, tool_name, tool_use_id, input_json)
+    VALUES (?, ?, 'read_file', 'agr-call-legacy', ?)
+  `).run(legacyMsg, legacySessionId, inputJson);
+  db.prepare(`
+    INSERT INTO session_items (session_id, ordinal, source_item_id, kind, status, payload_json)
+    VALUES (?, 0, 'agr-call-legacy', 'tool_result', 'success', '{"content":"# diagnose"}')
+  `).run(legacySessionId);
+  const obsLegacy = db.prepare(`
+    INSERT INTO session_context_observations (
+      session_id, ordinal, kind, source, observed_at, skill_name, command_fingerprint, project_identity, metadata_json
+    ) VALUES (?, 2, 'consultation', 'antigravity_transcript', '2026-07-02T10:10:00.000Z', 'diagnose', ?, 'cwd:project', '{}')
+  `).run(legacySessionId, fp);
+
+  const occurrences = selectSkillInvocationOccurrences(db, {
+    agent: 'antigravity',
+    date_from: '2026-07-02',
+    date_to: '2026-07-02',
+  });
+  assert.equal(occurrences.length, 3);
+  const byId = new Map(occurrences.map(o => [o.toolUseId, o]));
+  assert.equal(byId.get('agr-call-second')?.matchedObservation?.id, Number(obs2.lastInsertRowid));
+  assert.equal(byId.get('agr-call-second')?.matchedObservation?.ordinal, 5);
+  assert.notEqual(byId.get('agr-call-second')?.matchedObservation?.id, Number(obs1.lastInsertRowid));
+  assert.equal(byId.get('agr-call-unmatched')?.matchedObservation, null);
+  assert.equal(byId.get('agr-call-legacy')?.matchedObservation?.id, Number(obsLegacy.lastInsertRowid));
 });
