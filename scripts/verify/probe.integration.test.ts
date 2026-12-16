@@ -676,9 +676,10 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const result = await probe('layout', { db: copy, from: '2026-07-01', to: '2026-07-31' });
       assert.equal(result.status, 'observed', result.errors.join(' '));
       type Layout = { route: string; width: number; name: string; side_by_side: boolean; ratio: number | null; even: boolean; columns: Array<{ height: number; panels: Array<{ name: string; height: number }> }> };
-      const measurements = result.measurements as { min_ratio: number; widths: number[]; pages: number; layouts_judged: number; uneven: Array<{ name: string; ratio: number }> };
+      const measurements = result.measurements as { min_ratio: number; widths: number[]; pages: number; layouts_judged: number; unmeasured_pages: string[]; uneven: Array<{ name: string; ratio: number }> };
       const observations = result.observations as { layouts: Layout[]; failed_pages: Record<string, string> };
       assert.deepEqual(observations.failed_pages, {});
+      assert.deepEqual(measurements.unmeasured_pages, []);
       assert.deepEqual([measurements.min_ratio, measurements.widths, measurements.pages], [0.8, [1440, 1920], 8]);
       const overview = observations.layouts.filter(layout => layout.name === 'Overview');
       assert.deepEqual(overview.map(layout => [layout.route, layout.width, layout.side_by_side]), [
@@ -698,6 +699,23 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       assert.equal(digest(fixture), before, 'only the snapshot copy is written');
       assert.deepEqual(result.content_artifacts, [fs.realpathSync(copy)]);
     } finally { fs.rmSync(snapshot, { recursive: true, force: true }); }
+  });
+
+  await t.test('layout uses the configured browser, and is blocked when it cannot start', async () => {
+    const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), snapshotPrefix));
+    const configured = process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH;
+    try {
+      const copy = path.join(snapshot, 'agentmonitor.db');
+      fs.copyFileSync(fixture, copy);
+      process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH = path.join(snapshot, 'missing-chrome');
+      const result = await probe('layout', { db: copy });
+      assert.equal(result.status, 'blocked');
+      assert.deepEqual(result.measurements, {});
+    } finally {
+      if (configured === undefined) delete process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH;
+      else process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH = configured;
+      fs.rmSync(snapshot, { recursive: true, force: true });
+    }
   });
 
   await t.test('failed routes make coverage partial without discarding the successful observations', async () => {

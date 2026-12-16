@@ -698,6 +698,7 @@ async function layout(options: ProbeOptions) {
       widths: [...LAYOUT_WIDTHS],
       pages: routes.length,
       layouts_judged: judged.length,
+      unmeasured_pages: Object.keys(failed),
       uneven: judged.filter(group => !group.even).map(({ route, width, name, ratio, columns }) => ({ route, width, name, ratio, heights: columns.map(column => column.height) })),
     },
     observations: { layouts: groups, failed_pages: failed },

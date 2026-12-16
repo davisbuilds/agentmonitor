@@ -6,6 +6,7 @@ import { scenarios, scenarioById } from './contracts.js';
 import { control, readSession, startSession, stopSession } from './session.js';
 import { runScenario } from './run.js';
 import { probes, runProbe } from './probe.js';
+import { layoutProblems } from './layout-balance.js';
 import { compareReaders } from './reader-differential.js';
 import { comparePipelines } from './pipeline-differential.js';
 import { browserAgentName } from '../../src/util/agent-identity.js';
@@ -52,7 +53,9 @@ Hotspots runs the same routes on a snapshot and ranks every read they ran by tim
 Both report complete/partial coverage of their route sample and individual failures.
 Layout opens every page of the compiled app on a snapshot at 1440 and 1920 px and
 measures each layout marked data-balanced-columns: it exits 1 when a layout's
-shortest column is under four fifths of its tallest, and lists it under uneven.
+shortest column is under four fifths of its tallest (listed under uneven), when
+a page could not be measured, or when no layout was measured, and says which
+under errors.
 Index-audit records every statement the unit test suite runs (a few minutes),
 checks an empty copy of the schema plans them as the database does, then
 reports a joint drop set that leaves no plan worse. Repeat --table to audit
@@ -187,8 +190,9 @@ try {
           convertCopy: values['convert-copy'] ? path.resolve(values['convert-copy']) : undefined,
         });
         output = result;
-        const uneven = result.probe === 'layout' && Array.isArray(result.measurements.uneven) && result.measurements.uneven.length > 0;
-        process.exitCode = result.status !== 'observed' ? 2 : uneven ? 1 : 0;
+        const problems = result.probe === 'layout' && result.status === 'observed' ? layoutProblems(result.measurements) : [];
+        if (problems.length > 0) result.errors.push(...problems);
+        process.exitCode = result.status !== 'observed' ? 2 : problems.length > 0 ? 1 : 0;
         break;
       }
       case 'start': output = await startSession(abort.signal); break;

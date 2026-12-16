@@ -127,7 +127,7 @@ export const probes = [
   {
     id: 'layout',
     target: 'snapshot',
-    description: 'Column balance: run the compiled app on a snapshot, open every page in a browser at desktop widths, and compare the heights of each layout marked `data-balanced-columns`. A layout whose shortest column is under four fifths of its tallest is listed as uneven, and the CLI exits 1',
+    description: 'Column balance: run the compiled app on a snapshot, open every page in a browser at desktop widths, and compare the heights of each layout marked `data-balanced-columns`. A layout whose shortest column is under four fifths of its tallest is listed as uneven. The CLI exits 1 on an uneven layout, a page it could not measure, or no measured layout at all',
     limits: [
       'Writes only to a snapshot made by this CLI: the app runs its startup migrations there',
       'Measures only layouts that carry `data-balanced-columns`, with the store\'s data in the default or given date range; another range, project or agent filter can change a panel\'s height',
@@ -408,6 +408,8 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     if (probe.id === 'ingestion' && process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS !== undefined) {
       env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS = process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS;
     }
+    // WHY: The layout probe launches a browser, and CI names its pinned Chrome in this variable.
+    if (probe.id === 'layout' && process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH) env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH = process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH;
     if ((probe.id === 'resync' || drivesApp(probe.id)) && target) env.AGENTMONITOR_DB_PATH = target.path;
     if (probe.id === 'readers') env.AGENTMONITOR_DB_PATH = readersCopy;
     if (probe.id === 'pipelines') {

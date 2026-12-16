@@ -14,6 +14,17 @@ export function columnBalance(heights: number[], sideBySide: boolean): ColumnBal
   return { ratio: Math.round(ratio * 100) / 100, even: ratio >= EVEN_COLUMNS_MIN_RATIO };
 }
 
+/** Why a layout run does not pass; empty when every page was measured and every judged layout is even. */
+export function layoutProblems(measurements: Record<string, unknown>): string[] {
+  const uneven = (Array.isArray(measurements.uneven) ? measurements.uneven : []) as Array<{ route: string; width: number; name: string; ratio: number }>;
+  const unmeasured = (Array.isArray(measurements.unmeasured_pages) ? measurements.unmeasured_pages : []) as string[];
+  return [
+    ...uneven.map(layout => `${layout.name} is uneven at ${layout.width} px on ${layout.route}: ${layout.ratio}`),
+    ...unmeasured.map(page => `${page} could not be measured`),
+    ...(Number(measurements.layouts_judged) > 0 ? [] : ['no side-by-side layout was measured']),
+  ];
+}
+
 /** The app's pages, as hash routes; analytics views take the probe's date range. */
 export const LAYOUT_ROUTES = [
   'monitor', 'sessions', 'analytics', 'analytics?view=usage', 'analytics?view=skills',
