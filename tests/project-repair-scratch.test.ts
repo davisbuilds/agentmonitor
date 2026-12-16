@@ -43,7 +43,12 @@ after(() => {
 });
 
 test('repair clears the project of scratch work everywhere it was stored', () => {
-  const report = repairProjectNames(getDb(), { claudeDir, codexDir: path.join(tempDir, 'codex'), apply: true });
+  const report = repairProjectNames(getDb(), {
+    claudeDir,
+    codexDir: path.join(tempDir, 'codex'),
+    antigravityDir: path.join(tempDir, 'antigravity'),
+    apply: true,
+  });
   assert.deepEqual(report.rows, { events: 2, sessions: 1, browsing_sessions: 1 });
   assert.deepEqual(report.renames, [{ from: 'tm-terra.g35Rbg', to: null, sessions: 1 }]);
   const db = getDb();

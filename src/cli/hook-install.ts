@@ -5,6 +5,7 @@ import { CliError, invalidUsage } from './errors.js';
 
 const CLAUDE_HOOK_MARKER = '/hooks/claude-code/';
 const STATUSLINE_BRIDGE_MARKER = '/hooks/claude-code/statusline_bridge.sh';
+const ANTIGRAVITY_STATUSLINE_BRIDGE_MARKER = '/hooks/antigravity/statusline_bridge.sh';
 const CODEX_BLOCK_START = '# >>> agentmonitor otel >>>';
 const CODEX_BLOCK_END = '# <<< agentmonitor otel <<<';
 
@@ -88,6 +89,30 @@ export interface ClaudeStatuslineInstallResult {
   backup_path: string | null;
 }
 
+export interface AntigravityStatuslineInstallOptions {
+  packageRoot: string;
+  url: string;
+  uninstall?: boolean;
+  dryRun?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface AntigravityStatuslineInstallResult {
+  action: 'install' | 'update' | 'noop' | 'uninstall';
+  dry_run: boolean;
+  url: string;
+  settings_path: string;
+  bridge_path: string;
+  forward_path: string | null;
+  backup_path: string | null;
+}
+
+export interface AntigravityStatuslineDetection {
+  settings_path: string;
+  configured: boolean;
+  error: string | null;
+}
+
 export interface CodexOtelInstallOptions {
   url: string;
   uninstall?: boolean;
@@ -137,6 +162,10 @@ function resolveClaudeConfigDir(env: NodeJS.ProcessEnv): string {
   const override = env.CLAUDE_CONFIG_DIR?.trim();
   if (override) return override;
   return path.join(userHome(env), '.claude');
+}
+
+function resolveAntigravityConfigDir(env: NodeJS.ProcessEnv): string {
+  return path.join(userHome(env), '.gemini', 'antigravity-cli');
 }
 
 function resolveCodexConfigPath(env: NodeJS.ProcessEnv): string {
@@ -590,6 +619,174 @@ export function installClaudeStatuslineBridge(
     settings_path: settingsPath,
     bridge_path: bridgePath,
     forward_path: forwardPath,
+    backup_path: backupPath,
+  };
+}
+
+function stageAntigravityStatuslineScript(packageRoot: string, targetDir: string): void {
+  const src = path.join(packageRoot, 'hooks', 'antigravity', 'statusline_bridge.sh');
+  if (!fs.existsSync(src)) {
+    throw new CliError(`Bundled Antigravity statusline bridge script not found at ${src}`);
+  }
+  fs.mkdirSync(targetDir, { recursive: true });
+  const dest = path.join(targetDir, 'statusline_bridge.sh');
+  fs.copyFileSync(src, dest);
+  fs.chmodSync(dest, 0o755);
+}
+
+export function resolveStagedAntigravityHooksDir(env: NodeJS.ProcessEnv = process.env): string {
+  const xdgState = env.XDG_STATE_HOME?.trim();
+  const stateRoot = xdgState && path.isAbsolute(xdgState)
+    ? xdgState
+    : path.join(userHome(env), '.local', 'state');
+  return path.join(stateRoot, 'agentmonitor', 'hooks', 'antigravity');
+}
+
+export function detectAntigravityStatusline(
+  env: NodeJS.ProcessEnv = process.env,
+): AntigravityStatuslineDetection {
+  const settingsPath = path.join(resolveAntigravityConfigDir(env), 'settings.json');
+  let settings: ClaudeSettings;
+  try {
+    settings = readClaudeSettings(settingsPath);
+  } catch (error) {
+    return {
+      settings_path: settingsPath,
+      configured: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const command = typeof settings.statusLine?.command === 'string'
+    ? settings.statusLine.command.trim()
+    : '';
+  return {
+    settings_path: settingsPath,
+    configured: command.includes(ANTIGRAVITY_STATUSLINE_BRIDGE_MARKER),
+    error: null,
+  };
+}
+
+export function installAntigravityStatuslineBridge(
+  options: AntigravityStatuslineInstallOptions,
+): AntigravityStatuslineInstallResult {
+  const env = options.env ?? process.env;
+  const url = validateUrl(options.url);
+  const uninstall = Boolean(options.uninstall);
+  const dryRun = Boolean(options.dryRun);
+  const antigravityDir = resolveAntigravityConfigDir(env);
+  const settingsPath = path.join(antigravityDir, 'settings.json');
+  const forwardPath = path.join(antigravityDir, 'agentmonitor-statusline-forward.txt');
+  const hooksDir = resolveStagedAntigravityHooksDir(env);
+  const bridgePath = path.join(hooksDir, 'statusline_bridge.sh');
+  const bridgeCommand = `AGENTMONITOR_URL="${url}" "${bridgePath}"`;
+
+  const settings = readClaudeSettings(settingsPath);
+  const currentCommand = typeof settings.statusLine?.command === 'string'
+    ? settings.statusLine.command.trim()
+    : '';
+  const alreadyBridge = currentCommand.includes(ANTIGRAVITY_STATUSLINE_BRIDGE_MARKER);
+  const hasSavedForward = fs.existsSync(forwardPath);
+
+  if (uninstall) {
+    if (!alreadyBridge) {
+      if (!dryRun && hasSavedForward) fs.rmSync(forwardPath, { force: true });
+      return {
+        action: 'noop',
+        dry_run: dryRun,
+        url,
+        settings_path: settingsPath,
+        bridge_path: bridgePath,
+        forward_path: hasSavedForward ? forwardPath : null,
+        backup_path: null,
+      };
+    }
+    if (dryRun) {
+      return {
+        action: 'uninstall',
+        dry_run: true,
+        url,
+        settings_path: settingsPath,
+        bridge_path: bridgePath,
+        forward_path: hasSavedForward ? forwardPath : null,
+        backup_path: null,
+      };
+    }
+    const backupPath = fs.existsSync(settingsPath) ? backupFile(settingsPath) : null;
+    if (hasSavedForward) {
+      const originalCommand = fs.readFileSync(forwardPath, 'utf8');
+      settings.statusLine = { ...(settings.statusLine ?? {}), command: originalCommand };
+      atomicWrite(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+      fs.rmSync(forwardPath, { force: true });
+    } else {
+      delete settings.statusLine;
+      atomicWrite(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    }
+    return {
+      action: 'uninstall',
+      dry_run: false,
+      url,
+      settings_path: settingsPath,
+      bridge_path: bridgePath,
+      forward_path: hasSavedForward ? forwardPath : null,
+      backup_path: backupPath,
+    };
+  }
+
+  const action: 'install' | 'update' | 'noop' = currentCommand === bridgeCommand
+    ? 'noop'
+    : alreadyBridge
+      ? 'update'
+      : 'install';
+  const willWrapExisting = !alreadyBridge && currentCommand.length > 0;
+  const reportedForwardPath = willWrapExisting || (alreadyBridge && hasSavedForward)
+    ? forwardPath
+    : null;
+
+  if (dryRun) {
+    return {
+      action,
+      dry_run: true,
+      url,
+      settings_path: settingsPath,
+      bridge_path: bridgePath,
+      forward_path: reportedForwardPath,
+      backup_path: null,
+    };
+  }
+
+  stageAntigravityStatuslineScript(options.packageRoot, hooksDir);
+  if (action === 'noop') {
+    return {
+      action: 'noop',
+      dry_run: false,
+      url,
+      settings_path: settingsPath,
+      bridge_path: bridgePath,
+      forward_path: reportedForwardPath,
+      backup_path: null,
+    };
+  }
+
+  fs.mkdirSync(antigravityDir, { recursive: true });
+  const backupPath = fs.existsSync(settingsPath) ? backupFile(settingsPath) : null;
+  if (willWrapExisting) {
+    atomicWrite(forwardPath, currentCommand);
+  }
+  settings.statusLine = {
+    ...(settings.statusLine ?? {}),
+    type: typeof settings.statusLine?.type === 'string' && settings.statusLine.type.trim()
+      ? settings.statusLine.type
+      : 'command',
+    command: bridgeCommand,
+  };
+  atomicWrite(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  return {
+    action,
+    dry_run: false,
+    url,
+    settings_path: settingsPath,
+    bridge_path: bridgePath,
+    forward_path: reportedForwardPath,
     backup_path: backupPath,
   };
 }

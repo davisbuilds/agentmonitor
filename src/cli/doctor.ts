@@ -1,13 +1,21 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { resolveDbPath } from '../db-path.js';
 import { resolveAntigravityDirs, resolveClaudeDir } from '../history-roots.js';
+import {
+  isSupportedAntigravityCliVersion,
+  MIN_ANTIGRAVITY_QUOTA_CLI_VERSION,
+} from '../provider-quotas/antigravity.js';
 import { readRuntimeOwner } from '../runtime-ownership.js';
 import { findPackageRoot, packageVersion } from './package.js';
-import { detectClaudeHooks } from './hook-install.js';
+import { detectAntigravityStatusline, detectClaudeHooks } from './hook-install.js';
 import { effectiveBaseUrl, fetchJson } from './http.js';
 import { formatTable, sanitizeTerminal } from './output.js';
+
+const runFile = promisify(execFile);
 
 export type DoctorCheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -25,11 +33,16 @@ export interface DoctorReport {
   checks: DoctorCheck[];
 }
 
+export type AntigravityCliProbeResult =
+  | { available: true; version: string | null; error?: string }
+  | { available: false; version?: null; error?: string };
+
 export interface DoctorOptions {
   url?: string;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   packageRoot?: string;
+  antigravityCliProbe?: (env: NodeJS.ProcessEnv) => Promise<AntigravityCliProbeResult> | AntigravityCliProbeResult;
 }
 
 function nearestExistingDir(targetPath: string): string {
@@ -197,17 +210,30 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
     ? resolveUserPath(env.CODEX_HOME.trim(), cwd, home)
     : path.join(home, '.codex');
   const antigravityRoots = resolveAntigravityDirs(env, cwd);
-  const antigravityEntries = antigravityRoots.map(rootPath => ({
-    path: rootPath,
-    exists: fs.existsSync(rootPath),
-  }));
+  const antigravityEntries = antigravityRoots.map(rootPath => {
+    const conversationsPath = path.join(rootPath, 'conversations');
+    const rootExists = fs.existsSync(rootPath);
+    const conversationsExists = fs.existsSync(conversationsPath);
+    return {
+      path: rootPath,
+      root_exists: rootExists,
+      conversations_path: conversationsPath,
+      conversations_exists: conversationsExists,
+      exists: conversationsExists,
+    };
+  });
+  const antigravityRootExists = antigravityEntries.some(entry => entry.root_exists);
+  const antigravityConversationsExists = antigravityEntries.some(entry => entry.conversations_exists);
 
   const roots = {
     claude: { path: path.join(claudeRoot, 'projects'), exists: fs.existsSync(path.join(claudeRoot, 'projects')) },
     codex: { path: path.join(codexRoot, 'sessions'), exists: fs.existsSync(path.join(codexRoot, 'sessions')) },
     antigravity: {
       path: antigravityRoots[0]!,
-      exists: antigravityEntries.some(entry => entry.exists),
+      exists: antigravityConversationsExists,
+      root_exists: antigravityRootExists,
+      conversations_path: path.join(antigravityRoots[0]!, 'conversations'),
+      conversations_exists: antigravityConversationsExists,
       roots: antigravityEntries,
     },
   };
@@ -218,6 +244,7 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
   const claudeDirMismatch = Boolean(
     claudeConfigDir && !env.AGENTMONITOR_CLAUDE_DIR?.trim() && claudeConfigDir !== claudeRoot,
   );
+  const missingConversationsRoot = antigravityEntries.find(entry => entry.root_exists && !entry.conversations_exists);
   return {
     id: 'agent_history',
     status: found.length > 0 ? 'pass' : 'warn',
@@ -225,10 +252,109 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
       ? `Found local history roots: ${found.join(', ')}`
       : claudeDirMismatch
         ? `No history at ${claudeRoot}; set AGENTMONITOR_CLAUDE_DIR=${claudeConfigDir} to import from CLAUDE_CONFIG_DIR`
-        : 'No local Claude, Codex, or Antigravity history roots found yet',
+        : missingConversationsRoot
+          ? `Antigravity root exists at ${missingConversationsRoot.path}, but conversations/ is missing`
+          : 'No local Claude, Codex, or Antigravity history roots found yet',
     details: {
       ...roots,
       ...(claudeDirMismatch ? { claude_config_dir_unset_hint: claudeConfigDir } : {}),
+    },
+  };
+}
+
+async function probeAntigravityCli(env: NodeJS.ProcessEnv, command: string): Promise<AntigravityCliProbeResult> {
+  try {
+    const pending = runFile(command, ['--version'], {
+      timeout: 2_000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024,
+      encoding: 'utf8',
+      env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+    });
+    pending.child.stdin?.end();
+    const { stdout } = await pending;
+    const version = stdout.trim();
+    return { available: true, version: version || null };
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : undefined;
+    return {
+      available: false,
+      version: null,
+      error: code ?? (error instanceof Error ? error.message : String(error)),
+    };
+  }
+}
+
+async function checkAntigravityCli(
+  env: NodeJS.ProcessEnv,
+  probe?: DoctorOptions['antigravityCliProbe'],
+): Promise<DoctorCheck> {
+  const command = env.AGENTMONITOR_ANTIGRAVITY_COMMAND?.trim() || 'agy';
+  const result = probe ? await probe(env) : await probeAntigravityCli(env, command);
+  const version = result.available && typeof result.version === 'string' && result.version.trim()
+    ? result.version.trim()
+    : null;
+  const quotaPollingReady = version !== null && isSupportedAntigravityCliVersion(version);
+
+  if (result.available && quotaPollingReady) {
+    return {
+      id: 'antigravity_cli',
+      status: 'pass',
+      summary: `Antigravity CLI (${command}) v${version} (quota polling ready, >= ${MIN_ANTIGRAVITY_QUOTA_CLI_VERSION})`,
+      details: {
+        command,
+        available: true,
+        version,
+        min_quota_version: MIN_ANTIGRAVITY_QUOTA_CLI_VERSION,
+        quota_polling_ready: true,
+      },
+    };
+  }
+
+  if (result.available && version !== null) {
+    return {
+      id: 'antigravity_cli',
+      status: 'warn',
+      summary: `Antigravity CLI (${command}) v${version} is below ${MIN_ANTIGRAVITY_QUOTA_CLI_VERSION} (quota polling requires >= ${MIN_ANTIGRAVITY_QUOTA_CLI_VERSION})`,
+      details: {
+        command,
+        available: true,
+        version,
+        min_quota_version: MIN_ANTIGRAVITY_QUOTA_CLI_VERSION,
+        quota_polling_ready: false,
+      },
+    };
+  }
+
+  if (result.available) {
+    return {
+      id: 'antigravity_cli',
+      status: 'warn',
+      summary: `Antigravity CLI (${command}) version could not be determined (quota polling requires >= ${MIN_ANTIGRAVITY_QUOTA_CLI_VERSION})`,
+      details: {
+        command,
+        available: true,
+        version: null,
+        min_quota_version: MIN_ANTIGRAVITY_QUOTA_CLI_VERSION,
+        quota_polling_ready: false,
+        ...(result.error ? { error: result.error } : {}),
+      },
+    };
+  }
+
+  return {
+    id: 'antigravity_cli',
+    status: 'warn',
+    summary: `Antigravity CLI (${command}) not found on PATH (optional; quota polling requires >= ${MIN_ANTIGRAVITY_QUOTA_CLI_VERSION})`,
+    details: {
+      command,
+      available: false,
+      version: null,
+      min_quota_version: MIN_ANTIGRAVITY_QUOTA_CLI_VERSION,
+      quota_polling_ready: false,
+      ...(result.error ? { error: result.error } : {}),
     },
   };
 }
@@ -242,6 +368,8 @@ function checkIntegrations(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
 
   const claudeHooks = detectClaudeHooks(env);
   const claudeHooksConfigured = claudeHooks.events.length > 0;
+  const antigravityStatusline = detectAntigravityStatusline(env);
+  const antigravityStatuslineConfigured = antigravityStatusline.configured;
   let codexOtelConfigured = false;
   if (fs.existsSync(codexConfig)) {
     try {
@@ -255,6 +383,7 @@ function checkIntegrations(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
   const configured: string[] = [];
   if (claudeHooksConfigured) configured.push('Claude hooks');
   if (codexOtelConfigured) configured.push('Codex OTEL');
+  if (antigravityStatuslineConfigured) configured.push('Antigravity statusline');
   return {
     id: 'integrations',
     status: configured.length > 0 ? 'pass' : 'warn',
@@ -267,6 +396,9 @@ function checkIntegrations(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
       claude_hook_events: claudeHooks.events,
       ...(claudeHooks.error ? { claude_settings_error: claudeHooks.error } : {}),
       codex_otel_configured: codexOtelConfigured,
+      antigravity_statusline_configured: antigravityStatuslineConfigured,
+      antigravity_settings_path: antigravityStatusline.settings_path,
+      ...(antigravityStatusline.error ? { antigravity_settings_error: antigravityStatusline.error } : {}),
     },
   };
 }
@@ -330,6 +462,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     checkDatabase(env, cwd, pkgRoot),
     checkBundledAssets(pkgRoot),
     checkAgentHistory(env, cwd),
+    await checkAntigravityCli(env, options.antigravityCliProbe),
     checkIntegrations(env, cwd),
     await checkServer(baseUrl),
   ];
