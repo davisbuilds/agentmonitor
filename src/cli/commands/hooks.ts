@@ -3,6 +3,7 @@ import { parseOptionSet } from '../args.js';
 import { registerCommand } from '../commands.js';
 import { invalidUsage } from '../errors.js';
 import {
+  installAntigravityStatuslineBridge,
   installClaudeHooks,
   installClaudeStatuslineBridge,
   installCodexOtelConfig,
@@ -165,6 +166,76 @@ export function registerHookCommands(): void {
           ? `Restored original Claude Code statusLine.command in ${result.settings_path}.`
           : `Installed Claude statusline bridge in ${result.settings_path}.`,
         ...(result.action !== 'uninstall' ? [`Forward command saved: ${result.forward_path}`] : []),
+        ...(result.backup_path ? [`Backup: ${result.backup_path}`] : []),
+      ].join('\n'));
+    },
+  });
+
+  registerCommand({
+    name: 'hooks install antigravity-statusline',
+    group: 'Hook Commands',
+    summary: 'Install or wrap Antigravity CLI statusLine.command to forward context and quota snapshots',
+    usage: 'hooks install antigravity-statusline [--dry-run] [--force] [--uninstall] [--json]',
+    examples: [
+      'hooks install antigravity-statusline --dry-run',
+      'hooks install antigravity-statusline --force',
+    ],
+    async handler(ctx, args) {
+      const parsed = parseOptionSet(args, new Set(), new Set(['--dry-run', '--force', '--uninstall']));
+      if (parsed.positionals.length > 0) {
+        throw invalidUsage('Usage: amon hooks install antigravity-statusline [options]');
+      }
+      const dryRun = parsed.flags.has('--dry-run');
+      const uninstall = parsed.flags.has('--uninstall');
+      const url = effectiveBaseUrl(ctx.global.url);
+      const packageRoot = findPackageRoot();
+
+      if (!dryRun) {
+        await requireConfirmation(
+          ctx.global.noInput,
+          parsed.flags.has('--force'),
+          'hooks install antigravity-statusline',
+          uninstall
+            ? 'Remove AgentMonitor Antigravity statusline bridge from ~/.gemini/antigravity-cli/settings.json?'
+            : 'Configure Antigravity CLI statusLine.command in ~/.gemini/antigravity-cli/settings.json with AgentMonitor bridge?',
+        );
+      }
+
+      const result = installAntigravityStatuslineBridge({
+        packageRoot,
+        url,
+        uninstall,
+        dryRun,
+      });
+
+      if (ctx.global.json) {
+        writeJson(ctx, result);
+        return;
+      }
+      if (dryRun) {
+        writeStdout(ctx, [
+          `Antigravity statusline bridge ${result.action} dry run`,
+          `  url: ${result.url}`,
+          `  bridge: ${result.bridge_path}`,
+          `  target: ${result.settings_path}`,
+        ].join('\n'));
+        return;
+      }
+      if (result.action === 'noop') {
+        writeHuman(ctx, uninstall
+          ? result.forward_path
+            ? `Antigravity statusline bridge is not the current statusLine.command in ${result.settings_path}; left it unchanged and removed the saved original command.`
+            : `Antigravity statusline bridge is not installed in ${result.settings_path}.`
+          : 'Antigravity statusline bridge is already installed.');
+        return;
+      }
+      writeHuman(ctx, [
+        result.action === 'uninstall'
+          ? result.forward_path
+            ? `Restored original Antigravity CLI statusLine.command in ${result.settings_path}.`
+            : `Removed AgentMonitor Antigravity statusline bridge from ${result.settings_path}.`
+          : `Installed Antigravity statusline bridge in ${result.settings_path}.`,
+        ...(result.action !== 'uninstall' && result.forward_path ? [`Forward command saved: ${result.forward_path}`] : []),
         ...(result.backup_path ? [`Backup: ${result.backup_path}`] : []),
       ].join('\n'));
     },

@@ -25,6 +25,7 @@ fs.mkdirSync(plain, { recursive: true });
 
 const claudeDir = path.join(tempDir, 'claude');
 const codexDir = path.join(tempDir, 'codex');
+const antigravityDir = path.join(tempDir, 'antigravity');
 const CLAUDE_ID = 'c0ffee00-0000-4000-8000-000000000001';
 const CODEX_ID = '01a0a5aa-cc7f-7b91-a14c-ffda7ce66b47';
 const ROLLOUT = `rollout-2026-10-05T10-00-00-${CODEX_ID}`;
@@ -72,7 +73,7 @@ const projects = (table: string, where = '1') => getDb().prepare(`SELECT project
   .map(row => (row as { project: string | null }).project);
 
 test('a preview reports the renames and writes nothing', () => {
-  const report = repairProjectNames(getDb(), { claudeDir, codexDir, apply: false });
+  const report = repairProjectNames(getDb(), { claudeDir, codexDir, antigravityDir, apply: false });
   assert.equal(report.apply, false);
   assert.equal(report.transcripts_scanned, 2);
   assert.deepEqual(report.rows, { events: 3, sessions: 2, browsing_sessions: 2 });
@@ -81,7 +82,7 @@ test('a preview reports the renames and writes nothing', () => {
 });
 
 test('applying renames every table to the canonical project, once', () => {
-  const report = repairProjectNames(getDb(), { claudeDir, codexDir, apply: true });
+  const report = repairProjectNames(getDb(), { claudeDir, codexDir, antigravityDir, apply: true });
   assert.equal(report.sessions_changed, 2);
   assert.deepEqual(report.rows, { events: 3, sessions: 2, browsing_sessions: 2 });
   assert.deepEqual(projects('events'), ['app', 'app', 'notes', 'app', null, 'app-task']);
@@ -90,7 +91,7 @@ test('applying renames every table to the canonical project, once', () => {
   assert.deepEqual(projects('session_trace_summary', `session_id IN ('${CLAUDE_ID}', '${CODEX_ID}')`), ['app', 'app']);
   assert.ok(report.renames.some(rename => rename.from === 'user-Dev' && rename.to === 'app'));
 
-  const again = repairProjectNames(getDb(), { claudeDir, codexDir, apply: true });
+  const again = repairProjectNames(getDb(), { claudeDir, codexDir, antigravityDir, apply: true });
   assert.deepEqual(again.rows, { events: 0, sessions: 0, browsing_sessions: 0 });
   assert.equal(again.sessions_changed, 0);
 });

@@ -1,9 +1,11 @@
 # AgentMonitor: Antigravity CLI Integration
 
-**There is no hook to install for Antigravity.** Unlike Claude Code (hooks) and
-Codex (OTEL export), Antigravity CLI has telemetry disabled and exports no OTLP,
-so AgentMonitor integrates with it **historically** by reading the conversation
-databases it already writes to disk.
+**No event hooks or OTEL setup are required for Antigravity.** AgentMonitor
+integrates automatically by watching and importing the conversation databases
+Antigravity writes to disk (`~/.gemini/antigravity-cli/` and
+`~/.gemini/antigravity/`). For live turn-level context-window occupancy and
+push quota readings (including account and plan identity), install the optional
+Antigravity statusline bridge with `amon hooks install antigravity-statusline`.
 
 ## How it works
 
@@ -81,12 +83,36 @@ on CLI 1.5.22 or later. It preserves separate Gemini and Claude/GPT pools, inclu
 count quotas, and disables CLI automatic updates for its child commands. See
 [polling configuration](../../docs/system/OPERATIONS.md#provider-quota-polling).
 
-For turn-level context-window updates and push quota readings, send `agy`
-statusline JSON payloads to:
+For turn-level context-window updates and push quota readings, install the
+bundled statusline bridge (`hooks/antigravity/statusline_bridge.sh`) into
+`~/.gemini/antigravity-cli/settings.json`:
+
+```bash
+amon hooks install antigravity-statusline --dry-run
+amon hooks install antigravity-statusline --force
+
+# Point the bridge at a non-default AgentMonitor URL
+amon --url http://127.0.0.1:3141 hooks install antigravity-statusline --force
+
+# Remove the bridge (restoring any wrapped original statusLine.command)
+amon hooks install antigravity-statusline --uninstall --force
+```
+
+The installer stages `statusline_bridge.sh` into user state
+(`~/.local/state/agentmonitor/hooks/antigravity/statusline_bridge.sh`), backs up
+`~/.gemini/antigravity-cli/settings.json`, and either configures `statusLine`
+standalone or wraps an existing `statusLine.command` (saving the original
+command to `~/.gemini/antigravity-cli/agentmonitor-statusline-forward.txt` so
+your existing statusline still renders normally). The bridge forwards stdin JSON
+asynchronously to:
 
 ```text
 POST /api/provider-quotas/antigravity/statusline
 ```
+
+Run `amon doctor` to verify `conversations/` readiness across resolved
+Antigravity roots, `agy` CLI availability and `>= 1.5.22` quota-polling
+readiness, and statusline bridge detection.
 
 Requests to `/api/provider-quotas/*` are capped at 64 KB. Before persisting
 `provider_quotas.raw_payload`, AgentMonitor filters the payload through a

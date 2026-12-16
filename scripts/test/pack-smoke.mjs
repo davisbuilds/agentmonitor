@@ -69,6 +69,7 @@ try {
     'dist/pricing/data/gemini.json',
     'dist/pricing/data/openrouter.json',
     'frontend/dist/index.html',
+    'hooks/antigravity/statusline_bridge.sh',
     'hooks/claude-code/install.sh',
     'README.md',
     'LICENSE',
