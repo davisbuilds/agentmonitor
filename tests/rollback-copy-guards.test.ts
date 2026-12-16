@@ -245,18 +245,22 @@ function staleAntigravityImport(file: string): Database.Database {
 
 const liveRollback = path.join(tempDir, 'backups', 'rollback.db');
 
-test('with auto-import off, an Antigravity import upgrade still gets a copy because its watcher re-imports', async () => {
+test('with auto-import off, an Antigravity import upgrade skips rollback copy; with auto-import on, the watcher takes one', async () => {
   const file = antigravityConversation('watched');
   staleAntigravityImport(file);
 
   await startWatcher(roots, { noImport: true });
   await stopWatcher();
-  assert.ok(fs.existsSync(liveRollback), 'the Antigravity watcher re-imports, so the guard must take a copy first');
+  assert.equal(fs.existsSync(liveRollback), false, 'with auto-import off, the Antigravity watcher is browse-only and does not re-import');
+
+  await startWatcher(roots);
+  await stopWatcher();
+  assert.ok(fs.existsSync(liveRollback), 'with auto-import on, the Antigravity watcher re-imports and takes a rollback copy first');
   assert.equal(readCopy(liveRollback, copy => copy.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').pluck().get(file)),
     antigravityHarnessAdapter.importParserVersion - 1);
 });
 
-test('amon sync sessions takes a copy before an Antigravity import upgrade it will run', async () => {
+test('amon sync sessions is browse-only for Antigravity and leaves import rollback copies to amon import', async () => {
   const file = antigravityConversation('synced');
   staleAntigravityImport(file);
   closeDb();
@@ -264,5 +268,8 @@ test('amon sync sessions takes a copy before an Antigravity import upgrade it wi
   const stdout = new Capture();
   const stderr = new Capture();
   await cliMain(['node', 'cli.js', 'sync', 'sessions', '--source', 'antigravity', '--antigravity-dir', roots.antigravityDir, '--json'], { stdout, stderr });
-  assert.ok(fs.existsSync(liveRollback), `no rollback copy; stderr: ${stderr.output}`);
+  assert.equal(fs.existsSync(liveRollback), false, 'browse-only sync sessions must not take an import rollback copy');
+
+  await cliMain(['node', 'cli.js', 'import', '--source', 'antigravity', '--antigravity-dir', roots.antigravityDir, '--json'], { stdout, stderr });
+  assert.ok(fs.existsSync(liveRollback), `amon import must take a rollback copy before an Antigravity import upgrade; stderr: ${stderr.output}`);
 });

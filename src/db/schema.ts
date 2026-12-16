@@ -268,7 +268,8 @@ function initSchemaLocked(db: Database, target: number): void {
       account_key TEXT,
       plan_type TEXT,
       buckets_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(buckets_json)),
-      legacy_sample_id INTEGER
+      legacy_sample_id INTEGER,
+      identity_observed_at TEXT
     );
 
     -- Commits in the repositories sessions ran in, read from local git: the
@@ -517,6 +518,13 @@ function initSchemaLocked(db: Database, target: number): void {
     if (!providerQuotaColumns.has('windows_observed_at')) {
       db.exec('ALTER TABLE provider_quotas ADD COLUMN windows_observed_at TEXT');
     }
+  }
+
+  const quotaCollectionColumns = new Set<string>(
+    (db.prepare(`PRAGMA table_info(provider_quota_collection_state)`).all() as Array<{ name: string }>).map(col => col.name),
+  );
+  if (quotaCollectionColumns.size > 0 && !quotaCollectionColumns.has('identity_observed_at')) {
+    db.exec('ALTER TABLE provider_quota_collection_state ADD COLUMN identity_observed_at TEXT');
   }
 
   // WHY: SQLite cannot alter a CHECK constraint in place, so older event tables need a rebuild.
@@ -1303,6 +1311,7 @@ function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): b
     && /\bparser_version\s+INTEGER\b/i.test(stored('import_state') ?? '')
     && /\bsource_ref\s+TEXT\b/i.test(stored('events') ?? '')
     && /\bspeed\s+TEXT\b/i.test(stored('events') ?? '')
+    && /\bidentity_observed_at\s+TEXT\b/i.test(stored('provider_quota_collection_state') ?? '')
     && ITEM_REFERENCE_COLUMNS.every(column => new RegExp(`\\b${column}\\s+(INTEGER|TEXT)\\b`, 'i').test(stored('session_items') ?? ''))
     && /\bagent_handle\s+TEXT\b/i.test(stored('browsing_sessions') ?? '')
     && /\bsubagent_handle\s+TEXT\b/i.test(stored('tool_calls') ?? '')

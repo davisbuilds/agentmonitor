@@ -1,6 +1,7 @@
 import {
   fetchAnalyticsSummary,
   fetchAnalyticsHeadlines,
+  fetchAnalyticsContext,
   fetchAnalyticsSessionDepth,
   fetchAnalyticsDelegation,
   fetchAnalyticsFriction,
@@ -18,6 +19,7 @@ import {
   fetchAnalyticsAgents,
   type AnalyticsSummary,
   type AnalyticsHeadlines,
+  type AnalyticsContext,
   type AnalyticsSessionDepth,
   type AnalyticsDelegation,
   type AnalyticsFriction,
@@ -48,6 +50,7 @@ type PanelKey =
   | 'summary'
   | 'headlines'
   | 'depth'
+  | 'context'
   | 'delegation'
   | 'friction'
   | 'markers'
@@ -75,7 +78,7 @@ type FiltersSnapshot = {
 };
 
 class AnalyticsStore {
-  private readonly versions: Record<Exclude<PanelKey, 'git' | 'outcomeComparison' | ExportPanel>, number> = {
+  private readonly versions: Record<Exclude<PanelKey, 'git' | 'outcomeComparison' | 'context' | ExportPanel>, number> = {
     headlines: 0,
     depth: 0,
     delegation: 0,
@@ -96,6 +99,7 @@ class AnalyticsStore {
   };
   private exportSlices = $state<Partial<Record<ExportPanel, string>>>({});
   private readonly gitRequests = latestRequest();
+  private readonly contextRequests = latestRequest();
   private readonly outcomeComparisonRequests = latestRequest();
   private outcomeComparisonSlice: string | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -112,6 +116,7 @@ class AnalyticsStore {
   summary = $state<AnalyticsSummary | null>(null);
   headlines = $state<AnalyticsHeadlines | null>(null);
   sessionDepth = $state<AnalyticsSessionDepth | null>(null);
+  context = $state<AnalyticsContext | null>(null);
   delegation = $state<AnalyticsDelegation | null>(null);
   friction = $state<AnalyticsFriction | null>(null);
   changeMarkers = $state<AnalyticsChangeMarkers | null>(null);
@@ -135,6 +140,7 @@ class AnalyticsStore {
     summary: null,
     headlines: null,
     depth: null,
+    context: null,
     delegation: null,
     friction: null,
     markers: null,
@@ -155,6 +161,7 @@ class AnalyticsStore {
     summary: false,
     headlines: false,
     depth: false,
+    context: false,
     delegation: false,
     friction: false,
     markers: false,
@@ -175,6 +182,7 @@ class AnalyticsStore {
     summary: null,
     headlines: null,
     depth: null,
+    context: null,
     delegation: null,
     friction: null,
     markers: null,
@@ -256,6 +264,7 @@ class AnalyticsStore {
       this.fetchSummary(),
       this.fetchHeadlines(),
       this.fetchSessionDepth(),
+      this.fetchContext(),
       this.fetchDelegation(),
       this.fetchFriction(),
       this.fetchChangeMarkers(),
@@ -471,6 +480,23 @@ class AnalyticsStore {
       if (version === this.versions.markers) {
         this.loading.markers = false;
       }
+    }
+  }
+
+  async fetchContext(): Promise<void> {
+    const isCurrent = this.contextRequests.begin();
+    this.loading.context = true;
+    this.errors.context = null;
+    try {
+      const result = await fetchAnalyticsContext(this.queryParams);
+      if (!isCurrent()) return;
+      this.context = result;
+    } catch (err) {
+      if (!isCurrent()) return;
+      console.error('Failed to load context sizes:', err);
+      this.errors.context = 'Failed to load context sizes.';
+    } finally {
+      if (isCurrent()) this.loading.context = false;
     }
   }
 

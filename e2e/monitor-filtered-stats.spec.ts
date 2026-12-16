@@ -19,9 +19,9 @@ const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
 
 function seedUsage(agent: string, cost: number, tokensIn: number): void {
   getDb().prepare(`
-    INSERT INTO events (session_id, agent_type, event_type, status, tokens_in, tokens_out, cost_usd, created_at, source)
-    VALUES (?, ?, 'llm_response', 'success', ?, 0, ?, ?, 'import')
-  `).run(`e2e-filtered-${agent}`, agent, tokensIn, cost, now);
+    INSERT INTO events (session_id, agent_type, event_type, status, tokens_in, tokens_out, cost_usd, client_timestamp, created_at, source)
+    VALUES (?, ?, 'llm_response', 'success', ?, 0, ?, ?, ?, 'import')
+  `).run(`e2e-filtered-${agent}`, agent, tokensIn, cost, now, now);
 }
 
 test.beforeAll(async () => {
