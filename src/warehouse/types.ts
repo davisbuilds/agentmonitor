@@ -1,6 +1,7 @@
 import type {
   TraceQualityCostCoverage,
   TraceQualityCostProvenance,
+  TraceQualityLatencyCoverage,
   TraceQualityTimestampCoverage,
   TraceQualityToolOutcomeCoverage,
   TraceQualityUsageCoverage,
@@ -15,7 +16,7 @@ export interface WarehouseRunRow {
   cache_read_tokens: number | null;
   cache_write_tokens: number | null;
   cost_usd: number | null;
-  latency_ms: number;
+  latency_ms: number | null;
   observation_count: number;
   error_count: number;
   quality_score: number | null;
@@ -30,6 +31,7 @@ export interface WarehouseRunRow {
   cost_provenance: TraceQualityCostProvenance;
   timestamp_coverage: TraceQualityTimestampCoverage;
   tool_outcome_coverage: TraceQualityToolOutcomeCoverage;
+  latency_coverage: TraceQualityLatencyCoverage;
   has_full_transcript: boolean;
 }
 

@@ -63,7 +63,9 @@ export function listWarehouseSessionTraceSummaries(
   params: WarehouseSummaryListParams = {},
   db = getDb(),
 ): WarehouseSessionTraceSummaryRow[] {
-  const conditions: string[] = [];
+  const conditions: string[] = [
+    "NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = session_trace_summary.session_id AND e.source = 'benchmark')",
+  ];
   const values: unknown[] = [];
   appendDateRangeConditions(
     conditions,
@@ -130,7 +132,12 @@ export function listWarehouseSupersededSessionIds(publishedSessionIds: readonly 
   const rows = db.prepare(`
     SELECT session_id
     FROM session_trace_summary
-    WHERE agent_type = 'codex' AND (session_id LIKE 'rollout-%' OR session_id != lower(session_id))
+    WHERE agent_type = 'codex'
+      AND (session_id LIKE 'rollout-%' OR session_id != lower(session_id))
+      AND NOT EXISTS (
+        SELECT 1 FROM events e
+        WHERE e.session_id = session_trace_summary.session_id AND e.source = 'benchmark'
+      )
     ORDER BY session_id
   `).all() as Array<{ session_id: string }>;
   for (const row of rows) {

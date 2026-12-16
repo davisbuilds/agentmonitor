@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 
 import { getDb } from '../db/connection.js';
+import { browserAgentName } from '../util/agent-identity.js';
 import {
   overlappingOtelUsageCondition,
   usageMetricPresenceCondition,
@@ -39,6 +40,7 @@ import type {
   TraceQualityCostCoverage,
   TraceQualityCostProvenance,
   TraceQualityCoverage,
+  TraceQualityLatencyCoverage,
   TraceQualityTimestampCoverage,
   TraceQualityToolOutcomeCoverage,
   TraceQualityUsageCoverage,
@@ -50,7 +52,7 @@ import type {
  * changes; the startup guard re-backfills every row whose stored version
  * differs, so derivation changes propagate without a manual reset.
  */
-const SESSION_TRACE_SUMMARY_VERSION = 'sts:v9';
+export const SESSION_TRACE_SUMMARY_VERSION = 'sts:v10';
 
 /**
  * Stable, deterministic trace id for a session. The lean view presents one trace
@@ -140,6 +142,16 @@ function mergeToolOutcomeCoverage(
   return 'partial';
 }
 
+function mergeLatencyCoverage(
+  a: TraceQualityLatencyCoverage | undefined,
+  b: TraceQualityLatencyCoverage | undefined,
+): TraceQualityLatencyCoverage {
+  if (!a) return b ?? 'unavailable';
+  if (!b) return a;
+  if (a === b) return a;
+  return 'partial';
+}
+
 function mergeCoverage(traces: readonly ProjectedTraceQualityTrace[]): TraceQualityCoverage {
   const merged: TraceQualityCoverage = {};
   const confidenceRank: Record<string, number> = { high: 3, medium: 2, low: 1, unknown: 0 };
@@ -162,6 +174,7 @@ function mergeCoverage(traces: readonly ProjectedTraceQualityTrace[]): TraceQual
         || key === 'cost_provenance'
         || key === 'timestamp_coverage'
         || key === 'tool_outcome_coverage'
+        || key === 'latency_coverage'
       ) continue;
       if (value === true) merged[key] = true;
       else if (merged[key] === undefined) merged[key] = value;
@@ -171,6 +184,7 @@ function mergeCoverage(traces: readonly ProjectedTraceQualityTrace[]): TraceQual
     merged.cost_provenance = mergeCostProvenance(merged.cost_provenance, coverage.cost_provenance);
     merged.timestamp_coverage = mergeTimestampCoverage(merged.timestamp_coverage, coverage.timestamp_coverage);
     merged.tool_outcome_coverage = mergeToolOutcomeCoverage(merged.tool_outcome_coverage, coverage.tool_outcome_coverage);
+    merged.latency_coverage = mergeLatencyCoverage(merged.latency_coverage, coverage.latency_coverage);
     source ??= coverage.projection_source;
     const conf = coverage.projection_confidence ?? 'unknown';
     if (lowestConfidence === null || (confidenceRank[conf] ?? 0) < (confidenceRank[lowestConfidence] ?? 0)) {
@@ -314,6 +328,11 @@ function presentOrNull(value: string | null | undefined): string | null {
   return value != null && value !== '' ? value : null;
 }
 
+function normalizeSummaryAgentType(value: string | null | undefined): string | null {
+  const present = presentOrNull(value);
+  return present ? browserAgentName(present) : null;
+}
+
 /**
  * The session fields an event-sourced summary takes from outside the rollup,
  * with the same precedence as `readTraceQualityProjectionInputForSession`, read
@@ -335,7 +354,9 @@ function readEventSessionMetadata(db: Database, sessionId: string): SessionMetad
   ).get(sessionId) as { project: string } | undefined)?.project;
 
   return {
-    agentType: presentOrNull(browsingSession?.agent) ?? presentOrNull(firstTurnAgent()) ?? presentOrNull(firstEventAgent()),
+    agentType: normalizeSummaryAgentType(
+      presentOrNull(browsingSession?.agent) ?? presentOrNull(firstTurnAgent()) ?? presentOrNull(firstEventAgent()),
+    ),
     project: presentOrNull(browsingSession?.project) ?? presentOrNull(firstEventProject()),
     browsingSession: browsingSession ?? null,
   };
@@ -421,7 +442,11 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
     const input = readTraceQualityProjectionInputForSession(sessionId, db);
     const projected = projectTraceQuality(input);
     rollup = rollupFromObservations(projected.observations, projected.traces);
-    metadata = { agentType: input.agentType ?? null, project: input.project ?? null, browsingSession: input.browsingSession ?? null };
+    metadata = {
+      agentType: normalizeSummaryAgentType(input.agentType),
+      project: input.project ?? null,
+      browsingSession: input.browsingSession ?? null,
+    };
   }
 
   const itemToolOutcomeCoverage = readSessionItemToolOutcomeCoverage(db, sessionId, events);
@@ -625,6 +650,7 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
     cache_write_tokens: event.cache_write_tokens,
     cost_usd: event.cost_usd,
     cost_source: event.cost_source,
+    duration_ms: event.duration_ms,
     status: event.status,
     event_type: event.event_type ?? 'unknown',
     tool_name: event.tool_name,
@@ -653,6 +679,7 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
       @coverage_json, NULL, NULL, @projection_version, datetime('now')
     )
     ON CONFLICT(session_id) DO UPDATE SET
+      agent_type = COALESCE(session_trace_summary.agent_type, excluded.agent_type),
       project = COALESCE(session_trace_summary.project, excluded.project),
       primary_model = COALESCE(session_trace_summary.primary_model, excluded.primary_model),
       started_at = MIN(COALESCE(session_trace_summary.started_at, excluded.started_at), COALESCE(excluded.started_at, session_trace_summary.started_at)),
@@ -669,7 +696,7 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
   `).run({
     session_id: event.session_id,
     trace_id: sessionTraceId(event.session_id),
-    agent_type: event.agent_type,
+    agent_type: normalizeSummaryAgentType(event.agent_type),
     project: event.project,
     model: event.model,
     ts: effectiveTs,
@@ -704,6 +731,9 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
   const timestampCoverage = isFirst
     ? eventCov.timestamp_coverage
     : mergeTimestampCoverage(prior.timestamp_coverage, eventCov.timestamp_coverage);
+  const latencyCoverage = isFirst
+    ? eventCov.latency_coverage
+    : mergeLatencyCoverage(prior.latency_coverage, eventCov.latency_coverage);
   const otelEventName = readOtelEventName(event.metadata);
   const isToolEvent = eventInput.event_type === 'tool_use' || eventInput.event_type === 'file_change';
   const isCodexToolEvent = isToolEvent
@@ -755,6 +785,7 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
     cost_provenance: costProvenance,
     timestamp_coverage: timestampCoverage,
     tool_outcome_coverage: toolOutcomeCoverage,
+    latency_coverage: latencyCoverage,
     projection_source: 'events',
     projection_confidence: mergedHasTokens || mergedHasCost ? 'medium' : 'low',
   };

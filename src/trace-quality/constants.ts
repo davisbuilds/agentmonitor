@@ -122,6 +122,12 @@ export const TRACE_QUALITY_TOOL_OUTCOME_COVERAGES = [
   'not_applicable',
 ] as const;
 
+export const TRACE_QUALITY_LATENCY_COVERAGES = [
+  'observed',
+  'partial',
+  'unavailable',
+] as const;
+
 export const TRACE_QUALITY_COVERAGE_KEYS = [
   'has_full_transcript',
   'has_tool_details',
@@ -137,6 +143,7 @@ export const TRACE_QUALITY_COVERAGE_KEYS = [
   'cost_provenance',
   'timestamp_coverage',
   'tool_outcome_coverage',
+  'latency_coverage',
   'projection_source',
   'projection_confidence',
 ] as const;

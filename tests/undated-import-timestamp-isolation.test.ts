@@ -14,6 +14,7 @@ const queries = await import('../src/db/v2-queries.js');
 const { overlappingOtelUsageCondition } = await import('../src/db/usage-reconciliation.js');
 const { advanceModelUseRollup, modelUseBuckets } = await import('../src/db/model-use-rollup.js');
 const {
+  SESSION_TRACE_SUMMARY_VERSION,
   ensureSessionTraceSummaryBackfill,
   hasPendingSessionTraceSummaryBackfill,
   maintainSessionTraceSummary,
@@ -460,7 +461,7 @@ test('trace summary version bump invalidates stored sts:v8 rows so overlap total
   const fresh = db.prepare(
     'SELECT projection_version, cost_usd, tokens_in FROM session_trace_summary WHERE session_id = ?',
   ).get('s-trace-backfill') as { projection_version: string; cost_usd: number; tokens_in: number };
-  assert.equal(fresh.projection_version, 'sts:v9');
+  assert.equal(fresh.projection_version, SESSION_TRACE_SUMMARY_VERSION);
   assert.equal(Number(fresh.cost_usd.toFixed(6)), 0.55);
   assert.equal(fresh.tokens_in, 500);
 
@@ -474,7 +475,7 @@ test('trace summary version bump invalidates stored sts:v8 rows so overlap total
   const rebuilt = db.prepare(
     'SELECT projection_version, cost_usd, tokens_in FROM session_trace_summary WHERE session_id = ?',
   ).get('s-trace-backfill') as { projection_version: string; cost_usd: number; tokens_in: number };
-  assert.equal(rebuilt.projection_version, 'sts:v9');
+  assert.equal(rebuilt.projection_version, SESSION_TRACE_SUMMARY_VERSION);
   assert.equal(Number(rebuilt.cost_usd.toFixed(6)), 0.55);
   assert.equal(rebuilt.tokens_in, 500);
 });
