@@ -21,7 +21,7 @@ after(() => {
   closeDb();
   fs.rmSync(directory, { recursive: true, force: true });
 });
-beforeEach(() => db.exec('DELETE FROM provider_quotas; DELETE FROM provider_quota_samples; DELETE FROM provider_quota_bucket_history;'));
+beforeEach(() => getDb().exec('DELETE FROM provider_quotas; DELETE FROM provider_quota_samples; DELETE FROM provider_quota_bucket_history;'));
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 9, 0, minute)).toISOString();
 const reset = '2026-12-16T00:00:00.123Z';
 function write(minute: number, fields: Partial<ProviderQuotaSnapshotInput> = {}) {
@@ -29,7 +29,7 @@ function write(minute: number, fields: Partial<ProviderQuotaSnapshotInput> = {})
     status: 'available', buckets: [{ id: 'weekly', used_percent: 40, resets_at: reset }], ...fields });
 }
 function history() {
-  return db.prepare('SELECT * FROM provider_quota_bucket_history ORDER BY id').all() as Array<{
+  return getDb().prepare('SELECT * FROM provider_quota_bucket_history ORDER BY id').all() as Array<{
     id: number; bucket_id: string; used_percent: number | null; remaining_amount: number | null; reset_raw: string;
     sampled_at: string; observed_until: string; observation_count: number; max_gap_ms: number;
     start_reason: string; end_reason: string | null; source: string | null; source_version: string | null; account_key: string | null;
@@ -468,4 +468,69 @@ test('Antigravity CLI usage never fabricates identity, splits on account/plan/ga
   assert.equal(history()[6].start_reason, 'context_changed');
   assert.equal(history()[6].account_key, null);
   assert.equal(getProviderQuotas().find(row => row.provider === 'antigravity')!.plan_type, null);
+});
+
+test('Antigravity identity carry-forward expiry persists across database close and reopen', () => {
+  const startMs = Date.parse('2026-12-12T00:00:00.000Z');
+  const atHour = (hours: number) => new Date(startMs + hours * 60 * 60_000).toISOString();
+  const bucket = (used: number) => [{
+    id: 'gemini-5h',
+    label: 'Gemini Models · Five Hour Limit Remaining',
+    used_percent: used,
+    resets_at: '2026-12-12T05:00:00.000Z',
+    window_minutes: 300,
+    disabled: false,
+  }];
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-statusline',
+    source_version: '1.5.27',
+    account_key: 'acct-restart@example.com',
+    plan_type: 'Google AI Pro',
+    updated_at: atHour(0),
+    buckets: bucket(10),
+  });
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: atHour(23),
+    buckets: bucket(10),
+  });
+  const beforeRestart = getDb().prepare(
+    'SELECT account_key, observed_at, identity_observed_at FROM provider_quota_collection_state WHERE provider = ?',
+  ).get('antigravity') as { account_key: string | null; observed_at: string; identity_observed_at: string | null };
+  assert.equal(beforeRestart.account_key?.length, 64);
+  assert.equal(beforeRestart.observed_at, atHour(23));
+  assert.equal(beforeRestart.identity_observed_at, atHour(0));
+
+  closeDb();
+  initSchema();
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: atHour(25),
+    buckets: bucket(10),
+  });
+
+  const rows = history();
+  const latest = rows[rows.length - 1]!;
+  assert.equal(latest.start_reason, 'context_changed');
+  assert.equal(latest.account_key, null);
+  assert.equal(getProviderQuotas().find(row => row.provider === 'antigravity')!.plan_type, null);
+  const afterRestart = getDb().prepare(
+    'SELECT account_key, identity_observed_at FROM provider_quota_collection_state WHERE provider = ?',
+  ).get('antigravity') as { account_key: string | null; identity_observed_at: string | null };
+  assert.equal(afterRestart.account_key, null);
+  assert.equal(afterRestart.identity_observed_at, null);
 });
