@@ -1053,26 +1053,29 @@ Follow-ups deferred from skill trigger health's first phase.
 
 ### Context occupancy
 
-#### What fills the context
-- **What**: Split the Context Size panel's start-up and peak totals by what
-  fills them: the harness's own prompt and tools, the user's instructions,
-  memory and skill list, conversation, tool calls, and tool output.
-- **Why or evidence**: The panel shows how large a context is and whether
-  start-up is growing, but not which part grew. On 2026-12-16 a one-off
-  character count over the maintainer's transcripts put tool output at more
-  than half of the conversation for both Claude Code and Codex; nothing in the
-  store can reproduce or track that.
-- **Decision needed**: The conversation split needs the size of each tool
-  result. The store dropped tool-result content and its length column, so
-  recording lengths again (sizes only, no content) is a schema migration and a
-  re-import. The alternative is to split start-up only, which needs no result
-  sizes.
-- **Next**: Size the Codex start-up blocks at import; the rollout carries each
-  one, and the session context view already labels them. Claude Code's
-  transcript records only the start-up total, so its split would be an
-  estimate from files on disk and must be labelled as one. Antigravity's
-  start-up contents wait on Task 4.4 of the
+#### Start-up split for Claude Code and Antigravity
+- **What**: Split their start-up in the Context Size panel into the harness's
+  share and the user's instruction files, skill list and memory, as Codex's
+  already is.
+- **Why or evidence**: Their transcripts, as imported, hold no block for those
+  parts, so the panel draws start-up as not split. Codex's rollout records
+  each as a message with a fixed opening, which is what the estimate reads.
+- **Next**: For Claude Code, the native attachments in the
+  [Claude attachment spec](../specs/2026-11-27-claude-native-context-attachments-spec.md)
+  carry the skill listing and instruction loads; size them once they are
+  projected. Antigravity waits on Task 4.4 of the
   [parity plan](../plans/2026-12-15-antigravity-parity-v2-plan.md).
+
+#### Context composition at the peak request
+- **What**: Estimate what filled the context at a session's largest request
+  from the messages in the window before it, not from the whole session.
+- **Why or evidence**: The panel shares out every message block a session
+  stored from its first reply on. After a compaction the context holds a
+  summary and only the later messages, and the harness may send instructions
+  again, which the panel counts as notices. **Hypothesis, unmeasured**: the
+  whole-session shares are close to the peak window's for most sessions.
+- **Revisit when**: The per-session chart below is built, which needs the same
+  windows.
 
 #### Codex compactions inside the cumulative counter
 - **What**: Tell a compaction request apart from a work request in Codex

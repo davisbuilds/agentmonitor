@@ -288,6 +288,12 @@ test('Context Size shows what a session held at start-up and at its peak, and op
   const now = Date.now();
   const ids = [[42_000, 0], [500, 119_500], [500, 79_500]]
     .map(([input, cached], index) => request.run(input, cached, new Date(now + index * 1000).toISOString()).lastInsertRowid);
+  const message = getDb().prepare('INSERT INTO messages (session_id, ordinal, role, content) VALUES (\'e2e-analytics-views-session\', ?, ?, ?)');
+  const messageIds = [
+    ['user', [{ type: 'text', text: 'x'.repeat(400) }]],
+    ['assistant', [{ type: 'text', text: 'x'.repeat(1_000) }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'x'.repeat(986) } }]],
+    ['user', [{ type: 'tool_result', tool_use_id: 't1', content: 'x'.repeat(2_000) }]],
+  ].map(([role, blocks], index) => message.run(index, role, JSON.stringify(blocks)).lastInsertRowid);
   try {
     await page.goto(`${baseUrl}/app/#analytics`);
     const panel = page.getByRole('region', { name: 'Context Size' });
@@ -295,6 +301,11 @@ test('Context Size shows what a session held at start-up and at its peak, and op
     await expect(claude.getByTestId('context-size-claude-startup')).toHaveText('42.0K');
     await expect(claude.getByTestId('context-size-claude-peak')).toHaveText('120.0K');
     await expect(claude).toContainText('Start-up is 35% of the median peak.');
+    await expect(claude.getByTestId('context-size-claude-part-unsplit')).toHaveText('Not split 41.9K');
+    await expect(claude.getByTestId('context-size-claude-part-messages')).toHaveText('Messages 19.6K');
+    await expect(claude.getByTestId('context-size-claude-part-tool_calls')).toHaveText('Tool calls 19.5K');
+    await expect(claude.getByTestId('context-size-claude-part-tool_output')).toHaveText('Tool output 39.0K');
+    await expect(claude.getByRole('img', { name: /^Peak: Not split 41.9K, Messages 19.6K, Tool calls 19.5K, Tool output 39.0K tokens$/ })).toBeVisible();
     await expect(claude.getByRole('button', { name: /tokens at start-up, median of 1 session/ })).toHaveCount(1);
 
     await claude.getByRole('button', { name: 'Seeded analytics session' }).click();
@@ -302,6 +313,8 @@ test('Context Size shows what a session held at start-up and at its peak, and op
   } finally {
     const remove = getDb().prepare('DELETE FROM events WHERE id = ?');
     for (const id of ids) remove.run(id);
+    const removeMessage = getDb().prepare('DELETE FROM messages WHERE id = ?');
+    for (const id of messageIds) removeMessage.run(id);
   }
 });
 
