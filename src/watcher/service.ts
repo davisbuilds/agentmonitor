@@ -12,6 +12,7 @@ import {
   AntigravitySyncScheduler,
   DEFAULT_ANTIGRAVITY_THROTTLE_MS,
 } from './antigravity-sync-scheduler.js';
+import { isWinningAntigravityDbPath } from '../import/antigravity/roots.js';
 import { LIVE_SQLITE_READ_OPTIONS, type SqliteReadRetryOptions } from '../import/antigravity/sqlite.js';
 import { broadcaster } from '../sse/emitter.js';
 import { broadcastLiveProjection } from '../api/v2/live-stream.js';
@@ -28,6 +29,7 @@ import type {
 const watcherHandles = new Map<HarnessId, HarnessWatcherHandle>();
 const pendingSweeps = new Set<HarnessId>();
 let activeOverrides: HarnessRootOverrides | undefined;
+let activeAntigravityRootDirs: string[] = [];
 let resyncTimer: ReturnType<typeof setInterval> | undefined;
 let sweepController: AbortController | undefined;
 let activeSweep: Promise<void> | undefined;
@@ -287,7 +289,7 @@ export function notifyHarnessActivity(id: HarnessId): boolean {
 }
 
 export async function startWatcher(
-  overrides?: { claudeDir?: string; codexHome?: string; antigravityDir?: string },
+  overrides?: { claudeDir?: string; codexHome?: string; antigravityDir?: string; antigravityDirs?: readonly string[] },
   options?: StartWatcherOptions,
 ): Promise<void> {
   if (stopping) await stopping;
@@ -316,6 +318,11 @@ export async function startWatcher(
       : undefined
   );
   const antigravityAdapter = getHarnessAdapter('antigravity');
+  activeAntigravityRootDirs = antigravityAdapter
+    ? (antigravityAdapter.resolveRootDirs
+        ? antigravityAdapter.resolveRootDirs(overrides, config)
+        : [antigravityAdapter.resolveRootDir(overrides, config)])
+    : [];
   activeAntigravityScheduler = options?.antigravityScheduler ?? (
     antigravityAdapter
       ? new AntigravitySyncScheduler({
@@ -327,7 +334,18 @@ export async function startWatcher(
           isFileSyncing: filePath => syncCoordinator.isFileSyncing(filePath),
           markFilePending: filePath => syncCoordinator.markFilePending('antigravity', filePath),
           clearFilePending: filePath => syncCoordinator.clearFilePending('antigravity', filePath),
-          syncFile: filePath => syncWatchedFileNow(antigravityAdapter, filePath),
+          syncFile: filePath => {
+            if (
+              activeAntigravityRootDirs.length > 0
+              && !isWinningAntigravityDbPath(filePath, activeAntigravityRootDirs, {
+                excludePatterns: config.sync.excludePatterns,
+                sqliteReadOptions: LIVE_SQLITE_READ_OPTIONS,
+              })
+            ) {
+              return { result: 'skipped' };
+            }
+            return syncWatchedFileNow(antigravityAdapter, filePath);
+          },
         })
       : undefined
   );
@@ -341,9 +359,13 @@ export async function startWatcher(
 
   const loggedTargets: string[] = [];
   for (const adapter of HARNESS_ADAPTERS) {
-    const rootDir = adapter.resolveRootDir(overrides, config);
+    const rootDirs = adapter.resolveRootDirs
+      ? adapter.resolveRootDirs(overrides, config)
+      : [adapter.resolveRootDir(overrides, config)];
+    const rootDir = rootDirs[0] ?? adapter.resolveRootDir(overrides, config);
     const handle = adapter.createWatchers({
       rootDir,
+      rootDirs,
       excludePatterns: config.sync.excludePatterns,
       onFileChange: filePath => handleFileChange(adapter, filePath),
       onLateAttachSweep: () => requestHarnessSweep(adapter.id),
@@ -471,6 +493,7 @@ export function stopWatcher(): Promise<void> {
   watcherHandles.clear();
   pendingSweeps.clear();
   activeOverrides = undefined;
+  activeAntigravityRootDirs = [];
   if (resyncTimer) {
     clearInterval(resyncTimer);
     resyncTimer = undefined;

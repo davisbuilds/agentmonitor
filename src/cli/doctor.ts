@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveDbPath } from '../db-path.js';
-import { resolveAntigravityDir, resolveClaudeDir } from '../history-roots.js';
+import { resolveAntigravityDirs, resolveClaudeDir } from '../history-roots.js';
 import { readRuntimeOwner } from '../runtime-ownership.js';
 import { findPackageRoot, packageVersion } from './package.js';
 import { detectClaudeHooks } from './hook-install.js';
@@ -196,12 +196,20 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
   const codexRoot = env.CODEX_HOME?.trim()
     ? resolveUserPath(env.CODEX_HOME.trim(), cwd, home)
     : path.join(home, '.codex');
-  const antigravityRoot = resolveAntigravityDir(env, cwd);
+  const antigravityRoots = resolveAntigravityDirs(env, cwd);
+  const antigravityEntries = antigravityRoots.map(rootPath => ({
+    path: rootPath,
+    exists: fs.existsSync(rootPath),
+  }));
 
   const roots = {
     claude: { path: path.join(claudeRoot, 'projects'), exists: fs.existsSync(path.join(claudeRoot, 'projects')) },
     codex: { path: path.join(codexRoot, 'sessions'), exists: fs.existsSync(path.join(codexRoot, 'sessions')) },
-    antigravity: { path: antigravityRoot, exists: fs.existsSync(antigravityRoot) },
+    antigravity: {
+      path: antigravityRoots[0]!,
+      exists: antigravityEntries.some(entry => entry.exists),
+      roots: antigravityEntries,
+    },
   };
   const found = Object.entries(roots).filter(([, info]) => info.exists).map(([name]) => name);
   const claudeConfigDir = env.CLAUDE_CONFIG_DIR?.trim()

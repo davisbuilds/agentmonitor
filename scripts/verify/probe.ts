@@ -8,7 +8,7 @@ import { provenance, repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
 import { defaultDbPath } from '../../src/db-path.js';
-import { resolveAntigravityDir, resolveClaudeDir } from '../../src/history-roots.js';
+import { resolveAntigravityDirs, resolveClaudeDir } from '../../src/history-roots.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -45,7 +45,7 @@ export const probes = [
     description: 'Import state, watcher state, and missing browser projections for discoverable Claude and Codex transcripts and Antigravity SQLite conversations',
     limits: [
       'Counts and resolved discovery scope only; no transcript content or individual file paths',
-      'Claude and Codex record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
+      'Claude, Codex, and Antigravity record types are tallied against src/parser/record-types.ts: read, known but unused, and unknown',
       'Antigravity compares the importer fingerprint: the database, its non-empty WAL, the conversation summary row, and its transcripts, not the SHM file; live inputs can change during the scan',
       'Missing browser projections count files the watcher marked parsed; Antigravity can parse a conversation with no browsable messages',
     ],
@@ -94,7 +94,7 @@ export const probes = [
   {
     id: 'resync',
     target: 'scratch',
-    description: 'Watcher re-sync of a transcript copy: end-to-end time for a prefix and then an append, plus read/parse/write/live/trace phases',
+    description: 'Watcher re-sync of a Claude, Codex, or Antigravity transcript or conversation database copy: end-to-end time for a prefix and then an append, plus read/parse/write/live/trace phases',
     limits: [
       'Writes only to a fresh scratch database or a snapshot made by this CLI; never the installed database',
       'Runs the compiled watcher functions directly, not chokidar or its debounce',
@@ -150,7 +150,7 @@ export const probes = [
   {
     id: 'pipelines',
     target: 'snapshot',
-    description: 'Pipeline differential: copy a read-only snapshot (--db) and frozen transcript corpus (--corpus), run clean, incremental (chunked with split lines), and steady-state replays of this checkout\'s Claude and Codex watcher + import pipelines with a pinned clock, and dump content-free row/field digests across all 10 Contract tables. Compare two runs with `verify pipelines-compare`',
+    description: 'Pipeline differential: copy a read-only snapshot (--db) and frozen corpus (--corpus), run clean, incremental (chunked with split lines), and steady-state replays of this checkout\'s Claude, Codex, and Antigravity watcher + import pipelines with a pinned clock, and dump content-free row/field digests across all 10 Contract tables. Compare two runs with `verify pipelines-compare`',
     limits: [
       'Never writes the --db file or --corpus directory: both are copied into the working directory and deleted when the probe ends, even on SIGKILL',
       'Records content-free field digests and natural keys, not raw transcript content; pins Date.now, file mtimes, empty projects dir, and Codex config.toml',
@@ -227,6 +227,7 @@ export interface ProbeOptions {
   claudeDir?: string;
   codexHome?: string;
   antigravityDir?: string;
+  antigravityDirs?: string[];
   excludePatterns?: string[];
   convertCopy?: string;
   signal?: AbortSignal;
@@ -343,12 +344,20 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
   const absolute = (value: string) => path.resolve(value === '~' ? os.homedir()
     : value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value);
   if ((probe.id === 'index-audit' || probe.id === 'pipelines') && options.corpus) options = { ...options, corpus: options.corpus.map(absolute) };
-  if (probe.id === 'ingestion') options = {
-    ...options,
-    claudeDir: absolute(options.claudeDir ?? resolveClaudeDir()),
-    codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
-    antigravityDir: absolute(options.antigravityDir ?? resolveAntigravityDir()),
-  };
+  if (probe.id === 'ingestion') {
+    const antigravityDirs = options.antigravityDir !== undefined
+      ? [absolute(options.antigravityDir)]
+      : options.antigravityDirs !== undefined
+        ? [...new Set(options.antigravityDirs.map(absolute))]
+        : resolveAntigravityDirs().map(absolute);
+    options = {
+      ...options,
+      claudeDir: absolute(options.claudeDir ?? resolveClaudeDir()),
+      codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
+      antigravityDir: antigravityDirs[0],
+      ...(antigravityDirs.length > 1 ? { antigravityDirs } : {}),
+    };
+  }
   const result = {
     schema_version: 1,
     kind: 'probe',
@@ -417,6 +426,7 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
       env.AGENTMONITOR_DB_PATH = path.join(realCopyDir, path.basename(pipelinesCopy));
       env.AGENTMONITOR_CLAUDE_DIR = path.join(realCopyDir, 'corpus', 'claude');
       env.CODEX_HOME = path.join(realCopyDir, 'corpus', 'codex');
+      env.AGENTMONITOR_ANTIGRAVITY_DIR = path.join(realCopyDir, 'corpus', 'antigravity');
     }
     if (probe.id === 'item-integrity' && options.convertCopy) {
       const copyDir = path.resolve(options.convertCopy);

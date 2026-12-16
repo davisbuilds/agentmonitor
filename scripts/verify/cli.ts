@@ -24,7 +24,7 @@ const help = `AgentMonitor development verification (run pnpm build first)
        [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--project NAME] [--min-cell-prs N] [--pair A,B] (outcome-comparison only)
        [--assume-single-account claude|codex|antigravity ...] (quota-forecast only; repeatable)
   Ingestion scope: [--claude-dir DIR] [--codex-home DIR] [--antigravity-dir DIR] [--exclude PATTERN ...]
-  pnpm --silent verify probe resync <transcript.jsonl> [--db SNAPSHOT] [--append-lines N] [--retain-transcripts] [--json]
+  pnpm --silent verify probe resync <transcript.jsonl|conversation.db> [--db SNAPSHOT] [--append-lines N] [--retain-transcripts] [--json]
   pnpm --silent verify probe plans --db SNAPSHOT (--index NAME | --index-sql 'CREATE INDEX ...') [--json]
   pnpm --silent verify probe hotspots --db SNAPSHOT [--json]
   pnpm --silent verify probe layout --db SNAPSHOT [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
@@ -68,7 +68,7 @@ directories: it exits 0 when every digest matches and 1 on any mismatch. Stored
 byte counts in maintenance previews are reported, not compared.
 Pipelines copies the --db snapshot and frozen --corpus directory (never writing
 either), runs clean, incremental (chunked with split lines), and steady-state
-replays of the Claude and Codex watcher + import pipelines with a pinned clock,
+replays of the Claude, Codex, and Antigravity watcher + import pipelines with a pinned clock,
 and records content-free per-field digests for all 10 Contract tables. Run it
 from two checkouts on the same snapshot and corpus, then pipelines-compare the
 two evidence directories: it exits 0 when every table matches with zero steady

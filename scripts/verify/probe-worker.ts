@@ -20,8 +20,13 @@ import type * as ClaudeSpawnResults from '../../src/db/claude-spawn-results.js';
 import type * as ClaudeHarness from '../../src/harnesses/claude.js';
 import type * as CodexHarness from '../../src/harnesses/codex.js';
 import type * as AntigravityHarness from '../../src/harnesses/antigravity.js';
+import type * as AntigravityImport from '../../src/import/antigravity.js';
 import type * as AntigravitySnapshot from '../../src/import/antigravity/snapshot.js';
+import type * as AntigravitySqlite from '../../src/import/antigravity/sqlite.js';
 import type * as AntigravitySummary from '../../src/import/antigravity/summary.js';
+import type * as AntigravityParser from '../../src/parser/antigravity-sessions.js';
+import type * as AntigravityTranscript from '../../src/parser/antigravity-transcript.js';
+import type * as AntigravityLive from '../../src/live/antigravity-adapter.js';
 import type * as WatcherService from '../../src/watcher/service.js';
 import type * as ImportSchedulerModule from '../../src/watcher/import-scheduler.js';
 import type * as SourceRef from '../../src/import/source-ref.js';
@@ -100,7 +105,9 @@ async function ingestion(probeOptions: ProbeOptions) {
   const { discoverSessionFiles, discoverCodexSessionFiles, findMissingSessionProjections } = await import(built('watcher/index.js')) as typeof WatcherIndex;
   const { antigravityHarnessAdapter } = await import(built('harnesses/antigravity.js')) as typeof AntigravityHarness;
   const { hashAntigravityImport } = await import(built('import/antigravity/snapshot.js')) as typeof AntigravitySnapshot;
+  const { openReadOnlySqliteWithRetry } = await import(built('import/antigravity/sqlite.js')) as typeof AntigravitySqlite;
   const { createAntigravitySummaryLoader } = await import(built('import/antigravity/summary.js')) as typeof AntigravitySummary;
+  const { resolveAntigravityTranscriptPaths } = await import(built('parser/antigravity-transcript.js')) as typeof AntigravityTranscript;
   const config = createConfig(process.env);
   const { normalizeExcludePatterns } = await import(built('util/path-excludes.js')) as typeof PathExcludes;
   const recordTypes = await import(built('parser/record-types.js')) as typeof RecordTypes;
@@ -112,7 +119,8 @@ async function ingestion(probeOptions: ProbeOptions) {
   const options = { excludePatterns: normalizeExcludePatterns(probeOptions.excludePatterns ?? config.sync.excludePatterns) };
   const claudeDir = probeOptions.claudeDir!;
   const codexHome = probeOptions.codexHome!;
-  const antigravityDir = probeOptions.antigravityDir!;
+  const antigravityDir = probeOptions.antigravityDir;
+  const antigravityDirs = probeOptions.antigravityDirs;
   const files = {
     claude: discoverSessionFiles(claudeDir, options),
     codex: discoverCodexSessionFiles(codexHome, options),
@@ -152,9 +160,17 @@ async function ingestion(probeOptions: ProbeOptions) {
     for (const file of list) recordTypes.tallyRecordTypes(readTranscriptFile(file).toString('utf8'), kindOf, catalog, record_types);
     summary[source] = { ...coverage(list), import_state: imports, record_types };
   }
-  const antigravityFiles = antigravityHarnessAdapter.discoverSessionFiles({ ...options, antigravityDir });
+  const antigravityFiles = antigravityHarnessAdapter.discoverSessionFiles({
+    ...options,
+    ...(antigravityDirs && antigravityDirs.length > 1
+      ? { antigravityDirs }
+      : antigravityDir !== undefined
+        ? { antigravityDir }
+        : {}),
+  });
   const antigravitySummaryLoader = createAntigravitySummaryLoader();
   const antigravityImports = { unchanged: 0, changed_since_import: 0, invalidated: 0, never_imported: 0, fingerprint_unavailable: 0 };
+  const antigravityRecordTypes = recordTypes.emptyRecordTypeTally();
   for (const file of antigravityFiles) {
     const state = importState.get(file);
     if (!state) antigravityImports.never_imported++;
@@ -167,14 +183,47 @@ async function ingestion(probeOptions: ProbeOptions) {
         antigravityImports.fingerprint_unavailable++;
       }
     }
+    try {
+      if (fs.statSync(file).size > 0) {
+        const stepRows = openReadOnlySqliteWithRetry(file, agrDb => {
+          const hasSteps = agrDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get();
+          if (!hasSteps) return [];
+          return agrDb.prepare('SELECT step_type, step_payload FROM steps').all() as Array<{
+            step_type: number;
+            step_payload: Buffer;
+          }>;
+        });
+        if (stepRows) recordTypes.tallyAntigravitySqliteSteps(stepRows, antigravityRecordTypes);
+      }
+    } catch {
+      // WHY: A live Antigravity DB can be locked or rotated during the scan; skip its steps rather than failing the probe.
+    }
+    const { fullPath, compactPath } = resolveAntigravityTranscriptPaths(file);
+    for (const transcriptPath of [fullPath, compactPath]) {
+      try {
+        const stat = fs.statSync(transcriptPath);
+        if (!stat.isFile() || stat.size === 0) continue;
+        recordTypes.tallyAntigravityTranscript(fs.readFileSync(transcriptPath, 'utf8'), antigravityRecordTypes);
+        break;
+      } catch {
+        continue;
+      }
+    }
   }
-  const antigravity = { ...coverage(antigravityFiles), import_state: antigravityImports };
+  const antigravity = { ...coverage(antigravityFiles), import_state: antigravityImports, record_types: antigravityRecordTypes };
   const recency = db.prepare(`
     SELECT MAX(imported_at) AS last_import, (SELECT MAX(last_parsed_at) FROM watched_files) AS last_parse FROM import_state
   `).get();
   db.close();
   return { measurements: {}, observations: {
-    discovery: { claude_dir: claudeDir, codex_home: codexHome, antigravity_dir: antigravityDir, exclude_patterns: options.excludePatterns, matches_running_service: 'unknown' },
+    discovery: {
+      claude_dir: claudeDir,
+      codex_home: codexHome,
+      antigravity_dir: antigravityDir,
+      ...(antigravityDirs && antigravityDirs.length > 1 ? { antigravity_dirs: antigravityDirs } : {}),
+      exclude_patterns: options.excludePatterns,
+      matches_running_service: 'unknown',
+    },
     ...summary, antigravity, ...(recency as object),
   } };
 }
@@ -309,6 +358,332 @@ async function snapshot() {
   };
 }
 
+function isAntigravityTranscriptContent(content: string): boolean {
+  for (const line of content.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as { step_index?: unknown; type?: unknown };
+      return typeof parsed === 'object' && parsed !== null
+        && typeof parsed.step_index === 'number'
+        && typeof parsed.type === 'string'
+        && /^[A-Z][A-Z0-9_]+$/.test(parsed.type);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function resolveAntigravityDbFromResyncInput(inputPath: string): {
+  sessionId: string;
+  srcDbPath: string | null;
+  srcTranscriptPath: string | null;
+} {
+  const resolved = path.resolve(inputPath);
+  if (resolved.endsWith('.db')) {
+    return {
+      sessionId: path.basename(resolved, '.db'),
+      srcDbPath: resolved,
+      srcTranscriptPath: null,
+    };
+  }
+  const normalized = resolved.split(path.sep);
+  const logsIdx = normalized.lastIndexOf('logs');
+  if (
+    logsIdx >= 3
+    && normalized[logsIdx - 1] === '.system_generated'
+    && normalized[logsIdx - 3] === 'brain'
+  ) {
+    const sessionId = normalized[logsIdx - 2];
+    const rootDir = normalized.slice(0, logsIdx - 3).join(path.sep) || path.sep;
+    const candidateDb = path.join(rootDir, 'conversations', `${sessionId}.db`);
+    return {
+      sessionId,
+      srcDbPath: fs.existsSync(candidateDb) ? candidateDb : null,
+      srcTranscriptPath: resolved,
+    };
+  }
+  return {
+    sessionId: path.basename(resolved, '.jsonl'),
+    srcDbPath: null,
+    srcTranscriptPath: resolved,
+  };
+}
+
+async function copySqliteReadOnlySnapshot(srcPath: string, dstPath: string): Promise<void> {
+  fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+  const reader = openReadOnly(srcPath);
+  try {
+    await reader.backup(dstPath);
+  } finally {
+    reader.close();
+  }
+}
+
+async function resyncAntigravity(
+  db: Database.Database,
+  inputPath: string,
+  options: ProbeOptions,
+) {
+  const watcher = await import(built('watcher/index.js')) as typeof WatcherIndex;
+  const claude = await import(built('parser/claude-code.js')) as typeof ClaudeParser;
+  const antigravityHarness = await import(built('harnesses/antigravity.js')) as typeof AntigravityHarness;
+  const antigravityImport = await import(built('import/antigravity.js')) as typeof AntigravityImport;
+  const antigravitySnapshot = await import(built('import/antigravity/snapshot.js')) as typeof AntigravitySnapshot;
+  const antigravitySummary = await import(built('import/antigravity/summary.js')) as typeof AntigravitySummary;
+  const antigravityParser = await import(built('parser/antigravity-sessions.js')) as typeof AntigravityParser;
+  const antigravityTranscript = await import(built('parser/antigravity-transcript.js')) as typeof AntigravityTranscript;
+  const antigravityLive = await import(built('live/antigravity-adapter.js')) as typeof AntigravityLive;
+  const { safelyMaintainTraceSummaryForSession } = await import(built('trace-quality/service.js')) as typeof TraceService;
+
+  const resolved = resolveAntigravityDbFromResyncInput(inputPath);
+  const { sessionId, srcDbPath } = resolved;
+  let srcTranscriptPath = resolved.srcTranscriptPath;
+  if (!srcTranscriptPath && srcDbPath) {
+    const { fullPath, compactPath } = antigravityTranscript.resolveAntigravityTranscriptPaths(srcDbPath, sessionId);
+    for (const candidate of [fullPath, compactPath]) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile() && fs.statSync(candidate).size > 0) {
+        srcTranscriptPath = candidate;
+        break;
+      }
+    }
+  }
+
+  const workRoot = path.join(request.evidence, 'transcripts', 'antigravity');
+  const conversationsDir = path.join(workRoot, 'conversations');
+  fs.mkdirSync(conversationsDir, { recursive: true });
+  if (srcDbPath) {
+    const summarySrc = antigravitySummary.findAntigravitySummaryDbPath(srcDbPath);
+    if (summarySrc && fs.existsSync(summarySrc) && fs.statSync(summarySrc).size > 0) {
+      await copySqliteReadOnlySnapshot(summarySrc, path.join(workRoot, 'conversation_summaries.db'));
+    }
+  }
+
+  const transcriptRaw = srcTranscriptPath ? fs.readFileSync(srcTranscriptPath, 'utf8') : '';
+  const transcriptLines = transcriptRaw.split('\n').filter(line => line.trim()).map(line => line + '\n');
+
+  type RawStepRow = { idx: number; step_type: number; status: number; step_payload: Buffer; metadata: Buffer | null };
+  type RawGenRow = { idx: number; data: Buffer };
+  let sourceSteps: RawStepRow[] = [];
+  let sourceGens: RawGenRow[] = [];
+  if (srcDbPath && fs.existsSync(srcDbPath) && fs.statSync(srcDbPath).size > 0) {
+    const reader = openReadOnly(srcDbPath);
+    try {
+      const tables = new Set(
+        (reader.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('steps', 'gen_metadata')").all() as Array<{ name: string }>)
+          .map(row => row.name),
+      );
+      if (tables.has('steps')) {
+        sourceSteps = reader.prepare('SELECT idx, step_type, status, step_payload, metadata FROM steps ORDER BY idx').all() as RawStepRow[];
+      }
+      if (tables.has('gen_metadata')) {
+        sourceGens = reader.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').all() as RawGenRow[];
+      }
+    } finally {
+      reader.close();
+    }
+  }
+
+  const useTranscriptSplit = transcriptLines.length >= 2;
+  if (!useTranscriptSplit && sourceSteps.length < 2) {
+    throw new Error(`resync needs an Antigravity conversation with at least two steps or transcript lines; ${inputPath} has ${sourceSteps.length} steps and ${transcriptLines.length} transcript lines`);
+  }
+
+  const syncOptions = {
+    parserVersion: antigravityHarness.antigravityHarnessAdapter.watcherParserVersion,
+    importParserVersion: antigravityHarness.antigravityHarnessAdapter.importParserVersion,
+  };
+  const countMessages = (id: string) => (db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get(id) as { n: number }).n;
+
+  const workDbPath = path.join(conversationsDir, `${sessionId}.db`);
+  const phaseId = `${sessionId}-phases`;
+  const phaseDbPath = path.join(conversationsDir, `${phaseId}.db`);
+
+  const runPhases = (targetDbPath: string, targetSessionId: string) => {
+    antigravitySnapshot.resetAntigravityHashCache();
+    const timing: Record<string, number | object> = {};
+    let t = performance.now();
+    const hashes = antigravitySnapshot.computeAntigravityHashes(targetDbPath, { throwOnError: true });
+    timing.hash_ms = elapsed(t);
+    t = performance.now();
+    const snapshot = antigravitySnapshot.readAntigravityConversationSnapshot(targetDbPath, {
+      includeTranscript: true,
+      includeSummary: true,
+      throwOnError: true,
+      ...(hashes.summaryLoaded ? { preloadedSummary: hashes.summary } : {}),
+      ...(hashes.preReadTranscript ? { preReadTranscript: hashes.preReadTranscript } : {}),
+    });
+    timing.read_ms = elapsed(t);
+    t = performance.now();
+    const parsed = antigravityParser.antigravitySnapshotToParsedSession(snapshot);
+    timing.parse_ms = elapsed(t);
+    t = performance.now();
+    antigravityImport.ingestAntigravitySnapshot(db, snapshot, {
+      importStateHash: hashes.importHash,
+      parserVersion: syncOptions.importParserVersion,
+    });
+    timing.import_ms = elapsed(t);
+    t = performance.now();
+    const write = claude.insertParsedSession(db, parsed, targetDbPath, fs.statSync(targetDbPath).size, hashes.watcherHash);
+    timing.write = write;
+    timing.write_ms = elapsed(t);
+    t = performance.now();
+    antigravityLive.syncAntigravityLiveSession(db, parsed, { keptMessages: write.messagesKept });
+    timing.live_ms = elapsed(t);
+    t = performance.now();
+    safelyMaintainTraceSummaryForSession(targetSessionId, 'verification probe');
+    timing.trace_ms = elapsed(t);
+    return timing;
+  };
+
+  let first: WatcherIndex.SyncSessionOutcome;
+  let second: WatcherIndex.SyncSessionOutcome;
+  let steady: WatcherIndex.SyncSessionOutcome;
+  let prefixMs: number;
+  let appendMs: number;
+  let steadyMs: number;
+  let prefixPhases: Record<string, number | object>;
+  let appendPhases: Record<string, number | object>;
+  let totalItems: number;
+  let appendCount: number;
+  let sourceBytes: number;
+
+  if (useTranscriptSplit) {
+    totalItems = transcriptLines.length;
+    appendCount = Math.min(Math.max(1, options.appendLines ?? 10), transcriptLines.length - 1);
+    const prefix = transcriptLines.slice(0, transcriptLines.length - appendCount).join('');
+    const rest = transcriptLines.slice(transcriptLines.length - appendCount).join('');
+    sourceBytes = Buffer.byteLength(transcriptRaw);
+
+    const seedDb = async (dstPath: string) => {
+      if (srcDbPath && fs.existsSync(srcDbPath) && fs.statSync(srcDbPath).size > 0) {
+        await copySqliteReadOnlySnapshot(srcDbPath, dstPath);
+      } else {
+        const created = new Database(dstPath);
+        try {
+          created.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+          created.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+        } finally {
+          created.close();
+        }
+      }
+    };
+
+    await seedDb(workDbPath);
+    const workTranscriptPath = antigravityTranscript.resolveAntigravityTranscriptPaths(workDbPath, sessionId).fullPath;
+    fs.mkdirSync(path.dirname(workTranscriptPath), { recursive: true });
+    fs.writeFileSync(workTranscriptPath, prefix);
+    antigravitySnapshot.resetAntigravityHashCache();
+    let start = performance.now();
+    first = watcher.syncAntigravitySessionFileDetailed(db, workDbPath, syncOptions);
+    prefixMs = elapsed(start);
+    fs.appendFileSync(workTranscriptPath, rest);
+    start = performance.now();
+    second = watcher.syncAntigravitySessionFileDetailed(db, workDbPath, syncOptions);
+    appendMs = elapsed(start);
+    start = performance.now();
+    steady = watcher.syncAntigravitySessionFileDetailed(db, workDbPath, syncOptions);
+    steadyMs = elapsed(start);
+
+    await seedDb(phaseDbPath);
+    const phaseTranscriptPath = antigravityTranscript.resolveAntigravityTranscriptPaths(phaseDbPath, phaseId).fullPath;
+    fs.mkdirSync(path.dirname(phaseTranscriptPath), { recursive: true });
+    fs.writeFileSync(phaseTranscriptPath, prefix);
+    prefixPhases = runPhases(phaseDbPath, phaseId);
+    fs.appendFileSync(phaseTranscriptPath, rest);
+    appendPhases = runPhases(phaseDbPath, phaseId);
+  } else {
+    totalItems = sourceSteps.length;
+    appendCount = Math.min(Math.max(1, options.appendLines ?? 10), sourceSteps.length - 1);
+    const prefixSteps = sourceSteps.slice(0, sourceSteps.length - appendCount);
+    const restSteps = sourceSteps.slice(sourceSteps.length - appendCount);
+    sourceBytes = fs.statSync(srcDbPath!).size;
+
+    const openWritableConversation = (targetPath: string, initialSteps: readonly RawStepRow[]) => {
+      const handle = new Database(targetPath);
+      handle.pragma('journal_mode = WAL');
+      handle.pragma('wal_autocheckpoint = 0');
+      handle.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+      handle.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+      const insStep = handle.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)');
+      for (const row of initialSteps) {
+        insStep.run(row.idx, row.step_type, row.status, row.step_payload, row.metadata);
+      }
+      handle.pragma('wal_checkpoint(TRUNCATE)');
+      return handle;
+    };
+    const appendRemaining = (handle: Database.Database) => {
+      const insStep = handle.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)');
+      const insGen = handle.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)');
+      handle.transaction(() => {
+        for (const row of restSteps) {
+          insStep.run(row.idx, row.step_type, row.status, row.step_payload, row.metadata);
+        }
+        for (const row of sourceGens) {
+          insGen.run(row.idx, row.data);
+        }
+      })();
+    };
+
+    const workWriter = openWritableConversation(workDbPath, prefixSteps);
+    try {
+      antigravitySnapshot.resetAntigravityHashCache();
+      let start = performance.now();
+      first = watcher.syncAntigravitySessionFileDetailed(db, workDbPath, syncOptions);
+      prefixMs = elapsed(start);
+      appendRemaining(workWriter);
+      start = performance.now();
+      second = watcher.syncAntigravitySessionFileDetailed(db, workDbPath, syncOptions);
+      appendMs = elapsed(start);
+      start = performance.now();
+      steady = watcher.syncAntigravitySessionFileDetailed(db, workDbPath, syncOptions);
+      steadyMs = elapsed(start);
+    } finally {
+      workWriter.close();
+    }
+
+    const phaseWriter = openWritableConversation(phaseDbPath, prefixSteps);
+    try {
+      prefixPhases = runPhases(phaseDbPath, phaseId);
+      appendRemaining(phaseWriter);
+      appendPhases = runPhases(phaseDbPath, phaseId);
+    } finally {
+      phaseWriter.close();
+    }
+  }
+
+  const replayedSession = second.session_id ?? first.session_id ?? sessionId;
+  const observations = {
+    agent: 'antigravity',
+    source_kind: useTranscriptSplit ? 'transcript' : 'sqlite',
+    transcript_bytes: sourceBytes,
+    lines: totalItems,
+    appended_lines: appendCount,
+    end_to_end_results: [first.result, second.result],
+    end_to_end_parses: [first.parse ?? null, second.parse ?? null],
+    steady_result: steady.result,
+    messages_after: countMessages(replayedSession),
+    stored_bytes: (() => {
+      const scope = request.target!.kind === 'scratch' ? '' : ' WHERE session_id = ?';
+      const args = request.target!.kind === 'scratch' ? [] : [replayedSession];
+      const messageBytes = db.prepare(`SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) FROM messages${scope}`).pluck().get(...args) as number;
+      const itemBytes = db.prepare(`SELECT COALESCE(SUM(length(CAST(payload_json AS BLOB))), 0) FROM session_items${scope}`).pluck().get(...args) as number;
+      return { messages: messageBytes, item_payloads: itemBytes, item_to_message_ratio: messageBytes > 0 ? Math.round((itemBytes / messageBytes) * 10_000) / 10_000 : null };
+    })(),
+  };
+  return {
+    measurements: {
+      end_to_end: { prefix_ms: prefixMs, append_ms: appendMs, steady_ms: steadyMs },
+      phases: { prefix: prefixPhases, append: appendPhases },
+    },
+    observations,
+    limits: [request.target!.kind === 'scratch'
+      ? 'Scratch database holds only this conversation; a large store adds index and search-index cost'
+      : 'Snapshot already holds the installed copy of this session, so the prefix step may trim rows before the append'],
+  };
+}
+
 async function resync(options: ProbeOptions) {
   const transcript = options.transcript;
   if (!transcript || !fs.existsSync(transcript)) throw new Error('resync needs an existing transcript path');
@@ -317,6 +692,27 @@ async function resync(options: ProbeOptions) {
   initSchema();
   const db = getDb();
   assert.equal(fs.realpathSync(db.name), fs.realpathSync(request.target!.path), 'resync must write only its scratch or snapshot database');
+
+  if (transcript.endsWith('.db')) {
+    try {
+      return await resyncAntigravity(db, transcript, options);
+    } finally {
+      closeDb();
+    }
+  }
+
+  const content = fs.readFileSync(transcript, 'utf8');
+  if (
+    transcript.includes(`${path.sep}.system_generated${path.sep}logs${path.sep}transcript`)
+    || isAntigravityTranscriptContent(content)
+  ) {
+    try {
+      return await resyncAntigravity(db, transcript, options);
+    } finally {
+      closeDb();
+    }
+  }
+
   const watcher = await import(built('watcher/index.js')) as typeof WatcherIndex;
   const claude = await import(built('parser/claude-code.js')) as typeof ClaudeParser;
   const codex = await import(built('parser/codex-sessions.js')) as typeof CodexParser;
@@ -324,7 +720,6 @@ async function resync(options: ProbeOptions) {
   const codexLive = await import(built('live/codex-adapter.js')) as typeof CodexLive;
   const { safelyMaintainTraceSummaryForSession } = await import(built('trace-quality/service.js')) as typeof TraceService;
 
-  const content = fs.readFileSync(transcript, 'utf8');
   const isCodex = transcript.includes(`${path.sep}.codex${path.sep}`) || content.slice(0, 200).includes('"session_meta"');
   const lines = content.split('\n').filter(line => line.trim()).map(line => line + '\n');
   if (lines.length < 2) throw new Error(`resync needs a transcript with at least two lines (one kept, one appended); ${transcript} has ${lines.length}`);
@@ -413,32 +808,57 @@ async function resync(options: ProbeOptions) {
 }
 
 /** Read routes the plans probe drives; ids come from the target database. */
-function planRoutes(ids: { codexSession?: string; claudeSession?: string; monitorSession?: string; study?: string }): string[] {
+function planRoutes(ids: {
+  codexSession?: string;
+  claudeSession?: string;
+  antigravitySession?: string;
+  monitorSession?: string;
+  antigravityMonitorSession?: string;
+  study?: string;
+}): string[] {
   const to = new Date().toISOString().slice(0, 10);
   const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
   const window = `date_from=${from}&date_to=${to}`;
   const withAgent = (prefix: string, names: string[]) => names.flatMap(name => [
-    `${prefix}/${name}?${window}`, `${prefix}/${name}?${window}&agent=codex`,
+    `${prefix}/${name}?${window}`,
+    `${prefix}/${name}?${window}&agent=codex`,
+    `${prefix}/${name}?${window}&agent=antigravity`,
   ]);
   const routes = [
     '/api/v2/agents', '/api/v2/projects',
-    ...withAgent('/api/v2/analytics', ['activity', 'agents', 'hour-of-week', 'projects', 'skills/daily', 'skills/health', 'summary', 'tools', 'top-sessions', 'velocity']),
+    ...withAgent('/api/v2/analytics', ['activity', 'agents', 'change-markers', 'hour-of-week', 'outcomes', 'projects', 'skills/daily', 'skills/health', 'summary', 'tools', 'top-sessions', 'velocity']),
     ...withAgent('/api/v2/usage', ['agents', 'daily', 'facets', 'models', 'models/daily', 'overview', 'projects', 'summary', 'top-sessions', 'tiers']),
-    '/api/v2/monitor/stats', '/api/v2/monitor/stats?agent=codex', '/api/v2/monitor/stats?agent=claude_code',
+    '/api/v2/monitor/stats', '/api/v2/monitor/stats?agent=codex', '/api/v2/monitor/stats?agent=claude_code', '/api/v2/monitor/stats?agent=antigravity',
     '/api/v2/monitor/events', '/api/v2/monitor/events?agent=codex', '/api/v2/monitor/events?agent=codex&tool_name=exec_command',
     '/api/v2/monitor/events?agent=codex&event_type=tool_use',
-    '/api/v2/monitor/events?agent=claude_code&since=2026-09-01', '/api/v2/monitor/filter-options',
-    '/api/v2/monitor/tools', '/api/v2/monitor/tools?agent=codex', '/api/v2/monitor/sessions', '/api/v2/monitor/sessions?agent=codex',
-    '/api/v2/sessions?limit=50', '/api/v2/sessions?agent=codex&limit=50',
-    '/api/v2/activity/sessions', '/api/v2/activity/sessions?agent=codex', `/api/v2/activity/sessions?${window}`,
-    '/api/v2/search?q=index&limit=20', '/api/v2/live/sessions', '/api/v2/metrics', '/api/v2/benchmarks',
-    '/api/v2/trace-quality/traces?limit=20', '/api/v2/insights', '/api/v2/pins',
+    '/api/v2/monitor/events?agent=claude_code&since=2026-09-01',
+    '/api/v2/monitor/events?agent=antigravity', '/api/v2/monitor/events?agent=antigravity&tool_name=run_command',
+    '/api/v2/monitor/events?agent=antigravity&event_type=tool_use',
+    '/api/v2/monitor/filter-options',
+    '/api/v2/monitor/tools', '/api/v2/monitor/tools?agent=codex', '/api/v2/monitor/tools?agent=antigravity',
+    '/api/v2/monitor/sessions', '/api/v2/monitor/sessions?agent=codex', '/api/v2/monitor/sessions?agent=antigravity',
+    '/api/v2/sessions?limit=50', '/api/v2/sessions?agent=codex&limit=50', '/api/v2/sessions?agent=antigravity&limit=50',
+    '/api/v2/activity/sessions', '/api/v2/activity/sessions?agent=codex', '/api/v2/activity/sessions?agent=antigravity', `/api/v2/activity/sessions?${window}`,
+    '/api/v2/search?q=index&limit=20',
+    '/api/v2/live/sessions', '/api/v2/live/sessions?agent=antigravity',
+    '/api/v2/metrics', '/api/v2/benchmarks',
+    '/api/v2/trace-quality/traces?limit=20', '/api/v2/trace-quality/traces?agent=antigravity&limit=20',
+    '/api/v2/insights', '/api/v2/pins',
   ];
-  if (ids.monitorSession) routes.push(`/api/v2/monitor/sessions/${encodeURIComponent(ids.monitorSession)}`);
-  for (const id of [ids.codexSession, ids.claudeSession]) {
+  for (const id of [...new Set([ids.monitorSession, ids.antigravityMonitorSession].filter((value): value is string => Boolean(value)))]) {
+    routes.push(`/api/v2/monitor/sessions/${encodeURIComponent(id)}`);
+  }
+  for (const id of [ids.codexSession, ids.claudeSession, ids.antigravitySession]) {
     if (!id) continue;
     const session = `/api/v2/sessions/${encodeURIComponent(id)}`;
-    routes.push(session, `${session}/activity`, `${session}/messages?limit=50`, `${session}/skill-context`, `/api/v2/live/sessions/${encodeURIComponent(id)}`);
+    routes.push(
+      session,
+      `${session}/activity`,
+      `${session}/messages?limit=50`,
+      `${session}/skill-context`,
+      `/api/v2/live/sessions/${encodeURIComponent(id)}`,
+      `/api/v2/live/sessions/${encodeURIComponent(id)}/items?limit=50`,
+    );
   }
   if (ids.study) routes.push(`/api/v2/benchmarks/${encodeURIComponent(ids.study)}`);
   return routes;
@@ -508,7 +928,9 @@ async function recordRouteStatements(
   const routes = planRoutes({
     codexSession: one(`SELECT id FROM browsing_sessions WHERE agent = 'codex' ORDER BY started_at DESC LIMIT 1`)?.id,
     claudeSession: one(`SELECT id FROM browsing_sessions WHERE agent = 'claude' ORDER BY started_at DESC LIMIT 1`)?.id,
+    antigravitySession: one(`SELECT id FROM browsing_sessions WHERE agent = 'antigravity' ORDER BY started_at DESC LIMIT 1`)?.id,
     monitorSession: one(`SELECT id FROM sessions ORDER BY last_event_at DESC LIMIT 1`)?.id,
+    antigravityMonitorSession: one(`SELECT id FROM sessions WHERE agent_type = 'antigravity' ORDER BY last_event_at DESC LIMIT 1`)?.id,
     study: one(`SELECT study_id FROM events WHERE study_id IS NOT NULL LIMIT 1`)?.study_id,
   });
 
@@ -1176,6 +1598,8 @@ async function pipelines(options: ProbeOptions) {
   const { clearParseCheckpoints } = await import(built('watcher/index.js')) as typeof WatcherIndex;
   const { claudeHarnessAdapter } = await import(built('harnesses/claude.js')) as typeof ClaudeHarness;
   const { codexHarnessAdapter } = await import(built('harnesses/codex.js')) as typeof CodexHarness;
+  const { antigravityHarnessAdapter } = await import(built('harnesses/antigravity.js')) as typeof AntigravityHarness;
+  const { resetAntigravityHashCache } = await import(built('import/antigravity/snapshot.js')) as typeof AntigravitySnapshot;
   const { syncWatchedFileNow } = await import(built('watcher/service.js')) as typeof WatcherService;
   const { ImportScheduler } = await import(built('watcher/import-scheduler.js')) as typeof ImportSchedulerModule;
   const { fileSourceKey } = await import(built('import/source-ref.js')) as typeof SourceRef;
@@ -1192,8 +1616,10 @@ async function pipelines(options: ProbeOptions) {
       getDb,
       closeDb,
       clearParseCheckpoints,
+      resetAntigravityHashCache,
       claudeAdapter: claudeHarnessAdapter,
       codexAdapter: codexHarnessAdapter,
+      antigravityAdapter: antigravityHarnessAdapter,
       syncWatchedFileNow: (adapter, filePath, db, syncOptions) => syncWatchedFileNow(
         adapter,
         filePath,
