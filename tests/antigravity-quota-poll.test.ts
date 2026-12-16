@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
-import { fetchAntigravityQuotaSnapshot } from '../src/provider-quotas/antigravity.js';
+import { antigravityBucketLabel, fetchAntigravityQuotaSnapshot } from '../src/provider-quotas/antigravity.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-agy-quota-'));
 const command = path.join(tempDir, 'agy');
@@ -226,4 +226,22 @@ test('cancellation terminates a running quota child without waiting for its time
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.fail('quota child remained alive after cancellation');
+});
+
+test('unknown prototype-named bucket ids fall back to string labels without leaking Object.prototype', async () => {
+  assert.equal(antigravityBucketLabel('constructor'), 'constructor');
+  assert.equal(antigravityBucketLabel('toString'), 'toString');
+  const payload = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+    { buckets: [
+      { id: 'constructor', remaining_fraction: 0.5 },
+      { id: 'toString', remaining_fraction: 0.75 },
+    ] },
+  ] } } };
+  cli(`process.stdout.write(${JSON.stringify(JSON.stringify(payload))});`);
+  const result = await fetchAntigravityQuotaSnapshot({ command });
+  assert.equal(result.status, 'available');
+  assert.deepEqual(
+    result.buckets?.map(b => [b.id, b.label]),
+    [['constructor', 'constructor'], ['toString', 'toString']],
+  );
 });

@@ -10,15 +10,15 @@ export interface FetchAntigravityQuotaOptions {
 
 const runFile = promisify(execFile);
 
-const ANTIGRAVITY_BUCKET_LABELS: Readonly<Record<string, string>> = {
-  'gemini-5h': 'Gemini Models · Five Hour Limit Remaining',
-  'gemini-weekly': 'Gemini Models · Weekly Limit Remaining',
-  '3p-5h': 'Claude and GPT models · Five Hour Limit Remaining',
-  '3p-weekly': 'Claude and GPT models · Weekly Limit Remaining',
-};
+const ANTIGRAVITY_BUCKET_LABELS = new Map<string, string>([
+  ['gemini-5h', 'Gemini Models · Five Hour Limit Remaining'],
+  ['gemini-weekly', 'Gemini Models · Weekly Limit Remaining'],
+  ['3p-5h', 'Claude and GPT models · Five Hour Limit Remaining'],
+  ['3p-weekly', 'Claude and GPT models · Weekly Limit Remaining'],
+]);
 
 export function antigravityBucketLabel(id: string): string {
-  return ANTIGRAVITY_BUCKET_LABELS[id] ?? id;
+  return ANTIGRAVITY_BUCKET_LABELS.get(id) ?? id;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
