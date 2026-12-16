@@ -132,11 +132,12 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
         title: string;
         childTitle: string;
         needle: string;
-        date: string;
+        dateFrom: string;
+        dateTo: string;
       };
       assert.ok(agr && typeof agr.id === 'string', 'Missing Antigravity fixture metadata');
-      const usageRoute = `/api/v2/usage/overview?date_from=${agr.date}&date_to=${agr.date}&project=${encodeURIComponent(agr.project)}&agent=antigravity`;
-      const usageUrl = `${session.url}/app/#analytics?view=usage&from=${agr.date}&to=${agr.date}&project=${encodeURIComponent(agr.project)}&agent=antigravity`;
+      const usageRoute = `/api/v2/usage/overview?date_from=${agr.dateFrom}&date_to=${agr.dateTo}&project=${encodeURIComponent(agr.project)}&agent=antigravity`;
+      const usageUrl = `${session.url}/app/#analytics?view=usage&from=${agr.dateFrom}&to=${agr.dateTo}&project=${encodeURIComponent(agr.project)}&agent=antigravity`;
       const liveItemsRoute = `/api/v2/live/sessions/${encodeURIComponent(agr.id)}/items`;
       observations.expected = antigravityUsageExpected;
 

@@ -203,7 +203,8 @@ try {
     title: string;
     childTitle: string;
     needle: string;
-    date: string;
+    dateFrom: string;
+    dateTo: string;
   } | null = null;
   let advanceAntigravity: (() => { marker: string; sessionId: string; mainDbUnchanged: boolean; walBytes: number }) | null = null;
 
@@ -216,7 +217,8 @@ try {
     const agrChildTitle = 'Antigravity Research Subagent';
     const agrNeedle = 'VerifyAntigravityNeedle';
     const agrBaseSecs = Math.floor(Date.now() / 1000) - 30;
-    const agrDate = new Date(agrBaseSecs * 1000).toISOString().slice(0, 10);
+    const agrDateFrom = new Date((agrBaseSecs - 86_400) * 1000).toISOString().slice(0, 10);
+    const agrDateTo = new Date((agrBaseSecs + 86_400) * 1000).toISOString().slice(0, 10);
     const agrIso = (offsetSecs: number) => new Date((agrBaseSecs + offsetSecs) * 1000).toISOString();
     const agrConversationsDir = path.join(antigravityDir, 'conversations');
     fs.mkdirSync(agrConversationsDir, { recursive: true });
@@ -361,7 +363,8 @@ try {
       title: agrTitle,
       childTitle: agrChildTitle,
       needle: agrNeedle,
-      date: agrDate,
+      dateFrom: agrDateFrom,
+      dateTo: agrDateTo,
     };
     advanceAntigravity = () => {
       assert.ok(antigravityWriterDb, 'Antigravity WAL writer database must be open');
