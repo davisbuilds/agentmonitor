@@ -125,7 +125,7 @@
     <section>
       <h3 class="mb-2 text-meta font-semibold uppercase tracking-wide text-text-faint">Project breadth</h3>
       {#if skill.projectBreadth.sessions.length > 0}
-        <div class="space-y-2">
+        <div class="max-h-40 space-y-2 overflow-y-auto pr-1">
           {#each skill.projectBreadth.sessions as project}
             <div class="flex items-center justify-between gap-3 text-meta">
               <span class="truncate text-text">{project.label}</span>

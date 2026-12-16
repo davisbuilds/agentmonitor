@@ -41,15 +41,15 @@
       <ActivityTimeline />
       <DelegatedWork />
       <ProjectBreakdown />
-      <ToolUsage />
-      <AgentComparison />
-      <HourOfWeekHeatmap />
+      <ContextSize />
     </div>
 
     <div class="space-y-4 xl:col-span-5">
       <SessionDepth />
-      <ContextSize />
+      <ToolUsage />
       <SessionFriction />
+      <AgentComparison />
+      <HourOfWeekHeatmap />
     </div>
   </div>
 </main>

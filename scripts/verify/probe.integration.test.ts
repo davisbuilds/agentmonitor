@@ -912,7 +912,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       ]);
       for (const layout of overview) {
         assert.equal(layout.columns.length, 2);
-        assert.ok(layout.columns.every(column => column.height > 0 && column.panels.length >= 3), 'both columns hold measured panels');
+        assert.ok(layout.columns.every(column => column.height > 0 && column.panels.length >= 4), 'both columns hold measured panels');
         assert.equal(layout.columns[0].height >= layout.columns[0].panels.reduce((sum, panel) => sum + panel.height, 0), true);
         assert.equal(layout.even, (layout.ratio as number) >= 0.8);
         assert.equal(layout.ratio, Math.round((Math.min(...layout.columns.map(column => column.height)) / Math.max(...layout.columns.map(column => column.height))) * 100) / 100);
