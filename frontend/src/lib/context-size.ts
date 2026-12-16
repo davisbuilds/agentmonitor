@@ -1,8 +1,36 @@
 import type { AnalyticsContext, ChangeMarker, ContextAgent } from './api/client';
 import type { DailyBar } from './components/ui/chart/daily-bars';
 
+/**
+ * What a stretch of a context bar is. `harness` is the harness's own prompt and tool definitions;
+ * `unsplit` is a stretch the transcript cannot break down.
+ */
+export type ContextPart = 'harness' | 'unsplit' | 'yours' | 'messages' | 'tool_calls' | 'tool_output' | 'notices';
+
+export interface ContextSegment {
+  part: ContextPart;
+  tokens: number;
+  /** Length as a percent of the scale the agents share. */
+  pct: number;
+}
+
+/** The user's instruction files, skill list and memory at the median start-up, in tokens. */
+export interface ContextYours {
+  tokens: number;
+  instructions: number;
+  skills: number;
+  memory: number;
+  ofStartup: number;
+  ofPeak: number;
+}
+
 export interface ContextSizeRow {
   row: ContextAgent;
+  /** The median start-up and median peak, each split by what the composition estimate attributes to it. */
+  startupSegments: ContextSegment[];
+  peakSegments: ContextSegment[];
+  /** Null when the agent's transcripts do not record those blocks. */
+  yours: ContextYours | null;
   /** Bar lengths as a percent of the largest median peak among the agents shown; null with no sizes. */
   startupPct: number | null;
   peakPct: number | null;
@@ -16,6 +44,53 @@ export interface ContextSizeRow {
   daysAboveScale: number;
   /** Each charted day's true median start-up. */
   startupByDate: Map<string, number>;
+}
+
+type PartTokens = Array<[ContextPart, number]>;
+
+/** Adjacent stretches of one part drawn as one, and empty ones left out. */
+function toSegments(parts: PartTokens, scale: number): ContextSegment[] {
+  const segments: ContextSegment[] = [];
+  for (const [part, tokens] of parts) {
+    if (!(tokens > 0)) continue;
+    const last = segments[segments.length - 1];
+    if (last?.part === part) last.tokens += tokens;
+    else segments.push({ part, tokens, pct: 0 });
+  }
+  return segments.map(segment => ({ ...segment, pct: (segment.tokens / scale) * 100 }));
+}
+
+function contextSegments(row: ContextAgent, scale: number): Pick<ContextSizeRow, 'startupSegments' | 'peakSegments' | 'yours'> {
+  const startup = row.startup_tokens?.median;
+  const peak = row.peak_tokens?.median;
+  if (startup === undefined || peak === undefined || scale === 0) return { startupSegments: [], peakSegments: [], yours: null };
+
+  const share = row.composition?.startup;
+  const recorded = share !== undefined && (share.instructions !== null || share.skills !== null || share.memory !== null);
+  const instructions = (share?.instructions ?? 0) * startup;
+  const skills = (share?.skills ?? 0) * startup;
+  const memory = (share?.memory ?? 0) * startup;
+  const yours = instructions + skills + memory;
+  const atStartup: PartTokens = share
+    ? [[recorded ? 'harness' : 'unsplit', share.rest * startup], ['yours', yours], ['messages', share.prompt * startup]]
+    : [['unsplit', startup]];
+
+  const grown = Math.max(0, peak - startup);
+  const growth = row.composition?.growth;
+  const added: PartTokens = growth
+    ? [
+        ['messages', (growth.user + growth.assistant) * grown],
+        ['tool_calls', growth.tool_calls * grown],
+        ['tool_output', growth.tool_output * grown],
+        ['notices', growth.harness * grown],
+      ]
+    : [['unsplit', grown]];
+
+  return {
+    startupSegments: toSegments(atStartup, scale),
+    peakSegments: toSegments([...atStartup, ...added], scale),
+    yours: recorded ? { tokens: yours, instructions, skills, memory, ofStartup: yours / startup, ofPeak: peak > 0 ? yours / peak : 0 } : null,
+  };
 }
 
 const MIN_DAYS_FOR_SCALE = 4;
@@ -44,6 +119,7 @@ export function contextSizeRows(data: AnalyticsContext | null, color: string, ab
     const above = (value: number) => cap !== null && value > cap;
     return {
       row,
+      ...contextSegments(row, scale),
       startupPct: pct(startup),
       peakPct: pct(peak),
       startupShare: startup === undefined || !peak ? null : startup / peak,
