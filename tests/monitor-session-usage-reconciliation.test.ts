@@ -53,19 +53,19 @@ before(async () => {
 
   const event = db.prepare(`
     INSERT INTO events (
-      event_id, session_id, agent_type, event_type, source, created_at, model,
+      event_id, session_id, agent_type, event_type, source, created_at, client_timestamp, model,
       tokens_in, tokens_out, cost_usd, metadata
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')
   `);
-  event.run('otel-1', 'codex-live', 'codex', 'llm_response', 'otel', `${day} 12:01:00`, 'gpt-5.5', 1000, 100, 1.0);
-  event.run('import-1', 'codex-live', 'codex', 'llm_response', 'import', `${day} 12:01:00`, 'gpt-5.5', 900, 90, 0.9);
-  event.run('otel-2', 'codex-live', 'codex', 'llm_response', 'otel', `${day} 12:10:00`, 'gpt-5.5', 2000, 200, 2.0);
-  event.run('import-2', 'codex-live', 'codex', 'llm_response', 'import', `${day} 12:10:00`, 'gpt-5.5', 1800, 180, 1.8);
-  event.run('otel-3', 'codex-live', 'codex', 'llm_response', 'otel', `${day} 12:20:00`, 'gpt-5.5', 500, 50, 0.5);
-  event.run('tool-1', 'codex-live', 'codex', 'tool_use', 'otel', `${day} 12:05:00`, null, null, null, null);
+  event.run('otel-1', 'codex-live', 'codex', 'llm_response', 'otel', `${day} 12:01:00`, null, 'gpt-5.5', 1000, 100, 1.0);
+  event.run('import-1', 'codex-live', 'codex', 'llm_response', 'import', `${day} 12:01:00`, `${day}T12:01:00Z`, 'gpt-5.5', 900, 90, 0.9);
+  event.run('otel-2', 'codex-live', 'codex', 'llm_response', 'otel', `${day} 12:10:00`, null, 'gpt-5.5', 2000, 200, 2.0);
+  event.run('import-2', 'codex-live', 'codex', 'llm_response', 'import', `${day} 12:10:00`, `${day}T12:10:00Z`, 'gpt-5.5', 1800, 180, 1.8);
+  event.run('otel-3', 'codex-live', 'codex', 'llm_response', 'otel', `${day} 12:20:00`, null, 'gpt-5.5', 500, 50, 0.5);
+  event.run('tool-1', 'codex-live', 'codex', 'tool_use', 'otel', `${day} 12:05:00`, null, null, null, null, null);
 
-  event.run('claude-otel', 'claude-live', 'claude_code', 'llm_response', 'otel', `${day} 12:01:00`, 'claude-sonnet-4-5', 100, 10, 0.1);
-  event.run('claude-import', 'claude-live', 'claude_code', 'llm_response', 'import', `${day} 12:02:00`, 'claude-sonnet-4-5', 200, 20, 0.2);
+  event.run('claude-otel', 'claude-live', 'claude_code', 'llm_response', 'otel', `${day} 12:01:00`, null, 'claude-sonnet-4-5', 100, 10, 0.1);
+  event.run('claude-import', 'claude-live', 'claude_code', 'llm_response', 'import', `${day} 12:02:00`, `${day}T12:02:00Z`, 'claude-sonnet-4-5', 200, 20, 0.2);
 });
 
 after(() => {

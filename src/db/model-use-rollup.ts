@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { CODEX_AUTO_REVIEW_MODEL } from '../parser/session-title.js';
+import { hasReliableUsageTimestampCondition } from './usage-reconciliation.js';
 
 export interface ModelUseBucket {
   agent_type: string;
@@ -28,13 +29,14 @@ const DEFAULT_CHUNK = 50_000;
 const sqlString = (value: string) => `'${value.replace(/'/g, "''")}'`;
 const EXCLUDED_MODELS = ['', CODEX_AUTO_REVIEW_MODEL, CLAUDE_SYNTHETIC_MODEL].map(sqlString).join(', ');
 const counts = (row: 'OLD' | 'NEW') =>
-  `${row}.model IS NOT NULL AND ${row}.model NOT IN (${EXCLUDED_MODELS}) AND ${row}.source != 'benchmark'`;
+  `${row}.model IS NOT NULL AND ${row}.model NOT IN (${EXCLUDED_MODELS}) AND ${row}.source != 'benchmark' AND ${hasReliableUsageTimestampCondition(row)}`;
 
 const USES = `
   SELECT agent_type, model, julianday(COALESCE(client_timestamp, created_at)) AS jd
   FROM events
   WHERE id > @after AND id <= @through
     AND model IS NOT NULL AND model NOT IN (${EXCLUDED_MODELS}) AND source != 'benchmark'
+    AND ${hasReliableUsageTimestampCondition()}
 `;
 const BUCKET = 'CAST((jd - 2440587.5) * 86400000 + 0.5 AS INTEGER) / 900000';
 
@@ -43,7 +45,7 @@ const BUCKET = 'CAST((jd - 2440587.5) * 86400000 + 0.5 AS INTEGER) / 900000';
  * at the next fold, so a changed definition never reads totals built by an
  * older one.
  */
-const DEFINITION = `v1|${EXCLUDED_MODELS}|source != benchmark|${BUCKET}`;
+const DEFINITION = `v2|${EXCLUDED_MODELS}|source != benchmark|${hasReliableUsageTimestampCondition()}|${BUCKET}`;
 
 const LIVE_STATE = `(SELECT through_event_id FROM ${STATE_TABLE} WHERE name = '${ROLLUP_NAME}' AND dirty = 0)`;
 // WHY: events ids are AUTOINCREMENT, so every insert lands above the folded range and is read as
