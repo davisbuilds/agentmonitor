@@ -155,6 +155,7 @@
               capabilities={session.capabilities}
               integrationMode={session.integration_mode}
               fidelity={session.fidelity}
+              traceCoverage={session.trace_coverage ?? null}
             />
             <span class="tabular font-mono">{turns.length} turn{turns.length === 1 ? '' : 's'}</span>
             <span class="tabular font-mono">

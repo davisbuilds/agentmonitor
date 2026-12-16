@@ -66,6 +66,8 @@ try {
     'dist/server.js',
     'dist/pricing/data/claude.json',
     'dist/pricing/data/codex.json',
+    'dist/pricing/data/gemini.json',
+    'dist/pricing/data/openrouter.json',
     'frontend/dist/index.html',
     'hooks/claude-code/install.sh',
     'README.md',
@@ -101,7 +103,6 @@ try {
     HOME: fakeHome,
     XDG_STATE_HOME: xdgState,
     AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED: 'false',
-    AGENTMONITOR_CODEX_QUOTA_POLL_ENABLED: 'false',
     AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED: 'false',
   };
 

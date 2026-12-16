@@ -8,7 +8,7 @@
     type PinnedMessage,
     type SearchResult,
   } from '../../api/client';
-  import { timeAgo, agentDisplayName } from '../../format';
+  import { timeAgo, agentDisplayName, agentName } from '../../format';
   import { sessionTitle } from '../../session-text';
   import {
     consumePendingSessionNavigation,
@@ -41,6 +41,7 @@
 
   let projects = $state<string[]>([]);
   let agents = $state<string[]>([]);
+  const agentOptions = $derived(agents.map(agent => ({ value: agent, label: agentName(agent) })));
   let filterProject = $state('');
   let filterAgent = $state('');
   let query = $state('');
@@ -358,7 +359,7 @@
     />
     <Select
       bind:value={filterAgent}
-      options={agents}
+      options={agentOptions}
       placeholder="All Agents"
       aria-label="Filter by agent"
       onchange={handleFilterChange}
@@ -475,7 +476,7 @@
         {:else if list.sessions.length === 0}
           <EmptyState
             title="No sessions found."
-            description="Sessions are discovered from ~/.claude/projects/ JSONL files."
+            description="Sessions are discovered from local Claude Code, Codex, and Antigravity session files."
           />
         {/if}
 

@@ -93,7 +93,32 @@ function toolName(payload: Record<string, unknown> | null): string | null {
   return typeof name === 'string' && name && name !== 'unknown' ? name : null;
 }
 
-const ARGUMENT_KEYS = ['command', 'cmd', 'file_path', 'path', 'pattern', 'query', 'url', 'description', 'prompt', 'skill'];
+const ARGUMENT_KEYS = [
+  'command',
+  'cmd',
+  'commandline',
+  'file_path',
+  'path',
+  'targetfile',
+  'absolutepath',
+  'directorypath',
+  'pattern',
+  'query',
+  'searchpath',
+  'url',
+  'description',
+  'prompt',
+  'skill',
+  'task',
+  'recipient',
+  'role',
+];
+
+function formatArgumentValue(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (Array.isArray(value) && value.every(part => typeof part === 'string') && value.length > 0) return value.join(' ');
+  return null;
+}
 
 /** The argument that says what a tool call did: its command, file, pattern or query. */
 export function toolArgument(item: LiveItem): string | null {
@@ -110,10 +135,15 @@ export function toolArgument(item: LiveItem): string | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
   if (record.redacted === true) return null;
+  const lowerEntries = Object.entries(record).map(([key, value]) => [key.toLowerCase(), value] as const);
   for (const key of ARGUMENT_KEYS) {
-    const value = record[key];
-    if (typeof value === 'string' && value.trim()) return value.trim();
-    if (Array.isArray(value) && value.every(part => typeof part === 'string') && value.length > 0) return value.join(' ');
+    const exact = formatArgumentValue(record[key]);
+    if (exact) return exact;
+    for (const [entryKey, value] of lowerEntries) {
+      if (entryKey !== key) continue;
+      const formatted = formatArgumentValue(value);
+      if (formatted) return formatted;
+    }
   }
   return null;
 }
