@@ -758,6 +758,41 @@ test('analytics overview returns all UI contracts and scopes its top-session lim
   assert.equal(limitedPayload.top_sessions.data.length, 1);
 });
 
+test('analytics context reports the context sizes the Overview panel shows', async () => {
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO browsing_sessions (id, project, agent, title, started_at, message_count, user_message_count, integration_mode, fidelity)
+    VALUES ('context-session', 'agentmonitor', 'claude', 'Context contract', '2026-06-20T09:00:00.000Z', 6, 1, 'claude-jsonl', 'full')
+  `).run();
+  const insert = db.prepare(`
+    INSERT INTO events (event_id, session_id, agent_type, event_type, tokens_in, cache_read_tokens, client_timestamp, source)
+    VALUES (?, 'context-session', 'claude_code', 'llm_response', ?, ?, ?, 'import')
+  `);
+  insert.run('context-1', 40_000, 0, '2026-06-20T09:01:00.000Z');
+  insert.run('context-2', 500, 99_500, '2026-06-20T09:02:00.000Z');
+  insert.run('context-3', 500, 69_500, '2026-06-20T09:03:00.000Z');
+  const params = { date_from: '2026-06-20', date_to: '2026-06-20' };
+  const args = ['--date-from', params.date_from, '--date-to', params.date_to];
+
+  const json = await runCli(['analytics', 'context', ...args, '--json']);
+  assert.equal(json.exitCode, 0, json.stderr);
+  const { getAnalyticsContextResponse } = await import('../src/analytics/responses.js');
+  const expected = getAnalyticsContextResponse(params);
+  assert.deepEqual(JSON.parse(json.stdout), expected);
+  assert.deepEqual(expected.agents.map(row => [row.agent, row.sessions, row.startup_tokens?.median, row.peak_tokens?.median]), [
+    ['claude', 1, 40_000, 100_000],
+  ]);
+
+  const human = await runCli(['analytics', 'context', ...args]);
+  assert.equal(human.exitCode, 0, human.stderr);
+  assert.match(human.stdout, /AGENT\s+SESSIONS\s+STARTUP_MEDIAN\s+PEAK_MEDIAN\s+PEAK_P25\s+PEAK_P75\s+SHORT_SESSIONS\s+UNOBSERVABLE_SESSIONS/);
+  assert.match(human.stdout, /claude\s+1\s+40000\s+100000\s+100000\s+100000\s+0\s+0/);
+
+  const rejected = await runCli(['analytics', 'context', '--limit', '3']);
+  assert.equal(rejected.exitCode, 2);
+  assert.match(rejected.stderr, /Unknown option: --limit/);
+});
+
 test('analytics overview reads every rollup from one SQLite snapshot', async () => {
   const { getAnalyticsOverview } = await import('../src/analytics/responses.js');
   const { refreshSkillCatalogSnapshots } = await import('../src/db/v2-queries.js');
@@ -875,7 +910,7 @@ test('reporting help names every supported filter', async () => {
   const root = await runCli(['--help']);
   assert.equal(root.exitCode, 0, root.stderr);
   for (const command of [
-    'analytics overview', 'analytics activity', 'analytics projects', 'analytics agents',
+    'analytics overview', 'analytics activity', 'analytics projects', 'analytics agents', 'analytics context',
     'analytics outcome-comparison', 'analytics velocity', 'analytics hour-of-week', 'analytics skills daily',
     'analytics skills health', 'quality trace', 'quality observations', 'insights list',
     'insights show', 'benchmarks list', 'benchmarks show', 'projects list', 'agents list',
