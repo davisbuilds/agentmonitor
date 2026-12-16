@@ -29,6 +29,8 @@ export interface ContextSizeRow {
   /** The median start-up and median peak, each split by what the composition estimate attributes to it. */
   startupSegments: ContextSegment[];
   peakSegments: ContextSegment[];
+  /** The peak's parts for the list under the bars: each once, however many stretches it is drawn in. */
+  peakParts: Array<Pick<ContextSegment, 'part' | 'tokens'>>;
   /** Null when the agent's transcripts do not record those blocks. */
   yours: ContextYours | null;
   /** Bar lengths as a percent of the largest median peak among the agents shown; null with no sizes. */
@@ -60,10 +62,16 @@ function toSegments(parts: PartTokens, scale: number): ContextSegment[] {
   return segments.map(segment => ({ ...segment, pct: (segment.tokens / scale) * 100 }));
 }
 
-function contextSegments(row: ContextAgent, scale: number): Pick<ContextSizeRow, 'startupSegments' | 'peakSegments' | 'yours'> {
+function toParts(segments: ContextSegment[]): ContextSizeRow['peakParts'] {
+  const tokens = new Map<ContextPart, number>();
+  for (const segment of segments) tokens.set(segment.part, (tokens.get(segment.part) ?? 0) + segment.tokens);
+  return [...tokens].map(([part, total]) => ({ part, tokens: total }));
+}
+
+function contextSegments(row: ContextAgent, scale: number): Pick<ContextSizeRow, 'startupSegments' | 'peakSegments' | 'peakParts' | 'yours'> {
   const startup = row.startup_tokens?.median;
   const peak = row.peak_tokens?.median;
-  if (startup === undefined || peak === undefined || scale === 0) return { startupSegments: [], peakSegments: [], yours: null };
+  if (startup === undefined || peak === undefined || scale === 0) return { startupSegments: [], peakSegments: [], peakParts: [], yours: null };
 
   const share = row.composition?.startup;
   const recorded = share !== undefined && (share.instructions !== null || share.skills !== null || share.memory !== null);
@@ -86,9 +94,11 @@ function contextSegments(row: ContextAgent, scale: number): Pick<ContextSizeRow,
       ]
     : [['unsplit', grown]];
 
+  const peakSegments = toSegments([...atStartup, ...added], scale);
   return {
     startupSegments: toSegments(atStartup, scale),
-    peakSegments: toSegments([...atStartup, ...added], scale),
+    peakSegments,
+    peakParts: toParts(peakSegments),
     yours: recorded ? { tokens: yours, instructions, skills, memory, ofStartup: yours / startup, ofPeak: peak > 0 ? yours / peak : 0 } : null,
   };
 }

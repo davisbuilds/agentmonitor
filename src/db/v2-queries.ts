@@ -4346,7 +4346,7 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
             ELSE json_extract(j.value, '$.output_bytes') * length(json_extract(j.value, '$.content'))
               / length(CAST(json_extract(j.value, '$.content') AS BLOB))
           END
-          ELSE length(json_extract(j.value, '$.text'))
+          ELSE length(COALESCE(json_extract(j.value, '$.text'), json_extract(j.value, '$.thinking')))
         END AS chars,
         CASE WHEN json_extract(j.value, '$.type') = 'text' AND m.role IN ('user', 'developer', 'system')
           THEN json_extract(j.value, '$.text') END AS text

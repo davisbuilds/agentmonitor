@@ -85,7 +85,7 @@
             <dl class="mt-2 grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 text-meta">
               <dt class="text-text-muted">Start-up</dt>
               <dd class="flex h-2 gap-[2px] overflow-hidden rounded-sm bg-surface-2" role="img" aria-label={barLabel('Start-up', item.startupSegments)}>
-                {#each item.startupSegments as segment (segment.part)}
+                {#each item.startupSegments as segment}
                   <span style={`width:max(${segment.pct}%, 2px);background:${parts[segment.part].fill}`}></span>
                 {/each}
               </dd>
@@ -93,7 +93,7 @@
 
               <dt class="text-text-muted">Peak</dt>
               <dd class="flex h-2 gap-[2px] overflow-hidden rounded-sm bg-surface-2" role="img" aria-label={barLabel('Peak', item.peakSegments)}>
-                {#each item.peakSegments as segment (segment.part)}
+                {#each item.peakSegments as segment}
                   <span style={`width:max(${segment.pct}%, 2px);background:${parts[segment.part].fill}`}></span>
                 {/each}
               </dd>
@@ -101,7 +101,7 @@
             </dl>
 
             <ul class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-meta text-text-muted" aria-label="At the median peak">
-              {#each item.peakSegments as segment (segment.part)}
+              {#each item.peakParts as segment (segment.part)}
                 <li class="flex items-center gap-1" data-testid={`context-size-${row.agent}-part-${segment.part}`}>
                   <span class="h-2 w-2 rounded-[2px]" style={`background:${parts[segment.part].fill}`} aria-hidden="true"></span>
                   {parts[segment.part].label} <span class="tabular font-mono text-text">{formatNumber(Math.round(segment.tokens))}</span>

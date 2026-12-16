@@ -106,7 +106,7 @@ const words = (count: number) => 'x'.repeat(count);
 
 messages('c1', [
   ['user', [{ type: 'text', text: words(1_600) }]],
-  ['assistant', [{ type: 'text', text: words(100) }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: words(286) } }]],
+  ['assistant', [{ type: 'text', text: words(40) }, { type: 'thinking', thinking: words(60) }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: words(286) } }]],
   ['user', [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: words(573) }] }]],
 ]);
 messages('x1', [

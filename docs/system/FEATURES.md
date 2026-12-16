@@ -303,8 +303,8 @@ Codex's rollout does, and the remainder is the harness's own prompt and tool
 definitions, which no transcript records. Claude Code and Antigravity
 transcripts do not record those blocks, so their start-up is drawn hatched as
 not split, apart from the first prompt. Each share is the mean of the
-sessions' own shares, applied to the median sizes; hidden reasoning has no
-stored text and counts for nothing. `amon analytics context --json` returns
+sessions' own shares, applied to the median sizes; hidden reasoning and
+images have no stored text and count for nothing. `amon analytics context --json` returns
 the same read. Friction counts the started sessions where the agent got stuck,
 by two signals that do not grow with how long a session ran: three or more
 tool calls failing in a row (in the order their outcomes arrived, across a

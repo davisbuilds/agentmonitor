@@ -125,6 +125,15 @@ describe('context segments', () => {
     const [none] = contextSizeRows(data(agent('antigravity', { startup_tokens: null, peak_tokens: null })), 'c', 'over');
     expect([none.startupSegments, none.peakSegments, none.yours]).toEqual([[], [], null]);
   });
+
+  it('lists a part once under the bars when it is drawn in two stretches', () => {
+    const [row] = contextSizeRows(data(agent('claude', {
+      ...sizes,
+      composition: { sessions: 1, startup: { instructions: null, skills: null, memory: null, prompt: 0.02, rest: 0.98 }, growth: null },
+    })), 'c', 'over');
+    expect(row.peakSegments.map(segment => segment.part)).toEqual(['unsplit', 'messages', 'unsplit']);
+    expect(row.peakParts.map(item => [item.part, Math.round(item.tokens)])).toEqual([['unsplit', 249_500], ['messages', 500]]);
+  });
 });
 
 describe('agentChangeMarkers', () => {
