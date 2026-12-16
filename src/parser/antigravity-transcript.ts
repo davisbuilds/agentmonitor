@@ -54,6 +54,7 @@ export interface AntigravityTranscriptParseOptions {
   stepCorrelation?: ReadonlyMap<number, AntigravityStepToolEvidence>;
   cwd?: string | null;
   extraSkillRoots?: readonly string[];
+  rawContent?: string;
 }
 
 export interface AntigravityPendingToolCall {
@@ -602,12 +603,17 @@ export function parseAntigravityTranscript(
   options?: AntigravityTranscriptParseOptions,
 ): AntigravityTranscriptResult | null {
   let raw: string;
-  try {
-    const stat = fs.statSync(transcriptPath);
-    if (!stat.isFile() || stat.size === 0) return null;
-    raw = fs.readFileSync(transcriptPath, 'utf-8');
-  } catch {
-    return null;
+  if (options?.rawContent !== undefined) {
+    if (options.rawContent.length === 0) return null;
+    raw = options.rawContent;
+  } else {
+    try {
+      const stat = fs.statSync(transcriptPath);
+      if (!stat.isFile() || stat.size === 0) return null;
+      raw = fs.readFileSync(transcriptPath, 'utf-8');
+    } catch {
+      return null;
+    }
   }
 
   const entriesByStepIndex = new Map<number, { entry: AntigravityTranscriptEntry; lineOrder: number }>();

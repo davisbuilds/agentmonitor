@@ -128,6 +128,16 @@ test('ingestion reports Antigravity SQLite coverage and detects a WAL-only chang
       exclude_patterns: ['excluded'], matches_running_service: 'unknown',
     });
 
+    fs.appendFileSync(
+      path.join(antigravityDir, 'brain', currentId, '.system_generated', 'logs', 'transcript_full.jsonl'),
+      JSON.stringify({
+        step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE',
+        created_at: '2026-11-26T04:00:05Z', content: 'Transcript-only append',
+      }) + '\n',
+    );
+    const afterTranscriptAppend = invoke([], antigravityDir);
+    assert.deepEqual(afterTranscriptAppend.antigravity, current.antigravity);
+
     const stamp = fs.statSync(currentFile, { bigint: true });
     source.exec('INSERT INTO steps SELECT 1, step_type, status, step_payload, metadata FROM steps WHERE idx = 0');
     const changedStamp = fs.statSync(currentFile, { bigint: true });

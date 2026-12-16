@@ -124,7 +124,11 @@ describe('formatModelName — one spelling for every model', () => {
     expect(formatModelName('anthropic/claude-opus-4-8')).toBe('claude-opus-4-8');
     expect(formatModelName('openai/gpt-6-astra')).toBe('gpt-6-astra');
     expect(formatModelName('google/gemini-3.8-flash')).toBe('gemini-3.8-flash');
+    expect(formatModelName('models/gemini-4-neon')).toBe('gemini-4-neon');
+    expect(formatModelName('google/models/gemini-4-neon')).toBe('gemini-4-neon');
     expect(formatModelName('claude-opus-5-5[1m]')).toBe('claude-opus-5-5');
+    expect(formatModelName('claude-opus-5-5 [1m]')).toBe('claude-opus-5-5');
+    expect(formatModelName('claude-opus-5-5  [1M]')).toBe('claude-opus-5-5');
   });
 
   it('reduces a Bedrock ID to its model', () => {

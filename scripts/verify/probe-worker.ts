@@ -20,6 +20,8 @@ import type * as ClaudeSpawnResults from '../../src/db/claude-spawn-results.js';
 import type * as ClaudeHarness from '../../src/harnesses/claude.js';
 import type * as CodexHarness from '../../src/harnesses/codex.js';
 import type * as AntigravityHarness from '../../src/harnesses/antigravity.js';
+import type * as AntigravitySnapshot from '../../src/import/antigravity/snapshot.js';
+import type * as AntigravitySummary from '../../src/import/antigravity/summary.js';
 import type * as WatcherService from '../../src/watcher/service.js';
 import type * as ImportSchedulerModule from '../../src/watcher/import-scheduler.js';
 import type * as SourceRef from '../../src/import/source-ref.js';
@@ -93,8 +95,10 @@ async function health(options: ProbeOptions) {
 async function ingestion(probeOptions: ProbeOptions) {
   const db = openReadOnly(request.target!.path);
   const { createConfig } = await import(built('config.js')) as typeof Config;
-  const { discoverSessionFiles, discoverCodexSessionFiles, findMissingSessionProjections, hashAntigravityDb } = await import(built('watcher/index.js')) as typeof WatcherIndex;
+  const { discoverSessionFiles, discoverCodexSessionFiles, findMissingSessionProjections } = await import(built('watcher/index.js')) as typeof WatcherIndex;
   const { antigravityHarnessAdapter } = await import(built('harnesses/antigravity.js')) as typeof AntigravityHarness;
+  const { hashAntigravityImport } = await import(built('import/antigravity/snapshot.js')) as typeof AntigravitySnapshot;
+  const { createAntigravitySummaryLoader } = await import(built('import/antigravity/summary.js')) as typeof AntigravitySummary;
   const config = createConfig(process.env);
   const { normalizeExcludePatterns } = await import(built('util/path-excludes.js')) as typeof PathExcludes;
   const recordTypes = await import(built('parser/record-types.js')) as typeof RecordTypes;
@@ -147,6 +151,7 @@ async function ingestion(probeOptions: ProbeOptions) {
     summary[source] = { ...coverage(list), import_state: imports, record_types };
   }
   const antigravityFiles = antigravityHarnessAdapter.discoverSessionFiles({ ...options, antigravityDir });
+  const antigravitySummaryLoader = createAntigravitySummaryLoader();
   const antigravityImports = { unchanged: 0, changed_since_import: 0, invalidated: 0, never_imported: 0, fingerprint_unavailable: 0 };
   for (const file of antigravityFiles) {
     const state = importState.get(file);
@@ -154,7 +159,7 @@ async function ingestion(probeOptions: ProbeOptions) {
     else if (state.file_hash === '') antigravityImports.invalidated++;
     else {
       try {
-        if (state.file_hash === hashAntigravityDb(file)) antigravityImports.unchanged++;
+        if (state.file_hash === hashAntigravityImport(file, { summaryLoader: antigravitySummaryLoader })) antigravityImports.unchanged++;
         else antigravityImports.changed_since_import++;
       } catch {
         antigravityImports.fingerprint_unavailable++;

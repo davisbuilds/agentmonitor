@@ -5,6 +5,7 @@ import { projectNameFromCwd } from '../../util/project-identity.js';
 import { isRetryableSqliteError, openReadOnlySqliteWithRetry, type SqliteReadRetryOptions } from './sqlite.js';
 
 interface SummaryRow {
+  conversation_id?: string | null;
   title: string | null;
   preview: string | null;
   workspace_uris: string | null;
@@ -80,7 +81,7 @@ function workspacePathFromUris(raw: string | null): string | null {
   return null;
 }
 
-function findSummaryDbPath(conversationDbPath: string): string | null {
+export function findAntigravitySummaryDbPath(conversationDbPath: string): string | null {
   const direct = path.join(path.dirname(path.dirname(conversationDbPath)), 'conversation_summaries.db');
   if (fs.existsSync(direct)) return direct;
 
@@ -96,12 +97,150 @@ function findSummaryDbPath(conversationDbPath: string): string | null {
   return null;
 }
 
+function buildSummarySelectColumns(columns: ReadonlySet<string>): string[] {
+  return [
+    'title',
+    'preview',
+    'workspace_uris',
+    'parent_conversation_id',
+    columns.has('nesting_depth') ? 'nesting_depth' : 'NULL AS nesting_depth',
+    columns.has('agent_name') ? 'agent_name' : 'NULL AS agent_name',
+    columns.has('status') ? 'status' : 'NULL AS status',
+    columns.has('not_fully_idle') ? 'not_fully_idle' : 'NULL AS not_fully_idle',
+    columns.has('killed') ? 'killed' : 'NULL AS killed',
+  ];
+}
+
+function summaryRowToMetadata(sessionId: string, row: SummaryRow): AntigravitySummaryMetadata {
+  const cwd = workspacePathFromUris(row.workspace_uris);
+  const project = projectNameFromCwd(cwd);
+  const title = cleanSummaryText(row.title);
+  const preview = cleanSummaryText(row.preview);
+  const firstMessage = title ?? preview ?? null;
+  const parentRaw = typeof row.parent_conversation_id === 'string' ? row.parent_conversation_id.trim() : '';
+  const parentSessionId = parentRaw && parentRaw !== sessionId ? parentRaw : null;
+  const nestingDepth = typeof row.nesting_depth === 'number' && Number.isFinite(row.nesting_depth) && row.nesting_depth > 0
+    ? Math.floor(row.nesting_depth)
+    : null;
+  const agentName = cleanSummaryText(row.agent_name);
+  const relationshipType = parentSessionId || nestingDepth !== null ? 'subagent' : null;
+  const status = parseOptionalStatus(row.status);
+  const notFullyIdle = parseOptionalBoolean(row.not_fully_idle);
+  const killed = parseOptionalBoolean(row.killed);
+
+  return {
+    project,
+    cwd,
+    title,
+    firstMessage,
+    parentSessionId,
+    relationshipType,
+    nestingDepth,
+    agentName,
+    status,
+    notFullyIdle,
+    killed,
+    rawSignature: JSON.stringify([
+      row.title ?? '',
+      row.preview ?? '',
+      row.workspace_uris ?? '',
+      row.parent_conversation_id ?? '',
+      row.nesting_depth ?? 0,
+      row.agent_name ?? '',
+      row.status ?? '',
+      row.not_fully_idle ?? '',
+      row.killed ?? '',
+    ]),
+  };
+}
+
+export function readAntigravityConversationSummaries(
+  summaryDbPath: string,
+  options?: SqliteReadRetryOptions,
+): Map<string, AntigravitySummaryMetadata> {
+  const summaries = new Map<string, AntigravitySummaryMetadata>();
+  if (!fs.existsSync(summaryDbPath)) return summaries;
+
+  try {
+    openReadOnlySqliteWithRetry(summaryDbPath, (summaryDb) => {
+      const table = summaryDb.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'",
+      ).get();
+      if (!table) return;
+
+      const columns = new Set(
+        (summaryDb.prepare('PRAGMA table_info(conversation_summaries)').all() as Array<{ name: string }>)
+          .map(col => col.name),
+      );
+      if (!columns.has('conversation_id')) return;
+
+      const selectCols = ['conversation_id', ...buildSummarySelectColumns(columns)];
+      const rows = summaryDb.prepare(`
+        SELECT ${selectCols.join(', ')}
+        FROM conversation_summaries
+        WHERE conversation_id IS NOT NULL
+      `).all() as SummaryRow[];
+
+      for (const row of rows) {
+        if (typeof row.conversation_id !== 'string' || !row.conversation_id) continue;
+        summaries.set(row.conversation_id, summaryRowToMetadata(row.conversation_id, row));
+      }
+    }, options);
+  } catch (err) {
+    if (options?.throwOnError && isRetryableSqliteError(err)) throw err;
+    return new Map<string, AntigravitySummaryMetadata>();
+  }
+
+  return summaries;
+}
+
+export interface AntigravitySummaryLoader {
+  get(
+    conversationDbPath: string,
+    sessionId: string,
+    options?: SqliteReadRetryOptions & { summaryDbPath?: string | null },
+  ): AntigravitySummaryMetadata | null;
+}
+
+export function createAntigravitySummaryLoader(
+  defaultOptions?: SqliteReadRetryOptions,
+): AntigravitySummaryLoader {
+  const loadedByDbPath = new Map<string, Map<string, AntigravitySummaryMetadata>>();
+  return {
+    get(conversationDbPath, sessionId, callOptions) {
+      const summaryDbPath = callOptions?.summaryDbPath !== undefined
+        ? callOptions.summaryDbPath
+        : findAntigravitySummaryDbPath(conversationDbPath);
+      if (!summaryDbPath) return null;
+
+      const resolved = path.resolve(summaryDbPath);
+      let loaded = loadedByDbPath.get(resolved);
+      if (!loaded) {
+        const mergedOptions: SqliteReadRetryOptions = {
+          retryDelaysMs: callOptions?.retryDelaysMs ?? defaultOptions?.retryDelaysMs,
+          busyTimeoutMs: callOptions?.busyTimeoutMs ?? defaultOptions?.busyTimeoutMs,
+          throwOnError: true,
+        };
+        try {
+          loaded = readAntigravityConversationSummaries(resolved, mergedOptions);
+          loadedByDbPath.set(resolved, loaded);
+        } catch (err) {
+          const shouldThrow = callOptions?.throwOnError ?? defaultOptions?.throwOnError ?? false;
+          if (shouldThrow && isRetryableSqliteError(err)) throw err;
+          return null;
+        }
+      }
+      return loaded.get(sessionId) ?? null;
+    },
+  };
+}
+
 export function readAntigravityConversationSummary(
   conversationDbPath: string,
   sessionId: string,
   options?: SqliteReadRetryOptions,
 ): AntigravitySummaryMetadata | null {
-  const summaryDbPath = findSummaryDbPath(conversationDbPath);
+  const summaryDbPath = findAntigravitySummaryDbPath(conversationDbPath);
   if (!summaryDbPath) return null;
 
   try {
@@ -115,17 +254,7 @@ export function readAntigravityConversationSummary(
         (summaryDb.prepare('PRAGMA table_info(conversation_summaries)').all() as Array<{ name: string }>)
           .map(col => col.name),
       );
-      const selectCols = [
-        'title',
-        'preview',
-        'workspace_uris',
-        'parent_conversation_id',
-        columns.has('nesting_depth') ? 'nesting_depth' : 'NULL AS nesting_depth',
-        columns.has('agent_name') ? 'agent_name' : 'NULL AS agent_name',
-        columns.has('status') ? 'status' : 'NULL AS status',
-        columns.has('not_fully_idle') ? 'not_fully_idle' : 'NULL AS not_fully_idle',
-        columns.has('killed') ? 'killed' : 'NULL AS killed',
-      ];
+      const selectCols = buildSummarySelectColumns(columns);
       const row = summaryDb.prepare(`
         SELECT ${selectCols.join(', ')}
         FROM conversation_summaries
@@ -133,46 +262,7 @@ export function readAntigravityConversationSummary(
       `).get(sessionId) as SummaryRow | undefined;
       if (!row) return null;
 
-      const cwd = workspacePathFromUris(row.workspace_uris);
-      const project = projectNameFromCwd(cwd);
-      const title = cleanSummaryText(row.title);
-      const preview = cleanSummaryText(row.preview);
-      const firstMessage = title ?? preview ?? null;
-      const parentRaw = typeof row.parent_conversation_id === 'string' ? row.parent_conversation_id.trim() : '';
-      const parentSessionId = parentRaw && parentRaw !== sessionId ? parentRaw : null;
-      const nestingDepth = typeof row.nesting_depth === 'number' && Number.isFinite(row.nesting_depth) && row.nesting_depth > 0
-        ? Math.floor(row.nesting_depth)
-        : null;
-      const agentName = cleanSummaryText(row.agent_name);
-      const relationshipType = parentSessionId || nestingDepth !== null ? 'subagent' : null;
-      const status = parseOptionalStatus(row.status);
-      const notFullyIdle = parseOptionalBoolean(row.not_fully_idle);
-      const killed = parseOptionalBoolean(row.killed);
-
-      return {
-        project,
-        cwd,
-        title,
-        firstMessage,
-        parentSessionId,
-        relationshipType,
-        nestingDepth,
-        agentName,
-        status,
-        notFullyIdle,
-        killed,
-        rawSignature: JSON.stringify([
-          row.title ?? '',
-          row.preview ?? '',
-          row.workspace_uris ?? '',
-          row.parent_conversation_id ?? '',
-          row.nesting_depth ?? 0,
-          row.agent_name ?? '',
-          row.status ?? '',
-          row.not_fully_idle ?? '',
-          row.killed ?? '',
-        ]),
-      };
+      return summaryRowToMetadata(sessionId, row);
     }, options);
   } catch (err) {
     if (options?.throwOnError && isRetryableSqliteError(err)) throw err;

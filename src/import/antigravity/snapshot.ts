@@ -18,7 +18,12 @@ import {
   type StepEnvelope,
 } from './proto.js';
 import { openReadOnlySqliteWithRetry, type SqliteReadRetryOptions } from './sqlite.js';
-import { readAntigravityConversationSummary, type AntigravitySummaryMetadata } from './summary.js';
+import {
+  findAntigravitySummaryDbPath,
+  readAntigravityConversationSummary,
+  type AntigravitySummaryLoader,
+  type AntigravitySummaryMetadata,
+} from './summary.js';
 
 export type AntigravityTimestampSource =
   | 'generation_created_at'
@@ -26,9 +31,32 @@ export type AntigravityTimestampSource =
   | 'planner_provider_message_id'
   | 'unavailable';
 
+type AntigravityHashScope = 'import' | 'watcher';
+
+export interface AntigravityPreReadTranscript {
+  path: string;
+  bytes: Buffer;
+}
+
+export interface AntigravityHashOptions extends SqliteReadRetryOptions {
+  preloadedSummary?: AntigravitySummaryMetadata | null;
+  summaryLoader?: AntigravitySummaryLoader;
+}
+
+export interface AntigravityComputedHashes {
+  watcherHash: string;
+  importHash: string;
+  summaryLoaded: boolean;
+  summary?: AntigravitySummaryMetadata | null;
+  preReadTranscript?: AntigravityPreReadTranscript;
+}
+
 export interface AntigravitySnapshotOptions extends SqliteReadRetryOptions {
   includeTranscript?: boolean;
   includeSummary?: boolean;
+  preloadedSummary?: AntigravitySummaryMetadata | null;
+  summaryLoader?: AntigravitySummaryLoader;
+  preReadTranscript?: AntigravityPreReadTranscript;
 }
 
 export interface AntigravityStepRecord {
@@ -136,6 +164,7 @@ function loadPreferredTranscript(
   options: {
     stepCorrelation: ReadonlyMap<number, AntigravityStepToolEvidence>;
     cwd: string | null;
+    preReadTranscript?: AntigravityPreReadTranscript;
   },
 ): AntigravityTranscriptResult | null {
   const { fullPath, compactPath } = resolveAntigravityTranscriptPaths(filePath, sessionId);
@@ -144,51 +173,290 @@ function loadPreferredTranscript(
     cwd: options.cwd,
     extraSkillRoots: config.skillCatalogDirs,
   };
+  if (options.preReadTranscript) {
+    if (options.preReadTranscript.path === fullPath) {
+      return parseAntigravityTranscript(fullPath, sessionId, {
+        ...parseOptions,
+        rawContent: options.preReadTranscript.bytes.toString('utf8'),
+      }) ?? parseAntigravityTranscript(compactPath, sessionId, parseOptions);
+    }
+    if (options.preReadTranscript.path === compactPath) {
+      return parseAntigravityTranscript(compactPath, sessionId, {
+        ...parseOptions,
+        rawContent: options.preReadTranscript.bytes.toString('utf8'),
+      });
+    }
+  }
   return parseAntigravityTranscript(fullPath, sessionId, parseOptions)
     ?? parseAntigravityTranscript(compactPath, sessionId, parseOptions);
 }
 
-function hashOptionalBytes(hash: crypto.Hash, label: string, candidatePath: string, skipEmpty = false): void {
+interface StatStampCacheEntry {
+  stamp: string;
+  hash: string;
+}
+
+const MAX_HASH_CACHE_ENTRIES = 4_096;
+const hashStampCache = new Map<string, StatStampCacheEntry>();
+
+export function resetAntigravityHashCache(): void {
+  hashStampCache.clear();
+}
+
+function safeBigIntStat(targetPath: string): fs.BigIntStats | null {
   try {
-    const bytes = fs.readFileSync(candidatePath);
-    if (skipEmpty && bytes.length === 0) return;
-    hash.update(label);
-    hash.update(bytes);
+    return fs.statSync(targetPath, { bigint: true });
   } catch (err) {
     const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      throw err;
-    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
   }
 }
 
-export function hashAntigravityConversation(
+function formatStatToken(stat: fs.BigIntStats | null, skipEmpty = false): string {
+  if (!stat || !stat.isFile()) return 'absent';
+  if (skipEmpty && stat.size === 0n) return 'absent';
+  return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+}
+
+interface PreferredTranscriptCandidate {
+  kind: 'full' | 'compact';
+  label: 'transcript_full:' | 'transcript:';
+  path: string;
+  stamp: string;
+}
+
+function resolvePreferredTranscript(filePath: string, sessionId: string): PreferredTranscriptCandidate | null {
+  const { fullPath, compactPath } = resolveAntigravityTranscriptPaths(filePath, sessionId);
+  const fullStat = safeBigIntStat(fullPath);
+  if (fullStat && fullStat.isFile() && fullStat.size > 0n) {
+    return {
+      kind: 'full',
+      label: 'transcript_full:',
+      path: fullPath,
+      stamp: `full:${fullStat.ino}:${fullStat.mtimeNs}:${fullStat.size}`,
+    };
+  }
+  const compactStat = safeBigIntStat(compactPath);
+  if (compactStat && compactStat.isFile() && compactStat.size > 0n) {
+    return {
+      kind: 'compact',
+      label: 'transcript:',
+      path: compactPath,
+      stamp: `compact:${compactStat.ino}:${compactStat.mtimeNs}:${compactStat.size}`,
+    };
+  }
+  return null;
+}
+
+interface CompositeStatSnapshot {
+  resolvedPath: string;
+  sessionId: string;
+  walPresent: boolean;
+  summaryDbPath: string | null;
+  importStamp: string;
+  preferredTranscript: PreferredTranscriptCandidate | null;
+  watcherStamp: string;
+}
+
+function readCompositeStatSnapshot(filePath: string, includeTranscript: boolean): CompositeStatSnapshot {
+  const resolvedPath = path.resolve(filePath);
+  const sessionId = path.basename(resolvedPath, '.db');
+  const dbStat = fs.statSync(resolvedPath, { bigint: true });
+  const walStat = safeBigIntStat(`${resolvedPath}-wal`);
+  const walToken = formatStatToken(walStat, true);
+  const walPresent = walToken !== 'absent';
+
+  const summaryDbPath = findAntigravitySummaryDbPath(resolvedPath);
+  let summaryToken = 'absent|absent';
+  if (summaryDbPath) {
+    const summaryStat = safeBigIntStat(summaryDbPath);
+    const summaryWalStat = safeBigIntStat(`${summaryDbPath}-wal`);
+    summaryToken = `${path.resolve(summaryDbPath)}:${formatStatToken(summaryStat)}|${formatStatToken(summaryWalStat, true)}`;
+  }
+
+  const importStamp = `${formatStatToken(dbStat)}|${walToken}|${summaryToken}`;
+  const preferredTranscript = includeTranscript ? resolvePreferredTranscript(resolvedPath, sessionId) : null;
+  const watcherStamp = includeTranscript
+    ? `${importStamp}|${preferredTranscript ? preferredTranscript.stamp : 'none'}`
+    : importStamp;
+
+  return {
+    resolvedPath,
+    sessionId,
+    walPresent,
+    summaryDbPath,
+    importStamp,
+    preferredTranscript,
+    watcherStamp,
+  };
+}
+
+function getCachedHash(scope: AntigravityHashScope, resolvedPath: string, stamp: string): string | null {
+  const key = `${scope}:${resolvedPath}`;
+  const hit = hashStampCache.get(key);
+  if (!hit || hit.stamp !== stamp) return null;
+  hashStampCache.delete(key);
+  hashStampCache.set(key, hit);
+  return hit.hash;
+}
+
+function setCachedHash(scope: AntigravityHashScope, resolvedPath: string, stamp: string, hash: string): void {
+  const key = `${scope}:${resolvedPath}`;
+  if (hashStampCache.has(key)) {
+    hashStampCache.delete(key);
+  } else if (hashStampCache.size >= MAX_HASH_CACHE_ENTRIES) {
+    const oldest = hashStampCache.keys().next().value;
+    if (oldest !== undefined) hashStampCache.delete(oldest);
+  }
+  hashStampCache.set(key, { stamp, hash });
+}
+
+function readOptionalFileBytes(candidatePath: string): Buffer | null {
+  try {
+    return fs.readFileSync(candidatePath);
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+function hashOptionalBytes(hash: crypto.Hash, label: string, candidatePath: string, skipEmpty = false): void {
+  const bytes = readOptionalFileBytes(candidatePath);
+  if (!bytes) return;
+  if (skipEmpty && bytes.length === 0) return;
+  hash.update(label);
+  hash.update(bytes);
+}
+
+function loadSummaryForHash(
   filePath: string,
-  options?: AntigravitySnapshotOptions,
-): string {
+  composite: CompositeStatSnapshot,
+  options?: AntigravityHashOptions,
+): AntigravitySummaryMetadata | null {
+  if (options?.preloadedSummary !== undefined) return options.preloadedSummary;
+  if (!composite.summaryDbPath) return null;
+  if (options?.summaryLoader) {
+    return options.summaryLoader.get(filePath, composite.sessionId, {
+      retryDelaysMs: options.retryDelaysMs,
+      busyTimeoutMs: options.busyTimeoutMs,
+      throwOnError: false,
+      summaryDbPath: composite.summaryDbPath,
+    });
+  }
+  return readAntigravityConversationSummary(filePath, composite.sessionId, {
+    retryDelaysMs: options?.retryDelaysMs,
+    busyTimeoutMs: options?.busyTimeoutMs,
+    throwOnError: false,
+  });
+}
+
+function hashImportPrefix(
+  filePath: string,
+  composite: CompositeStatSnapshot,
+  options?: AntigravityHashOptions,
+): { hash: crypto.Hash; summary: AntigravitySummaryMetadata | null } {
   const hash = crypto.createHash('sha256');
   hash.update(fs.readFileSync(filePath));
   // WHY: Any reader of a WAL-mode database, this one included, leaves an empty -wal and a -shm whose
   // read marks change per connection; hashing them made every read look like a change. Committed
   // WAL frames are content.
-  hashOptionalBytes(hash, '-wal', `${filePath}-wal`, true);
+  if (composite.walPresent) {
+    hashOptionalBytes(hash, '-wal', `${filePath}-wal`, true);
+  }
 
-  const sessionId = path.basename(filePath, '.db');
-  const summary = readAntigravityConversationSummary(filePath, sessionId, {
-    retryDelaysMs: options?.retryDelaysMs,
-    busyTimeoutMs: options?.busyTimeoutMs,
-    throwOnError: false,
-  });
+  const summary = loadSummaryForHash(filePath, composite, options);
   if (summary) {
     hash.update('summary:');
     hash.update(summary.rawSignature);
   }
+  return { hash, summary };
+}
 
-  const { fullPath, compactPath } = resolveAntigravityTranscriptPaths(filePath, sessionId);
-  hashOptionalBytes(hash, 'transcript_full:', fullPath);
-  hashOptionalBytes(hash, 'transcript:', compactPath);
+function computeAntigravityHashesFromComposite(
+  filePath: string,
+  composite: CompositeStatSnapshot,
+  options?: AntigravityHashOptions,
+): AntigravityComputedHashes {
+  const useCache = options?.preloadedSummary === undefined;
+  const cachedWatcher = useCache ? getCachedHash('watcher', composite.resolvedPath, composite.watcherStamp) : null;
+  const cachedImport = useCache ? getCachedHash('import', composite.resolvedPath, composite.importStamp) : null;
 
-  return hash.digest('hex');
+  if (cachedWatcher && cachedImport) {
+    return { watcherHash: cachedWatcher, importHash: cachedImport, summaryLoaded: false };
+  }
+
+  const { hash, summary } = hashImportPrefix(filePath, composite, options);
+  const importHash = cachedImport ?? hash.copy().digest('hex');
+  if (useCache && !cachedImport) {
+    setCachedHash('import', composite.resolvedPath, composite.importStamp, importHash);
+  }
+
+  if (cachedWatcher) {
+    return { watcherHash: cachedWatcher, importHash, summaryLoaded: true, summary };
+  }
+
+  let preReadTranscript: AntigravityPreReadTranscript | undefined;
+  if (composite.preferredTranscript) {
+    const transcriptBytes = readOptionalFileBytes(composite.preferredTranscript.path);
+    if (transcriptBytes && transcriptBytes.length > 0) {
+      hash.update(composite.preferredTranscript.label);
+      hash.update(transcriptBytes);
+      preReadTranscript = { path: composite.preferredTranscript.path, bytes: transcriptBytes };
+    }
+  }
+
+  const watcherHash = hash.digest('hex');
+  if (useCache) {
+    setCachedHash('watcher', composite.resolvedPath, composite.watcherStamp, watcherHash);
+  }
+  return {
+    watcherHash,
+    importHash,
+    summaryLoaded: true,
+    summary,
+    ...(preReadTranscript ? { preReadTranscript } : {}),
+  };
+}
+
+export function computeAntigravityHashes(
+  filePath: string,
+  options?: AntigravityHashOptions,
+): AntigravityComputedHashes {
+  return computeAntigravityHashesFromComposite(filePath, readCompositeStatSnapshot(filePath, true), options);
+}
+
+export function hashAntigravityImport(
+  filePath: string,
+  options?: AntigravityHashOptions,
+): string {
+  const composite = readCompositeStatSnapshot(filePath, false);
+  const useCache = options?.preloadedSummary === undefined;
+  if (useCache) {
+    const cached = getCachedHash('import', composite.resolvedPath, composite.importStamp);
+    if (cached) return cached;
+  }
+
+  const { hash } = hashImportPrefix(filePath, composite, options);
+  const digest = hash.digest('hex');
+  if (useCache) {
+    setCachedHash('import', composite.resolvedPath, composite.importStamp, digest);
+  }
+  return digest;
+}
+
+export function hashAntigravityWatcher(
+  filePath: string,
+  options?: AntigravityHashOptions,
+): string {
+  const composite = readCompositeStatSnapshot(filePath, true);
+  const useCache = options?.preloadedSummary === undefined;
+  if (useCache) {
+    const cached = getCachedHash('watcher', composite.resolvedPath, composite.watcherStamp);
+    if (cached) return cached;
+  }
+  return computeAntigravityHashesFromComposite(filePath, composite, options).watcherHash;
 }
 
 function readRawSqliteRows(
@@ -299,12 +567,17 @@ export function readAntigravityConversationSnapshot(
 
   const summary = options?.includeSummary === false
     ? null
-    : readAntigravityConversationSummary(filePath, sessionId, options);
+    : options?.preloadedSummary !== undefined
+      ? options.preloadedSummary
+      : options?.summaryLoader
+        ? options.summaryLoader.get(filePath, sessionId, options)
+        : readAntigravityConversationSummary(filePath, sessionId, options);
   const transcript = options?.includeTranscript === false
     ? null
     : loadPreferredTranscript(filePath, sessionId, {
         stepCorrelation: buildStepCorrelation(steps),
         cwd: summary?.cwd ?? null,
+        preReadTranscript: options?.preReadTranscript,
       });
 
   let minMs: number | undefined;

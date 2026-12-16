@@ -28,6 +28,7 @@ interface CodexTokenUsage {
 interface CodexPayload {
   id?: string;
   cwd?: string;
+  model?: string;
   originator?: string;
   timestamp?: string;
   role?: string;
@@ -218,6 +219,7 @@ export interface CodexParseState {
   relationshipType: string | null;
   agentHandle?: string | null;
   harnessVersion: string | null;
+  model?: string;
   contextUsedTokens?: number;
   contextWindowReported?: number;
   malformedRecords: number;
@@ -276,6 +278,7 @@ export function parseCodexSessionChunk(
   let agentHandle: string | null = state?.agentHandle ?? null;
   const subagentLinks: ParsedSubagentLink[] = [];
   let harnessVersion: string | null = state?.harnessVersion ?? null;
+  let model: string | undefined = state?.model;
   let contextUsedTokens: number | undefined = state?.contextUsedTokens;
   let contextWindowReported: number | undefined = state?.contextWindowReported;
   let malformedRecords = state?.malformedRecords ?? 0;
@@ -398,10 +401,18 @@ export function parseCodexSessionChunk(
       continue;
     }
 
-    if (line.type === 'turn_context' && typeof line.payload?.cwd === 'string') {
-      latestCwd = line.payload.cwd;
+    if (line.type === 'turn_context' && line.payload) {
+      if (typeof line.payload.cwd === 'string') {
+        latestCwd = line.payload.cwd;
+      }
+      if (typeof line.payload.model === 'string' && line.payload.model.trim()) {
+        model = line.payload.model.trim();
+      }
     }
     if (line.type !== 'response_item' || !line.payload) continue;
+    if (typeof line.payload.model === 'string' && line.payload.model.trim()) {
+      model = line.payload.model.trim();
+    }
     const payloadCwd = line.payload.cwd;
     if (typeof payloadCwd === 'string' && payloadCwd.trim()) latestCwd = payloadCwd;
 
@@ -590,6 +601,7 @@ export function parseCodexSessionChunk(
       relationship_type: relationshipType,
       agent_handle: agentHandle,
       mode: codexInvocationMode(originator),
+      ...(model ? { model } : {}),
       context_used_tokens: contextUsedTokens,
       context_window_reported: contextWindowReported,
     },
@@ -629,6 +641,7 @@ export function parseCodexSessionChunk(
       relationshipType,
       agentHandle,
       harnessVersion,
+      model,
       contextUsedTokens,
       contextWindowReported,
       malformedRecords,
