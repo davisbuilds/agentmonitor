@@ -1350,6 +1350,7 @@ pnpm build
 pnpm test:browser-runtime # requires patched installed Google Chrome
 pnpm --silent verify run live-session --json
 pnpm --silent verify run usage --json
+pnpm --silent verify run antigravity-live --json
 ```
 
 Each one-shot run starts its own loopback app and stops it after verification,
@@ -1358,6 +1359,11 @@ JSONL message and observes the real watcher, projection, API, and browser update
 without a reload. Usage verification seeds 1,000 events plus session metadata,
 checks independently known totals, and changes the browser's project filter.
 It tests aggregation/rendering, not usage ingestion or real provider pricing.
+Antigravity live verification seeds a WAL-mode conversation database,
+`conversation_summaries.db`, and `transcript_full.jsonl`, verifies Sessions list,
+detail, nested subagent lineage, search, Usage, and Live/Monitor views, then
+commits a live WAL-only step and generation update and observes both the Live
+browser stream (without reload) and updated Usage totals.
 
 For exploration, `pnpm --silent verify start --json` returns a URL and session
 directory. Open that URL with ordinary browser tools; `advance <directory>` adds

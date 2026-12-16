@@ -17,6 +17,14 @@ export const scenarios = [
     checks: ['totals-api', 'totals-browser', 'filtered-api', 'filtered-browser'],
     limits: ['Synthetic 1,000-event fixture; timings are observations, not a production performance guarantee'],
   },
+  {
+    id: 'antigravity-live',
+    description: 'Antigravity SQLite WAL + transcript + summaries → compiled watcher/importer → Sessions, Search, Live, Usage, and live WAL browser update without reload',
+    route: '/app/#sessions',
+    fixture: 'antigravity-live-v1',
+    checks: ['sessions-and-detail', 'search', 'usage-initial', 'live-initial', 'wal-updated-api', 'wal-updated-browser'],
+    limits: ['Synthetic Antigravity SQLite WAL + transcript + summaries fixture; no agy CLI binary, quota polling, or installed-service checks'],
+  },
 ] as const;
 
 export type Scenario = typeof scenarios[number]['id'];
@@ -24,6 +32,10 @@ export type Check = { name: string; status: 'passed' | 'failed' | 'not_run'; det
 export const usageExpected = {
   all: { total_usage_events: 1000, total_input_tokens: 100000, total_output_tokens: 20000, total_cost_usd: 10 },
   alpha: { total_usage_events: 600, total_input_tokens: 60000, total_output_tokens: 12000, total_cost_usd: 6 },
+};
+export const antigravityUsageExpected = {
+  initial: { total_usage_events: 1, total_input_tokens: 100000, total_output_tokens: 10000, total_cost_usd: 0.45 },
+  updated: { total_usage_events: 2, total_input_tokens: 200000, total_output_tokens: 20000, total_cost_usd: 0.9 },
 };
 
 export function scenarioById(id: string) {
