@@ -209,7 +209,7 @@ describe('Antigravity and Codex bounded tool outputs, privacy, references, and g
     assert.ok(storedText.length <= TOOL_OUTPUT_PREVIEW_CHARS);
     assert.ok(storedText.includes('HEAD-LINE: running build and commit'));
     assert.ok(storedText.includes('[main abc1234] feat: tail commit'));
-    assert.ok(storedText.includes('https://github.com/org/repo/pull/99'));
+    assert.ok(storedText.split('\n').some(line => line.trim() === 'https://github.com/org/repo/pull/99'));
     assert.ok(storedText.includes('Command exited with code 1'));
 
     const db = getDb();
@@ -378,7 +378,7 @@ describe('Antigravity and Codex bounded tool outputs, privacy, references, and g
     assert.ok(storedContent.length <= TOOL_OUTPUT_PREVIEW_CHARS);
     assert.ok(storedContent.includes('Process exited with code 0'));
     assert.ok(storedContent.includes('[main abc1234] feat: codex tail proof'));
-    assert.ok(storedContent.includes('https://github.com/org/repo/pull/99'));
+    assert.ok(storedContent.split('\n').some(line => line.trim() === 'https://github.com/org/repo/pull/99'));
 
     const db = getDb();
     insertParsedSession(db, parsed, `/tmp/${sessionId}.jsonl`, jsonl.length, 'hash-cx-git');
