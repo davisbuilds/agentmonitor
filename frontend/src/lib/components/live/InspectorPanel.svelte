@@ -124,6 +124,7 @@
               capabilities={session.capabilities}
               integrationMode={session.integration_mode}
               fidelity={session.fidelity}
+              traceCoverage={session.trace_coverage ?? null}
             />
           </div>
           {#if session.context_pct != null}
