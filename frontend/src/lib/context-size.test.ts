@@ -52,6 +52,15 @@ describe('contextSizeRows', () => {
     expect(row.startupByDate.get('2026-03-06')).toBe(425_000);
   });
 
+  it('still caps a far day when the other days are identical', () => {
+    const daily = [40_000, 40_000, 40_000, 425_000].map((median, index) => ({ date: `2026-03-0${index + 1}`, sessions: 1, median_startup_tokens: median }));
+    const [row] = contextSizeRows(data(agent('claude', { daily })), 'c', 'over');
+    expect(row.days.map(day => day.segments.map(segment => [segment.key, segment.value]))).toEqual([
+      [['startup', 40_000]], [['startup', 40_000]], [['startup', 40_000]], [['above', 40_000]],
+    ]);
+    expect(row.daysAboveScale).toBe(1);
+  });
+
   it('leaves the scale alone when no day stands apart, or there are too few days to tell', () => {
     const steady = [40_000, 44_000, 50_000, 54_000, 60_000].map((median, index) => ({ date: `2026-03-0${index + 1}`, sessions: 1, median_startup_tokens: median }));
     const few = [40_000, 40_000, 425_000].map((median, index) => ({ date: `2026-03-0${index + 1}`, sessions: 1, median_startup_tokens: median }));

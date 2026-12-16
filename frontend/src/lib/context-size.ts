@@ -29,7 +29,7 @@ function scaleCap(values: number[]): number | null {
   const sorted = [...values].sort((a, b) => a - b);
   const rank = (p: number) => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
   const fence = rank(0.75) + 1.5 * (rank(0.75) - rank(0.25));
-  return fence > rank(0.75) && sorted[sorted.length - 1] > fence ? fence : null;
+  return sorted[sorted.length - 1] > fence ? fence : null;
 }
 
 export function contextSizeRows(data: AnalyticsContext | null, color: string, aboveColor: string): ContextSizeRow[] {
