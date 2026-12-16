@@ -98,11 +98,11 @@ test('a model is taken up on three days of the reporting zone, not of UTC', () =
 
 test("a model's first use is its earliest instant, whichever column holds the time", () => {
   const stored = db.prepare(`INSERT INTO events (event_id, session_id, agent_type, event_type, model, source, created_at, client_timestamp)
-    VALUES (?, 's', 'claude_code', 'llm_response', 'claude-mixed', 'import', ?, ?)`);
-  stored.run(`e${eventId++}`, '2026-05-04 10:00:00', null);
-  stored.run(`e${eventId++}`, '2026-05-04 09:00:00', '2026-05-04T07:00:00Z');
-  stored.run(`e${eventId++}`, '2026-05-05 10:00:00', null);
-  stored.run(`e${eventId++}`, '2026-05-06 10:00:00', null);
+    VALUES (?, 's', 'claude_code', 'llm_response', 'claude-mixed', ?, ?, ?)`);
+  stored.run(`e${eventId++}`, 'api', '2026-05-04 10:00:00', null);
+  stored.run(`e${eventId++}`, 'import', '2026-05-04 09:00:00', '2026-05-04T07:00:00Z');
+  stored.run(`e${eventId++}`, 'api', '2026-05-05 10:00:00', null);
+  stored.run(`e${eventId++}`, 'api', '2026-05-06 10:00:00', null);
   const [marker] = queries.getAnalyticsChangeMarkers({ date_from: '2026-05-01', date_to: '2026-05-31' }).markers;
   assert.equal(marker?.kind === 'model' && marker.model, 'claude-mixed');
   assert.equal(marker.at, '2026-05-04T07:00:00.000Z');
