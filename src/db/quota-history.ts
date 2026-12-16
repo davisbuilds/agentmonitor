@@ -133,6 +133,77 @@ export function readProviderQuotaBuckets(db: Database.Database, provider: Provid
   return row ? JSON.parse(row.buckets_json) as ProviderQuotaBucket[] : [];
 }
 
+const ANTIGRAVITY_COMPANION_SOURCES = new Set(['antigravity-statusline', 'antigravity-cli-usage']);
+const ANTIGRAVITY_IDENTITY_CARRY_MS = 24 * 60 * 60_000;
+
+interface ObservedIdentity {
+  accountKey: string;
+  observedAtMs: number;
+}
+
+const antigravityIdentityObservedAt = new WeakMap<Database.Database, ObservedIdentity>();
+
+function readCollectionState(db: Database.Database, provider: ProviderName): CollectionState | undefined {
+  return db.prepare('SELECT * FROM provider_quota_collection_state WHERE provider = ?')
+    .get(provider) as CollectionState | undefined;
+}
+
+function resolveAntigravityCarry(
+  db: Database.Database,
+  input: ProviderQuotaSnapshotInput,
+  previous: CollectionState | undefined,
+  observedAt: string,
+  status: CollectionStatus,
+  recordCache: boolean,
+): { account: string | null; plan: string | null } {
+  const explicitAccount = accountKey(input);
+  const explicitPlan = boundedText(input.plan_type, 128);
+  if (status !== 'available') {
+    return {
+      account: explicitAccount ?? previous?.account_key ?? null,
+      plan: explicitPlan ?? previous?.plan_type ?? null,
+    };
+  }
+  if (input.provider !== 'antigravity') {
+    return { account: explicitAccount, plan: explicitPlan };
+  }
+  const observedAtMs = Date.parse(observedAt);
+  if (!previous && recordCache) antigravityIdentityObservedAt.delete(db);
+  if (explicitAccount !== null) {
+    if (recordCache && Number.isFinite(observedAtMs)) {
+      antigravityIdentityObservedAt.set(db, { accountKey: explicitAccount, observedAtMs });
+    }
+    return { account: explicitAccount, plan: explicitPlan };
+  }
+  if (input.source !== 'antigravity-cli-usage' || !previous?.account_key
+    || !ANTIGRAVITY_COMPANION_SOURCES.has(previous.source ?? '')) {
+    return { account: null, plan: explicitPlan };
+  }
+  const tracked = antigravityIdentityObservedAt.get(db);
+  const anchorMs = tracked && tracked.accountKey === previous.account_key && tracked.observedAtMs <= observedAtMs
+    ? tracked.observedAtMs
+    : Date.parse(previous.observed_at);
+  if (Number.isFinite(anchorMs) && Number.isFinite(observedAtMs)
+    && observedAtMs >= anchorMs && observedAtMs - anchorMs <= ANTIGRAVITY_IDENTITY_CARRY_MS) {
+    if (recordCache && (!tracked || tracked.accountKey !== previous.account_key || tracked.observedAtMs > observedAtMs)) {
+      antigravityIdentityObservedAt.set(db, { accountKey: previous.account_key, observedAtMs: anchorMs });
+    }
+    return { account: previous.account_key, plan: explicitPlan ?? previous.plan_type };
+  }
+  if (recordCache) antigravityIdentityObservedAt.delete(db);
+  return { account: null, plan: explicitPlan };
+}
+
+export function resolveProviderQuotaPlanType(
+  db: Database.Database,
+  input: ProviderQuotaSnapshotInput,
+  observedAt: string,
+  status: CollectionStatus,
+): string | null {
+  const previous = readCollectionState(db, input.provider);
+  return resolveAntigravityCarry(db, input, previous, observedAt, status, false).plan;
+}
+
 export function recordQuotaObservation(
   db: Database.Database,
   input: ProviderQuotaSnapshotInput,
@@ -142,19 +213,23 @@ export function recordQuotaObservation(
   primary: ProviderQuotaWindow | null,
   secondary: ProviderQuotaWindow | null,
 ): void {
-  const previous = db.prepare('SELECT * FROM provider_quota_collection_state WHERE provider = ?')
-    .get(input.provider) as CollectionState | undefined;
-  const source = boundedText(input.source ?? (status !== 'available' ? previous?.source : null), 128);
+  const previous = readCollectionState(db, input.provider);
+  const inputSource = boundedText(input.source ?? (status !== 'available' ? previous?.source : null), 128);
   const sourceVersion = boundedText(input.source_version ?? (status !== 'available' ? previous?.source_version : null), 128);
-  const account = status !== 'available' ? accountKey(input) ?? previous?.account_key ?? null : accountKey(input);
-  const plan = boundedText(input.plan_type ?? (status !== 'available' ? previous?.plan_type : null), 128);
-  const contextChanged = !!previous && (previous.source !== source || previous.source_version !== sourceVersion
+  const { account, plan } = resolveAntigravityCarry(db, input, previous, observedAt, status, true);
+  const sameAntigravityCompanion = input.provider === 'antigravity'
+    && !!previous
+    && ANTIGRAVITY_COMPANION_SOURCES.has(previous.source ?? '')
+    && ANTIGRAVITY_COMPANION_SOURCES.has(inputSource ?? '');
+  const contextChanged = !!previous && ((!sameAntigravityCompanion && previous.source !== inputSource)
+    || previous.source_version !== sourceVersion
     || previous.account_key !== account || previous.plan_type !== plan);
   const gap = previous ? Date.parse(observedAt) - Date.parse(previous.observed_at) : 0;
   const boundary: BoundaryReason | null = !previous ? 'initial'
     : contextChanged ? 'context_changed'
       : previous.status !== 'available' ? previous.status === 'error' ? 'failure' : 'unavailable'
-        : gap > continuityLimit(source) ? 'gap' : null;
+        : gap > continuityLimit(inputSource) ? 'gap' : null;
+  const source = !boundary && sameAntigravityCompanion ? previous.source : inputSource;
   const close = (reason: Exclude<BoundaryReason, 'initial'>) => db.prepare(`
     UPDATE provider_quota_bucket_history SET end_reason = ? WHERE provider = ? AND end_reason IS NULL
   `).run(reason, input.provider);

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
+import { analyzeQuotaDatabase } from '../scripts/verify/quota-analysis.js';
 import type { ProviderQuotaSnapshotInput } from '../src/db/queries.js';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-quota-history-'));
@@ -261,4 +262,210 @@ test('undated legacy windows remain visible without fabricating a fresh observat
   assert.equal(quota().windows_observed_at, null);
   assert.equal(quota().stale, true);
   assert.deepEqual(history(), []);
+});
+
+test('alternating Antigravity statusline and CLI usage collectors preserve segment continuity and identity', () => {
+  const agyReset = '2026-12-09T05:00:00.000Z';
+  const bucket = (used: number) => [{
+    id: 'gemini-5h',
+    label: 'Gemini Models · Five Hour Limit Remaining',
+    used_percent: used,
+    resets_at: agyReset,
+    window_minutes: 300,
+  }];
+  const statusline = (minute: number, used: number, extra: Partial<ProviderQuotaSnapshotInput> = {}) =>
+    upsertProviderQuotaSnapshot({
+      provider: 'antigravity',
+      agent_type: 'antigravity',
+      status: 'available',
+      source: 'antigravity-statusline',
+      source_version: '1.5.27',
+      account_key: 'alice@example.com',
+      plan_type: 'Google AI Pro',
+      updated_at: at(minute),
+      buckets: bucket(used),
+      ...extra,
+    });
+  const cliUsage = (minute: number, used: number, extra: Partial<ProviderQuotaSnapshotInput> = {}) =>
+    upsertProviderQuotaSnapshot({
+      provider: 'antigravity',
+      agent_type: 'antigravity',
+      status: 'available',
+      source: 'antigravity-cli-usage',
+      source_version: '1.5.27',
+      updated_at: at(minute),
+      buckets: bucket(used),
+      ...extra,
+    });
+
+  statusline(0, 10);
+  cliUsage(5, 10);
+  statusline(10, 10);
+  cliUsage(15, 15);
+  statusline(30, 20);
+  cliUsage(40, 20);
+  statusline(50, 25);
+  cliUsage(55, 25);
+
+  const rows = history();
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].observation_count, 3);
+  assert.equal(rows[0].observed_until, at(10));
+  assert.equal(rows[2].observation_count, 2);
+  assert.equal(rows[3].observation_count, 2);
+  assert.ok(rows.slice(1).every(row => row.start_reason === 'changed'));
+  assert.ok(rows.every(row => row.end_reason !== 'context_changed'));
+  assert.equal(new Set(rows.map(row => row.account_key)).size, 1);
+  assert.ok(rows[0].account_key && rows[0].account_key.length === 64);
+
+  const current = getProviderQuotas().find(row => row.provider === 'antigravity')!;
+  assert.equal(current.plan_type, 'Google AI Pro');
+
+  const report = analyzeQuotaDatabase(db, Date.parse(at(55)));
+  const series = report.measurements.series.find(s => s.provider === 'antigravity' && s.bucket_id === 'gemini-5h')!;
+  assert.equal(series.segments.length, 1);
+  assert.deepEqual(series.current.blockers, []);
+  assert.ok(series.current.models.recent_hour !== null);
+});
+
+test('Antigravity CLI usage never fabricates identity, splits on account/plan/gap/failure, and expires carry-forward after 24h', () => {
+  const agyReset = '2026-12-16T00:00:00.000Z';
+  const bucket = (used: number) => [{
+    id: 'gemini-weekly',
+    label: 'Gemini Models · Weekly Limit Remaining',
+    used_percent: used,
+    resets_at: agyReset,
+    window_minutes: 10080,
+  }];
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: at(0),
+    buckets: bucket(10),
+  });
+  assert.equal(history()[0].account_key, null);
+  assert.equal(getProviderQuotas().find(row => row.provider === 'antigravity')!.plan_type, null);
+  const anonReport = analyzeQuotaDatabase(db, Date.parse(at(0)));
+  assert.ok(anonReport.measurements.series[0].current.blockers.includes('unknown_account'));
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-statusline',
+    source_version: '1.5.27',
+    account_key: 'alice@example.com',
+    plan_type: 'Google AI Pro',
+    updated_at: at(5),
+    buckets: bucket(10),
+  });
+  assert.equal(history().length, 2);
+  assert.equal(history()[1].start_reason, 'context_changed');
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: at(65),
+    buckets: bucket(12),
+  });
+  assert.equal(history().length, 3);
+  assert.equal(history()[1].end_reason, 'gap');
+  assert.equal(history()[2].start_reason, 'gap');
+  assert.equal(history()[2].account_key, history()[1].account_key);
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-statusline',
+    source_version: '1.5.27',
+    account_key: 'bob@example.com',
+    plan_type: 'Google AI Ultra',
+    updated_at: at(70),
+    buckets: bucket(12),
+  });
+  assert.equal(history().length, 4);
+  assert.equal(history()[3].start_reason, 'context_changed');
+  assert.notEqual(history()[3].account_key, history()[2].account_key);
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-statusline',
+    source_version: '1.5.27',
+    account_key: 'bob@example.com',
+    plan_type: 'Google AI Pro',
+    updated_at: at(72),
+    buckets: bucket(12),
+  });
+  assert.equal(history().length, 5);
+  assert.equal(history()[4].start_reason, 'context_changed');
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: at(74),
+    buckets: bucket(12),
+  });
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'error',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: at(76),
+    error_message: 'CLI failed',
+  });
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: at(78),
+    buckets: bucket(12),
+  });
+  assert.equal(history().length, 6);
+  assert.equal(history()[4].end_reason, 'failure');
+  assert.equal(history()[5].start_reason, 'failure');
+  assert.equal(history()[5].account_key, history()[4].account_key);
+
+  for (let m = 80; m <= 72 + 24 * 60; m += 10) {
+    upsertProviderQuotaSnapshot({
+      provider: 'antigravity',
+      agent_type: 'antigravity',
+      status: 'available',
+      source: 'antigravity-cli-usage',
+      source_version: '1.5.27',
+      updated_at: at(m),
+      buckets: bucket(12),
+    });
+  }
+  assert.equal(history().length, 6);
+  assert.equal(history()[5].account_key?.length, 64);
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    agent_type: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    source_version: '1.5.27',
+    updated_at: at(72 + 24 * 60 + 5),
+    buckets: bucket(12),
+  });
+  assert.equal(history().length, 7);
+  assert.equal(history()[6].start_reason, 'context_changed');
+  assert.equal(history()[6].account_key, null);
+  assert.equal(getProviderQuotas().find(row => row.provider === 'antigravity')!.plan_type, null);
 });

@@ -112,12 +112,12 @@ test('legacy windows select enabled Gemini percentages and otherwise the third-p
   }
 });
 
-test('invalid and partial quota responses become sanitized failures', async () => {
+test('invalid quota responses and duplicate bucket IDs become sanitized failures', async () => {
   for (const payload of [
     { status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } },
     { ...fixture, status: 'ERROR', response: 'credential-marker' },
     { status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ buckets: [
-      { id: 'good', remaining_fraction: 0.5 }, { id: 'bad', remaining_fraction: 2 },
+      { id: 'bad', remaining_fraction: 2 },
     ] }] } } },
     { status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ buckets: [
       { id: 'same', remaining_fraction: 0.5 }, { id: 'same', remaining_fraction: 0.2 },
@@ -129,6 +129,31 @@ test('invalid and partial quota responses become sanitized failures', async () =
     assert.equal(result.buckets, undefined);
     assert.ok(!JSON.stringify(result).includes('credential-marker'));
   }
+});
+
+test('individual malformed buckets are skipped when valid buckets remain', async () => {
+  const payload = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+    { name: 'Gemini Models', buckets: [
+      { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.8, reset_time: '2035-12-10T05:09:14Z' },
+      { id: 'bad-fraction', remaining_fraction: 2 },
+      { id: 'bad-reset', remaining_fraction: 0.5, reset_time: 'not-a-date' },
+      { id: 'bad id with spaces', remaining_fraction: 0.5 },
+      { id: 'missing-values' },
+      { id: 'bad-amount', remaining_amount: -5 },
+    ] },
+    { buckets: [
+      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.6 },
+      { id: 'custom-pool', remaining_amount: 10 },
+    ] },
+  ] } } };
+  cli(`process.stdout.write(${JSON.stringify(JSON.stringify(payload))});`);
+  const result = await fetchAntigravityQuotaSnapshot({ command });
+  assert.equal(result.status, 'available');
+  assert.deepEqual(result.buckets?.map(b => [b.id, b.label, b.used_percent, b.remaining_amount]), [
+    ['gemini-5h', 'Gemini Models · Five Hour Limit Remaining', 20, null],
+    ['3p-weekly', 'Claude and GPT models · Weekly Limit Remaining', 40, null],
+    ['custom-pool', 'custom-pool', null, 10],
+  ]);
 });
 
 test('the total quota pool count is bounded across model groups', async () => {

@@ -8,7 +8,7 @@ import { eventSpeedExpr } from './event-speed.js';
 import { pricingRegistry, type UsageSpeed } from '../pricing/index.js';
 import {
   canPreserveQuotaReading, normalizeQuotaBuckets, normalizeQuotaReset, readProviderQuotaBuckets, recordQuotaObservation,
-  type ProviderQuotaBucket, type ProviderQuotaBucketInput,
+  resolveProviderQuotaPlanType, type ProviderQuotaBucket, type ProviderQuotaBucketInput,
 } from './quota-history.js';
 import { sanitizeProviderQuotaRawPayload } from '../provider-quotas/raw-payload.js';
 import { resolveGitBranch } from '../util/git-branch.js';
@@ -1214,13 +1214,23 @@ function writeProviderQuotaSnapshot(
         balance: input.credits.balance ?? null,
       }
     : null;
-  const previous = db.prepare('SELECT updated_at, status, source FROM provider_quotas WHERE provider = ?').get(input.provider) as
-    { updated_at: string | null; status: string; source: string | null } | undefined;
+  const previous = db.prepare('SELECT updated_at, status, source, error_message, windows_observed_at FROM provider_quotas WHERE provider = ?').get(input.provider) as
+    { updated_at: string | null; status: string; source: string | null; error_message: string | null; windows_observed_at: string | null } | undefined;
   const timestamp = normalizeQuotaTimestamp(input.updated_at);
   const lastTimestamp = Date.parse(previous?.updated_at ?? '');
   const updatedAt = input.updated_at ? timestamp
     : new Date(Math.max(Date.parse(timestamp), Number.isFinite(lastTimestamp) ? lastTimestamp + 1 : 0)).toISOString();
-  if (previous?.updated_at && Date.parse(updatedAt) <= Date.parse(previous.updated_at)) return;
+  const hasIncomingBuckets = Array.isArray(input.buckets) && input.buckets.length > 0;
+  const incomingStatus = input.status ?? (primary || secondary || hasIncomingBuckets ? 'available' : defaults.status);
+  const isSecondaryErrorOnAvailable = previous?.status === 'available'
+    && previous.error_message != null
+    && previous.windows_observed_at != null
+    && previous.updated_at != null
+    && Date.parse(previous.updated_at) > Date.parse(previous.windows_observed_at);
+  const guardTimestamp = incomingStatus === 'available' && isSecondaryErrorOnAvailable
+    ? previous.windows_observed_at!
+    : previous?.updated_at;
+  if (guardTimestamp && Date.parse(updatedAt) <= Date.parse(guardTimestamp)) return;
   const buckets = normalizeQuotaBuckets(input, updatedAt);
   const status = input.status ?? (primary || secondary || buckets.length ? 'available' : defaults.status);
 
@@ -1249,6 +1259,7 @@ function writeProviderQuotaSnapshot(
     return;
   }
 
+  const resolvedPlanType = resolveProviderQuotaPlanType(db, input, updatedAt, status);
   const result = db.prepare(`
     INSERT INTO provider_quotas (
       provider, agent_type, status, source, updated_at, account_label, plan_type,
@@ -1286,7 +1297,7 @@ function writeProviderQuotaSnapshot(
     input.source ?? defaults.source,
     updatedAt,
     input.account_label ?? lastGood?.account_label ?? defaults.account_label,
-    input.plan_type ?? lastGood?.plan_type ?? defaults.plan_type,
+    resolvedPlanType ?? lastGood?.plan_type ?? defaults.plan_type,
     input.limit_id ?? lastGood?.limit_id ?? defaults.limit_id,
     input.limit_name ?? lastGood?.limit_name ?? defaults.limit_name,
     input.error_message ?? defaults.error_message,
@@ -1391,7 +1402,7 @@ export function getProviderQuotas(): ProviderQuotaSnapshot[] {
       row.status !== 'available'
       || Date.parse(primary?.resets_at ?? '') < now
       || Date.parse(secondary?.resets_at ?? '') < now
-      || buckets.some(bucket => !bucket.observed_at || Date.parse(bucket.resets_at ?? '') < now || Date.parse(bucket.observed_at) < now - freshnessMs)
+      || buckets.some(bucket => !bucket.disabled && (!bucket.observed_at || Date.parse(bucket.resets_at ?? '') < now || Date.parse(bucket.observed_at) < now - freshnessMs))
       || Date.parse(row.windows_observed_at ?? '') < now - freshnessMs
     );
     return {
