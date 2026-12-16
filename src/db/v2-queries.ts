@@ -53,6 +53,7 @@ import type {
   AnalyticsHeadlines,
   AnalyticsSessionDepth,
   AnalyticsContext,
+  SessionContextSeries,
   AnalyticsDelegation,
   DelegationDay,
   DelegationSplit,
@@ -144,6 +145,7 @@ import { normalizeAuthorEmail } from '../git/author-identity.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { modelUseBuckets } from './model-use-rollup.js';
 import { browserAgentName, eventAgentType } from '../util/agent-identity.js';
+import { contextComposition, type ContextBlock } from '../analytics/context-composition.js';
 import {
   dateParamLowerBound,
   dateParamUpperExclusive,
@@ -1063,7 +1065,26 @@ function encodeRelevanceCursor(cursor: RelevanceCursor): string {
   return Buffer.from(JSON.stringify(cursor), 'utf-8').toString('base64url');
 }
 
+/**
+ * Search message text. A query is read as FTS5 syntax first; when SQLite
+ * rejects it (a hyphenated name, an unmatched quote, a stray colon), each
+ * whitespace-separated word is matched literally instead.
+ */
 export function searchMessages(params: SearchParams): FtsSearchResult {
+  try {
+    return runMessageSearch(params, params.q);
+  } catch (err) {
+    const literal = literalMatchQuery(params.q);
+    if ((err as { code?: string }).code !== 'SQLITE_ERROR' || literal === params.q) throw err;
+    return runMessageSearch(params, literal);
+  }
+}
+
+function literalMatchQuery(q: string): string {
+  return q.trim().split(/\s+/).filter(Boolean).map(word => `"${word.replaceAll('"', '""')}"`).join(' ');
+}
+
+function runMessageSearch(params: SearchParams, match: string): FtsSearchResult {
   const db = getDb();
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
   const sort = params.sort === 'relevance' ? 'relevance' : 'recent';
@@ -1090,7 +1111,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
     JOIN browsing_sessions bs ON bs.id = m.session_id
     WHERE messages_fts MATCH ? ${joinFilter}
   `;
-  const total = (db.prepare(countSql).get(params.q, ...values) as CountResult).c;
+  const total = (db.prepare(countSql).get(match, ...values) as CountResult).c;
 
   if (sort === 'relevance') {
     const offsetCondition = cursorState
@@ -1126,7 +1147,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
     `;
 
     const rows = db.prepare(searchSql).all(
-      params.q, ...values, ...offsetValues, limit,
+      match, ...values, ...offsetValues, limit,
     ) as FtsSearchRow[];
 
     let cursor: string | undefined;
@@ -1172,7 +1193,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
   `;
 
   const data = db.prepare(searchSql).all(
-    params.q, ...values, ...offsetValues, limit,
+    match, ...values, ...offsetValues, limit,
   ) as FtsSearchResult['data'];
 
   let cursor: string | undefined;
@@ -4301,23 +4322,11 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
   const ids = sessions.map(row => row.id);
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
-    // WHY: Claude files a subagent's requests under its parent, and a Codex compaction is the
-    // harness's own request; neither is a turn of the session's own context. Only a compaction the
-    // import stored as its own row is marked: one folded into Codex's cumulative counter is an
-    // ordinary row and stays in. The unary `+` keeps SQLite off the event-type index, which holds
-    // every response in the store, so it seeks each session instead.
     const rows = db.prepare(`
-      SELECT e.session_id,
-        COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0) AS prompt
+      SELECT e.session_id, ${REQUEST_PROMPT_TOKENS} AS prompt
       FROM events e
-      WHERE e.session_id IN (${chunk.map(() => '?').join(', ')})
-        AND e.source = 'import'
-        AND ${usageMetricPresenceCondition('e')}
-        AND +e.event_type = 'llm_response'
-        AND COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0) > 0
-        AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.agent_id') END IS NULL
-        AND COALESCE(CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$._usage_source') END, '') != 'compaction'
-      ORDER BY e.session_id, datetime(COALESCE(e.client_timestamp, e.created_at)), e.id
+      WHERE e.session_id IN (${chunk.map(() => '?').join(', ')}) AND ${OWN_REQUEST_CONDITION}
+      ORDER BY e.session_id, ${REQUEST_ORDER}
     `).all(...chunk) as Array<{ session_id: string; prompt: number }>;
     for (const row of rows) {
       const size = sizes.get(row.session_id);
@@ -4326,6 +4335,38 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
         size.peak = Math.max(size.peak, row.prompt);
         size.requests += 1;
       }
+    }
+  }
+
+  const blocks = new Map<string, ContextBlock[]>();
+  const measuredIds = ids.filter(id => (sizes.get(id)?.requests ?? 0) >= CONTEXT_MIN_REQUESTS);
+  for (let i = 0; i < measuredIds.length; i += 500) {
+    const chunk = measuredIds.slice(i, i + 500);
+    // WHY: Codex's import keeps a preview of each tool result and the full output's size in bytes.
+    // The full size is the one that was in the context, so it is converted to characters at the
+    // preview's own bytes-per-character rate, and taken as is when no preview was kept.
+    const rows = db.prepare(`
+      SELECT m.session_id, m.ordinal, m.role, json_extract(j.value, '$.type') AS type,
+        CASE json_extract(j.value, '$.type')
+          WHEN 'tool_use' THEN length(json_extract(j.value, '$.input'))
+          WHEN 'tool_result' THEN CASE
+            WHEN COALESCE(json_type(j.value, '$.output_bytes'), '') NOT IN ('integer', 'real') THEN length(json_extract(j.value, '$.content'))
+            WHEN COALESCE(length(json_extract(j.value, '$.content')), 0) = 0 THEN json_extract(j.value, '$.output_bytes')
+            ELSE json_extract(j.value, '$.output_bytes') * length(json_extract(j.value, '$.content'))
+              / length(CAST(json_extract(j.value, '$.content') AS BLOB))
+          END
+          ELSE length(COALESCE(json_extract(j.value, '$.text'), json_extract(j.value, '$.thinking')))
+        END AS chars,
+        CASE WHEN json_extract(j.value, '$.type') = 'text' AND m.role IN ('user', 'developer', 'system')
+          THEN json_extract(j.value, '$.text') END AS text
+      FROM messages m, json_each(m.content) j
+      WHERE m.session_id IN (${chunk.map(() => '?').join(', ')}) AND json_valid(m.content) AND json_type(m.content) = 'array'
+      ORDER BY m.session_id, m.ordinal, j.key
+    `).all(...chunk) as Array<{ session_id: string; ordinal: number; role: string; type: string | null; chars: number | null; text: string | null }>;
+    for (const row of rows) {
+      const list = blocks.get(row.session_id) ?? [];
+      list.push({ ordinal: row.ordinal, role: row.role, type: row.type ?? '', chars: row.chars ?? 0, text: row.text });
+      blocks.set(row.session_id, list);
     }
   }
 
@@ -4372,8 +4413,84 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
           const values = startupByDay.get(date) ?? [];
           return { date, sessions: values.length, median_startup_tokens: spread(values)?.median ?? null };
         }),
+        composition: contextComposition(measured.map(row => ({ startupTokens: row.startup, blocks: blocks.get(row.id) ?? [] }))),
       };
     }),
+  };
+}
+
+/** One request's prompt size on an `events e` row: what the model was sent, cached or not. */
+const REQUEST_PROMPT_TOKENS = 'COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0)';
+const REQUEST_ORDER = 'datetime(COALESCE(e.client_timestamp, e.created_at)), e.id';
+// WHY: Claude files a subagent's requests under its parent, and a Codex compaction is the harness's
+// own request; neither is a turn of the session's own context. Only a compaction the import stored
+// as its own row is marked: one folded into Codex's cumulative counter is an ordinary row and stays
+// in. The unary `+` keeps SQLite off the event-type index, which holds every response in the store,
+// so it seeks each session instead.
+const OWN_REQUEST_CONDITION = `e.source = 'import'
+  AND ${usageMetricPresenceCondition('e')}
+  AND +e.event_type = 'llm_response'
+  AND ${REQUEST_PROMPT_TOKENS} > 0
+  AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.agent_id') END IS NULL
+  AND COALESCE(CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$._usage_source') END, '') != 'compaction'`;
+
+const SESSION_CONTEXT_MAX_BUCKETS = 90;
+
+/**
+ * One session's context request by request, from the same rows the Context Size read measures:
+ * consecutive requests are grouped into at most 90 runs, each keeping its largest prompt.
+ */
+export function getSessionContext(sessionId: string): SessionContextSeries {
+  const db = getDb();
+  const requests = db.prepare(`
+    SELECT ${REQUEST_PROMPT_TOKENS} AS prompt, COALESCE(e.client_timestamp, e.created_at) AS at
+    FROM events e WHERE e.session_id = ? AND ${OWN_REQUEST_CONDITION}
+    ORDER BY ${REQUEST_ORDER}
+  `).all(sessionId) as Array<{ prompt: number; at: string | null }>;
+  const compactionTimes = (db.prepare(`
+    SELECT observed_at FROM session_context_observations WHERE session_id = ? AND kind = 'compaction'
+  `).all(sessionId) as Array<{ observed_at: string | null }>).map(row => (row.observed_at ? Date.parse(row.observed_at) : NaN));
+  if (requests.length === 0) {
+    return { requests: 0, startup_tokens: null, peak_tokens: null, buckets: [], compactions: compactionTimes.length };
+  }
+
+  const messages = (db.prepare(`
+    SELECT ordinal, timestamp FROM messages WHERE session_id = ? AND timestamp IS NOT NULL ORDER BY ordinal
+  `).all(sessionId) as Array<{ ordinal: number; timestamp: string }>)
+    .map(row => ({ ordinal: row.ordinal, time: Date.parse(row.timestamp) }))
+    .filter(row => Number.isFinite(row.time))
+    .sort((a, b) => a.time - b.time || a.ordinal - b.ordinal);
+
+  const size = Math.ceil(requests.length / SESSION_CONTEXT_MAX_BUCKETS);
+  const buckets: SessionContextSeries['buckets'] = [];
+  let message = -1;
+  for (let first = 0; first < requests.length; first += size) {
+    const run = requests.slice(first, first + size);
+    const time = run[0].at ? Date.parse(run[0].at) : NaN;
+    while (message + 1 < messages.length && messages[message + 1].time <= time) message += 1;
+    buckets.push({
+      first_request: first,
+      requests: run.length,
+      max_tokens: Math.max(...run.map(row => row.prompt)),
+      at: run[0].at,
+      ordinal: message >= 0 && Number.isFinite(time) ? messages[message].ordinal : null,
+      compactions: 0,
+    });
+  }
+  const starts = buckets.map(bucket => (bucket.at ? Date.parse(bucket.at) : NaN));
+  for (const time of compactionTimes) {
+    if (!Number.isFinite(time)) continue;
+    let index = -1;
+    while (index + 1 < starts.length && starts[index + 1] <= time) index += 1;
+    if (index >= 0) buckets[index].compactions += 1;
+  }
+
+  return {
+    requests: requests.length,
+    startup_tokens: requests[0].prompt,
+    peak_tokens: Math.max(...requests.map(row => row.prompt)),
+    buckets,
+    compactions: compactionTimes.length,
   };
 }
 

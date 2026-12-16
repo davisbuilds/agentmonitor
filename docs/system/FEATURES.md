@@ -199,6 +199,19 @@ product never substitutes a misleading `0%` for missing evidence.
   transcript, and each signal jumps to the message where it starts. Beside it,
   the commits the session proved it made and the pull requests it opened, each
   linked to GitHub and marked when merged.
+- A session whose transcript import recorded request sizes shows a Context
+  strip above the transcript: the prompt tokens of each of its own requests, in
+  order, so the context can be seen filling and dropping. It reads the same
+  rows as Analytics → Context Size (a Claude subagent's requests and a Codex
+  compaction's own request are left out) and groups a long session into at most
+  90 bars, each its run's largest request. A square marks the bar a recorded
+  compaction follows, and a diamond the bar holding a friction signal. A bar
+  opens the transcript at the latest message before its first request; a bar
+  older than the session's first stored message says it has none to open. The
+  strip folds to its summary line (requests, start-up, peak, compactions) and
+  stays folded across sessions. A compaction the transcript does not record
+  shows only as the drop. `amon sessions context <id> --json` returns the
+  series.
 - A session is titled by the name you gave it (a Claude Code rename), else the
   name its harness gave it (Claude Code's own title, or a subagent's task), else
   by its first prompt, skipping the context harnesses
@@ -214,6 +227,10 @@ product never substitutes a misleading `0%` for missing evidence.
   the results. The query rides the `#sessions?q=…` link, and starting a search
   adds one history entry, so Back returns to the list. Old `#search?…` links
   redirect there without adding a history entry.
+- A query that is not valid search syntax, such as a hyphenated file name, a
+  branch name or an unmatched quote, matches its words as typed instead of
+  failing. Operators (`AND`, `OR`, `NOT`), quoted phrases and `prefix*` keep their
+  meaning.
 - Search matches what a message says (its text, thinking, tool names, tool
   inputs and tool results), not the JSON it is stored as, so snippets read as
   text and a block key such as "type" matches only messages that use the word.
@@ -287,8 +304,25 @@ counter is stored as an ordinary request and is counted: its prompt is the
 context it summarized, so it adds a request and can lift a peak slightly.
 Sessions
 with fewer than three requests, and sessions with no stored request size
-(telemetry only), are counted apart. The sizes are totals: what fills them is
-not split. `amon analytics context --json` returns the same read. Friction counts the started sessions where the agent got stuck,
+(telemetry only), are counted apart. The bars are coloured by an estimate of
+what fills them, from the measured sessions' stored messages. From a
+session's first reply on, its message blocks are shared out by length in
+characters into the user's messages and the agent's replies, tool calls, tool
+output, and notices the harness adds (developer messages and injected
+context, which includes instructions it sends again after a compaction);
+those shares split the growth from start-up to peak. A Codex tool result is
+sized by the full output size its receipt records, not by the stored preview;
+an Antigravity field its own transcript clipped counts at the clipped length.
+At start-up, the user's
+instruction files, skill list and memory are sized at four characters a token
+against the first request where the transcript records them as blocks, which
+Codex's rollout does, and the remainder is the harness's own prompt and tool
+definitions, which no transcript records. Claude Code and Antigravity
+transcripts do not record those blocks, so their start-up is drawn hatched as
+not split, apart from the first prompt. Each share is the mean of the
+sessions' own shares, applied to the median sizes; hidden reasoning and
+images have no stored text and count for nothing. `amon analytics context --json` returns
+the same read. Friction counts the started sessions where the agent got stuck,
 by two signals that do not grow with how long a session ran: three or more
 tool calls failing in a row (in the order their outcomes arrived, across a
 Codex session's rollout and UUID rows), and the user interrupting the agent.

@@ -132,7 +132,7 @@ export function isUnchangedOnDisk(
 export function isUnchanged(
   filePath: string,
   currentHash: string,
-  stamp: { mtime: string } | null,
+  stamp: DiskStamp | null,
   options: ImportStateCheckOptions,
   db: Database,
 ): boolean {
@@ -141,8 +141,12 @@ export function isUnchanged(
   const unchanged = state !== undefined
     && !hasImportParserUpgrade(state, options.parserVersion ?? 1)
     && state.file_hash === currentHash;
-  if (unchanged && stamp && state.file_mtime !== stamp.mtime && !options.dryRun) {
-    db.prepare('UPDATE import_state SET file_mtime = ? WHERE file_path = ?').run(stamp.mtime, filePath);
+  if (
+    unchanged && stamp && !options.dryRun
+    && (state.file_mtime !== stamp.mtime || state.file_size !== stamp.size)
+  ) {
+    db.prepare('UPDATE import_state SET file_mtime = ?, file_size = ? WHERE file_path = ?')
+      .run(stamp.mtime, stamp.size, filePath);
   }
   return unchanged;
 }

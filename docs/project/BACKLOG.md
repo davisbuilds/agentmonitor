@@ -334,18 +334,6 @@ credential fields.
   path while recording that it was seen, so the scheduler stops retrying.
   Distinguish it from a partial last line, which is still being written.
 
-#### A file that grows during an unchanged-check is re-read on every pass
-- **What**: `isUnchanged` (`src/import/shared.ts`) refreshes the stored
-  `file_mtime` when the hash matches, but not `file_size`. When the file grew
-  between the stat and the read, the stored size stays stale, so
-  `isUnchangedOnDisk` never matches again and the file is re-read and
-  re-hashed on every later pass until its content changes.
-- **Why or evidence**: source inspection, 2026-12-14. Extra work only; stored
-  totals are unaffected. Frequency is unmeasured.
-- **Next**: pass the full stamp to `isUnchanged` and refresh `file_size` with
-  `file_mtime`, with a test that stats, grows the file, and checks the next
-  pass skips on disk.
-
 ### Pricing
 
 #### Verify historical GPT-5.6 Sol pricing
@@ -741,6 +729,36 @@ tracing on 2026-11-11; each was traced but not reproduced unless it says so.
   `analytics.changeMarkersSlice` does. Move a store's counter to
   `latestRequest()` when the store is next changed for another reason.
 
+### Interaction patterns not adopted (UI audit 2026-12-16)
+
+An audit of `/app/` against common interaction patterns shipped popover and
+disclosure motion, 24px pointer targets, and literal search fallback. These
+remain, each needing a decision or more than a small change:
+
+- **Pin waits on the server and fails silently.** The button shows "Saving…"
+  until the request returns, and a failure only logs to the console before the
+  button reverts to "Pin". **Next:** report the failure beside the button; an
+  optimistic flip with rollback is optional on a loopback server, where the
+  round trip is already short (**hypothesis, unmeasured** on large stores).
+- **Opening a Monitor card replaces the page.** The session view does not grow
+  from the card that opened it. **Decision needed:** whether to animate the card
+  into the session view with the browser's View Transitions API (no
+  dependency); the alternative is leaving navigation instant.
+- **No press acknowledgement on confirm actions** (Pin, Export CSV, Refresh).
+  The usual pulse overshoots, which DESIGN.md's "no bounce" rule forbids.
+  **Decision needed:** allow a non-overshooting press scale, or keep the label
+  change as the only acknowledgement.
+- **Narrow and touch screens.** At 390px the header shows only the Monitor tab;
+  the other tabs scroll out of view with no cue. The per-message Pin button
+  appears only on hover, so a touch screen never shows it, and targets are
+  sized for a mouse rather than 44px for touch. **Decision needed:** whether
+  touch use of a loopback dashboard matters enough to adapt the header and
+  per-row actions.
+- **Search does not say when it read a query literally.** A query that is not
+  valid search syntax is matched word by word without telling the reader.
+  **Decision needed:** add a field to the `/api/v2/search` response and a note
+  in the results, which changes the response contract.
+
 ## Deferred
 
 These follow-ups have a recorded revisit condition or an explicit place in
@@ -1035,26 +1053,29 @@ Follow-ups deferred from skill trigger health's first phase.
 
 ### Context occupancy
 
-#### What fills the context
-- **What**: Split the Context Size panel's start-up and peak totals by what
-  fills them: the harness's own prompt and tools, the user's instructions,
-  memory and skill list, conversation, tool calls, and tool output.
-- **Why or evidence**: The panel shows how large a context is and whether
-  start-up is growing, but not which part grew. On 2026-12-16 a one-off
-  character count over the maintainer's transcripts put tool output at more
-  than half of the conversation for both Claude Code and Codex; nothing in the
-  store can reproduce or track that.
-- **Decision needed**: The conversation split needs the size of each tool
-  result. The store dropped tool-result content and its length column, so
-  recording lengths again (sizes only, no content) is a schema migration and a
-  re-import. The alternative is to split start-up only, which needs no result
-  sizes.
-- **Next**: Size the Codex start-up blocks at import; the rollout carries each
-  one, and the session context view already labels them. Claude Code's
-  transcript records only the start-up total, so its split would be an
-  estimate from files on disk and must be labelled as one. Antigravity's
-  start-up contents wait on Task 4.4 of the
+#### Start-up split for Claude Code and Antigravity
+- **What**: Split their start-up in the Context Size panel into the harness's
+  share and the user's instruction files, skill list and memory, as Codex's
+  already is.
+- **Why or evidence**: Their transcripts, as imported, hold no block for those
+  parts, so the panel draws start-up as not split. Codex's rollout records
+  each as a message with a fixed opening, which is what the estimate reads.
+- **Next**: For Claude Code, the native attachments in the
+  [Claude attachment spec](../specs/2026-11-27-claude-native-context-attachments-spec.md)
+  carry the skill listing and instruction loads; size them once they are
+  projected. Antigravity waits on Task 4.4 of the
   [parity plan](../plans/2026-12-15-antigravity-parity-v2-plan.md).
+
+#### Context composition at the peak request
+- **What**: Estimate what filled the context at a session's largest request
+  from the messages in the window before it, not from the whole session.
+- **Why or evidence**: The panel shares out every message block a session
+  stored from its first reply on. After a compaction the context holds a
+  summary and only the later messages, and the harness may send instructions
+  again, which the panel counts as notices. **Hypothesis, unmeasured**: the
+  whole-session shares are close to the peak window's for most sessions.
+- **Revisit when**: The per-session chart below is built, which needs the same
+  windows.
 
 #### Codex compactions inside the cumulative counter
 - **What**: Tell a compaction request apart from a work request in Codex
@@ -1079,9 +1100,10 @@ Follow-ups deferred from skill trigger health's first phase.
 - **Why it matters** — A current reading cannot show whether and when a
   compaction decreased occupancy.
 - **Evidence** — For sessions with a transcript, the import already stores
-  every request's prompt size; the Context Size read (`analytics.context`)
-  takes a session's first and largest from them. A per-session chart of those
-  rows needs no new capture. The sample buffer below is for live sessions.
+  every request's prompt size, and the session view charts them (the Context
+  strip, `sessions/:id/context`). What remains is the live case: a session
+  with no transcript import has no rows to chart. The sample buffer below is
+  for those.
 - **Next** — When selected, design a bounded sample buffer in the projection
   and determine its retention.
 - **Revisit when** — The context occupancy trajectory in
@@ -1221,6 +1243,19 @@ reproduction.
   the accompanying detail, so `--json` consumers branch on it rather than on flag
   combinations.
 
+#### Service CLI tests fail on Node 26
+- **What**: the service-CLI tests in `tests/launchd-service.test.ts` and
+  `tests/systemd-service.test.ts` collect output with a single
+  `PassThrough.read()`. On Node 26 that call returns only the first buffered
+  chunk, and `writeStdout` writes the trailing newline as a second chunk. Both
+  tests then fail, for example `'Started the AgentMonitor service.'` against
+  the expected text plus `\n`.
+- **Why or evidence**: reproduced on 2026-12-16 with Node v26.13.1. The same
+  two-write `PassThrough` returns `"a"` on Node 26 and `"a\n"` on 24.24.0. CI
+  and `.nvmrc` pin 24.24.0, but `engines` allows `>=22.22.0`.
+- **Next**: drain the stream (read until `null`, or collect `data` chunks) in
+  both helpers.
+
 ### Frontend testing
 
 #### Cover component behavior (mount + reactivity)
@@ -1231,6 +1266,17 @@ reproduction.
   where a component holds real logic rather than markup over tested helpers.
 - **Revisit when** — A component-local interaction or reactive timing defect
   needs a focused regression check. Try the existing Svelte/Vitest setup first.
+
+#### The edited-file cap test runs at the edge of Vitest's 5 s timeout
+- **What**: `caps the sessions it tracks, dropping the least recently edited`
+  (`frontend/src/lib/stores/monitor.svelte.test.ts`) feeds
+  `EDITED_FILE_SESSION_CAP + 1` sessions through the store one event at a time.
+- **Why or evidence**: on 2026-12-16 it took 0.8 s in CI on `main`. On a
+  local macOS host it took 5.1–6.8 s: every run on Node 24.24.0 timed out,
+  and Node 26 passed when run alone. Its 34 sibling tests are unaffected.
+- **Next**: profile the per-event cost of `handleEventForSession` at that
+  session count. Shrink the fixture if the store exposes a smaller cap seam, or
+  give the test an explicit timeout if the cost is inherent.
 
 #### Frontend pure-module tests are split across two runners
 - **What**: most `frontend/src/lib` helper tests (`frontier-geometry`, chart

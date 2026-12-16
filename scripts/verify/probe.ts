@@ -125,6 +125,18 @@ export const probes = [
     deadline_ms: 900_000,
   },
   {
+    id: 'layout',
+    target: 'snapshot',
+    description: 'Column balance: run the compiled app on a snapshot, open every page in a browser at desktop widths, and compare the heights of each layout marked `data-balanced-columns`. A layout whose shortest column is under four fifths of its tallest is listed as uneven. The CLI exits 1 on an uneven layout, a page that failed to load or had a read fail, or no measured layout at all',
+    limits: [
+      'Writes only to a snapshot made by this CLI: the app runs its startup migrations there',
+      'Measures only layouts that carry `data-balanced-columns`, with the store\'s data in the default or given date range; another range, project or agent filter can change a panel\'s height',
+      'A layout whose columns stack at the measured width is reported but not judged',
+      'Does not open Insights, which the app shows only with a provider key, or a single session, trace or benchmark',
+    ],
+    deadline_ms: 300_000,
+  },
+  {
     id: 'readers',
     target: 'snapshot',
     description: 'Reader differential: copy a read-only snapshot (--db), run the compiled app of this checkout on the copy, and record a digest of every item the live items API serves, every page walk, trace-quality reads, trace summaries before and after a rebuild, analytics over the snapshot\'s full date range, per-session Git and friction, CLI formatter samples, and maintenance previews. Compare two runs with `verify readers-compare`',
@@ -184,7 +196,7 @@ export const probes = [
 export type ProbeId = typeof probes[number]['id'];
 
 /** Probes that run the compiled app, and so its startup migrations, on a snapshot. */
-const drivesApp = (id: ProbeId) => id === 'plans' || id === 'hotspots';
+const drivesApp = (id: ProbeId) => id === 'plans' || id === 'hotspots' || id === 'layout';
 
 export function probeById(id: string) {
   const probe = probes.find(entry => entry.id === id);
@@ -396,6 +408,8 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     if (probe.id === 'ingestion' && process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS !== undefined) {
       env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS = process.env.AGENTMONITOR_SYNC_EXCLUDE_PATTERNS;
     }
+    // WHY: The layout probe launches a browser, and CI names its pinned Chrome in this variable.
+    if (probe.id === 'layout' && process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH) env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH = process.env.PLAYWRIGHT_CHROME_EXECUTABLE_PATH;
     if ((probe.id === 'resync' || drivesApp(probe.id)) && target) env.AGENTMONITOR_DB_PATH = target.path;
     if (probe.id === 'readers') env.AGENTMONITOR_DB_PATH = readersCopy;
     if (probe.id === 'pipelines') {

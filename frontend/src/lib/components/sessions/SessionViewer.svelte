@@ -5,6 +5,7 @@
     fetchMessages,
     fetchSessionActivity,
     fetchSessionChildren,
+    fetchSessionContext,
     fetchSessionFriction,
     fetchSessionGitActivity,
     type BrowsingSession,
@@ -13,6 +14,7 @@
     type Message,
     type SessionActivity,
     type SessionActivityBucket,
+    type SessionContextSeries,
   } from '../../api/client';
   import { timeAgo, agentHexColor, agentDisplayName, formatTimeOfDay } from '../../format';
   import { getMessagePreviewText, sessionTitle } from '../../session-text';
@@ -24,10 +26,12 @@
   import { pins } from '../../stores/pins.svelte';
   import { latestRequest } from '../../stores/latest-request';
   import ActivityMinimap from './ActivityMinimap.svelte';
+  import SessionContext from './SessionContext.svelte';
   import MessageBlock from './MessageBlock.svelte';
   import { agentSessionFor, runHolding, transcriptRows } from '../../inter-agent';
-  import { Badge, Button, EmptyState, Select } from '../ui';
+  import { Badge, Button, DisclosureGlyph, EmptyState, Select } from '../ui';
   import TraceDrillInLink from '../trace-quality/TraceDrillInLink.svelte';
+  import { jumpScrollBehavior } from '../../motion';
 
   interface Props {
     sessionId: string;
@@ -42,6 +46,7 @@
   let messages = $state<Message[]>([]);
   let children = $state<BrowsingSession[]>([]);
   let frictionSignals = $state<FrictionSignal[]>([]);
+  let contextSeries = $state<SessionContextSeries | null>(null);
   let git = $state<SessionGitActivity>({ commits: [], pull_requests: [] });
   let totalMessages = $state(0);
   let loading = $state(true);
@@ -215,7 +220,7 @@
     if (!targetEl) return;
 
     markHighlightedOrdinal(resolvedOrdinal);
-    targetEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    targetEl.scrollIntoView({ block: 'center', behavior: jumpScrollBehavior() });
     activeBucketIndex = findBucketIndexForOrdinal(resolvedOrdinal);
     scheduleActiveBucketSync();
   }
@@ -262,11 +267,12 @@
     activityError = null;
     activity = null;
     frictionSignals = [];
+    contextSeries = null;
     git = { commits: [], pull_requests: [] };
     activeBucketIndex = null;
     markHighlightedOrdinal(null);
     try {
-      const [sess, msgs, kids, activityData, friction, gitActivity] = await Promise.all([
+      const [sess, msgs, kids, activityData, friction, gitActivity, context] = await Promise.all([
         fetchBrowsingSession(sessionId),
         fetchMessages(sessionId, initialMessageOrdinal != null
           ? { around_ordinal: initialMessageOrdinal, limit: PAGE_SIZE }
@@ -287,6 +293,10 @@
           console.error('Failed to load session git activity:', err);
           return { commits: [], pull_requests: [] };
         }),
+        fetchSessionContext(sessionId).catch((err) => {
+          console.error('Failed to load session context:', err);
+          return null;
+        }),
       ]);
       session = sess;
       messages = msgs.data;
@@ -294,6 +304,7 @@
       children = kids.data;
       activity = activityData;
       frictionSignals = friction.signals;
+      contextSeries = context;
       git = gitActivity;
       try {
         await pins.loadSession(sessionId);
@@ -470,6 +481,10 @@
     </div>
   {/if}
 
+  {#if session && contextSeries}
+    <SessionContext series={contextSeries} signals={frictionSignals} onselect={(ordinal) => void jumpToOrdinal(ordinal)} />
+  {/if}
+
   {#if children.length > 0}
     <div class="border-b border-line px-4 sm:px-6 py-2 flex flex-wrap items-center gap-1.5 text-meta text-text-faint">
       <span class="mr-1">Subagents:</span>
@@ -564,7 +579,7 @@
                     aria-expanded={expandedRuns[runId] ?? false}
                     onclick={() => (expandedRuns = { ...expandedRuns, [runId]: !expandedRuns[runId] })}
                   >
-                    <span>{expandedRuns[runId] ? '▾' : '▸'}</span>
+                    <DisclosureGlyph open={expandedRuns[runId] ?? false} />
                     <span>
                       {row.messages.length} encrypted {row.messages.length === 1 ? 'message' : 'messages'}
                       from <span class="font-mono">{row.agents.join(', ')}</span>

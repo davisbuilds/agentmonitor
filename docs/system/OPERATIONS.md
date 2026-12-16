@@ -1400,6 +1400,33 @@ finished. There is no promised OS retention interval or automatic disk quota.
 Runs have a two-minute deadline; a hard-killed runner may leave its host until
 the one-hour expiry. Startup failure logs remain at the path in the error.
 
+### Browser interaction checks
+
+The `e2e/ui-*.spec.ts` Playwright specs drive the built `/app/` (`frontend/dist`) in
+Chrome and assert how an interaction behaves, not only what it shows. The server
+side runs from source. Each file seeds its own temporary database through
+`e2e/isolated-db.ts` (which also moves the hook and execution spools there),
+serves it with `createApp()` on an OS-assigned loopback port, waits for its fixture to render, and removes the directory afterwards. They
+never touch the installed service, its database, or port 3141.
+
+```bash
+pnpm build
+pnpm exec playwright test --project=chromium e2e/ui-*.spec.ts
+```
+
+| Behavior | Entry point | Spec | Expected outcome |
+| --- | --- | --- | --- |
+| Popover opens from its trigger | Monitor: Tokens breakdown (left), Quota (right) | `ui-motion` | `transform-origin` is the trigger-side top corner; `opacity` and `scale` transition from `0`/`0.95` over 140ms with the ease-out curve |
+| Reduced motion | Same popover with `prefers-reduced-motion: reduce` | `ui-motion` | The panel opens at rest and `document.getAnimations()` is empty |
+| Disclosure turns and reverses | Sessions viewer: a message's Thinking toggle | `ui-motion` | One glyph node rotates to 90deg; a second click mid-turn reverses from its current angle; `aria-expanded` follows |
+| Small controls have 24px targets | Analytics `ⓘ`; Monitor status dot and Tokens; viewer coverage button | `ui-hit-targets` | Every edge and corner point of the 24px box centred on the control hits it; the `ⓘ` still draws 20px and opens from a click 1.5px outside it |
+| Activity map has no dead gaps | Sessions viewer at desktop width | `ui-hit-targets` | The midpoint between two drawn bars hits one of the two bucket buttons |
+| Search accepts what people type | Sessions search box; the jump palette | `ui-search-input` | A hyphenated file name, a branch name and an unmatched quote each return their match and no syntax error |
+
+Timing assertions read the page's own animations one frame after a click made
+inside the page, so they do not depend on automation latency. Each check fails on
+a build without the behavior; rebuild before rerunning after a source change.
+
 ### Probing the installed service
 
 `pnpm --silent verify probe <name> --json` investigates the real install rather
@@ -1419,6 +1446,7 @@ pnpm --silent verify probe snapshot --json                   # disposable copy f
 pnpm --silent verify probe resync <transcript.jsonl> [--db <snapshot>] --json
 pnpm --silent verify probe plans --db <snapshot> --index-sql 'CREATE INDEX ...' --json  # index impact
 pnpm --silent verify probe hotspots --db <snapshot> --json   # slowest reads behind the routes
+pnpm --silent verify probe layout --db <snapshot> --json     # column heights of each page's panel layout
 pnpm --silent verify probe reclaim --json                    # what database compact would free
 pnpm --silent verify probe index-audit --json                # which events indexes statements still need
 pnpm --silent verify probe readers --db <snapshot-file> --json  # digests of what every payload reader serves
@@ -1529,6 +1557,24 @@ filters, so every match costs a table lookup), `row_lookups`, `temp_btree`, and
 `full_scan`. The hints rank what to look at; they are not verdicts. Run it after an
 index or query change, and when a route is slow but its own statements look fast in
 isolation. The same snapshot and route-list limits as `plans` apply.
+
+`layout` checks that a page's side-by-side columns of panels stay about the same
+height. It runs the compiled app on a snapshot, opens Monitor, Sessions, each
+Analytics view except Insights, and Benchmarks in a browser at 1440 and 1920 px,
+waits until no read is in flight and three measurements agree, and measures every
+grid marked `data-balanced-columns`: each column's height and each panel's. A
+layout whose shortest column is under four fifths of its tallest is listed under
+`measurements.uneven`. The CLI exits 1 on an uneven layout, on a page that did
+not settle or had a read fail (`measurements.unmeasured_pages`, with the reason
+in `observations.failed_pages`: a panel whose read failed renders a short error
+block, not itself), and when it measured no layout at all, and names each under
+`errors`. `observations.layouts` holds every
+measurement, so the panel to move is visible. Panel heights depend on the data:
+run it on a snapshot of a real store, at the default range (no `--from`/`--to`),
+after adding, removing, moving or resizing a panel on a marked page. A fixture
+store shows whether the probe works, not whether the layout is even. A grid
+without the marker is not measured; DESIGN.md → Layout language says which
+grids carry it.
 
 Both probes report `attempted_routes`, HTTP failures in `failed_routes` (`-1`
 means the request failed without a response), and an explicit `coverage` summary.

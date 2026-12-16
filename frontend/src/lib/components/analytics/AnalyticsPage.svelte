@@ -36,11 +36,12 @@
 <main class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
   <OverviewHeadlines />
 
-  <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+  <div class="grid grid-cols-1 gap-4 xl:grid-cols-12" data-balanced-columns="Overview">
     <div class="space-y-4 xl:col-span-7">
       <ActivityTimeline />
       <DelegatedWork />
       <ProjectBreakdown />
+      <ToolUsage />
       <HourOfWeekHeatmap />
     </div>
 
@@ -48,7 +49,6 @@
       <SessionDepth />
       <ContextSize />
       <SessionFriction />
-      <ToolUsage />
       <AgentComparison />
     </div>
   </div>
