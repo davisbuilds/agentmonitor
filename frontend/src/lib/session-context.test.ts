@@ -24,7 +24,7 @@ describe('session context chart', () => {
       { date: '4', segments: [{ key: 'context', value: 60_000, color: 'grey' }] },
     ]);
     expect([...result.ordinals]).toEqual([['0', 0], ['4', 40]]);
-    expect([...result.labels.values()]).toEqual(['Request 1: 40K tokens', 'Requests 2–4: largest 90K tokens', 'Request 5: 60K tokens']);
+    expect([...result.labels.values()]).toEqual(['Request 1: 40K tokens', 'Requests 2–4: largest 90K tokens. No stored message to open', 'Request 5: 60K tokens']);
     expect(result.summary).toBe('5 requests · start-up 40K · peak 90K');
     expect([result.hasCompaction, result.hasFriction, result.markers.size]).toEqual([false, false, 0]);
   });

@@ -206,7 +206,8 @@ product never substitutes a misleading `0%` for missing evidence.
   compaction's own request are left out) and groups a long session into at most
   90 bars, each its run's largest request. A square marks the bar a recorded
   compaction follows, and a diamond the bar holding a friction signal. A bar
-  opens the transcript at the latest message before its first request. The
+  opens the transcript at the latest message before its first request; a bar
+  older than the session's first stored message says it has none to open. The
   strip folds to its summary line (requests, start-up, peak, compactions) and
   stays folded across sessions. A compaction the transcript does not record
   shows only as the drop. `amon sessions context <id> --json` returns the

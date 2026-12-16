@@ -38,7 +38,7 @@ export function sessionContextChart(
   const labels = new Map<string, string>();
   for (const bucket of series.buckets) {
     if (bucket.ordinal !== null) ordinals.set(key(bucket), bucket.ordinal);
-    labels.set(key(bucket), `${requestRange(bucket)}: ${bucket.requests === 1 ? '' : 'largest '}${tokens(bucket.max_tokens)} tokens`);
+    labels.set(key(bucket), `${requestRange(bucket)}: ${bucket.requests === 1 ? '' : 'largest '}${tokens(bucket.max_tokens)} tokens${bucket.ordinal === null ? '. No stored message to open' : ''}`);
     if (bucket.compactions > 0) {
       mark(bucket, { shape: 'square', label: bucket.compactions === 1 ? 'A compaction follows' : `${bucket.compactions} compactions follow` });
     }
