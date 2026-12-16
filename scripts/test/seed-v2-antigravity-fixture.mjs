@@ -1,15 +1,45 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 
-const homeDir = process.env.HOME;
+const rawAntigravityDir = process.env.AGENTMONITOR_ANTIGRAVITY_DIR;
 
-if (!homeDir) {
-  throw new Error('HOME is required for seed-v2-antigravity-fixture');
+if (!rawAntigravityDir) {
+  throw new Error('AGENTMONITOR_ANTIGRAVITY_DIR must be set to a disposable directory under os.tmpdir()');
 }
 
-const antigravityDir = process.env.AGENTMONITOR_ANTIGRAVITY_DIR
-  ?? path.join(homeDir, '.gemini', 'antigravity-cli');
+const resolvedTmpRoot = fs.realpathSync(os.tmpdir());
+
+function isWithinDir(parentDir, targetPath) {
+  const rel = path.relative(parentDir, targetPath);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function resolveExistingAncestor(targetPath) {
+  let current = path.resolve(targetPath);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return fs.realpathSync(current);
+}
+
+function assertDisposablePath(targetPath) {
+  const resolved = fs.realpathSync(targetPath);
+  if (!isWithinDir(resolvedTmpRoot, resolved)) {
+    throw new Error(`Refusing to modify non-temporary fixture path: ${resolved}`);
+  }
+  return resolved;
+}
+
+const existingAncestor = resolveExistingAncestor(rawAntigravityDir);
+if (existingAncestor !== resolvedTmpRoot && !isWithinDir(resolvedTmpRoot, existingAncestor)) {
+  throw new Error(`Refusing to create non-temporary fixture directory: ${path.resolve(rawAntigravityDir)}`);
+}
+fs.mkdirSync(rawAntigravityDir, { recursive: true });
+const antigravityDir = assertDisposablePath(rawAntigravityDir);
 
 const parentSessionId = 'a1111111-1111-4111-8111-111111111111';
 const childSessionId = 'b2222222-2222-4222-8222-222222222222';
@@ -80,6 +110,7 @@ function writeConversationDb(dbPath, { steps, generations }) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
   try {
+    assertDisposablePath(db.name);
     db.exec('CREATE TABLE IF NOT EXISTS steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
     db.exec('CREATE TABLE IF NOT EXISTS gen_metadata(idx INTEGER, data BLOB);');
     db.exec('DELETE FROM steps; DELETE FROM gen_metadata;');
@@ -233,6 +264,7 @@ const summaryDbPath = path.join(antigravityDir, 'conversation_summaries.db');
 fs.mkdirSync(path.dirname(summaryDbPath), { recursive: true });
 const summaryDb = new Database(summaryDbPath);
 try {
+  assertDisposablePath(summaryDb.name);
   summaryDb.exec(`
     CREATE TABLE IF NOT EXISTS conversation_summaries (
       conversation_id TEXT PRIMARY KEY,
@@ -244,9 +276,8 @@ try {
       agent_name TEXT NOT NULL DEFAULT ''
     );
   `);
-  summaryDb.exec('DELETE FROM conversation_summaries;');
   const insertSummary = summaryDb.prepare(`
-    INSERT INTO conversation_summaries (
+    INSERT OR REPLACE INTO conversation_summaries (
       conversation_id, title, preview, workspace_uris,
       parent_conversation_id, nesting_depth, agent_name
     ) VALUES (?, ?, ?, ?, ?, ?, ?)
