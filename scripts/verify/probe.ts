@@ -8,7 +8,7 @@ import { provenance, repoRoot, writeJson } from './session.js';
 import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
 import { defaultDbPath } from '../../src/db-path.js';
-import { resolveAntigravityDir, resolveClaudeDir } from '../../src/history-roots.js';
+import { resolveAntigravityDirs, resolveClaudeDir } from '../../src/history-roots.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -227,6 +227,7 @@ export interface ProbeOptions {
   claudeDir?: string;
   codexHome?: string;
   antigravityDir?: string;
+  antigravityDirs?: string[];
   excludePatterns?: string[];
   convertCopy?: string;
   signal?: AbortSignal;
@@ -343,12 +344,20 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
   const absolute = (value: string) => path.resolve(value === '~' ? os.homedir()
     : value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value);
   if ((probe.id === 'index-audit' || probe.id === 'pipelines') && options.corpus) options = { ...options, corpus: options.corpus.map(absolute) };
-  if (probe.id === 'ingestion') options = {
-    ...options,
-    claudeDir: absolute(options.claudeDir ?? resolveClaudeDir()),
-    codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
-    antigravityDir: absolute(options.antigravityDir ?? resolveAntigravityDir()),
-  };
+  if (probe.id === 'ingestion') {
+    const antigravityDirs = options.antigravityDir !== undefined
+      ? [absolute(options.antigravityDir)]
+      : options.antigravityDirs !== undefined
+        ? [...new Set(options.antigravityDirs.map(absolute))]
+        : resolveAntigravityDirs().map(absolute);
+    options = {
+      ...options,
+      claudeDir: absolute(options.claudeDir ?? resolveClaudeDir()),
+      codexHome: absolute(options.codexHome ?? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
+      antigravityDir: antigravityDirs[0],
+      ...(antigravityDirs.length > 1 ? { antigravityDirs } : {}),
+    };
+  }
   const result = {
     schema_version: 1,
     kind: 'probe',

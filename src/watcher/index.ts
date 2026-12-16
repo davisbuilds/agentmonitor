@@ -1058,6 +1058,30 @@ export function hashAntigravityDb(filePath: string, options?: AntigravityHashOpt
   return hashAntigravityWatcher(filePath, options);
 }
 
+function deleteStaleAntigravityWatchedFiles(db: Database.Database, filePath: string, sessionId: string): void {
+  const suffixPosix = `/${sessionId}.db`;
+  const suffixWin = `\\${sessionId}.db`;
+  const exactName = `${sessionId}.db`;
+  db.prepare(`
+    DELETE FROM watched_files
+    WHERE file_path != ?
+      AND (
+        file_path = ?
+        OR (length(file_path) >= ? AND substr(file_path, -?) = ?)
+        OR (length(file_path) >= ? AND substr(file_path, -?) = ?)
+      )
+  `).run(
+    filePath,
+    exactName,
+    suffixPosix.length,
+    suffixPosix.length,
+    suffixPosix,
+    suffixWin.length,
+    suffixWin.length,
+    suffixWin,
+  );
+}
+
 export function syncAntigravitySessionFileDetailed(
   db: Database.Database,
   filePath: string,
@@ -1080,6 +1104,14 @@ export function syncAntigravitySessionFileDetailed(
     watcherHash = hashes.watcherHash;
     const importHash = hashes.importHash;
 
+    const sessionId = path.basename(filePath, '.db');
+    const previousSessionRow = db.prepare(
+      'SELECT file_path FROM browsing_sessions WHERE id = ?',
+    ).get(sessionId) as { file_path: string | null } | undefined;
+    const sessionPointsElsewhere = Boolean(
+      previousSessionRow?.file_path && previousSessionRow.file_path !== filePath,
+    );
+
     existing = getWatchedFileState(db, filePath);
     const existingImport = shouldImport ? getImportState(filePath, db) : undefined;
     const watchedVersionMismatch = hasWatcherParserUpgrade(existing, expectedWatcherVersion);
@@ -1087,6 +1119,7 @@ export function syncAntigravitySessionFileDetailed(
       && hasImportParserUpgrade(existingImport, expectedImportVersion!);
     const parserUpgrade = watchedVersionMismatch || importVersionMismatch;
     const watcherUpToDate = !options.force
+      && !sessionPointsElsewhere
       && existing !== undefined
       && existing.file_hash === watcherHash
       && existing.status !== 'error'
@@ -1098,7 +1131,6 @@ export function syncAntigravitySessionFileDetailed(
       && !importVersionMismatch
     );
 
-    const sessionId = path.basename(filePath, '.db');
     if (watcherUpToDate && importUpToDate) {
       updateVerifiedStamp(db, filePath, existing!, stamp);
       return { result: 'skipped' };
@@ -1154,10 +1186,11 @@ export function syncAntigravitySessionFileDetailed(
 
     if (rawParsed.messages.length === 0 && (!shouldImport || !hasEvents)) {
       const cleared = db.transaction(() => {
-        const didClear = (watchedVersionMismatch || existing?.status === 'parsed')
+        const didClear = (watchedVersionMismatch || existing?.status === 'parsed' || sessionPointsElsewhere)
           ? clearWatchedSessionProjection(db, sessionId)
           : false;
         upsertWatchedFile(db, filePath, watcherHash, stamp, 'skipped', expectedWatcherVersion);
+        deleteStaleAntigravityWatchedFiles(db, filePath, sessionId);
         return didClear;
       })();
       if (cleared) safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync', db);
@@ -1195,10 +1228,11 @@ export function syncAntigravitySessionFileDetailed(
         nextFidelity = rawParsed.metadata.fidelity === 'full' ? 'full' : 'summary';
         mode = rawParsed.metadata.integration_mode
           ?? (nextFidelity === 'full' ? 'antigravity-transcript' : 'antigravity-sqlite');
-      } else if (watchedVersionMismatch || existing?.status === 'parsed') {
+      } else if (watchedVersionMismatch || existing?.status === 'parsed' || sessionPointsElsewhere) {
         clearWatchedSessionProjection(db, sessionId);
       }
       upsertWatchedFile(db, filePath, watcherHash, currentStamp, 'parsed', expectedWatcherVersion);
+      deleteStaleAntigravityWatchedFiles(db, filePath, sessionId);
       return { live: projection, integration_mode: mode, fidelity: nextFidelity };
     })();
     safelyMaintainTraceSummaryForSession(sessionId, 'antigravity session sync', db);
@@ -1229,11 +1263,21 @@ export function syncAntigravitySessionFileDetailed(
   }
 }
 
-export function discoverAntigravitySessionFiles(dir?: string, options: SyncOptions = {}): string[] {
-  return discoverAntigravityLogs(dir, { excludePatterns: options.excludePatterns });
+export function discoverAntigravitySessionFiles(
+  dir?: string | readonly string[],
+  options: SyncOptions = {},
+): string[] {
+  return discoverAntigravityLogs(dir, {
+    excludePatterns: options.excludePatterns,
+    sqliteReadOptions: options.sqliteReadOptions,
+  });
 }
 
-export function syncAllAntigravityFiles(db: Database.Database, dir?: string, options: SyncOptions = {}): SyncStats {
+export function syncAllAntigravityFiles(
+  db: Database.Database,
+  dir?: string | readonly string[],
+  options: SyncOptions = {},
+): SyncStats {
   const antigravitySummaryLoader = options.antigravitySummaryLoader ?? createAntigravitySummaryLoader(options.sqliteReadOptions);
   const sweepOptions = { ...options, antigravitySummaryLoader };
   return syncFiles(
@@ -1243,7 +1287,11 @@ export function syncAllAntigravityFiles(db: Database.Database, dir?: string, opt
   );
 }
 
-export function syncAllAntigravityFilesAsync(db: Database.Database, dir?: string, options: AsyncSyncOptions = {}): Promise<SyncStats> {
+export function syncAllAntigravityFilesAsync(
+  db: Database.Database,
+  dir?: string | readonly string[],
+  options: AsyncSyncOptions = {},
+): Promise<SyncStats> {
   const files = options.signal?.aborted ? [] : discoverAntigravitySessionFiles(dir, options);
   const antigravitySummaryLoader = options.antigravitySummaryLoader ?? createAntigravitySummaryLoader(options.sqliteReadOptions);
   const sweepOptions = { ...options, antigravitySummaryLoader };
@@ -1255,6 +1303,10 @@ export function syncAllAntigravityFilesAsync(db: Database.Database, dir?: string
   );
 }
 
-export function syncAllAntigravitySessions(db: Database.Database, dir?: string, options: SyncOptions = {}): SyncStats {
+export function syncAllAntigravitySessions(
+  db: Database.Database,
+  dir?: string | readonly string[],
+  options: SyncOptions = {},
+): SyncStats {
   return syncAllAntigravityFiles(db, dir, options);
 }

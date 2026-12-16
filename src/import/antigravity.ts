@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { config } from '../config.js';
-import { resolveAntigravityDir } from '../history-roots.js';
+import {
+  discoverAntigravityDbFiles,
+  type AntigravityDiscoveryOptions,
+} from './antigravity/roots.js';
 import type { EventType } from '../contracts/event-contract.js';
 import { insertEvent, markStatsDirty, resolveEventGitBranch, truncateEventMetadata, type EventRow } from '../db/queries.js';
 import { pricingRegistry, storedEventPricingInstant } from '../pricing/index.js';
 import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
-import { discoverDbFilesRecursive } from '../util/file-discovery.js';
 import type { ParsedImportEvent } from './claude-code.js';
 import { sameCost } from './codex-reconcile.js';
 import {
@@ -27,16 +29,11 @@ import {
 
 const AGENT_TYPE = 'antigravity';
 
-function antigravityHome(dir?: string): string {
-  return dir ?? resolveAntigravityDir();
-}
-
 export function discoverAntigravityLogs(
-  dir?: string,
-  options?: { excludePatterns?: string[] },
+  dir?: string | readonly string[],
+  options?: AntigravityDiscoveryOptions,
 ): string[] {
-  const root = path.join(antigravityHome(dir), 'conversations');
-  return discoverDbFilesRecursive(root, { excludePatterns: options?.excludePatterns });
+  return discoverAntigravityDbFiles(dir, options);
 }
 
 export function hashFile(filePath: string, options?: AntigravityHashOptions): string {
@@ -636,6 +633,32 @@ function safeFileSize(filePath: string): number {
   }
 }
 
+function deleteStaleAntigravityImportState(db: Database.Database, filePath: string): void {
+  const sessionId = path.basename(filePath, '.db');
+  const suffixPosix = `/${sessionId}.db`;
+  const suffixWin = `\\${sessionId}.db`;
+  const exactName = `${sessionId}.db`;
+  db.prepare(`
+    DELETE FROM import_state
+    WHERE source = 'antigravity'
+      AND file_path != ?
+      AND (
+        file_path = ?
+        OR (length(file_path) >= ? AND substr(file_path, -?) = ?)
+        OR (length(file_path) >= ? AND substr(file_path, -?) = ?)
+      )
+  `).run(
+    filePath,
+    exactName,
+    suffixPosix.length,
+    suffixPosix.length,
+    suffixPosix,
+    suffixWin.length,
+    suffixWin.length,
+    suffixWin,
+  );
+}
+
 export function upsertAntigravityImportState(
   db: Database.Database,
   filePath: string,
@@ -654,6 +677,7 @@ export function upsertAntigravityImportState(
       imported_at = datetime('now'),
       parser_version = excluded.parser_version
   `).run(filePath, fileHash, safeFileSize(filePath), eventsImported, parserVersion);
+  deleteStaleAntigravityImportState(db, filePath);
 }
 
 export function antigravityRowMatches(

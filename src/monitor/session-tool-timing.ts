@@ -4,7 +4,9 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { config } from '../config.js';
 import { getToolTimingSession } from '../db/v2-queries.js';
-import { resolveAntigravityDir } from '../history-roots.js';
+import { resolveAntigravityDirs } from '../history-roots.js';
+import { resolveWinningAntigravityDbForSession } from '../import/antigravity/roots.js';
+import { LIVE_SQLITE_READ_OPTIONS } from '../import/antigravity/sqlite.js';
 import { resolveAntigravityTranscriptPath } from '../parser/antigravity-transcript.js';
 import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
 import { shouldExcludePath } from '../util/path-excludes.js';
@@ -85,13 +87,20 @@ function sessionFiles(session: NonNullable<ReturnType<typeof getToolTimingSessio
       }
       return { selection: 'monitor_index' as const, files: [], antigravityDbPath: session.file_path };
     }
-    const antigravityHome = resolveAntigravityDir();
-    const defaultDb = path.join(antigravityHome, 'conversations', `${session.session_id}.db`);
-    if (fs.existsSync(defaultDb)) {
-      const transcript = resolveAntigravityTranscriptPath(defaultDb, session.session_id);
+    const winningDb = resolveWinningAntigravityDbForSession(
+      session.session_id,
+      resolveAntigravityDirs(),
+      {
+        excludePatterns: config.sync.excludePatterns,
+        sqliteReadOptions: LIVE_SQLITE_READ_OPTIONS,
+      },
+    );
+    if (winningDb) {
+      const transcript = resolveAntigravityTranscriptPath(winningDb, session.session_id);
       if (fs.existsSync(transcript)) {
-        return { selection: 'filename' as const, files: [transcript], antigravityDbPath: defaultDb };
+        return { selection: 'filename' as const, files: [transcript], antigravityDbPath: winningDb };
       }
+      return { selection: 'filename' as const, files: [], antigravityDbPath: winningDb };
     }
     return { selection: 'filename' as const, files: [] };
   }

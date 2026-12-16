@@ -16,6 +16,7 @@ export interface HarnessRootOverrides {
   codexDir?: string;
   codexHome?: string;
   antigravityDir?: string;
+  antigravityDirs?: readonly string[];
 }
 
 export interface HarnessDiscoveryOptions extends HarnessRootOverrides {
@@ -50,6 +51,7 @@ export interface HarnessAsyncSyncOptions extends HarnessSyncOptions {
 
 export interface HarnessWatchContext {
   rootDir: string;
+  rootDirs?: readonly string[];
   excludePatterns: string[];
   onFileChange: (filePath: string) => void;
   onLateAttachSweep?: () => void;
@@ -84,6 +86,7 @@ export interface HarnessAdapter {
   readonly defaultIntegrationMode: IntegrationMode;
   readonly defaultFidelity: ProjectionFidelity;
   resolveRootDir(overrides?: HarnessRootOverrides, runtimeConfig?: HarnessRuntimeConfig): string;
+  resolveRootDirs?(overrides?: HarnessRootOverrides, runtimeConfig?: HarnessRuntimeConfig): string[];
   discoverImportFiles(options?: HarnessDiscoveryOptions): string[];
   discoverSessionFiles(options?: HarnessDiscoveryOptions): string[];
   importAll(db: Database.Database, options?: HarnessImportOptions): ImportFileResult[];
