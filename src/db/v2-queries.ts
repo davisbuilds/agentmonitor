@@ -116,6 +116,7 @@ import { getProviderQuotas, getStatsForBroadcast, monitorUsageSql, sumMonitorUsa
 import {
   excludeBenchmarkUsageCondition,
   excludeOverlappingOtelUsageCondition,
+  hasReliableUsageTimestampCondition,
   overlappingOtelUsageCondition,
   usageMetricPresenceCondition,
 } from './usage-reconciliation.js';
@@ -311,7 +312,7 @@ const observedSessionsCte = `WITH browser AS (
   ), event_evidence AS (
     SELECT CASE WHEN agent_type = 'claude_code' THEN 'claude' ELSE agent_type END AS agent,
       session_id,
-      MIN(CASE WHEN client_timestamp IS NULL
+      MIN(CASE WHEN client_timestamp IS NULL AND (source IS NULL OR source != 'import')
         THEN strftime('%Y-%m-%dT%H:%M:%fZ', created_at)
         ELSE ${observedInstant('client_timestamp')} END) AS instant,
       MAX(CASE WHEN ${usageMetricPresenceCondition('events')} THEN 1 ELSE 0 END) AS has_usage
@@ -1063,7 +1064,26 @@ function encodeRelevanceCursor(cursor: RelevanceCursor): string {
   return Buffer.from(JSON.stringify(cursor), 'utf-8').toString('base64url');
 }
 
+/**
+ * Search message text. A query is read as FTS5 syntax first; when SQLite
+ * rejects it (a hyphenated name, an unmatched quote, a stray colon), each
+ * whitespace-separated word is matched literally instead.
+ */
 export function searchMessages(params: SearchParams): FtsSearchResult {
+  try {
+    return runMessageSearch(params, params.q);
+  } catch (err) {
+    const literal = literalMatchQuery(params.q);
+    if ((err as { code?: string }).code !== 'SQLITE_ERROR' || literal === params.q) throw err;
+    return runMessageSearch(params, literal);
+  }
+}
+
+function literalMatchQuery(q: string): string {
+  return q.trim().split(/\s+/).filter(Boolean).map(word => `"${word.replaceAll('"', '""')}"`).join(' ');
+}
+
+function runMessageSearch(params: SearchParams, match: string): FtsSearchResult {
   const db = getDb();
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
   const sort = params.sort === 'relevance' ? 'relevance' : 'recent';
@@ -1090,7 +1110,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
     JOIN browsing_sessions bs ON bs.id = m.session_id
     WHERE messages_fts MATCH ? ${joinFilter}
   `;
-  const total = (db.prepare(countSql).get(params.q, ...values) as CountResult).c;
+  const total = (db.prepare(countSql).get(match, ...values) as CountResult).c;
 
   if (sort === 'relevance') {
     const offsetCondition = cursorState
@@ -1126,7 +1146,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
     `;
 
     const rows = db.prepare(searchSql).all(
-      params.q, ...values, ...offsetValues, limit,
+      match, ...values, ...offsetValues, limit,
     ) as FtsSearchRow[];
 
     let cursor: string | undefined;
@@ -1172,7 +1192,7 @@ export function searchMessages(params: SearchParams): FtsSearchResult {
   `;
 
   const data = db.prepare(searchSql).all(
-    params.q, ...values, ...offsetValues, limit,
+    match, ...values, ...offsetValues, limit,
   ) as FtsSearchResult['data'];
 
   let cursor: string | undefined;
@@ -4778,19 +4798,24 @@ interface UsageFilterOptions {
    * agent index.
    */
   windowLeads?: boolean;
+  /**
+   * Exclude undated imported rows when a date window is active (default `true`).
+   * Only opt out for covering-index queries whose index omits `client_timestamp`.
+   */
+  requireReliableTimestamp?: boolean;
 }
 
 function buildUsageFilterState(params: UsageParams = {}, alias = 'e', options: UsageFilterOptions = {}): UsageFilterState {
   const conditions: string[] = [];
   const values: unknown[] = [];
   const timestampExpr = usageTimestampExpr(alias);
+  const windowed = Boolean(params.date_from || params.date_to);
 
   if (params.project) {
     conditions.push(`${usageProjectExpr(alias)} = ?`);
     values.push(params.project);
   }
   if (params.agent) {
-    const windowed = Boolean(params.date_from || params.date_to);
     conditions.push(`${options.windowLeads && windowed ? '+' : ''}${usageAgentExpr(alias)} = ?`);
     values.push(eventAgentType(params.agent));
   }
@@ -4801,6 +4826,9 @@ function buildUsageFilterState(params: UsageParams = {}, alias = 'e', options: U
   if (params.date_to) {
     conditions.push(`datetime(${timestampExpr}) < datetime(?)`);
     values.push(dateParamUpperExclusive(params.date_to));
+  }
+  if (windowed && options.requireReliableTimestamp !== false) {
+    conditions.push(hasReliableUsageTimestampCondition(alias));
   }
   // WHY: Benchmark sessions arrive through batch import and do not represent operator activity.
   if (!params.include_benchmark) {
@@ -5002,7 +5030,7 @@ export function usageRowsStatement(
       COALESCE(e.cache_write_tokens, 0) as cache_write_tokens,
       COALESCE(e.cache_write_1h_tokens, 0) as cache_write_1h_tokens,
       ${eventSpeedExpr(db, 'e')} as speed,
-      ${timestampExpr} as timestamp
+      CASE WHEN e.source = 'import' THEN e.client_timestamp ELSE ${timestampExpr} END as timestamp
     FROM events e
     WHERE ${usageWhere}
     ORDER BY ${timestampExpr} ASC, e.id ASC
@@ -5462,7 +5490,6 @@ export function getUsageSummary(
 ): UsageSummary {
   const row = usageRowsToSummaryValues(usageRows);
   const spanDays = usageRows.length > 0 ? rangeSpanDays(params, row.earliest, row.latest) : 0;
-  const safeActiveDays = Math.max(row.active_days, 1);
   const safeSessions = Math.max(row.total_sessions, 1);
   const cacheHitDenominator = row.total_input_tokens + row.total_cache_read_tokens + row.total_cache_write_tokens;
   let estimatedCacheSavingsUsd = 0;
@@ -5501,7 +5528,7 @@ export function getUsageSummary(
     total_sessions: row.total_sessions,
     active_days: row.total_usage_events > 0 ? row.active_days : 0,
     span_days: spanDays,
-    average_cost_per_active_day: row.total_usage_events > 0 ? roundMetric(row.total_cost_usd / safeActiveDays) : 0,
+    average_cost_per_active_day: row.active_days > 0 ? roundMetric(row.total_cost_usd / row.active_days) : 0,
     average_cost_per_session: row.total_sessions > 0 ? roundMetric(row.total_cost_usd / safeSessions) : 0,
     cache_hit_rate: cacheHitDenominator > 0 ? roundRate(row.total_cache_read_tokens / cacheHitDenominator) : 0,
     estimated_cache_savings_usd: roundCost(estimatedCacheSavingsUsd),
@@ -5699,7 +5726,8 @@ export function getUsageAgents(
 
 /** Every event (not only usage-bearing ones) of the given sessions inside the filter. */
 export function usageSessionEventCountStatement(ids: string[], params: UsageParams = {}): { sql: string; values: unknown[] } {
-  const filter = buildUsageFilterState(params, 'e');
+  // WHY: idx_events_session_window omits client_timestamp to stay covering; ids come from dated usageRows.
+  const filter = buildUsageFilterState(params, 'e', { requireReliableTimestamp: false });
   const where = [
     `e.session_id IN (${ids.map(() => '?').join(', ')})`,
     ...filter.conditions,
@@ -6472,6 +6500,7 @@ export function recentUnpricedUsageStatement(since: string, db = getDb()): { sql
       SELECT model, COUNT(*) AS usage_events, MAX(${eventTime}) AS last_seen
       FROM ${pendingCostEventsTable(db)}
       WHERE ${eventTime} >= datetime(?)
+        AND ${hasReliableUsageTimestampCondition()}
         AND cost_usd IS NULL
         AND model IS NOT NULL AND model <> ''
         AND (tokens_in > 0 OR tokens_out > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)

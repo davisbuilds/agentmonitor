@@ -30,7 +30,7 @@
     {#snippet trigger({ toggle, open })}
       <button
         type="button"
-        class="flex items-center gap-1 transition-colors hover:text-text"
+        class="hit-target flex items-center gap-1 transition-colors hover:text-text"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label="Tokens {formatNumber(totalTokens)}, show breakdown"

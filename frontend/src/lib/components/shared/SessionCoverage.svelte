@@ -54,7 +54,7 @@
     {#snippet trigger({ toggle, open })}
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-meta text-text-muted transition-colors hover:bg-surface-2 hover:text-text"
+        class="hit-target inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-meta text-text-muted transition-colors hover:bg-surface-2 hover:text-text"
         aria-haspopup="dialog"
         aria-expanded={open}
         onclick={toggle}
