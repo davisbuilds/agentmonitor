@@ -43,9 +43,11 @@ export interface PipelineCoverage {
   corpus_sessions: number;
   claude_sessions: number;
   codex_sessions: number;
+  antigravity_sessions: number;
   claude_files: number;
   codex_files: number;
   codex_archived_files: number;
+  antigravity_files: number;
   incremental_chunks: number;
   incremental_split_lines: number;
   steady_writes: number;
@@ -62,8 +64,10 @@ export interface RecordPipelinesDeps {
   getDb: () => Database.Database;
   closeDb: () => void;
   clearParseCheckpoints: () => void;
+  resetAntigravityHashCache?: () => void;
   claudeAdapter: HarnessAdapter;
   codexAdapter: HarnessAdapter;
+  antigravityAdapter?: HarnessAdapter;
   syncWatchedFileNow: (
     adapter: HarnessAdapter,
     filePath: string,
@@ -93,6 +97,18 @@ interface CorpusFile {
   relPath: string;
   compressed: boolean;
   archived: boolean;
+}
+
+interface AntigravityCorpusFile {
+  provider: 'antigravity';
+  sessionId: string;
+  srcDbPath: string;
+  workDbPath: string;
+  relPath: string;
+  srcTranscriptPath: string | null;
+  workTranscriptPath: string | null;
+  srcCompactTranscriptPath: string | null;
+  workCompactTranscriptPath: string | null;
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -132,15 +148,20 @@ function toPosixRel(root: string, target: string): string {
 function prepareCorpusManifest(sourceCorpusDir: string, workCorpusDir: string): {
   claudeDir: string;
   codexDir: string;
+  antigravityDir: string;
   claudeFiles: CorpusFile[];
   codexFiles: CorpusFile[];
   codexArchivedFiles: CorpusFile[];
+  antigravityFiles: AntigravityCorpusFile[];
+  antigravitySummarySrc: string | null;
   configSrc: string | null;
 } {
   const claudeDir = path.join(workCorpusDir, 'claude');
   const codexDir = path.join(workCorpusDir, 'codex');
+  const antigravityDir = path.join(workCorpusDir, 'antigravity');
   fs.mkdirSync(path.join(claudeDir, 'projects'), { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(codexDir, 'sessions'), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(antigravityDir, 'conversations'), { recursive: true, mode: 0o700 });
 
   const claudeFiles: CorpusFile[] = [];
   const srcClaude = path.join(sourceCorpusDir, 'claude');
@@ -214,7 +235,82 @@ function prepareCorpusManifest(sourceCorpusDir: string, workCorpusDir: string): 
     ? candidateConfig
     : null;
 
-  return { claudeDir, codexDir, claudeFiles, codexFiles, codexArchivedFiles, configSrc };
+  const antigravityFiles: AntigravityCorpusFile[] = [];
+  const srcAntigravity = path.join(sourceCorpusDir, 'antigravity');
+  if (fs.existsSync(srcAntigravity)) {
+    const srcConversations = path.join(srcAntigravity, 'conversations');
+    for (const srcDbPath of listFilesRecursive(srcConversations, name => name.endsWith('.db'))) {
+      const relUnderConversations = path.relative(srcConversations, srcDbPath);
+      const workDbPath = path.join(antigravityDir, 'conversations', relUnderConversations);
+      const sessionId = path.basename(srcDbPath, '.db');
+      const srcLogsDir = path.join(srcAntigravity, 'brain', sessionId, '.system_generated', 'logs');
+      const workLogsDir = path.join(antigravityDir, 'brain', sessionId, '.system_generated', 'logs');
+      const fullCandidate = path.join(srcLogsDir, 'transcript_full.jsonl');
+      const compactCandidate = path.join(srcLogsDir, 'transcript.jsonl');
+      const hasFull = fs.existsSync(fullCandidate) && fs.statSync(fullCandidate).isFile();
+      const hasCompact = fs.existsSync(compactCandidate) && fs.statSync(compactCandidate).isFile();
+      antigravityFiles.push({
+        provider: 'antigravity',
+        sessionId,
+        srcDbPath,
+        workDbPath,
+        relPath: toPosixRel(workCorpusDir, workDbPath),
+        srcTranscriptPath: hasFull ? fullCandidate : null,
+        workTranscriptPath: hasFull ? path.join(workLogsDir, 'transcript_full.jsonl') : null,
+        srcCompactTranscriptPath: hasCompact ? compactCandidate : null,
+        workCompactTranscriptPath: hasCompact ? path.join(workLogsDir, 'transcript.jsonl') : null,
+      });
+    }
+  }
+  antigravityFiles.sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+  const candidateSummary = path.join(srcAntigravity, 'conversation_summaries.db');
+  const antigravitySummarySrc = fs.existsSync(candidateSummary) && fs.statSync(candidateSummary).isFile()
+    ? candidateSummary
+    : null;
+
+  return {
+    claudeDir,
+    codexDir,
+    antigravityDir,
+    claudeFiles,
+    codexFiles,
+    codexArchivedFiles,
+    antigravityFiles,
+    antigravitySummarySrc,
+    configSrc,
+  };
+}
+
+function copyFilePinned(srcPath: string, dstPath: string, mtimeSec: number): void {
+  fs.mkdirSync(path.dirname(dstPath), { recursive: true, mode: 0o700 });
+  fs.copyFileSync(srcPath, dstPath);
+  fs.utimesSync(dstPath, mtimeSec, mtimeSec);
+}
+
+function copySqliteWithOptionalWal(srcDbPath: string, dstDbPath: string, mtimeSec: number): void {
+  copyFilePinned(srcDbPath, dstDbPath, mtimeSec);
+  const srcWal = `${srcDbPath}-wal`;
+  if (fs.existsSync(srcWal) && fs.statSync(srcWal).size > 0) {
+    copyFilePinned(srcWal, `${dstDbPath}-wal`, mtimeSec);
+  }
+}
+
+function populateAntigravitySummary(antigravityDir: string, summarySrc: string | null, mtimeSec: number): void {
+  if (!summarySrc) return;
+  copySqliteWithOptionalWal(summarySrc, path.join(antigravityDir, 'conversation_summaries.db'), mtimeSec);
+}
+
+function populateAntigravityFiles(files: readonly AntigravityCorpusFile[], mtimeSec: number): void {
+  for (const file of files) {
+    copySqliteWithOptionalWal(file.srcDbPath, file.workDbPath, mtimeSec);
+    if (file.srcTranscriptPath && file.workTranscriptPath) {
+      copyFilePinned(file.srcTranscriptPath, file.workTranscriptPath, mtimeSec);
+    }
+    if (file.srcCompactTranscriptPath && file.workCompactTranscriptPath) {
+      copyFilePinned(file.srcCompactTranscriptPath, file.workCompactTranscriptPath, mtimeSec);
+    }
+  }
 }
 
 function writeCodexConfig(codexDir: string, configSrc: string | null): void {
@@ -234,11 +330,17 @@ function populateFiles(files: readonly CorpusFile[], mtimeSec: number): void {
 
 function collectCorpusSessions(
   files: readonly CorpusFile[],
+  antigravityFiles: readonly AntigravityCorpusFile[],
   deps: RecordPipelinesDeps,
-): { all: Set<string>; claude: Set<string>; codex: Set<string> } {
+): { all: Set<string>; claude: Set<string>; codex: Set<string>; antigravity: Set<string> } {
   const all = new Set<string>();
   const claude = new Set<string>();
   const codex = new Set<string>();
+  const antigravity = new Set<string>();
+  for (const file of antigravityFiles) {
+    all.add(file.sessionId);
+    antigravity.add(file.sessionId);
+  }
   for (const file of files) {
     const base = deps.transcriptBaseName(file.workPath);
     const content = deps.readTranscriptFile(file.srcPath).toString('utf8');
@@ -280,7 +382,7 @@ function collectCorpusSessions(
       }
     }
   }
-  return { all, claude, codex };
+  return { all, claude, codex, antigravity };
 }
 
 function forEachBatch<T>(items: readonly T[], fn: (batch: readonly T[]) => void): void {
@@ -705,21 +807,32 @@ export function recordPipelines(options: RecordPipelinesOptions): {
   const manifest = prepareCorpusManifest(options.corpusDir, workCorpusDir);
   const activeFiles = [...manifest.claudeFiles, ...manifest.codexFiles];
   const allFiles = [...activeFiles, ...manifest.codexArchivedFiles];
-  if (activeFiles.length === 0) {
-    throw new Error(`Corpus ${options.corpusDir} has no Claude or Codex transcripts under claude/ or codex/sessions/`);
+  if (activeFiles.length === 0 && manifest.antigravityFiles.length === 0) {
+    throw new Error(`Corpus ${options.corpusDir} has no Claude, Codex, or Antigravity sessions under claude/, codex/sessions/, or antigravity/conversations/`);
+  }
+  if (manifest.antigravityFiles.length > 0 && !deps.antigravityAdapter) {
+    throw new Error('Corpus includes Antigravity sessions, but antigravityAdapter was not provided');
   }
 
-  const sessions = collectCorpusSessions(allFiles, deps);
+  const sessions = collectCorpusSessions(allFiles, manifest.antigravityFiles, deps);
   const sessionIdList = [...sessions.all].sort();
-  const workFilePaths = allFiles.map(file => path.resolve(file.workPath));
-  const workPathToRel = new Map(allFiles.map(file => [path.resolve(file.workPath), file.relPath]));
+  const workFilePaths = [
+    ...allFiles.map(file => path.resolve(file.workPath)),
+    ...manifest.antigravityFiles.map(file => path.resolve(file.workDbPath)),
+  ];
+  const workPathToRel = new Map<string, string>([
+    ...allFiles.map(file => [path.resolve(file.workPath), file.relPath] as const),
+    ...manifest.antigravityFiles.map(file => [path.resolve(file.workDbPath), file.relPath] as const),
+  ]);
   const fileKeyToRel = new Map(allFiles.map(file => [deps.fileSourceKey(file.workPath), file.relPath]));
 
   const previousCodexHome = process.env.CODEX_HOME;
+  const previousAntigravityDir = process.env.AGENTMONITOR_ANTIGRAVITY_DIR;
   const originalDateNow = Date.now;
   let fakeNow = FIXED_EPOCH_MS;
   Date.now = () => fakeNow;
   process.env.CODEX_HOME = manifest.codexDir;
+  process.env.AGENTMONITOR_ANTIGRAVITY_DIR = manifest.antigravityDir;
 
   const modeMs = { clean: 0, incremental: 0, steady: 0 } as Record<PipelineMode, number>;
   const rows = {} as PipelineTableCounts;
@@ -731,18 +844,27 @@ export function recordPipelines(options: RecordPipelinesOptions): {
   try {
     writeCodexConfig(manifest.codexDir, manifest.configSrc);
     populateFiles(allFiles, FIXED_FILE_MTIME_SEC);
+    populateAntigravitySummary(manifest.antigravityDir, manifest.antigravitySummarySrc, FIXED_FILE_MTIME_SEC);
+    populateAntigravityFiles(manifest.antigravityFiles, FIXED_FILE_MTIME_SEC);
 
     let start = performance.now();
     cloneDbFile(baselineDbPath, activeDbPath);
     deps.clearParseCheckpoints();
+    deps.resetAntigravityHashCache?.();
     deps.initSchema();
     let db = deps.getDb();
     clearCorpusState(db, activeDbPath, sessionIdList, workFilePaths);
 
     deps.claudeAdapter.syncAll(db, { claudeDir: manifest.claudeDir, excludePatterns: [] });
     deps.codexAdapter.syncAll(db, { codexHome: manifest.codexDir, excludePatterns: [] });
+    if (manifest.antigravityFiles.length > 0 && deps.antigravityAdapter) {
+      deps.antigravityAdapter.syncAll(db, { antigravityDir: manifest.antigravityDir, excludePatterns: [] });
+    }
     deps.claudeAdapter.importAll(db, { claudeDir: manifest.claudeDir, excludePatterns: [] });
     deps.codexAdapter.importAll(db, { codexHome: manifest.codexDir, codexDir: manifest.codexDir, excludePatterns: [] });
+    if (manifest.antigravityFiles.length > 0 && deps.antigravityAdapter) {
+      deps.antigravityAdapter.importAll(db, { antigravityDir: manifest.antigravityDir, excludePatterns: [] });
+    }
 
     rows.clean = dumpModeTables(
       db,
@@ -759,8 +881,14 @@ export function recordPipelines(options: RecordPipelinesOptions): {
     const beforeChanges = db.prepare('SELECT total_changes()').pluck().get() as number;
     deps.claudeAdapter.syncAll(db, { claudeDir: manifest.claudeDir, excludePatterns: [] });
     deps.codexAdapter.syncAll(db, { codexHome: manifest.codexDir, excludePatterns: [] });
+    if (manifest.antigravityFiles.length > 0 && deps.antigravityAdapter) {
+      deps.antigravityAdapter.syncAll(db, { antigravityDir: manifest.antigravityDir, excludePatterns: [] });
+    }
     deps.claudeAdapter.importAll(db, { claudeDir: manifest.claudeDir, excludePatterns: [] });
     deps.codexAdapter.importAll(db, { codexHome: manifest.codexDir, codexDir: manifest.codexDir, excludePatterns: [] });
+    if (manifest.antigravityFiles.length > 0 && deps.antigravityAdapter) {
+      deps.antigravityAdapter.importAll(db, { antigravityDir: manifest.antigravityDir, excludePatterns: [] });
+    }
     const afterChanges = db.prepare('SELECT total_changes()').pluck().get() as number;
     const steadyWrites = afterChanges - beforeChanges;
 
@@ -781,16 +909,21 @@ export function recordPipelines(options: RecordPipelinesOptions): {
     start = performance.now();
     cloneDbFile(baselineDbPath, activeDbPath);
     deps.clearParseCheckpoints();
+    deps.resetAntigravityHashCache?.();
     deps.initSchema();
     db = deps.getDb();
     clearCorpusState(db, activeDbPath, sessionIdList, workFilePaths);
 
     fs.rmSync(path.join(manifest.claudeDir, 'projects'), { recursive: true, force: true });
     fs.rmSync(path.join(manifest.codexDir, 'sessions'), { recursive: true, force: true });
+    fs.rmSync(path.join(manifest.antigravityDir, 'conversations'), { recursive: true, force: true });
+    fs.rmSync(path.join(manifest.antigravityDir, 'brain'), { recursive: true, force: true });
     fs.mkdirSync(path.join(manifest.claudeDir, 'projects'), { recursive: true, mode: 0o700 });
     fs.mkdirSync(path.join(manifest.codexDir, 'sessions'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(manifest.antigravityDir, 'conversations'), { recursive: true, mode: 0o700 });
     writeCodexConfig(manifest.codexDir, manifest.configSrc);
     populateFiles(manifest.codexArchivedFiles, FIXED_FILE_MTIME_SEC);
+    populateAntigravitySummary(manifest.antigravityDir, manifest.antigravitySummarySrc, FIXED_FILE_MTIME_SEC);
 
     fakeNow = FIXED_EPOCH_MS;
     const importScheduler = deps.createImportScheduler?.(() => fakeNow);
@@ -816,12 +949,55 @@ export function recordPipelines(options: RecordPipelinesOptions): {
           incrementalChunks++;
         }
       }
+
+      if (manifest.antigravityFiles.length > 0 && deps.antigravityAdapter) {
+        for (const file of manifest.antigravityFiles) {
+          copySqliteWithOptionalWal(file.srcDbPath, file.workDbPath, FIXED_FILE_MTIME_SEC);
+          const targetTranscriptSrc = file.srcTranscriptPath ?? file.srcCompactTranscriptPath;
+          const targetTranscriptWork = file.srcTranscriptPath ? file.workTranscriptPath : file.workCompactTranscriptPath;
+          if (file.srcTranscriptPath && file.srcCompactTranscriptPath && file.workCompactTranscriptPath) {
+            copyFilePinned(file.srcCompactTranscriptPath, file.workCompactTranscriptPath, FIXED_FILE_MTIME_SEC);
+          }
+          if (targetTranscriptSrc && targetTranscriptWork) {
+            const raw = fs.readFileSync(targetTranscriptSrc);
+            const { chunks, hasSplitLine } = splitTranscriptIntoChunks(raw, false);
+            if (hasSplitLine) incrementalSplitLines++;
+            fs.mkdirSync(path.dirname(targetTranscriptWork), { recursive: true, mode: 0o700 });
+            for (const [chunkIndex, chunk] of chunks.entries()) {
+              if (chunkIndex === 0) fs.writeFileSync(targetTranscriptWork, chunk);
+              else fs.appendFileSync(targetTranscriptWork, chunk);
+              const mtimeSec = FIXED_FILE_MTIME_SEC + 10 + chunkIndex;
+              fs.utimesSync(targetTranscriptWork, mtimeSec, mtimeSec);
+              fakeNow += CHUNK_CLOCK_STEP_MS;
+              deps.syncWatchedFileNow(
+                deps.antigravityAdapter,
+                file.workDbPath,
+                db,
+                importScheduler ? { importScheduler } : undefined,
+              );
+              incrementalChunks++;
+            }
+          } else {
+            fakeNow += CHUNK_CLOCK_STEP_MS;
+            deps.syncWatchedFileNow(
+              deps.antigravityAdapter,
+              file.workDbPath,
+              db,
+              importScheduler ? { importScheduler } : undefined,
+            );
+            incrementalChunks++;
+          }
+        }
+      }
     } finally {
       importScheduler?.stop();
     }
 
     deps.claudeAdapter.importAll(db, { claudeDir: manifest.claudeDir, excludePatterns: [] });
     deps.codexAdapter.importAll(db, { codexHome: manifest.codexDir, codexDir: manifest.codexDir, excludePatterns: [] });
+    if (manifest.antigravityFiles.length > 0 && deps.antigravityAdapter) {
+      deps.antigravityAdapter.importAll(db, { antigravityDir: manifest.antigravityDir, excludePatterns: [] });
+    }
 
     rows.incremental = dumpModeTables(
       db,
@@ -845,9 +1021,11 @@ export function recordPipelines(options: RecordPipelinesOptions): {
           corpus_sessions: sessions.all.size,
           claude_sessions: sessions.claude.size,
           codex_sessions: sessions.codex.size,
+          antigravity_sessions: sessions.antigravity.size,
           claude_files: manifest.claudeFiles.length,
           codex_files: manifest.codexFiles.length,
           codex_archived_files: manifest.codexArchivedFiles.length,
+          antigravity_files: manifest.antigravityFiles.length,
           incremental_chunks: incrementalChunks,
           incremental_split_lines: incrementalSplitLines,
           steady_writes: steadyWrites,
@@ -861,6 +1039,8 @@ export function recordPipelines(options: RecordPipelinesOptions): {
     Date.now = originalDateNow;
     if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = previousCodexHome;
+    if (previousAntigravityDir === undefined) delete process.env.AGENTMONITOR_ANTIGRAVITY_DIR;
+    else process.env.AGENTMONITOR_ANTIGRAVITY_DIR = previousAntigravityDir;
   }
 }
 
