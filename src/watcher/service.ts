@@ -44,6 +44,9 @@ export interface StartWatcherOptions {
 
 function sweepImportOptions(adapter: HarnessAdapter, db: Database.Database) {
   const scheduler = activeImportScheduler;
+  if (adapter.watcherImportsEvents) {
+    return scheduler?.isEnabled() ? { importParserVersion: adapter.importParserVersion } : {};
+  }
   if (!scheduler?.isEnabledFor(adapter.id)) return {};
   return {
     importParserVersion: adapter.importParserVersion,
@@ -71,12 +74,13 @@ export function syncWatchedFileNow(
 ): SyncSessionOutcome {
   const scheduler = options?.importScheduler !== undefined ? options.importScheduler : activeImportScheduler;
   const useScheduler = Boolean(scheduler?.isEnabledFor(adapter.id));
+  const importInWatcher = Boolean(adapter.watcherImportsEvents && scheduler?.isEnabled());
   const excludePatterns = options?.excludePatterns ?? config.sync.excludePatterns;
   const outcome = syncCoordinator.withFileSync(adapter.id, filePath, () => {
     const synced = adapter.syncFile(
       db,
       filePath,
-      useScheduler
+      useScheduler || importInWatcher
         ? { importParserVersion: adapter.importParserVersion, excludePatterns }
         : { excludePatterns },
     );
@@ -115,13 +119,18 @@ export function syncWatchedFileNow(
         reset: outcome.live.reset,
       });
     }
+  }
 
-    if (broadcaster.clientCount > 0) {
-      if (outcome.sessionStatus === 'active' && outcome.ingestedEvents?.length) {
-        for (const eventRow of outcome.ingestedEvents) {
-          broadcaster.broadcast('event', eventRow as unknown as Record<string, unknown>);
-        }
+  if (broadcaster.clientCount > 0) {
+    if (outcome.sessionStatus === 'active' && outcome.ingestedEvents?.length) {
+      for (const eventRow of outcome.ingestedEvents) {
+        broadcaster.broadcast('event', eventRow as unknown as Record<string, unknown>);
       }
+    }
+    if (outcome.result === 'parsed') {
+      const sessionId = outcome.session_id ?? adapter.sessionIdFromFilePath(filePath);
+      const integrationMode = outcome.integration_mode ?? adapter.defaultIntegrationMode;
+      const fidelity = outcome.fidelity ?? adapter.defaultFidelity;
       broadcaster.broadcast('session_update', {
         type: 'session_parsed',
         session_id: sessionId,
@@ -251,13 +260,14 @@ export async function startWatcher(
   if (stopping) await stopping;
   if (sweepController) return activeSweep;
   const schedulerEnabled = !options?.noImport && config.autoImportIntervalMinutes > 0;
+  const importEnabled = options?.importScheduler ? options.importScheduler.isEnabled() : schedulerEnabled;
   ensureParserUpgradeRollback(getDb(), HARNESS_ADAPTERS.map(adapter => ({
     files: adapter.discoverSessionFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
     parserVersion: adapter.watcherParserVersion,
     watchUpgradeActive: true,
     importFiles: adapter.discoverImportFiles({ ...overrides, excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
     importParserVersion: adapter.importParserVersion,
-    importUpgradeActive: schedulerEnabled || adapter.watcherImportsEvents,
+    importUpgradeActive: importEnabled,
   })));
   sweepController = new AbortController();
   const { signal } = sweepController;
