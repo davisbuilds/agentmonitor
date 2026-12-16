@@ -10,14 +10,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import Database from 'better-sqlite3';
 import { repoRoot, sessionPrefix, writeJson, type Session } from './session.js';
 
 const directory = fs.realpathSync(process.argv[2]);
 assert.equal(path.dirname(directory), fs.realpathSync(os.tmpdir()));
 assert.ok(path.basename(directory).startsWith(sessionPrefix));
-const startup = JSON.parse(fs.readFileSync(path.join(directory, 'startup.json'), 'utf8')) as Pick<Session, 'id' | 'provenance'>;
+const startup = JSON.parse(fs.readFileSync(path.join(directory, 'startup.json'), 'utf8')) as Pick<Session, 'id' | 'provenance'> & {
+  fixture?: 'default' | 'antigravity';
+};
+const includeAntigravity = startup.fixture === 'antigravity';
 const token = fs.readFileSync(path.join(directory, 'control-token'), 'utf8');
 const dbPath = path.join(directory, 'fixture.db');
 const claudeDir = path.join(directory, 'claude');
@@ -35,7 +39,8 @@ Object.assign(process.env, {
   AGENTMONITOR_PROJECTS_DIR: path.join(directory, 'projects'),
   AGENTMONITOR_EXECUTIONS_DIR: path.join(directory, 'executions'),
   AGENTMONITOR_SKILL_CATALOG_DIRS: path.join(directory, 'catalog'),
-  AGENTMONITOR_AUTO_IMPORT_MINUTES: '0',
+  // WHY: Antigravity fixture verification needs watcher event ingestion enabled without altering the default probe fixture.
+  AGENTMONITOR_AUTO_IMPORT_MINUTES: includeAntigravity ? '10' : '0',
   AGENTMONITOR_ENABLE_LIVE_TAB: 'true',
   AGENTMONITOR_TIMEZONE: 'UTC',
   AGENTMONITOR_USAGE_BUDGETS_PATH: path.join(directory, 'budgets.json'),
@@ -52,9 +57,77 @@ const { broadcaster } = await import(built('sse/emitter.js')) as typeof Sse;
 
 let application: Server | undefined;
 let controller: Server | undefined;
+let antigravityWriterDb: Database.Database | undefined;
 let session: Session | undefined;
 let expiry: NodeJS.Timeout | undefined;
 let closing: Promise<void> | undefined;
+
+function varint(n: number): number[] {
+  const out: number[] = [];
+  let big = n;
+  do {
+    let b = big & 0x7f;
+    big = Math.floor(big / 128);
+    if (big > 0) b |= 0x80;
+    out.push(b);
+  } while (big > 0);
+  return out;
+}
+const protoTag = (f: number, w: number) => varint((f << 3) | w);
+const protoVarint = (f: number, n: number) => [...protoTag(f, 0), ...varint(n)];
+const protoLen = (f: number, b: number[]) => [...protoTag(f, 2), ...varint(b.length), ...b];
+const protoStr = (f: number, s: string) => protoLen(f, [...Buffer.from(s, 'utf-8')]);
+
+interface AgrToolCall {
+  id: string;
+  name: string;
+  argsJson: string;
+}
+
+const agrToolCallBytes = (tc: AgrToolCall) => [
+  ...protoStr(1, tc.id),
+  ...protoStr(2, tc.name),
+  ...protoStr(3, tc.argsJson),
+];
+
+function agrStepBlob(options: { type: number; oneof: number; status?: number; plannerToolCalls?: AgrToolCall[] }): Buffer {
+  const payloadBytes = options.oneof === 20 && options.plannerToolCalls?.length
+    ? options.plannerToolCalls.flatMap(tc => protoLen(7, agrToolCallBytes(tc)))
+    : protoVarint(1, 1);
+  return Buffer.from([
+    ...protoVarint(1, options.type),
+    ...protoVarint(4, options.status ?? 3),
+    ...protoLen(5, protoVarint(1, 1)),
+    ...protoLen(options.oneof, payloadBytes),
+  ]);
+}
+
+function agrMetaBlob(secs: number, toolCall?: AgrToolCall): Buffer {
+  return Buffer.from([
+    ...protoLen(1, protoVarint(1, secs)),
+    ...(toolCall ? protoLen(4, agrToolCallBytes(toolCall)) : []),
+  ]);
+}
+
+function agrGenBlob(model: string, inp: number, out: number, cached: number, createdSecs: number): Buffer {
+  return Buffer.from(protoLen(1, [
+    ...protoStr(19, model),
+    ...protoLen(4, [
+      ...protoVarint(1, 1020),
+      ...protoVarint(2, inp),
+      ...protoVarint(3, out),
+      ...protoVarint(5, cached),
+      ...protoVarint(9, 0),
+      ...protoVarint(10, out),
+    ]),
+    ...protoLen(9, protoLen(4, protoVarint(1, createdSecs))),
+  ]));
+}
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
 function closeApplication() {
   if (closing) return closing;
   closing = (async () => {
@@ -65,6 +138,10 @@ function closeApplication() {
     try {
       if (expiry) clearTimeout(expiry);
       await stopWatcher();
+      if (antigravityWriterDb) {
+        antigravityWriterDb.close();
+        antigravityWriterDb = undefined;
+      }
       liveBroadcaster.closeAllClients();
       broadcaster.closeAllClients();
       if (application?.listening) {
@@ -118,6 +195,196 @@ try {
     message: { id: randomUUID(), role, content: [{ type: 'text', text }] },
   }) + '\n';
   fs.writeFileSync(transcript, message('user', 'Verify the live session') + message('assistant', 'Initial verification response'));
+
+  let antigravityState: {
+    id: string;
+    childId: string;
+    project: string;
+    title: string;
+    childTitle: string;
+    needle: string;
+    date: string;
+  } | null = null;
+  let advanceAntigravity: (() => { marker: string; sessionId: string; mainDbUnchanged: boolean; walBytes: number }) | null = null;
+
+  if (includeAntigravity) {
+    const agrId = randomUUID();
+    const agrChildId = randomUUID();
+    const agrProject = 'verify-antigravity';
+    const agrProjectPath = `/verification/${agrProject}`;
+    const agrTitle = 'Antigravity Live Verification Session';
+    const agrChildTitle = 'Antigravity Research Subagent';
+    const agrNeedle = 'VerifyAntigravityNeedle';
+    const agrBaseSecs = Math.floor(Date.now() / 1000) - 30;
+    const agrDate = new Date(agrBaseSecs * 1000).toISOString().slice(0, 10);
+    const agrIso = (offsetSecs: number) => new Date((agrBaseSecs + offsetSecs) * 1000).toISOString();
+    const agrConversationsDir = path.join(antigravityDir, 'conversations');
+    fs.mkdirSync(agrConversationsDir, { recursive: true });
+
+    const agrReadCall: AgrToolCall = {
+      id: 'call_verify_agr_read',
+      name: 'read_file',
+      argsJson: JSON.stringify({ Path: `${agrProjectPath}/README.md` }),
+    };
+    const agrSubagentCall: AgrToolCall = {
+      id: 'call_verify_agr_subagent',
+      name: 'invoke_subagent',
+      argsJson: JSON.stringify({ Role: agrChildTitle, TypeName: 'research', Prompt: `Inspect ${agrNeedle} details` }),
+    };
+
+    const agrDbPath = path.join(agrConversationsDir, `${agrId}.db`);
+    antigravityWriterDb = new Database(agrDbPath);
+    antigravityWriterDb.pragma('journal_mode = WAL');
+    antigravityWriterDb.pragma('wal_autocheckpoint = 0');
+    antigravityWriterDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+    antigravityWriterDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+    const insAgrStep = antigravityWriterDb.prepare(
+      'INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)',
+    );
+    const insAgrGen = antigravityWriterDb.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)');
+    insAgrStep.run(0, 14, 3, agrStepBlob({ type: 14, oneof: 19 }), agrMetaBlob(agrBaseSecs));
+    insAgrStep.run(1, 15, 3, agrStepBlob({ type: 15, oneof: 20, plannerToolCalls: [agrReadCall, agrSubagentCall] }), agrMetaBlob(agrBaseSecs + 4));
+    insAgrStep.run(2, 132, 3, agrStepBlob({ type: 132, oneof: 140 }), agrMetaBlob(agrBaseSecs + 8, agrReadCall));
+    insAgrStep.run(3, 132, 3, agrStepBlob({ type: 132, oneof: 140 }), agrMetaBlob(agrBaseSecs + 10, agrSubagentCall));
+    insAgrStep.run(4, 15, 3, agrStepBlob({ type: 15, oneof: 20 }), agrMetaBlob(agrBaseSecs + 12));
+    insAgrGen.run(0, agrGenBlob('gemini-4-neon', 100_000, 10_000, 0, agrBaseSecs + 12));
+    antigravityWriterDb.pragma('wal_checkpoint(TRUNCATE)');
+    let nextAgrStepIdx = 5;
+    let nextAgrGenIdx = 1;
+
+    const agrChildDb = new Database(path.join(agrConversationsDir, `${agrChildId}.db`));
+    try {
+      agrChildDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+      agrChildDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);');
+      agrChildDb.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)')
+        .run(0, 14, 3, agrStepBlob({ type: 14, oneof: 19 }), agrMetaBlob(agrBaseSecs + 11));
+    } finally {
+      agrChildDb.close();
+    }
+
+    const writeAgrTranscript = (sessionId: string, entries: Array<Record<string, unknown>>) => {
+      const filePath = path.join(antigravityDir, 'brain', sessionId, '.system_generated', 'logs', 'transcript_full.jsonl');
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    };
+    writeAgrTranscript(agrId, [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: agrIso(0),
+        content: `<USER_REQUEST>\nVerify ${agrNeedle} workflow end to end\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal_time=now\n</ADDITIONAL_METADATA>`,
+      },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: agrIso(4),
+        model: 'gemini-4-neon',
+        thinking: `Reviewing ${agrNeedle} files before replying.`,
+        content: `Initial Antigravity response for ${agrNeedle}.`,
+        tool_calls: [
+          { id: agrReadCall.id, name: agrReadCall.name, args: { Path: `${agrProjectPath}/README.md` } },
+          { id: agrSubagentCall.id, name: agrSubagentCall.name, args: { Role: agrChildTitle, TypeName: 'research', Prompt: `Inspect ${agrNeedle} details` } },
+        ],
+      },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        call_id: agrReadCall.id,
+        status: 'DONE',
+        created_at: agrIso(8),
+        content: `Read README.md for ${agrNeedle}.`,
+      },
+      {
+        step_index: 3,
+        source: 'MODEL',
+        type: 'GENERIC',
+        call_id: agrSubagentCall.id,
+        status: 'DONE',
+        created_at: agrIso(10),
+        content: `Created the following subagent:\n{\n  "conversationId": "${agrChildId}"\n}`,
+      },
+      {
+        step_index: 4,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: agrIso(12),
+        model: 'gemini-4-neon',
+        content: 'Antigravity initial verification summary ready.',
+      },
+    ]);
+    writeAgrTranscript(agrChildId, [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: agrIso(11),
+        content: `<USER_REQUEST>\nInspect ${agrNeedle} details\n</USER_REQUEST>`,
+      },
+    ]);
+
+    const summaryDb = new Database(path.join(antigravityDir, 'conversation_summaries.db'));
+    try {
+      summaryDb.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          preview TEXT NOT NULL DEFAULT '',
+          workspace_uris TEXT NOT NULL DEFAULT '[]',
+          parent_conversation_id TEXT NOT NULL DEFAULT '',
+          nesting_depth INTEGER NOT NULL DEFAULT 0,
+          agent_name TEXT NOT NULL DEFAULT ''
+        );
+      `);
+      const insSummary = summaryDb.prepare(`
+        INSERT INTO conversation_summaries (
+          conversation_id, title, preview, workspace_uris,
+          parent_conversation_id, nesting_depth, agent_name
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      insSummary.run(agrId, agrTitle, `Verify ${agrNeedle}`, JSON.stringify([`file://${agrProjectPath}`]), '', 0, '');
+      insSummary.run(agrChildId, '', `Inspect ${agrNeedle}`, JSON.stringify([`file://${agrProjectPath}`]), agrId, 1, 'research');
+    } finally {
+      summaryDb.close();
+    }
+
+    antigravityState = {
+      id: agrId,
+      childId: agrChildId,
+      project: agrProject,
+      title: agrTitle,
+      childTitle: agrChildTitle,
+      needle: agrNeedle,
+      date: agrDate,
+    };
+    advanceAntigravity = () => {
+      assert.ok(antigravityWriterDb, 'Antigravity WAL writer database must be open');
+      const marker = `echo wal-live-${randomUUID()}`;
+      const mainBefore = sha256File(agrDbPath);
+      const stepIdx = nextAgrStepIdx++;
+      const genIdx = nextAgrGenIdx++;
+      const walSecs = agrBaseSecs + 15 + genIdx;
+      const walToolCall: AgrToolCall = {
+        id: `call_verify_agr_wal_${stepIdx}`,
+        name: 'run_command',
+        argsJson: JSON.stringify({ CommandLine: marker }),
+      };
+      insAgrStep.run(stepIdx, 132, 3, agrStepBlob({ type: 132, oneof: 140 }), agrMetaBlob(walSecs, walToolCall));
+      insAgrGen.run(genIdx, agrGenBlob('gemini-4-neon', 100_000, 10_000, 0, walSecs));
+      const mainAfter = sha256File(agrDbPath);
+      assert.equal(mainAfter, mainBefore, 'WAL-only update must leave main .db file unchanged');
+      const walBytes = fs.statSync(`${agrDbPath}-wal`).size;
+      assert.ok(walBytes > 0, 'WAL-only update must commit frames to .db-wal');
+      return { marker, sessionId: agrId, mainDbUnchanged: true, walBytes };
+    };
+  }
+
   await startWatcher({ claudeDir, codexHome, antigravityDir });
   if (closing) {
     await closing;
@@ -133,11 +400,22 @@ try {
         return;
       }
       if (request.method === 'GET' && request.url === '/status') {
-        response.end(JSON.stringify({ session, liveId, transcript }));
+        response.end(JSON.stringify({
+          session,
+          liveId,
+          transcript,
+          ...(antigravityState ? { antigravity: antigravityState } : {}),
+        }));
       } else if (request.method === 'POST' && request.url === '/advance' && !closing) {
         const marker = `Verification follow-up ${randomUUID()}`;
         fs.appendFileSync(transcript, message('assistant', marker));
         response.end(JSON.stringify({ marker, liveId }));
+      } else if (request.method === 'POST' && request.url === '/advance-antigravity' && !closing) {
+        if (!advanceAntigravity) {
+          response.writeHead(400).end(JSON.stringify({ error: 'Antigravity fixture not enabled for this session' }));
+          return;
+        }
+        response.end(JSON.stringify(advanceAntigravity()));
       } else if (request.method === 'POST' && request.url === '/stop') {
         await closeApplication();
         response.end(JSON.stringify({ status: 'stopped' }));

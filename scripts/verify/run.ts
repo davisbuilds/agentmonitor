@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { launchPatchedChromium } from '../browser-runtime.cjs';
-import { assertUsage, scenarioById, usageExpected, type Check, type Scenario } from './contracts.js';
+import { antigravityUsageExpected, assertUsage, scenarioById, usageExpected, type Check, type Scenario } from './contracts.js';
 import { control, provenance, readSession, repoRoot, startSession, StartupError, stopSession, writeJson, type Session } from './session.js';
 
 export interface RunOptions { session?: string; maxApiMs?: number; maxUiMs?: number; signal?: AbortSignal }
@@ -73,7 +73,9 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
   }
   persist();
   try {
-    session = options.session ? readSession(options.session) : await startSession(options.signal);
+    session = options.session
+      ? readSession(options.session)
+      : await startSession(options.signal, { fixture: id === 'antigravity-live' ? 'antigravity' : 'default' });
     result.session = session.directory;
     result.runtime = session.provenance;
     result.cleanup = options.session ? 'retained' : 'pending';
@@ -120,6 +122,124 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
         await expect(page!.getByText(String(update.marker), { exact: true }).first()).toBeVisible({ timeout: 12_000 });
         assert.equal(await page!.evaluate(() => performance.timeOrigin), documentId, 'Browser document must not reload');
         await screenshot('after.png');
+      });
+    } else if (id === 'antigravity-live') {
+      const state = await control(session, 'status');
+      const agr = state.antigravity as {
+        id: string;
+        childId: string;
+        project: string;
+        title: string;
+        childTitle: string;
+        needle: string;
+        date: string;
+      };
+      assert.ok(agr && typeof agr.id === 'string', 'Missing Antigravity fixture metadata');
+      const usageRoute = `/api/v2/usage/overview?date_from=${agr.date}&date_to=${agr.date}&project=${encodeURIComponent(agr.project)}&agent=antigravity`;
+      const usageUrl = `${session.url}/app/#analytics?view=usage&from=${agr.date}&to=${agr.date}&project=${encodeURIComponent(agr.project)}&agent=antigravity`;
+      const liveItemsRoute = `/api/v2/live/sessions/${encodeURIComponent(agr.id)}/items`;
+      observations.expected = antigravityUsageExpected;
+
+      await check('sessions-and-detail', async () => {
+        const list = await api(`/api/v2/sessions?project=${encodeURIComponent(agr.project)}&agent=antigravity`, 'antigravity-sessions-list') as {
+          data: Array<{ id: string; child_count?: number; integration_mode?: string; fidelity?: string }>;
+        };
+        const root = list.data.find(row => row.id === agr.id);
+        assert.ok(root, `Expected ${agr.id} in Antigravity sessions list`);
+        assert.equal(root.integration_mode, 'antigravity-transcript');
+        assert.equal(root.fidelity, 'full');
+        assert.equal(root.child_count, 1);
+        assert.equal(list.data.some(row => row.id === agr.childId), false, 'Linked subagent should nest under parent');
+
+        const detail = await api(`/api/v2/sessions/${encodeURIComponent(agr.id)}`, 'antigravity-session-detail') as {
+          trace_coverage?: { has_full_transcript?: boolean } | null;
+        };
+        assert.equal(detail.trace_coverage?.has_full_transcript, true);
+
+        const children = await api(`/api/v2/sessions/${encodeURIComponent(agr.id)}/children`, 'antigravity-session-children') as {
+          data: Array<{ id: string; title?: string | null }>;
+        };
+        assert.ok(children.data.some(child => child.id === agr.childId && child.title === agr.childTitle));
+
+        await page!.goto(session!.url + '/app/#sessions');
+        const rootRow = page!.getByRole('row', { name: new RegExp(agr.title) });
+        await expect(rootRow).toBeVisible();
+        await expect(rootRow.getByRole('cell', { name: agr.project, exact: true })).toBeVisible();
+        const subagentToggle = page!.getByRole('button', { name: '1 subagent' });
+        await subagentToggle.click();
+        await expect(page!.getByRole('button', { name: new RegExp(agr.childTitle) })).toBeVisible();
+        await rootRow.getByRole('button', { name: new RegExp(agr.title) }).click();
+        await expect(page!.getByText(`Verify ${agr.needle} workflow end to end`)).toBeVisible();
+        await expect(page!.getByText('<USER_REQUEST>')).toHaveCount(0);
+        await expect(page!.getByText('Antigravity initial verification summary ready.')).toBeVisible();
+        await page!.getByRole('button', { name: 'Full detail' }).click();
+        await expect(page!.getByText('Antigravity transcript')).toBeVisible();
+        await screenshot('sessions-detail.png');
+      });
+
+      await check('search', async () => {
+        const searchBody = await api(
+          `/api/v2/search?q=${encodeURIComponent(agr.needle)}&project=${encodeURIComponent(agr.project)}&agent=antigravity`,
+          'antigravity-search',
+        ) as { data: Array<{ session_id: string; snippet: string }>; total: number };
+        assert.ok(searchBody.total >= 1);
+        assert.ok(searchBody.data.some(hit => hit.session_id === agr.id && hit.snippet.includes('<mark>')));
+
+        await page!.goto(session!.url + '/app/#sessions');
+        const searchInput = page!.getByRole('searchbox', { name: 'Search transcripts' });
+        await searchInput.fill(agr.needle);
+        await searchInput.press('Enter');
+        const hitButton = page!.locator('button', { hasText: agr.title }).first();
+        await expect(hitButton).toBeVisible();
+        await hitButton.click();
+        await expect(page!.getByText('Antigravity initial verification summary ready.')).toBeVisible();
+      });
+
+      await check('usage-initial', async () => {
+        assertUsage((await api(usageRoute, 'antigravity-usage-initial')).summary, antigravityUsageExpected.initial);
+        await page!.goto(usageUrl);
+        await cards(['$0.45', '100.0K', '10.0K', '1']);
+      });
+
+      await check('live-initial', async () => {
+        const itemsBody = await api(liveItemsRoute, 'antigravity-live-initial');
+        assert.ok(JSON.stringify(itemsBody).includes('Antigravity initial verification summary ready.'));
+        const monitorBody = await api(
+          `/api/v2/monitor/sessions?project=${encodeURIComponent(agr.project)}&agent=antigravity`,
+          'antigravity-monitor-initial',
+        ) as { sessions: Array<{ id: string }> };
+        assert.ok(monitorBody.sessions.some(row => row.id === agr.id));
+
+        await page!.goto(`${session!.url}/app/#monitor?session=${encodeURIComponent(agr.id)}`);
+        await expect(page!.getByText('Antigravity initial verification summary ready.', { exact: true }).first()).toBeVisible();
+        await screenshot('before.png');
+      });
+
+      const documentId = await page.evaluate(() => performance.timeOrigin);
+      const update = await control(session, 'advance-antigravity');
+      observations.advance = update;
+      assert.equal(update.mainDbUnchanged, true, 'WAL update must keep main .db bytes unchanged');
+      assert.ok(Number(update.walBytes) > 0, 'WAL update must write frames to .db-wal');
+
+      await check('wal-updated-api', async () => {
+        await expect.poll(
+          async () => JSON.stringify(await api(liveItemsRoute, 'antigravity-wal-items')).includes(String(update.marker)),
+          { timeout: 15_000 },
+        ).toBe(true);
+        await expect.poll(
+          async () => ((await api(usageRoute, 'antigravity-usage-updated')).summary as { total_usage_events?: number })?.total_usage_events,
+          { timeout: 15_000 },
+        ).toBe(antigravityUsageExpected.updated.total_usage_events);
+        assertUsage((await api(usageRoute, 'antigravity-usage-updated')).summary, antigravityUsageExpected.updated);
+      });
+
+      await check('wal-updated-browser', async () => {
+        await expect(page!.getByText(String(update.marker)).first()).toBeVisible({ timeout: 15_000 });
+        assert.equal(await page!.evaluate(() => performance.timeOrigin), documentId, 'Browser document must not reload');
+        await screenshot('after.png');
+        await page!.goto(usageUrl);
+        await cards(['$0.90', '200.0K', '20.0K', '2']);
+        await screenshot('usage-after.png');
       });
     } else {
       const route = '/api/v2/usage/overview?date_from=2026-07-01&date_to=2026-07-31';
