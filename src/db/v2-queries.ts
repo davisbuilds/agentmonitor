@@ -4301,9 +4301,10 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
     // WHY: Claude files a subagent's requests under its parent, and a Codex compaction is the
-    // harness's own request; neither is a turn of the session's own context. The unary `+` keeps
-    // SQLite off the event-type index, which holds every response in the store, so it seeks each
-    // session instead.
+    // harness's own request; neither is a turn of the session's own context. Only a compaction the
+    // import stored as its own row is marked: one folded into Codex's cumulative counter is an
+    // ordinary row and stays in. The unary `+` keeps SQLite off the event-type index, which holds
+    // every response in the store, so it seeks each session instead.
     const rows = db.prepare(`
       SELECT e.session_id,
         COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0) AS prompt

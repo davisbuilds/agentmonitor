@@ -281,7 +281,11 @@ only. A day far above the rest (past Tukey's upper fence over the charted
 days) is drawn at the top of the scale in a neutral colour and keeps its true
 value in the tooltip, so one session that inherited a large context cannot
 flatten the chart. A Claude subagent's requests, filed under its parent, and
-Codex's own compaction requests are not counted as the session's. Sessions
+the Codex compaction requests the import stores as their own rows are not
+counted as the session's. A compaction that Codex folded into its cumulative
+counter is stored as an ordinary request and is counted: its prompt is the
+context it summarized, so it adds a request and can lift a peak slightly.
+Sessions
 with fewer than three requests, and sessions with no stored request size
 (telemetry only), are counted apart. The sizes are totals: what fills them is
 not split. `amon analytics context --json` returns the same read. Friction counts the started sessions where the agent got stuck,

@@ -1056,6 +1056,23 @@ Follow-ups deferred from skill trigger health's first phase.
   start-up contents wait on Task 4.4 of the
   [parity plan](../plans/2026-12-15-antigravity-parity-v2-plan.md).
 
+#### Codex compactions inside the cumulative counter
+- **What**: Tell a compaction request apart from a work request in Codex
+  sessions whose usage comes from the cumulative counter, so Context Size can
+  leave it out as it does where the rollout records each request.
+- **Why or evidence**: The import marks a compaction only when it stores it as
+  its own row. One already inside the counter becomes an ordinary
+  `llm_response`, so the read counts it as a request and may take it as the
+  peak. On the maintainer's store on 2026-12-16, 20 started Codex sessions on
+  the counter had a recorded compaction, none of them started in the previous
+  90 days. In two sessions whose rollout records each request, the marked
+  compaction requests were 0.1% and 0.4% larger than the session's largest own
+  request.
+- **Next**: Mark the counter row that follows a `compacted` line at import;
+  existing rows need a re-import.
+- **Revisit when**: Codex sessions on the counter with compactions appear in
+  recent ranges, or a peak is found to be a compaction.
+
 #### Context occupancy over the session lifetime
 - **What**: session-lifetime occupancy fill over time with compaction drop-offs,
   in the detail/inspector surface.
