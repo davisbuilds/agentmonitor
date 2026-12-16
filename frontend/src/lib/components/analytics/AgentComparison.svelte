@@ -39,7 +39,7 @@
           {#each analytics.agentComparison as row}
             <tr class="border-t border-line">
               <td class="py-2">
-                <button class="text-left font-medium text-text transition-colors hover:text-accent" onclick={() => analytics.drillDownToAgent(row.agent)}>
+                <button class="hit-target text-left font-medium text-text transition-colors hover:text-accent" onclick={() => analytics.drillDownToAgent(row.agent)}>
                   {agentName(row.agent)}
                 </button>
               </td>

@@ -61,26 +61,34 @@
     </div>
   {:else if activity && activity.data.length > 0}
     <div class="mt-3">
-      <div class="flex h-16 items-end gap-1 lg:hidden">
+      <div class="flex h-16 items-end lg:hidden">
         {#each activity.data as bucket}
           <button
-            class={`min-w-0 flex-1 rounded-t-sm transition ${activeBucketIndex === bucket.bucket_index ? 'ring-1 ring-accent' : ''} ${bucketTone(bucket)}`}
-            style={`height:${Math.max((bucket.message_count / maxBucketMessages) * 100, bucket.message_count > 0 ? 10 : 4)}%`}
+            class="flex h-full min-w-0 flex-1 items-end px-0.5"
             title={`Messages ${bucket.start_ordinal ?? 0}–${bucket.end_ordinal ?? 0} (${bucket.message_count})`}
             onclick={() => onselect(bucket)}
           >
+            <span
+              class={`block w-full rounded-t-sm transition-colors ${activeBucketIndex === bucket.bucket_index ? 'ring-1 ring-accent' : ''} ${bucketTone(bucket)}`}
+              style={`height:${Math.max((bucket.message_count / maxBucketMessages) * 100, bucket.message_count > 0 ? 10 : 4)}%`}
+              aria-hidden="true"
+            ></span>
             <span class="sr-only">Jump to bucket {bucket.bucket_index + 1}</span>
           </button>
         {/each}
       </div>
 
-      <div class="hidden h-full max-h-[26rem] min-h-[16rem] flex-col gap-1 lg:flex">
+      <div class="hidden h-full max-h-[26rem] min-h-[16rem] flex-col lg:flex">
         {#each activity.data as bucket}
           <button
-            class={`w-full flex-1 rounded-sm transition ${activeBucketIndex === bucket.bucket_index ? 'ring-1 ring-accent' : ''} ${bucketTone(bucket)}`}
+            class="flex w-full flex-1 flex-col py-0.5"
             title={`Messages ${bucket.start_ordinal ?? 0}–${bucket.end_ordinal ?? 0} (${bucket.message_count})`}
             onclick={() => onselect(bucket)}
           >
+            <span
+              class={`block w-full flex-1 rounded-sm transition-colors ${activeBucketIndex === bucket.bucket_index ? 'ring-1 ring-accent' : ''} ${bucketTone(bucket)}`}
+              aria-hidden="true"
+            ></span>
             <span class="sr-only">Jump to bucket {bucket.bucket_index + 1}</span>
           </button>
         {/each}

@@ -177,5 +177,9 @@ The accent is the one hue, as in the app.
 ## Accessibility floor
 
 Body/secondary ≥ 4.5:1, large/numeric ≥ 3:1; all controls keyboard-reachable with a visible
-focus ring (`:focus-visible` is wired in `app.css` base). No feature removed on mobile — adapt
+focus ring (`:focus-visible` is wired in `app.css` base). Every pointer target is at least
+24×24px: a control drawn smaller (the `ⓘ` button, the status dot, inline text buttons) adds
+the `hit-target` utility, which extends its clickable box without changing its size or the
+layout. Adjacent targets in a strip, such as the activity map's buckets, pad each button
+instead of spacing them, so the gap between two drawn bars still belongs to one of them. No feature removed on mobile — adapt
 (stack / drawer / popover) rather than `hidden`.
