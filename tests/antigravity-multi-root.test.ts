@@ -780,4 +780,55 @@ describe('Antigravity multi-root SQLite discovery, dedup, watching, and alignmen
     assert.equal(overrideAgr.exists, false);
     assert.equal(overrideAgr.roots?.length, 1);
   });
+
+  test('live winner resolution matches recursive discovery for nested duplicate conversation DBs', async () => {
+    const { isWinningAntigravityDbPath, resolveWinningAntigravityDbForSession } = await import('../src/import/antigravity/roots.js');
+    const caseDir = path.join(tempDir, 'nested-dup-case');
+    const cliRoot = path.join(caseDir, 'antigravity-cli');
+    const desktopRoot = path.join(caseDir, 'antigravity');
+    const sessionId = 'nested-dup-conv';
+
+    const cliNestedDir = path.join(cliRoot, 'conversations', 'archive', '2026');
+    const desktopNestedDir = path.join(desktopRoot, 'conversations', 'nested');
+    fs.mkdirSync(cliNestedDir, { recursive: true });
+    fs.mkdirSync(desktopNestedDir, { recursive: true });
+
+    const seedMinimalDb = (filePath: string) => {
+      const conn = new Database(filePath);
+      try {
+        conn.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+        conn.prepare('INSERT INTO steps VALUES (0, 14, 3, ?, ?)').run(stepBlob(14, 19), metaBlob(1796400000));
+      } finally {
+        conn.close();
+      }
+    };
+
+    const cliNested = path.join(cliNestedDir, `${sessionId}.db`);
+    const desktopNested = path.join(desktopNestedDir, `${sessionId}.db`);
+    seedMinimalDb(cliNested);
+    seedMinimalDb(desktopNested);
+    setMtime(cliNested, 1_700_000_005_000);
+    setMtime(desktopNested, 1_700_000_020_000);
+
+    const roots = [cliRoot, desktopRoot];
+    assert.deepEqual(discoverAntigravityLogs(roots), [desktopNested]);
+    assert.equal(resolveWinningAntigravityDbForSession(sessionId, roots), desktopNested);
+    assert.equal(isWinningAntigravityDbPath(desktopNested, roots), true);
+    assert.equal(isWinningAntigravityDbPath(cliNested, roots), false);
+
+    const singleRootDir = path.join(caseDir, 'single-root-nested');
+    const singleOlder = path.join(singleRootDir, 'conversations', 'a', `${sessionId}.db`);
+    const singleNewer = path.join(singleRootDir, 'conversations', 'b', `${sessionId}.db`);
+    fs.mkdirSync(path.dirname(singleOlder), { recursive: true });
+    fs.mkdirSync(path.dirname(singleNewer), { recursive: true });
+    seedMinimalDb(singleOlder);
+    seedMinimalDb(singleNewer);
+    setMtime(singleOlder, 1_700_000_005_000);
+    setMtime(singleNewer, 1_700_000_030_000);
+
+    assert.deepEqual(discoverAntigravityLogs(singleRootDir), [singleNewer]);
+    assert.equal(resolveWinningAntigravityDbForSession(sessionId, [singleRootDir]), singleNewer);
+    assert.equal(isWinningAntigravityDbPath(singleNewer, [singleRootDir]), true);
+    assert.equal(isWinningAntigravityDbPath(singleOlder, [singleRootDir]), false);
+  });
 });

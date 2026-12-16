@@ -494,7 +494,7 @@ function createAntigravityWatchers(ctx: HarnessWatchContext): HarnessWatcherHand
   const emitChange = (candidateDbPath: string) => {
     if (closed || !ctx.isActive()) return;
     if (
-      rootDirs.length > 1
+      rootDirs.length > 0
       && !isWinningAntigravityDbPath(candidateDbPath, rootDirs, {
         excludePatterns: ctx.excludePatterns,
         sqliteReadOptions: LIVE_SQLITE_READ_OPTIONS,

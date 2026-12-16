@@ -336,7 +336,7 @@ export async function startWatcher(
           clearFilePending: filePath => syncCoordinator.clearFilePending('antigravity', filePath),
           syncFile: filePath => {
             if (
-              activeAntigravityRootDirs.length > 1
+              activeAntigravityRootDirs.length > 0
               && !isWinningAntigravityDbPath(filePath, activeAntigravityRootDirs, {
                 excludePatterns: config.sync.excludePatterns,
                 sqliteReadOptions: LIVE_SQLITE_READ_OPTIONS,

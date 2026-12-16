@@ -175,8 +175,11 @@ export function resolveWinningAntigravityDbForSession(
 
   for (const [rootIndex, rootDir] of rootDirs.entries()) {
     const conversationsDir = path.join(rootDir, 'conversations');
-    const directPath = path.join(conversationsDir, expectedFileName);
-    addCandidate(directPath, conversationsDir, rootIndex);
+    for (const filePath of discoverDbFilesRecursive(conversationsDir, { excludePatterns })) {
+      if (path.basename(filePath) === expectedFileName) {
+        addCandidate(filePath, conversationsDir, rootIndex);
+      }
+    }
     if (extraResolved && options?.extraCandidatePath && isWithinDirectory(conversationsDir, options.extraCandidatePath)) {
       addCandidate(options.extraCandidatePath, conversationsDir, rootIndex);
     }
@@ -193,7 +196,7 @@ export function isWinningAntigravityDbPath(
     sqliteReadOptions?: SqliteReadRetryOptions;
   },
 ): boolean {
-  if (rootDirs.length <= 1) return true;
+  if (rootDirs.length === 0) return true;
   const sessionId = path.basename(candidateDbPath, '.db');
   const winner = resolveWinningAntigravityDbForSession(sessionId, rootDirs, {
     excludePatterns: options?.excludePatterns,
