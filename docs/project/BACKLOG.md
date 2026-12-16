@@ -334,18 +334,6 @@ credential fields.
   path while recording that it was seen, so the scheduler stops retrying.
   Distinguish it from a partial last line, which is still being written.
 
-#### A file that grows during an unchanged-check is re-read on every pass
-- **What**: `isUnchanged` (`src/import/shared.ts`) refreshes the stored
-  `file_mtime` when the hash matches, but not `file_size`. When the file grew
-  between the stat and the read, the stored size stays stale, so
-  `isUnchangedOnDisk` never matches again and the file is re-read and
-  re-hashed on every later pass until its content changes.
-- **Why or evidence**: source inspection, 2026-12-14. Extra work only; stored
-  totals are unaffected. Frequency is unmeasured.
-- **Next**: pass the full stamp to `isUnchanged` and refresh `file_size` with
-  `file_mtime`, with a test that stats, grows the file, and checks the next
-  pass skips on disk.
-
 ### Pricing
 
 #### Verify historical GPT-5.6 Sol pricing
