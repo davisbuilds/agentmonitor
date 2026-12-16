@@ -291,8 +291,25 @@ counter is stored as an ordinary request and is counted: its prompt is the
 context it summarized, so it adds a request and can lift a peak slightly.
 Sessions
 with fewer than three requests, and sessions with no stored request size
-(telemetry only), are counted apart. The sizes are totals: what fills them is
-not split. `amon analytics context --json` returns the same read. Friction counts the started sessions where the agent got stuck,
+(telemetry only), are counted apart. The bars are coloured by an estimate of
+what fills them, from the measured sessions' stored messages. From a
+session's first reply on, its message blocks are shared out by length in
+characters into the user's messages and the agent's replies, tool calls, tool
+output, and notices the harness adds (developer messages and injected
+context, which includes instructions it sends again after a compaction);
+those shares split the growth from start-up to peak. A Codex tool result is
+sized by the full output size its receipt records, not by the stored preview;
+an Antigravity field its own transcript clipped counts at the clipped length.
+At start-up, the user's
+instruction files, skill list and memory are sized at four characters a token
+against the first request where the transcript records them as blocks, which
+Codex's rollout does, and the remainder is the harness's own prompt and tool
+definitions, which no transcript records. Claude Code and Antigravity
+transcripts do not record those blocks, so their start-up is drawn hatched as
+not split, apart from the first prompt. Each share is the mean of the
+sessions' own shares, applied to the median sizes; hidden reasoning and
+images have no stored text and count for nothing. `amon analytics context --json` returns
+the same read. Friction counts the started sessions where the agent got stuck,
 by two signals that do not grow with how long a session ran: three or more
 tool calls failing in a row (in the order their outcomes arrived, across a
 Codex session's rollout and UUID rows), and the user interrupting the agent.

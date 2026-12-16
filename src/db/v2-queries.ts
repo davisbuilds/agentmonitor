@@ -144,6 +144,7 @@ import { normalizeAuthorEmail } from '../git/author-identity.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { modelUseBuckets } from './model-use-rollup.js';
 import { browserAgentName, eventAgentType } from '../util/agent-identity.js';
+import { contextComposition, type ContextBlock } from '../analytics/context-composition.js';
 import {
   dateParamLowerBound,
   dateParamUpperExclusive,
@@ -4348,6 +4349,38 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
     }
   }
 
+  const blocks = new Map<string, ContextBlock[]>();
+  const measuredIds = ids.filter(id => (sizes.get(id)?.requests ?? 0) >= CONTEXT_MIN_REQUESTS);
+  for (let i = 0; i < measuredIds.length; i += 500) {
+    const chunk = measuredIds.slice(i, i + 500);
+    // WHY: Codex's import keeps a preview of each tool result and the full output's size in bytes.
+    // The full size is the one that was in the context, so it is converted to characters at the
+    // preview's own bytes-per-character rate, and taken as is when no preview was kept.
+    const rows = db.prepare(`
+      SELECT m.session_id, m.ordinal, m.role, json_extract(j.value, '$.type') AS type,
+        CASE json_extract(j.value, '$.type')
+          WHEN 'tool_use' THEN length(json_extract(j.value, '$.input'))
+          WHEN 'tool_result' THEN CASE
+            WHEN COALESCE(json_type(j.value, '$.output_bytes'), '') NOT IN ('integer', 'real') THEN length(json_extract(j.value, '$.content'))
+            WHEN COALESCE(length(json_extract(j.value, '$.content')), 0) = 0 THEN json_extract(j.value, '$.output_bytes')
+            ELSE json_extract(j.value, '$.output_bytes') * length(json_extract(j.value, '$.content'))
+              / length(CAST(json_extract(j.value, '$.content') AS BLOB))
+          END
+          ELSE length(COALESCE(json_extract(j.value, '$.text'), json_extract(j.value, '$.thinking')))
+        END AS chars,
+        CASE WHEN json_extract(j.value, '$.type') = 'text' AND m.role IN ('user', 'developer', 'system')
+          THEN json_extract(j.value, '$.text') END AS text
+      FROM messages m, json_each(m.content) j
+      WHERE m.session_id IN (${chunk.map(() => '?').join(', ')}) AND json_valid(m.content) AND json_type(m.content) = 'array'
+      ORDER BY m.session_id, m.ordinal, j.key
+    `).all(...chunk) as Array<{ session_id: string; ordinal: number; role: string; type: string | null; chars: number | null; text: string | null }>;
+    for (const row of rows) {
+      const list = blocks.get(row.session_id) ?? [];
+      list.push({ ordinal: row.ordinal, role: row.role, type: row.type ?? '', chars: row.chars ?? 0, text: row.text });
+      blocks.set(row.session_id, list);
+    }
+  }
+
   const spread = (values: number[]) => {
     const sorted = [...values].sort((a, b) => a - b);
     const median = nearestRank(sorted, 0.5);
@@ -4391,6 +4424,7 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
           const values = startupByDay.get(date) ?? [];
           return { date, sessions: values.length, median_startup_tokens: spread(values)?.median ?? null };
         }),
+        composition: contextComposition(measured.map(row => ({ startupTokens: row.startup, blocks: blocks.get(row.id) ?? [] }))),
       };
     }),
   };

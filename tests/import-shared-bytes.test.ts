@@ -17,7 +17,7 @@ const { closeDb, getDb } = await import('../src/db/connection.js');
 const { parseClaudeCodeFile } = await import('../src/import/claude-code.js');
 const { readCodexRollout, reconcileCodexRollout, CODEX_LINEAGE_VERSION } = await import('../src/import/codex-rollout.js');
 const { parseCodexSessionRollouts } = await import('../src/import/codex-session.js');
-const { diskStamp } = await import('../src/import/shared.js');
+const { diskStamp, isUnchangedOnDisk } = await import('../src/import/shared.js');
 const { claudeHarnessAdapter, importClaudeBytes, processClaudeFile } = await import('../src/harnesses/claude.js');
 const { codexHarnessAdapter, processCodexFile } = await import('../src/harnesses/codex.js');
 const { createCodexRolloutInventory } = await import('../src/util/codex-rollout-history.js');
@@ -629,4 +629,92 @@ test('isolated Database handle receives all Claude and Codex writes with zero le
     const row = singletonDb.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number };
     assert.equal(row.count, 0, `expected zero rows leaked into singleton ${table}, got ${row.count}`);
   }
+});
+
+function appendClaudeLine(filePath: string, sessionId: string): void {
+  fs.appendFileSync(filePath, jsonl([{
+    type: 'tool_use',
+    sessionId,
+    uuid: `${sessionId}-u3`,
+    timestamp: '2026-10-01T10:02:00Z',
+    cwd: '/synthetic/demo-project',
+    gitBranch: 'main',
+    entrypoint: 'cli',
+    name: 'Read',
+    input: { file_path: 'README.md' },
+  }]));
+}
+
+function storedImportState(db: Database.Database, filePath: string) {
+  return db.prepare('SELECT file_hash, file_size, file_mtime FROM import_state WHERE file_path = ?')
+    .get(filePath) as { file_hash: string; file_size: number; file_mtime: string } | undefined;
+}
+
+function importClaudeAcrossGrowth(db: Database.Database, sessionId: string, dir: string): string {
+  const filePath = writeClaudeFixture(path.join(tempDir, dir), sessionId);
+  const preGrowth = diskStamp(filePath);
+  appendClaudeLine(filePath, sessionId);
+  const bytes = fs.readFileSync(filePath);
+  importClaudeBytes(db, filePath, { bytes, hash: sha256(bytes), stamp: preGrowth });
+  assert.equal(storedImportState(db, filePath)?.file_size, preGrowth.size);
+  return filePath;
+}
+
+test('a Claude transcript that grew between stat and read skips on disk after its next hash-matching pass', () => {
+  const db = openTempDb('claude-grew-during-read');
+  const filePath = importClaudeAcrossGrowth(db, 'cc-grew-during-read-1', 'claude-grew-during-read');
+  const eventsBefore = normalizedSnapshot(db).events;
+  const checkOptions = { parserVersion: claudeHarnessAdapter.importParserVersion };
+
+  const second = processClaudeFile(filePath, {}, db);
+
+  assert.equal(second.skippedUnchanged, true);
+  assert.equal(storedImportState(db, filePath)?.file_size, fs.statSync(filePath).size);
+  assert.equal(isUnchangedOnDisk(filePath, diskStamp(filePath), checkOptions, db), true);
+
+  const readSpy = mock.method(fs, 'readFileSync');
+  const third = processClaudeFile(filePath, {}, db);
+  assert.equal(third.skippedUnchanged, true);
+  assert.equal(readSpy.mock.callCount(), 0);
+  assert.deepEqual(normalizedSnapshot(db).events, eventsBefore);
+});
+
+test('a dry run over a Claude transcript that grew between stat and read leaves import_state untouched', () => {
+  const db = openTempDb('claude-grew-dry-run');
+  const filePath = importClaudeAcrossGrowth(db, 'cc-grew-dry-run-1', 'claude-grew-dry-run');
+  const stateBefore = storedImportState(db, filePath);
+
+  const dryRun = processClaudeFile(filePath, { dryRun: true }, db);
+
+  assert.equal(dryRun.skippedUnchanged, true);
+  assert.deepEqual(storedImportState(db, filePath), stateBefore);
+});
+
+test('a single-file Codex rollout that grew between stat and read skips on disk after its next hash-matching pass', () => {
+  const codexDir = path.join(tempDir, 'codex-grew-during-read');
+  const sessionId = '01a30000-0000-7000-8000-0000000000a1';
+  const filePath = path.resolve(writeSingleCodexFixture(codexDir, sessionId));
+  const preGrowth = diskStamp(filePath);
+  fs.appendFileSync(filePath, jsonl([{
+    type: 'event_msg',
+    timestamp: '2026-11-01T10:02:00Z',
+    payload: {
+      type: 'token_count',
+      info: { total_token_usage: { input_tokens: 21_000, cached_input_tokens: 8_500, output_tokens: 600 } },
+    },
+  }]));
+  const grownRead = { ...readCodexRollout(filePath), ...preGrowth };
+  const db = openTempDb('codex-grew-during-read');
+  const checkOptions = { parserVersion: codexHarnessAdapter.importParserVersion };
+
+  processCodexFile(filePath, { codexDir }, db, codexHarnessAdapter.importParserVersion, undefined, new Map([[filePath, grownRead]]));
+  assert.equal(storedImportState(db, filePath)?.file_size, preGrowth.size);
+  const eventsBefore = normalizedSnapshot(db).events;
+
+  const second = processCodexFile(filePath, { codexDir }, db, codexHarnessAdapter.importParserVersion);
+
+  assert.equal(second.skippedUnchanged, true);
+  assert.equal(storedImportState(db, filePath)?.file_size, fs.statSync(filePath).size);
+  assert.equal(isUnchangedOnDisk(filePath, diskStamp(filePath), checkOptions, db), true);
+  assert.deepEqual(normalizedSnapshot(db).events, eventsBefore);
 });
