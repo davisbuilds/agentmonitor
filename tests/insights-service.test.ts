@@ -2,15 +2,29 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { after, before, beforeEach } from 'node:test';
+import test, { after, before, beforeEach, mock } from 'node:test';
 
 import type { closeDb as closeDbType, getDb as getDbType } from '../src/db/connection.js';
+import type {
+  getUsageAgents as getUsageAgentsType,
+  getUsageDaily as getUsageDailyType,
+  getUsageModels as getUsageModelsType,
+  getUsageProjects as getUsageProjectsType,
+  getUsageTiers as getUsageTiersType,
+  getUsageTopSessions as getUsageTopSessionsType,
+} from '../src/db/v2-queries.js';
 import type { generateInsight as generateInsightType } from '../src/insights/service.js';
 
 let tempDir = '';
 let generateInsight: typeof generateInsightType;
 let closeDb: typeof closeDbType;
 let getDb: typeof getDbType;
+let getUsageDaily: typeof getUsageDailyType;
+let getUsageProjects: typeof getUsageProjectsType;
+let getUsageModels: typeof getUsageModelsType;
+let getUsageTiers: typeof getUsageTiersType;
+let getUsageAgents: typeof getUsageAgentsType;
+let getUsageTopSessions: typeof getUsageTopSessionsType;
 const originalFetch = globalThis.fetch;
 
 function jsonResponse(payload: unknown, init?: ResponseInit): Response {
@@ -36,10 +50,17 @@ before(async () => {
 
   const { initSchema } = await import('../src/db/schema.js');
   const dbModule = await import('../src/db/connection.js');
+  const v2Queries = await import('../src/db/v2-queries.js');
   const service = await import('../src/insights/service.js');
   generateInsight = service.generateInsight;
   closeDb = dbModule.closeDb;
   getDb = dbModule.getDb;
+  getUsageDaily = v2Queries.getUsageDaily;
+  getUsageProjects = v2Queries.getUsageProjects;
+  getUsageModels = v2Queries.getUsageModels;
+  getUsageTiers = v2Queries.getUsageTiers;
+  getUsageAgents = v2Queries.getUsageAgents;
+  getUsageTopSessions = v2Queries.getUsageTopSessions;
   initSchema();
 });
 
@@ -196,4 +217,65 @@ test('generateInsight reports invalid ranges and provider response failures', as
     }),
     /Insight generation failed \(429\): rate limited/,
   );
+});
+
+test('generateInsight reuses a single usageRows scan across all six usage breakdowns with identical results', async () => {
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO sessions (id, agent_id, agent_type, project, status, started_at, last_event_at, ended_at)
+    VALUES
+      ('sess-1', 'claude_code-default', 'claude_code', 'alpha', 'ended', '2026-03-01 10:00:00', '2026-03-01 10:05:00', '2026-03-01 10:05:00'),
+      ('sess-2', 'antigravity-default', 'antigravity', 'beta', 'ended', '2026-03-02 11:00:00', '2026-03-02 11:05:00', '2026-03-02 11:05:00')
+  `).run();
+  db.prepare(`
+    INSERT INTO events (
+      event_id, session_id, agent_type, event_type, status,
+      tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
+      model, project, cost_usd, cost_source, client_timestamp, metadata, source
+    ) VALUES
+      ('ev-1', 'sess-1', 'claude_code', 'llm_response', 'success', 1000, 200, 50, 0, 'claude-sonnet-4-5-20250929', 'alpha', 0.012, 'estimated', '2026-03-01T10:01:00.000Z', '{}', 'import'),
+      ('ev-2', 'sess-2', 'antigravity', 'llm_response', 'success', 2000, 400, 100, 0, 'gemini-4-neon', 'beta', 0.025, 'estimated', '2026-03-02T11:01:00.000Z', '{}', 'import')
+  `).run();
+
+  installFetch(() => jsonResponse({
+    output_text: '# Usage reuse\n\nSingle scan.',
+  }));
+
+  const usageParams = { date_from: '2026-03-01', date_to: '2026-03-02' };
+  const expected = {
+    usage_daily: getUsageDaily(usageParams),
+    usage_projects: getUsageProjects(usageParams),
+    usage_models: getUsageModels(usageParams),
+    usage_tiers: getUsageTiers(usageParams),
+    usage_agents: getUsageAgents(usageParams),
+    usage_top_sessions: getUsageTopSessions({ ...usageParams, limit: 8 }),
+  };
+
+  let usageRowScans = 0;
+  const origPrepare = db.prepare.bind(db);
+  const spy = mock.method(db, 'prepare', (sql: string) => {
+    if (sql.includes('FROM events e') && sql.includes('cache_write_1h_tokens')) {
+      usageRowScans += 1;
+    }
+    return origPrepare(sql);
+  });
+
+  try {
+    const insight = await generateInsight({
+      kind: 'usage',
+      date_from: '2026-03-01',
+      date_to: '2026-03-02',
+      provider: 'openai',
+    });
+
+    assert.equal(usageRowScans, 1, 'buildInsightDataset must scan usage rows only once');
+    assert.deepEqual(insight.input_snapshot.usage_daily, expected.usage_daily);
+    assert.deepEqual(insight.input_snapshot.usage_projects, expected.usage_projects);
+    assert.deepEqual(insight.input_snapshot.usage_models, expected.usage_models);
+    assert.deepEqual(insight.input_snapshot.usage_tiers, expected.usage_tiers);
+    assert.deepEqual(insight.input_snapshot.usage_agents, expected.usage_agents);
+    assert.deepEqual(insight.input_snapshot.usage_top_sessions, expected.usage_top_sessions);
+  } finally {
+    spy.mock.restore();
+  }
 });

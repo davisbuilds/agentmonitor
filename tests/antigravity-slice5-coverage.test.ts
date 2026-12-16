@@ -285,7 +285,7 @@ test('all-zero measured usage is distinguished from missing/unavailable usage in
   });
 
   const db = getDb();
-  syncAllAntigravityFiles(db, agrHome, { force: true });
+  syncAllAntigravityFiles(db, agrHome, { force: true, importParserVersion: 1 });
 
   db.prepare(`
     INSERT INTO events (
@@ -534,7 +534,7 @@ test('approximate/unattributed timestamps and unrecorded tool outcomes surface i
   });
 
   const db = getDb();
-  syncAllAntigravityFiles(db, agrHome, { force: true });
+  syncAllAntigravityFiles(db, agrHome, { force: true, importParserVersion: 1 });
 
   const detail = await getJson<{
     trace: { coverage: Record<string, unknown> };
@@ -622,7 +622,7 @@ test('mixed-source warehouse export (Claude + Codex + Antigravity) preserves cov
       },
     ],
   });
-  syncAllAntigravityFiles(db, agrHome, { force: true });
+  syncAllAntigravityFiles(db, agrHome, { force: true, importParserVersion: 1 });
   maintainSessionTraceSummary('claude-s1', db);
   maintainSessionTraceSummary('codex-s1', db);
 
@@ -831,6 +831,15 @@ test('amon sync sessions supports --source antigravity and includes Antigravity 
   assert.equal(forcePayload.antigravity.total, 1);
   assert.equal(forcePayload.parsed, 1);
   assert.equal(forcePayload.total_files, 1);
+  assert.equal(
+    (getDb().prepare('SELECT COUNT(*) AS n FROM events WHERE session_id = ?').get(agrId) as { n: number }).n,
+    0,
+    'amon sync sessions stays browse-only for Antigravity',
+  );
+  assert.equal(
+    (getDb().prepare('SELECT COUNT(*) AS n FROM import_state').get() as { n: number }).n,
+    0,
+  );
 });
 
 async function postOtelLogs(payload: unknown): Promise<void> {

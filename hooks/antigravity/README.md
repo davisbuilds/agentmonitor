@@ -48,13 +48,16 @@ pnpm cli -- sync sessions --source antigravity --antigravity-dir /path/to/antigr
 ## Live Watcher & Statusline Bridge
 
 The **session browser** rows (`browsing_sessions` / `messages` / `session_items`)
-and **Monitor** event/session rows (`events` / `sessions`) are projected together
-from one shared read-only SQLite snapshot reader (`src/import/antigravity/snapshot.ts`
-with bounded retries for WAL churn / `SQLITE_BUSY`) and one shared WAL-aware
-change token (folding the `.db` bytes, the `.db-wal` bytes when non-empty, the
-conversation's row in `conversation_summaries.db`, and companion
-`transcript_full.jsonl` / `transcript.jsonl` bytes; never the `.db-shm`, whose
-read marks change on every connection).
+and, when auto-import is enabled on the live watcher, **Monitor** event/session
+rows (`events` / `sessions`) are projected together from one shared read-only
+SQLite snapshot reader (`src/import/antigravity/snapshot.ts` with bounded
+retries for WAL churn / `SQLITE_BUSY`) and one shared WAL-aware change token
+(folding the `.db` bytes, the `.db-wal` bytes when non-empty, the conversation's
+row in `conversation_summaries.db`, and companion `transcript_full.jsonl` /
+`transcript.jsonl` bytes; never the `.db-shm`, whose read marks change on every
+connection). Manual `amon sync sessions --source antigravity` is browse-only
+(matching Claude Code and Codex); use `amon import --source antigravity` for
+standalone CLI event import.
 The watcher runs on startup, on real-time changes under
 `~/.gemini/antigravity-cli/conversations/` (`.db`, `.db-wal`, `.db-shm`) and
 `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/`
