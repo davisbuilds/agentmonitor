@@ -1400,6 +1400,30 @@ finished. There is no promised OS retention interval or automatic disk quota.
 Runs have a two-minute deadline; a hard-killed runner may leave its host until
 the one-hour expiry. Startup failure logs remain at the path in the error.
 
+### Browser interaction checks
+
+The `e2e/ui-*.spec.ts` Playwright specs drive the built `/app/` (`frontend/dist`) in
+Chrome and assert how an interaction behaves, not only what it shows. The server
+side runs from source. Each file seeds its own temporary database through
+`e2e/isolated-db.ts` (which also moves the hook and execution spools there),
+serves it with `createApp()` on an OS-assigned loopback port, waits for its fixture to render, and removes the directory afterwards. They
+never touch the installed service, its database, or port 3141.
+
+```bash
+pnpm build
+pnpm exec playwright test --project=chromium e2e/ui-*.spec.ts
+```
+
+| Behavior | Entry point | Spec | Expected outcome |
+| --- | --- | --- | --- |
+| Popover opens from its trigger | Monitor: Tokens breakdown (left), Quota (right) | `ui-motion` | `transform-origin` is the trigger-side top corner; `opacity` and `scale` transition from `0`/`0.95` over 140ms with the ease-out curve |
+| Reduced motion | Same popover with `prefers-reduced-motion: reduce` | `ui-motion` | The panel opens at rest and `document.getAnimations()` is empty |
+| Disclosure turns and reverses | Sessions viewer: a message's Thinking toggle | `ui-motion` | One glyph node rotates to 90deg; a second click mid-turn reverses from its current angle; `aria-expanded` follows |
+
+Timing assertions read the page's own animations one frame after a click made
+inside the page, so they do not depend on automation latency. Each check fails on
+a build without the behavior; rebuild before rerunning after a source change.
+
 ### Probing the installed service
 
 `pnpm --silent verify probe <name> --json` investigates the real install rather

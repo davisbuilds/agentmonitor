@@ -107,3 +107,14 @@
     animation: row-enter var(--default-transition-duration) var(--default-transition-timing-function);
   }
 }
+
+/* WHY: Stop every transition and animation for reduced motion here, so a new component cannot forget to. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
