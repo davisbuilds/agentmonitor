@@ -10,6 +10,8 @@
     label: (day: DailyBar) => string;
     onSelect?: (date: string) => void;
     formatTick?: (value: number) => string;
+    /** The x-axis label for a bar's key. Defaults to a short date. */
+    formatDate?: (date: string) => string;
     /** Whole-number ticks, for counts. */
     integer?: boolean;
     /** Height of the plot area. */
@@ -27,6 +29,7 @@
     label,
     onSelect,
     formatTick = (value) => String(value),
+    formatDate = shortDate,
     integer = false,
     plotClass = 'h-36',
     axisClass = 'w-8',
@@ -51,7 +54,7 @@
 </script>
 
 {#snippet glyph(shape: DayMarkerGlyph['shape'])}
-  <span class="block h-[7px] w-[7px] bg-text-muted {shape === 'diamond' ? 'rotate-45 rounded-[1px]' : 'rounded-[1px]'}"></span>
+  <span class="block h-[7px] w-[7px] shrink-0 bg-text-muted {shape === 'diamond' ? 'rotate-45 rounded-[1px]' : 'rounded-[1px]'}"></span>
 {/snippet}
 
 <div class="flex min-h-0 flex-col {klass}">
@@ -152,7 +155,7 @@
       {#each layout.columns as column, index}
         <span class="min-w-0 flex-1 overflow-visible whitespace-nowrap text-meta tabular font-mono text-text-faint
           {index === 0 ? 'text-left' : index === layout.columns.length - 1 ? 'flex justify-end' : 'text-center'}">
-          {layout.dateTicks.has(index) ? shortDate(column.date) : ''}
+          {layout.dateTicks.has(index) ? formatDate(column.date) : ''}
         </span>
       {/each}
     </div>
