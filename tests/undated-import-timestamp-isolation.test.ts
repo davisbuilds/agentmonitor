@@ -13,6 +13,11 @@ const { initSchema } = await import('../src/db/schema.js');
 const queries = await import('../src/db/v2-queries.js');
 const { overlappingOtelUsageCondition } = await import('../src/db/usage-reconciliation.js');
 const { advanceModelUseRollup, modelUseBuckets } = await import('../src/db/model-use-rollup.js');
+const {
+  ensureSessionTraceSummaryBackfill,
+  hasPendingSessionTraceSummaryBackfill,
+  maintainSessionTraceSummary,
+} = await import('../src/trace-quality/summary.js');
 
 initSchema();
 const db = getDb();
@@ -30,6 +35,7 @@ beforeEach(() => {
     DELETE FROM messages;
     DELETE FROM session_items;
     DELETE FROM browsing_sessions;
+    DELETE FROM session_trace_summary;
     DELETE FROM git_commits;
     DELETE FROM git_repos;
     DELETE FROM github_pull_request_commits;
@@ -424,4 +430,51 @@ test('observed sessions and recent unpriced models do not assign undated imports
 
   const unpriced = queries.listRecentUnpricedModels('2026-04-09T00:00:00Z', db);
   assert.deepEqual(unpriced.map(row => row.model), ['unpriced-live-model']);
+});
+
+test('trace summary version bump invalidates stored sts:v8 rows so overlap totals recompute', () => {
+  insertRawEvent({
+    session_id: 's-trace-backfill',
+    agent_type: 'codex',
+    model: 'gpt-5.4',
+    tokens_in: 100,
+    tokens_out: 25,
+    cost_usd: 0.15,
+    source: 'otel',
+    client_timestamp: '2026-04-01T10:00:00Z',
+    created_at: '2026-04-01 10:00:00',
+  });
+  insertRawEvent({
+    session_id: 's-trace-backfill',
+    agent_type: 'codex',
+    model: 'gpt-5.4',
+    tokens_in: 400,
+    tokens_out: 50,
+    cost_usd: 0.4,
+    source: 'import',
+    client_timestamp: null,
+    created_at: '2026-04-10 12:00:00',
+  });
+
+  maintainSessionTraceSummary('s-trace-backfill', db);
+  const fresh = db.prepare(
+    'SELECT projection_version, cost_usd, tokens_in FROM session_trace_summary WHERE session_id = ?',
+  ).get('s-trace-backfill') as { projection_version: string; cost_usd: number; tokens_in: number };
+  assert.equal(fresh.projection_version, 'sts:v9');
+  assert.equal(Number(fresh.cost_usd.toFixed(6)), 0.55);
+  assert.equal(fresh.tokens_in, 500);
+
+  db.prepare(
+    "UPDATE session_trace_summary SET projection_version = 'sts:v8', cost_usd = 0.4, tokens_in = 400 WHERE session_id = ?",
+  ).run('s-trace-backfill');
+  assert.equal(hasPendingSessionTraceSummaryBackfill(db), true);
+  assert.equal(ensureSessionTraceSummaryBackfill(), 1);
+  assert.equal(hasPendingSessionTraceSummaryBackfill(db), false);
+
+  const rebuilt = db.prepare(
+    'SELECT projection_version, cost_usd, tokens_in FROM session_trace_summary WHERE session_id = ?',
+  ).get('s-trace-backfill') as { projection_version: string; cost_usd: number; tokens_in: number };
+  assert.equal(rebuilt.projection_version, 'sts:v9');
+  assert.equal(Number(rebuilt.cost_usd.toFixed(6)), 0.55);
+  assert.equal(rebuilt.tokens_in, 500);
 });
