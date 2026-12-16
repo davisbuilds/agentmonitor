@@ -187,14 +187,32 @@ export const UNPRICEABLE_MODELS: ReadonlyMap<string, string> = new Map([
 ]);
 
 const BEDROCK_ANTHROPIC_ID = /^(?:(?:us|eu|apac|jp|au|ca|us-gov|global)\.)?anthropic\.(.+?)-v\d+(?::\d+)?$/;
+const EFFORT_TOKENS = new Set(['xhigh', 'high', 'medium', 'low', 'minimal']);
 const EFFORT_TOKEN = '(?:xhigh|high|medium|low|minimal)';
-const PARENTHETICAL_QUALIFIER = new RegExp(
-  `\\s*\\((?:thinking(?:(?:\\s*[,/-]\\s*|\\s+)${EFFORT_TOKEN})?|${EFFORT_TOKEN}(?:(?:\\s*[,/-]\\s*|\\s+)thinking)?|tiered\\s+${EFFORT_TOKEN})\\)$`,
-  'i',
-);
 const TRAILING_EFFORT_OR_THINKING = new RegExp(
   `-(?:tiered-${EFFORT_TOKEN}|thinking-${EFFORT_TOKEN}|${EFFORT_TOKEN}-thinking|thinking|${EFFORT_TOKEN})$`,
 );
+
+function isParentheticalQualifier(inner: string): boolean {
+  const parts = inner.toLowerCase().split(/[\s,/-]+/).filter(Boolean);
+  if (parts.length === 1) return parts[0] === 'thinking' || EFFORT_TOKENS.has(parts[0]!);
+  if (parts.length === 2) {
+    return (parts[0] === 'thinking' && EFFORT_TOKENS.has(parts[1]!))
+      || (EFFORT_TOKENS.has(parts[0]!) && parts[1] === 'thinking')
+      || (parts[0] === 'tiered' && EFFORT_TOKENS.has(parts[1]!));
+  }
+  return false;
+}
+
+function stripParentheticalQualifier(value: string): string {
+  if (!value.endsWith(')')) return value;
+  const openIdx = value.lastIndexOf('(');
+  if (openIdx === -1) return value;
+  const inner = value.slice(openIdx + 1, -1).trim();
+  return isParentheticalQualifier(inner)
+    ? value.slice(0, openIdx).trimEnd()
+    : value;
+}
 
 /**
  * The rate-card spelling of a model ID: no `anthropic/`, `openai/`, `google/`,
@@ -205,9 +223,11 @@ const TRAILING_EFFORT_OR_THINKING = new RegExp(
  * premium is not modeled.
  */
 export function normalizeModelId(model: string): string {
-  const id = model
-    .trim()
-    .replace(/\s*\[1m\]$/i, '')
+  const trimmed = model.trim();
+  const withoutWindow = trimmed.toLowerCase().endsWith('[1m]')
+    ? trimmed.slice(0, -4).trimEnd()
+    : trimmed;
+  const id = withoutWindow
     .replace(/^anthropic\//, '')
     .replace(/^openai\//, '')
     .replace(/^google\//, '')
@@ -223,7 +243,7 @@ function fallbackModelCandidates(normalized: string): string[] {
     }
   };
 
-  const stripped = normalized.replace(PARENTHETICAL_QUALIFIER, '').trim();
+  const stripped = stripParentheticalQualifier(normalized);
   const baseSlug = stripped.toLowerCase().replace(/\s+/g, '-');
   const claudeSlug = baseSlug.startsWith('claude-')
     ? baseSlug.replace(/(\d)\.(\d)/g, '$1-$2')
