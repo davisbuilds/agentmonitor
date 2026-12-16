@@ -18,7 +18,7 @@
 
 <button
   type="button"
-  class="relative inline-flex h-3 w-3 cursor-default items-center justify-center"
+  class="hit-target inline-flex h-3 w-3 cursor-default items-center justify-center"
   aria-label={label}
   onmouseenter={() => showTooltip = true}
   onmouseleave={() => showTooltip = false}
