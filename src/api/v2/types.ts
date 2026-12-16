@@ -253,6 +253,29 @@ export interface ContextTokenSpread {
   p75: number;
 }
 
+/**
+ * What the measured sessions' context was made of. An estimate: stored message text is sized in
+ * characters, and at start-up converted at four characters a token against the first request's
+ * measured size. Every share is the mean over `sessions` of each session's own share.
+ */
+export interface ContextComposition {
+  /** Measured sessions with stored messages. */
+  sessions: number;
+  /** Shares of a session's start-up tokens; they sum to 1. */
+  startup: {
+    /** The user's instruction files, skill list and memory. Null when no session's transcript records such a block. */
+    instructions: number | null;
+    skills: number | null;
+    memory: number | null;
+    /** The user's own text before the first reply. */
+    prompt: number;
+    /** The remainder: the harness's prompt and tool definitions, and whatever the transcript does not record. */
+    rest: number;
+  };
+  /** Shares of the characters a session added from its first reply on, over the sessions that added any; null with none. */
+  growth: { user: number; assistant: number; tool_calls: number; tool_output: number; harness: number } | null;
+}
+
 /** One agent's context sizes: what its sessions hold before any work, and at their largest. */
 export interface ContextAgent {
   agent: string;
@@ -273,6 +296,8 @@ export interface ContextAgent {
   }>;
   /** Every day of the range, by the day its sessions started; the median is null on a day with none. */
   daily: Array<{ date: string; sessions: number; median_startup_tokens: number | null }>;
+  /** Null when no measured session has stored messages. */
+  composition: ContextComposition | null;
 }
 
 /** A run of a session's consecutive requests, drawn as one column. */

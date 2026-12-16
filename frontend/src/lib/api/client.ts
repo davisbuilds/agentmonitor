@@ -370,6 +370,12 @@ export interface ContextTokenSpread {
   p75: number;
 }
 
+export interface ContextComposition {
+  sessions: number;
+  startup: { instructions: number | null; skills: number | null; memory: number | null; prompt: number; rest: number };
+  growth: { user: number; assistant: number; tool_calls: number; tool_output: number; harness: number } | null;
+}
+
 export interface ContextAgent {
   agent: string;
   sessions: number;
@@ -382,6 +388,7 @@ export interface ContextAgent {
     startup_tokens: number; peak_tokens: number; requests: number;
   }>;
   daily: Array<{ date: string; sessions: number; median_startup_tokens: number | null }>;
+  composition: ContextComposition | null;
 }
 
 export interface AnalyticsContext {

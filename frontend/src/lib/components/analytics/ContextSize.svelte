@@ -4,7 +4,8 @@
   import { InfoTip } from '../ui';
   import { DailyBarChart, type DailyBar } from '../ui/chart';
   import { changeMarkerDays } from '../../change-markers';
-  import { agentChangeMarkers, contextCountsLabel, contextSizeRows, type ContextSizeRow } from '../../context-size';
+  import { agentChangeMarkers, contextCountsLabel, contextSizeRows, type ContextPart, type ContextSegment, type ContextSizeRow } from '../../context-size';
+  import { OTHER_COLOR, SERIES_COLORS } from '../usage/model-colors';
   import ChangeMarkerLegend from './ChangeMarkerLegend.svelte';
 
   const agentColor: Record<string, string> = {
@@ -13,13 +14,27 @@
     antigravity: 'var(--color-antigravity)',
   };
 
-  // WHY: Start-up keeps one colour in the bars and the daily chart, and the growth above it is the
-  // stronger step of the same hue, so the pair reads as one size split in two.
-  const startupColor = 'color-mix(in oklch, var(--color-accent) 48%, var(--color-surface-2))';
-  const grownColor = 'var(--color-accent)';
-  const aboveScaleColor = 'var(--color-text-faint)';
+  const hatch = (color: string) => `repeating-linear-gradient(135deg, ${color} 0 3px, transparent 3px 6px)`;
 
-  const rows = $derived(contextSizeRows(analytics.context, startupColor, aboveScaleColor));
+  // WHY: Each part keeps its colour in both bars and the legend. The harness's own share is the
+  // neutral, and a stretch the transcript cannot break down is that neutral hatched.
+  const parts: Record<ContextPart, { label: string; fill: string }> = {
+    harness: { label: 'Harness', fill: OTHER_COLOR },
+    unsplit: { label: 'Not split', fill: hatch(OTHER_COLOR) },
+    yours: { label: 'Yours', fill: SERIES_COLORS[3] },
+    messages: { label: 'Messages', fill: SERIES_COLORS[2] },
+    tool_calls: { label: 'Tool calls', fill: SERIES_COLORS[1] },
+    tool_output: { label: 'Tool output', fill: SERIES_COLORS[0] },
+    notices: { label: 'Notices', fill: SERIES_COLORS[5] },
+  };
+
+  // WHY: The daily chart is the whole start-up, not one of its parts, so it takes no part's colour.
+  const trendColor = 'var(--color-text-faint)';
+  const aboveScaleColor = hatch('var(--color-text-faint)');
+
+  const rows = $derived(contextSizeRows(analytics.context, trendColor, aboveScaleColor));
+  const barLabel = (name: string, segments: ContextSegment[]) =>
+    `${name}: ${segments.map(segment => `${parts[segment.part].label} ${formatNumber(Math.round(segment.tokens))}`).join(', ')} tokens`;
   const minRequests = $derived(analytics.context?.min_requests ?? 0);
   const instructions = $derived(analytics.project !== '');
 
@@ -42,6 +57,7 @@
     <h3 id="context-size-heading" class="text-h3">Context Size</h3>
     <InfoTip label="Context Size">
       <p>How much sessions you started held in context, in the prompt tokens each agent reported per request. Start-up is a session's first request: the system prompt, tool definitions, instructions, memory and skill list, before any work. Peak is its largest request.</p>
+      <p>The colours are an estimate of what fills it. From the first reply on, a session's stored messages are shared out by their length in characters: your messages and the agent's replies, tool calls, tool output, and notices the harness adds (including instructions it sends again after a compaction). At start-up, your instruction files, skill list and memory are sized at four characters a token where the transcript records them, which Codex's does; what is left is the harness's own prompt and tool definitions. Where the transcript does not record them, start-up is drawn hatched and not split.</p>
       <p>Figures are medians over sessions with {minRequests} or more requests. Subagents and Codex app jobs are left out. A session continued under a new id starts at the size it inherited. Sessions known only from telemetry record no request sizes and are counted apart. Each agent has its own prompt and context window, so they are never pooled.</p>
     </InfoTip>
   </div>
@@ -68,22 +84,38 @@
           {#if row.startup_tokens && row.peak_tokens && item.startupPct !== null && item.peakPct !== null}
             <dl class="mt-2 grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 text-meta">
               <dt class="text-text-muted">Start-up</dt>
-              <dd class="flex h-2 overflow-hidden rounded-sm bg-surface-2" aria-hidden="true">
-                <span class="rounded-r-sm" style={`width:max(${item.startupPct}%, 2px);background:${startupColor}`}></span>
+              <dd class="flex h-2 gap-[2px] overflow-hidden rounded-sm bg-surface-2" role="img" aria-label={barLabel('Start-up', item.startupSegments)}>
+                {#each item.startupSegments as segment}
+                  <span style={`width:max(${segment.pct}%, 2px);background:${parts[segment.part].fill}`}></span>
+                {/each}
               </dd>
               <dd class="tabular text-right font-mono text-text" data-testid={`context-size-${row.agent}-startup`}>{formatNumber(row.startup_tokens.median)}</dd>
 
               <dt class="text-text-muted">Peak</dt>
-              <dd class="flex h-2 gap-[2px] overflow-hidden rounded-sm bg-surface-2" aria-hidden="true">
-                <span style={`width:max(${Math.min(item.startupPct, item.peakPct)}%, 2px);background:${startupColor}`}></span>
-                {#if item.peakPct > item.startupPct}
-                  <span class="rounded-r-sm" style={`width:${item.peakPct - item.startupPct}%;background:${grownColor}`}></span>
-                {/if}
+              <dd class="flex h-2 gap-[2px] overflow-hidden rounded-sm bg-surface-2" role="img" aria-label={barLabel('Peak', item.peakSegments)}>
+                {#each item.peakSegments as segment}
+                  <span style={`width:max(${segment.pct}%, 2px);background:${parts[segment.part].fill}`}></span>
+                {/each}
               </dd>
               <dd class="tabular text-right font-mono text-text" data-testid={`context-size-${row.agent}-peak`}>{formatNumber(row.peak_tokens.median)}</dd>
             </dl>
 
-            <p class="mt-2 text-meta text-text-muted">
+            <ul class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-meta text-text-muted" aria-label="At the median peak">
+              {#each item.peakParts as segment (segment.part)}
+                <li class="flex items-center gap-1" data-testid={`context-size-${row.agent}-part-${segment.part}`}>
+                  <span class="h-2 w-2 rounded-[2px]" style={`background:${parts[segment.part].fill}`} aria-hidden="true"></span>
+                  {parts[segment.part].label} <span class="tabular font-mono text-text">{formatNumber(Math.round(segment.tokens))}</span>
+                </li>
+              {/each}
+            </ul>
+
+            {#if item.yours}
+              <p class="mt-2 text-meta text-text-muted" data-testid={`context-size-${row.agent}-yours`}>
+                Yours is <span class="tabular font-mono text-text">{(item.yours.ofPeak * 100).toFixed(1)}%</span> of the median peak:
+                instructions {formatNumber(Math.round(item.yours.instructions))}, skill list {formatNumber(Math.round(item.yours.skills))}, memory {formatNumber(Math.round(item.yours.memory))}.
+              </p>
+            {/if}
+            <p class="{item.yours ? 'mt-0.5' : 'mt-2'} text-meta text-text-muted">
               {#if item.startupShare !== null}
                 Start-up is <span class="tabular font-mono text-text">{Math.round(item.startupShare * 100)}%</span> of the median peak.
               {/if}
