@@ -5,7 +5,7 @@
   import { classifyMessageAuthor } from '../../session-roles';
   import { hasThinkingText, parseMessageBlocks, thinkingText } from '../../transcript-blocks';
   import { interAgentBlock, interAgentView } from '../../inter-agent';
-  import { Badge } from '../ui';
+  import { Badge, DisclosureGlyph } from '../ui';
 
   interface Props {
     message: Message;
@@ -157,10 +157,13 @@
       {@const thought = thinkingText(block)}
       <div class="my-1">
         <button
-          class="text-meta text-text-muted transition-colors hover:text-text"
+          type="button"
+          class="flex items-center gap-1 text-meta text-text-muted transition-colors hover:text-text"
+          aria-expanded={thinkingExpanded}
           onclick={() => thinkingExpanded = !thinkingExpanded}
         >
-          {thinkingExpanded ? '▾' : '▸'} Thinking ({thought.length} chars)
+          <DisclosureGlyph open={thinkingExpanded} />
+          <span>Thinking ({thought.length} chars)</span>
         </button>
         {#if thinkingExpanded}
           <div class="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-sm bg-surface-2 p-2 text-meta text-text-muted">
@@ -172,10 +175,12 @@
     {:else if block.type === 'tool_use' && block.name}
       <div class="my-1 rounded-sm border border-line bg-surface-2 p-2">
         <button
+          type="button"
           class="flex items-center gap-1 text-meta text-text-muted transition-colors hover:text-text"
+          aria-expanded={toolExpanded[block.id || String(i)] ?? false}
           onclick={() => toggleTool(block.id || String(i))}
         >
-          <span>{toolExpanded[block.id || String(i)] ? '▾' : '▸'}</span>
+          <DisclosureGlyph open={toolExpanded[block.id || String(i)] ?? false} />
           <span class="font-mono text-text">{block.name}</span>
         </button>
         {#if toolExpanded[block.id || String(i)] && block.input}

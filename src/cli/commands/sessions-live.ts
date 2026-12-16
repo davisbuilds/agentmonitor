@@ -11,6 +11,7 @@ import {
   formatMessages,
   formatPins,
   formatSessionActivity,
+  formatSessionContext,
   formatSessionDetail,
   formatSessionRows,
 } from '../formatters/sessions.js';
@@ -255,6 +256,26 @@ export function registerSessionLiveCommands(): void {
         if (!getBrowsingSession(id)) throw notFound(`Session not found: ${id}`);
         const result = getSessionActivity(id);
         writeFormatted(ctx, result, formatSessionActivity(result));
+      } finally {
+        closeDb();
+      }
+    },
+  });
+
+  registerCommand({
+    name: 'sessions context',
+    group: 'Session Commands',
+    summary: 'Show one session\'s context size request by request',
+    usage: 'sessions context <id> [--json]',
+    async handler(ctx, args) {
+      const parsed = parseOptionSet(args, new Set(), new Set());
+      const id = requireOne(parsed.positionals, 'amon sessions context <id>');
+      const { closeDb } = await initReadDb();
+      try {
+        const { getBrowsingSession, getSessionContext } = await import('../../db/v2-queries.js');
+        if (!getBrowsingSession(id)) throw notFound(`Session not found: ${id}`);
+        const result = getSessionContext(id);
+        writeFormatted(ctx, result, formatSessionContext(result));
       } finally {
         closeDb();
       }

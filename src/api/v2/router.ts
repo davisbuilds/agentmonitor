@@ -11,6 +11,7 @@ import {
   getSessionMessages,
   getSessionActivity,
   getSessionFriction,
+  getSessionContext,
   getSessionGitActivity,
   listPinnedMessages,
   pinMessage,
@@ -422,6 +423,21 @@ v2Router.get('/sessions/:id/friction', (req: Request, res: Response) => {
   } catch (err) {
     console.error('[v2/sessions/:id/friction] Error:', err);
     res.status(500).json({ error: 'Failed to get session friction' });
+  }
+});
+
+v2Router.get('/sessions/:id/context', (req: Request, res: Response) => {
+  try {
+    const sessionId = resolveSessionIdParam(req.params['id'] as string);
+    const session = getBrowsingSession(sessionId);
+    if (!session) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+    res.json(getSessionContext(sessionId));
+  } catch (err) {
+    console.error('[v2/sessions/:id/context] Error:', err);
+    res.status(500).json({ error: 'Failed to get session context' });
   }
 });
 

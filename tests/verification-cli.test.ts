@@ -10,6 +10,28 @@ import { installedDatabase, probeById, resolveTarget, snapshotPrefix } from '../
 import { openReadOnly } from '../scripts/verify/readonly.js';
 import { planFlags } from '../scripts/verify/plan-flags.js';
 import { createCandidateIndex } from '../scripts/verify/candidate-index.js';
+import { columnBalance, layoutProblems } from '../scripts/verify/layout-balance.js';
+
+test('a layout run passes only when every page was measured, a layout was judged, and none is uneven', () => {
+  const clean = { layouts_judged: 2, uneven: [], unmeasured_pages: [] };
+  assert.deepEqual(layoutProblems(clean), []);
+  assert.deepEqual(layoutProblems({ ...clean, uneven: [{ route: 'analytics', width: 1440, name: 'Overview', ratio: 0.58 }] }),
+    ['Overview is uneven at 1440 px on analytics: 0.58']);
+  assert.deepEqual(layoutProblems({ ...clean, unmeasured_pages: ['1920:analytics'] }), ['1920:analytics could not be measured']);
+  assert.deepEqual(layoutProblems({ ...clean, layouts_judged: 0 }), ['no side-by-side layout was measured']);
+  assert.deepEqual(layoutProblems({}), ['no side-by-side layout was measured']);
+});
+
+test('side-by-side columns are even when the shorter is at least four fifths of the taller', () => {
+  assert.deepEqual(columnBalance([1429, 2583], true), { ratio: 0.55, even: false });
+  assert.deepEqual(columnBalance([1966, 2030], true), { ratio: 0.97, even: true });
+  assert.deepEqual(columnBalance([800, 1000, 900], true), { ratio: 0.8, even: true });
+  assert.deepEqual(columnBalance([799, 1000], true), { ratio: 0.8, even: false });
+  assert.deepEqual(columnBalance([0, 1000], true), { ratio: 0, even: false });
+  assert.deepEqual(columnBalance([1429, 2583], false), { ratio: null, even: true });
+  assert.deepEqual(columnBalance([0, 0], true), { ratio: null, even: true });
+  assert.deepEqual(columnBalance([900], true), { ratio: null, even: true });
+});
 
 test('candidate indexes use SQLite grammar while rejecting scripts and other operations before execution', () => {
   const db = new Database(':memory:');

@@ -181,6 +181,7 @@ Both installers target the URL resolved from your current environment (`--url` o
   amon usage summary --json
   amon analytics outcome-comparison --json
   amon analytics context --json
+  amon sessions context <session-id> --json
   amon monitor stats --json
   amon --help
   ```

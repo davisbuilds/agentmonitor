@@ -370,6 +370,12 @@ export interface ContextTokenSpread {
   p75: number;
 }
 
+export interface ContextComposition {
+  sessions: number;
+  startup: { instructions: number | null; skills: number | null; memory: number | null; prompt: number; rest: number };
+  growth: { user: number; assistant: number; tool_calls: number; tool_output: number; harness: number } | null;
+}
+
 export interface ContextAgent {
   agent: string;
   sessions: number;
@@ -382,6 +388,7 @@ export interface ContextAgent {
     startup_tokens: number; peak_tokens: number; requests: number;
   }>;
   daily: Array<{ date: string; sessions: number; median_startup_tokens: number | null }>;
+  composition: ContextComposition | null;
 }
 
 export interface AnalyticsContext {
@@ -1336,6 +1343,28 @@ export async function fetchMessages(sessionId: string, params: { offset?: number
 export async function fetchSessionActivity(sessionId: string): Promise<SessionActivity> {
   const res = await fetch(`/api/v2/sessions/${sessionId}/activity`);
   return checkedJson(res, 'fetchSessionActivity');
+}
+
+export interface SessionContextBucket {
+  first_request: number;
+  requests: number;
+  max_tokens: number;
+  at: string | null;
+  ordinal: number | null;
+  compactions: number;
+}
+
+export interface SessionContextSeries {
+  requests: number;
+  startup_tokens: number | null;
+  peak_tokens: number | null;
+  buckets: SessionContextBucket[];
+  compactions: number;
+}
+
+export async function fetchSessionContext(sessionId: string): Promise<SessionContextSeries> {
+  const res = await fetch(`/api/v2/sessions/${sessionId}/context`);
+  return checkedJson(res, 'fetchSessionContext');
 }
 
 export async function fetchSessionFriction(sessionId: string): Promise<{ signals: FrictionSignal[] }> {

@@ -39,6 +39,8 @@ import { openReadOnly } from './readonly.js';
 import { analyzeQuotaDatabase } from './quota-analysis.js';
 import { createCandidateIndex } from './candidate-index.js';
 import { planFlags } from './plan-flags.js';
+import { columnBalance, EVEN_COLUMNS_MIN_RATIO, LAYOUT_ROUTES, LAYOUT_WIDTHS } from './layout-balance.js';
+import { launchPatchedChromium } from '../browser-runtime.cjs';
 import { auditIndexes, explain, replicateSchema, type AuditStatement, type StatementOrigin } from './index-audit.js';
 import { reviveParams, serializeParams } from './record-sql.js';
 import { repoRoot, writeJson } from './session.js';
@@ -615,6 +617,117 @@ const HOTSPOT_LIMIT = 25;
  * on a snapshot, then time and explain every distinct statement they ran,
  * slowest first, with plan hints such as an aggregate that looks up each match.
  */
+interface MeasuredColumns {
+  name: string;
+  side_by_side: boolean;
+  columns: Array<{ height: number; panels: Array<{ name: string; height: number }> }>;
+}
+
+async function layout(options: ProbeOptions) {
+  const file = request.target!.path;
+  const { initSchema } = await import(built('db/schema.js')) as typeof Schema;
+  const { getDb, closeDb } = await import(built('db/connection.js')) as typeof Connection;
+  const { createApp } = await import(built('app.js')) as typeof App;
+  initSchema();
+  assert.equal(fs.realpathSync(getDb().name), fs.realpathSync(file), 'the app must run only on its snapshot');
+  const server = createApp().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const range = [options.from && `from=${options.from}`, options.to && `to=${options.to}`].filter(Boolean).join('&');
+  const routes = LAYOUT_ROUTES.map(route => (!range || !route.startsWith('analytics') ? route : `${route}${route.includes('?') ? '&' : '?'}${range}`));
+  type Judged = { route: string; width: number; ratio: number | null; even: boolean } & MeasuredColumns;
+  const browser = await launchPatchedChromium({ timeout: 15_000 });
+  let perWidth: Array<{ groups: Judged[]; failed: Array<[string, string]> }>;
+  try {
+    perWidth = await Promise.all(LAYOUT_WIDTHS.map(async width => {
+      const groups: Judged[] = [];
+      const failed: Array<[string, string]> = [];
+      const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
+      await context.route('**/*', route => (new URL(route.request().url()).origin === base ? route.continue() : route.abort()));
+      for (const route of routes) {
+        const page = await context.newPage();
+        let pending = 0;
+        const isRead = (url: string) => url.includes('/api/') && !url.includes('/stream');
+        page.on('request', entry => { if (isRead(entry.url())) pending += 1; });
+        // WHY: A panel whose read failed renders a short error block, which would be measured as
+        // if it were the panel. A request the app itself cancelled is not a failure.
+        const failedReads: string[] = [];
+        const readName = (url: string) => new URL(url).pathname;
+        page.on('requestfinished', entry => { if (isRead(entry.url())) pending -= 1; });
+        page.on('requestfailed', entry => {
+          if (!isRead(entry.url())) return;
+          pending -= 1;
+          const reason = entry.failure()?.errorText ?? 'failed';
+          if (!reason.includes('ERR_ABORTED')) failedReads.push(`${readName(entry.url())} (${reason})`);
+        });
+        page.on('response', response => {
+          if (isRead(response.url()) && response.status() >= 400) failedReads.push(`${readName(response.url())} (${response.status()})`);
+        });
+        const measure = () => page.evaluate(() => [...document.querySelectorAll('[data-balanced-columns]')].map(group => {
+          const columns = [...group.children].map(column => {
+            const panels = [...column.children].map(panel => ({ panel, box: panel.getBoundingClientRect() })).filter(entry => entry.box.height > 0);
+            return {
+              left: Math.round(column.getBoundingClientRect().left),
+              height: panels.length === 0 ? 0 : Math.round(panels[panels.length - 1].box.bottom - panels[0].box.top),
+              panels: panels.map(({ panel, box }) => ({
+                name: (panel.getAttribute('aria-label') ?? panel.querySelector('h2, h3')?.textContent ?? panel.tagName).trim().slice(0, 60),
+                height: Math.round(box.height),
+              })),
+            };
+          });
+          return {
+            name: group.getAttribute('data-balanced-columns') ?? '',
+            side_by_side: new Set(columns.map(column => column.left)).size === columns.length && columns.length > 1,
+            columns: columns.map(({ height, panels }) => ({ height, panels })),
+          };
+        }));
+        try {
+          await page.goto(`${base}/app/#${route}`, { timeout: 30_000 });
+          // WHY: Panels load their own reads and grow as each lands, so a measurement counts only
+          // once no read is in flight and three samples in a row agree.
+          let last = '';
+          let steady = 0;
+          let measured: MeasuredColumns[] = [];
+          const deadline = performance.now() + 45_000;
+          while (steady < 3) {
+            if (performance.now() > deadline) throw new Error('the page did not settle in 45 s');
+            await page.waitForTimeout(400);
+            measured = await measure();
+            const signature = JSON.stringify(measured);
+            steady = pending === 0 && signature === last ? steady + 1 : 0;
+            last = signature;
+          }
+          for (const group of measured) {
+            groups.push({ route, width, ...columnBalance(group.columns.map(column => column.height), group.side_by_side), ...group });
+          }
+          if (failedReads.length > 0) failed.push([`${width}:${route}`, `reads failed: ${[...new Set(failedReads)].join(', ')}`.slice(0, 300)]);
+        } catch (error) { failed.push([`${width}:${route}`, String(error).slice(0, 300)]); }
+        await page.close();
+      }
+      await context.close();
+      return { groups, failed };
+    }));
+  } finally {
+    await browser.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    closeDb();
+  }
+  const groups = perWidth.flatMap(entry => entry.groups);
+  const failed = Object.fromEntries(perWidth.flatMap(entry => entry.failed));
+  const judged = groups.filter(group => group.ratio !== null);
+  return {
+    measurements: {
+      min_ratio: EVEN_COLUMNS_MIN_RATIO,
+      widths: [...LAYOUT_WIDTHS],
+      pages: routes.length,
+      layouts_judged: judged.length,
+      unmeasured_pages: Object.keys(failed),
+      uneven: judged.filter(group => !group.even).map(({ route, width, name, ratio, columns }) => ({ route, width, name, ratio, heights: columns.map(column => column.height) })),
+    },
+    observations: { layouts: groups, failed_pages: failed },
+  };
+}
+
 async function hotspots() {
   const file = request.target!.path;
   const { recorded, routes, failed } = await recordRouteStatements(file, () => true);
@@ -1112,7 +1225,7 @@ async function pipelines(options: ProbeOptions) {
 }
 
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, 'outcome-comparison': outcomeComparison, snapshot, resync, plans, hotspots, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
+  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, 'outcome-comparison': outcomeComparison, snapshot, resync, plans, hotspots, layout, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);

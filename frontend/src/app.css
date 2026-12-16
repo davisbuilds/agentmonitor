@@ -90,6 +90,18 @@
   }
 }
 
+/* WHY: Give small controls a 24px pointer target without changing their drawn size or the layout around them. */
+@utility hit-target {
+  position: relative;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset-block: min(0px, calc((100% - 1.5rem) / 2));
+    inset-inline: min(0px, calc((100% - 1.5rem) / 2));
+  }
+}
+
 /* WHY: Use only transform and opacity for incoming rows and honor reduced motion. */
 @media (prefers-reduced-motion: no-preference) {
   @keyframes row-enter {
@@ -105,5 +117,16 @@
 
   .animate-row-enter {
     animation: row-enter var(--default-transition-duration) var(--default-transition-timing-function);
+  }
+}
+
+/* WHY: Stop every transition and animation for reduced motion here, so a new component cannot forget to. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
