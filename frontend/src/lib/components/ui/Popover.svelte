@@ -33,13 +33,17 @@
   // its options.
   const GUTTER = 16;
   $effect(() => {
-    if (!open || !panel) return;
+    if (!open || !panel || !root) return;
     panel.style.transform = '';
-    const rect = panel.getBoundingClientRect();
+    const anchor = root.getBoundingClientRect();
+    // WHY: Measure from the anchor and the panel's layout width, not the panel's rect, because the
+    // entrance scale shrinks that rect for its first frames and would understate an overflow.
+    const width = panel.offsetWidth;
+    const left = align === 'right' ? anchor.right - width : anchor.left;
     const viewport = document.documentElement.clientWidth;
     let shift = 0;
-    if (rect.right > viewport - GUTTER) shift = viewport - GUTTER - rect.right;
-    if (rect.left + shift < GUTTER) shift = GUTTER - rect.left;
+    if (left + width > viewport - GUTTER) shift = viewport - GUTTER - (left + width);
+    if (left + shift < GUTTER) shift = GUTTER - left;
     if (shift !== 0) panel.style.transform = `translateX(${shift}px)`;
   });
 
@@ -63,7 +67,7 @@
   {#if open}
     <div
       bind:this={panel}
-      class="absolute top-full z-50 mt-2 {align === 'right' ? 'right-0' : 'left-0'} {width} max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-surface p-3 shadow-overlay"
+      class="absolute top-full z-50 mt-2 {align === 'right' ? 'right-0 origin-top-right' : 'left-0 origin-top-left'} {width} max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-surface p-3 shadow-overlay transition-[opacity,scale] starting:scale-95 starting:opacity-0"
       role="dialog"
       aria-label={label}
     >

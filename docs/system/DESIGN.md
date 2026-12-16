@@ -95,6 +95,17 @@ Borders carry structure — **shadow (`shadow-overlay`) is reserved for genuinel
 Animate `transform`/`opacity` only. Default duration 140ms, `ease-out`
 (`cubic-bezier(0.22, 1, 0.36, 1)`). No bounce/elastic, no layout-property transitions.
 
+- **Popovers grow from their trigger.** `ui/Popover` sets `transform-origin` to the
+  corner on its trigger's side and enters from `scale: 0.95` and transparent. Closing is
+  instant. Modals (the command palette) are not anchored to a trigger and stay centred.
+- **Use transitions for anything a reader can toggle**, so a second click reverses from
+  where the motion is. Keyframes are for one-shot entrances and loaders.
+- **Disclosures turn one glyph.** An expandable row renders `ui/DisclosureGlyph` (a `▸`
+  that rotates 90° when open) and sets `aria-expanded`, rather than swapping `▸` for `▾`.
+- **Reduced motion stops all of it.** A global `prefers-reduced-motion: reduce` rule in
+  `app.css` removes every transition and animation; programmatic scrolling uses
+  `jumpScrollBehavior()` (`lib/motion.ts`), which jumps instead of smooth-scrolling.
+
 ## Layout language
 
 - **Panels, not cards-per-thing.** Default container is a hairline-bordered `bg-surface` panel

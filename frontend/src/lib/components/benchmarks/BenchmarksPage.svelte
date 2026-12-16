@@ -4,6 +4,7 @@
   import { Panel, SectionHeader, DataTable, Badge, Bar, Button, EmptyState } from '../ui';
   import BenchmarkFrontier from './BenchmarkFrontier.svelte';
   import type { BenchmarkVerdict, BenchmarkCostBasis, BenchmarkArm } from '../../api/client';
+  import { jumpScrollBehavior } from '../../motion';
 
   const store = benchmarksStore;
 
@@ -12,7 +13,7 @@
   function focusArm(arm: BenchmarkArm): void {
     focusedArm = arm.label;
     const row = document.querySelector(`[data-arm-row="${CSS.escape(arm.label)}"]`);
-    row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    row?.scrollIntoView({ block: 'center', behavior: jumpScrollBehavior() });
   }
 
   onMount(() => {
