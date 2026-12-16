@@ -244,3 +244,84 @@ test('v30 dates the windows a store already holds by their update time', async (
   assert.equal(codex().windows_observed_at, at(0));
   assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
 });
+
+test('a disabled bucket with an expired reset does not mark an available snapshot stale', (t) => {
+  t.mock.timers.setTime(Date.parse(at(3)));
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    updated_at: at(2),
+    primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
+    buckets: [
+      { id: 'gemini-5h', used_percent: 20, resets_at: at(60), window_minutes: 300, disabled: false },
+      { id: '3p-5h', used_percent: 0, resets_at: at(-120), window_minutes: 300, disabled: true },
+    ],
+  });
+  const agr = getProviderQuotas().find(row => row.provider === 'antigravity')!;
+  assert.equal(agr.status, 'available');
+  assert.equal(agr.stale, false);
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    status: 'available',
+    source: 'antigravity-cli-usage',
+    updated_at: at(3),
+    primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
+    buckets: [
+      { id: 'gemini-5h', used_percent: 20, resets_at: at(60), window_minutes: 300, disabled: false },
+      { id: '3p-5h', used_percent: 0, resets_at: at(-120), window_minutes: 300, disabled: false },
+    ],
+  });
+  assert.equal(getProviderQuotas().find(row => row.provider === 'antigravity')!.stale, true);
+});
+
+test('a secondary collector failure does not drop an in-flight earlier-started primary success', (t) => {
+  const db = getDb();
+  db.exec('DELETE FROM provider_quota_bucket_history; DELETE FROM provider_quota_collection_state;');
+  t.mock.timers.setTime(Date.parse(at(3)));
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    status: 'available',
+    source: 'antigravity-statusline',
+    updated_at: at(0),
+    buckets: [{ id: 'gemini-5h', used_percent: 20, resets_at: at(60), window_minutes: 300 }],
+  });
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    status: 'error',
+    source: 'antigravity-cli-usage',
+    updated_at: at(2),
+    error_message: 'Secondary poll failed.',
+  });
+
+  const afterSecondaryError = getProviderQuotas().find(row => row.provider === 'antigravity')!;
+  assert.equal(afterSecondaryError.status, 'available');
+  assert.equal(afterSecondaryError.error_message, 'Secondary poll failed.');
+  assert.equal(afterSecondaryError.windows_observed_at, at(0));
+  assert.ok(Date.parse(afterSecondaryError.updated_at!) > Date.parse(afterSecondaryError.windows_observed_at!));
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    status: 'available',
+    source: 'antigravity-statusline',
+    updated_at: at(1),
+    buckets: [{ id: 'gemini-5h', used_percent: 25, resets_at: at(60), window_minutes: 300 }],
+  });
+
+  const afterInFlightSuccess = getProviderQuotas().find(row => row.provider === 'antigravity')!;
+  assert.equal(afterInFlightSuccess.status, 'available');
+  assert.equal(afterInFlightSuccess.windows_observed_at, at(1));
+  assert.equal(afterInFlightSuccess.buckets[0]?.used_percent, 25);
+
+  upsertProviderQuotaSnapshot({
+    provider: 'antigravity',
+    status: 'available',
+    source: 'antigravity-statusline',
+    updated_at: at(0),
+    buckets: [{ id: 'gemini-5h', used_percent: 99, resets_at: at(60), window_minutes: 300 }],
+  });
+  assert.equal(getProviderQuotas().find(row => row.provider === 'antigravity')!.buckets[0]?.used_percent, 25);
+});

@@ -67,6 +67,8 @@ function sanitizeAntigravityBucket(value: unknown): Record<string, unknown> | un
   const out: Record<string, unknown> = {};
   const remaining = finiteNumber(bucket.remaining_fraction);
   if (remaining !== undefined) out.remaining_fraction = remaining;
+  const remainingAmount = finiteNumber(bucket.remaining_amount);
+  if (remainingAmount !== undefined && remainingAmount >= 0) out.remaining_amount = remainingAmount;
   const resetTime = boundedString(bucket.reset_time);
   if (resetTime !== undefined) out.reset_time = resetTime;
   const resetIn = finiteNumber(bucket.reset_in_seconds);
@@ -76,7 +78,8 @@ function sanitizeAntigravityBucket(value: unknown): Record<string, unknown> | un
   return nonEmptyObject(out);
 }
 
-const ANTIGRAVITY_BUCKET_KEYS = ['gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly'] as const;
+const MAX_ANTIGRAVITY_BUCKETS = 64;
+const SAFE_ANTIGRAVITY_BUCKET_KEY = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
 
 function sanitizeAntigravity(raw: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -88,11 +91,20 @@ function sanitizeAntigravity(raw: Record<string, unknown>): Record<string, unkno
   const quota = asPlainObject(raw.quota);
   if (quota) {
     const sanitizedQuota: Record<string, unknown> = {};
-    for (const bucketKey of ANTIGRAVITY_BUCKET_KEYS) {
-      const bucket = sanitizeAntigravityBucket(quota[bucketKey]);
-      if (bucket) sanitizedQuota[bucketKey] = bucket;
+    let count = 0;
+    for (const [bucketKey, value] of Object.entries(quota)) {
+      if (count >= MAX_ANTIGRAVITY_BUCKETS) break;
+      if (!SAFE_ANTIGRAVITY_BUCKET_KEY.test(bucketKey)
+        || bucketKey === 'constructor' || bucketKey === 'prototype' || bucketKey === '__proto__') {
+        continue;
+      }
+      const bucket = sanitizeAntigravityBucket(value);
+      if (bucket) {
+        sanitizedQuota[bucketKey] = bucket;
+        count += 1;
+      }
     }
-    if (Object.keys(sanitizedQuota).length > 0) out.quota = sanitizedQuota;
+    if (count > 0) out.quota = sanitizedQuota;
   }
 
   return out;

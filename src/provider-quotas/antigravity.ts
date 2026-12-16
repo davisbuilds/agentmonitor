@@ -10,6 +10,17 @@ export interface FetchAntigravityQuotaOptions {
 
 const runFile = promisify(execFile);
 
+const ANTIGRAVITY_BUCKET_LABELS = new Map<string, string>([
+  ['gemini-5h', 'Gemini Models · Five Hour Limit Remaining'],
+  ['gemini-weekly', 'Gemini Models · Weekly Limit Remaining'],
+  ['3p-5h', 'Claude and GPT models · Five Hour Limit Remaining'],
+  ['3p-weekly', 'Claude and GPT models · Weekly Limit Remaining'],
+]);
+
+export function antigravityBucketLabel(id: string): string {
+  return ANTIGRAVITY_BUCKET_LABELS.get(id) ?? id;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
@@ -32,7 +43,8 @@ function parseBuckets(payload: unknown): ProviderQuotaBucketInput[] | null {
     for (const value of group.buckets) {
       const bucket = record(value);
       const id = bucket?.id;
-      if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(id) || ids.has(id)) return null;
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(id)) continue;
+      if (ids.has(id)) return null;
       ids.add(id);
       const fraction = bucket?.remaining_fraction;
       const amount = bucket?.remaining_amount;
@@ -40,15 +52,16 @@ function parseBuckets(payload: unknown): ProviderQuotaBucketInput[] | null {
       const hasAmount = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER;
       const disabled = bucket?.disabled === true;
       if ((!hasFraction && !hasAmount && !disabled)
-        || (fraction !== undefined && !hasFraction) || (amount !== undefined && !hasAmount)) return null;
+        || (fraction !== undefined && !hasFraction) || (amount !== undefined && !hasAmount)) continue;
       const reset = bucket?.reset_time;
-      if (reset !== undefined && (typeof reset !== 'string' || !Number.isFinite(Date.parse(reset)))) return null;
+      const parsedReset = typeof reset === 'string' ? Date.parse(reset) : NaN;
+      if (reset !== undefined && reset !== null && (typeof reset !== 'string' || !Number.isFinite(parsedReset))) continue;
       buckets.push({
         id,
-        label: [label(group.name), label(bucket?.name)].filter(Boolean).join(' · ').slice(0, 256) || id,
+        label: [label(group.name), label(bucket?.name)].filter(Boolean).join(' · ').slice(0, 256) || antigravityBucketLabel(id),
         used_percent: hasFraction ? Number(((1 - fraction) * 100).toFixed(2)) : null,
         remaining_amount: hasAmount ? amount : null,
-        resets_at: typeof reset === 'string' ? new Date(reset).toISOString() : null,
+        resets_at: typeof reset === 'string' && parsedReset > 0 ? new Date(parsedReset).toISOString() : null,
         window_minutes: bucket?.window === '5h' ? 300 : bucket?.window === 'weekly' ? 10080 : null,
         disabled,
       });

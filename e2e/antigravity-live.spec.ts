@@ -205,8 +205,13 @@ test('QuotaPill and Monitor card display live Antigravity quota and context occu
   await expect(detail.getByText('Google AI Pro')).toBeVisible();
   await expect(detail.getByText('69% left')).toBeVisible();
   await expect(detail.getByText('94% left')).toBeVisible();
-  for (const id of ['gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly']) {
-    await expect(detail.getByText(id, { exact: true })).toBeVisible();
+  for (const label of [
+    'Gemini Models · Five Hour Limit Remaining',
+    'Gemini Models · Weekly Limit Remaining',
+    'Claude and GPT models · Five Hour Limit Remaining',
+    'Claude and GPT models · Weekly Limit Remaining',
+  ]) {
+    await expect(detail.getByText(label, { exact: true })).toBeVisible();
   }
   await expect(detail.getByText('100% left')).toHaveCount(2);
   await expect(detail.getByText('reset unavailable')).toHaveCount(2);

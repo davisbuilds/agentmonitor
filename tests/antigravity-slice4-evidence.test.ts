@@ -818,7 +818,7 @@ describe('Antigravity Slice 4: skills, child sessions, Git attribution, and shar
     ]);
 
     const db = getDb();
-    assert.equal(syncAllAntigravityFiles(db, home).parsed, 2);
+    assert.equal(syncAllAntigravityFiles(db, home, { importParserVersion: 1 }).parsed, 2);
 
     const gitReport = await syncGitActivity(db, { now: new Date('2026-11-27T13:00:00Z') });
     assert.ok(gitReport.repos >= 1);

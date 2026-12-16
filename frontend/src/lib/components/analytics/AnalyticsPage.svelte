@@ -9,6 +9,7 @@
   import ToolUsage from './ToolUsage.svelte';
   import HourOfWeekHeatmap from './HourOfWeekHeatmap.svelte';
   import AgentComparison from './AgentComparison.svelte';
+  import ContextSize from './ContextSize.svelte';
   import SessionDepth from './SessionDepth.svelte';
   import DelegatedWork from './DelegatedWork.svelte';
   import SessionFriction from './SessionFriction.svelte';
@@ -45,6 +46,7 @@
 
     <div class="space-y-4 xl:col-span-5">
       <SessionDepth />
+      <ContextSize />
       <SessionFriction />
       <ToolUsage />
       <AgentComparison />

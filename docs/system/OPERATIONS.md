@@ -85,9 +85,10 @@ files.
 Antigravity sources include `~/.gemini/antigravity-cli/conversations/`,
 `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
 or its `transcript.jsonl` fallback, and `conversation_summaries.db` alongside the
-conversation databases. Live file and WAL updates and resyncs use the shared
-read-only snapshot reader (`src/import/antigravity/snapshot.ts`) to update browser
-tables and `events`/`sessions` in one pass. Conversations active within
+conversation databases. When auto-import is enabled, live file and WAL updates
+and resyncs use the shared read-only snapshot reader
+(`src/import/antigravity/snapshot.ts`) to update browser tables and
+`events`/`sessions` in one pass. Conversations active within
 `AGENTMONITOR_SESSION_TIMEOUT` become `active` and older imports stay `ended`.
 
 With auto-import enabled, Claude and Codex watcher passes check `import_state`
@@ -98,10 +99,10 @@ seconds after warmup attempts finish and every
 `AGENTMONITOR_AUTO_IMPORT_MINUTES` (default 10), keyed strictly on
 `import_state` stamps so current files are skipped without reading disk.
 `--no-import` or an interval of `0` disables both the watcher-triggered import
-scheduler and the periodic fallback. The Antigravity watcher imports its own
-events whatever these settings, so it still re-imports after an Antigravity
-import parser upgrade. Event import runs synchronously per file and a very
-large transcript can briefly delay requests.
+paths (including Antigravity watcher event ingestion) and the periodic
+fallback; `amon sync sessions --source antigravity` is likewise browse-only
+and does not write `events` or `import_state`. Event import runs synchronously
+per file and a very large transcript can briefly delay requests.
 
 ### Provider Quota Polling
 
@@ -1399,6 +1400,33 @@ finished. There is no promised OS retention interval or automatic disk quota.
 Runs have a two-minute deadline; a hard-killed runner may leave its host until
 the one-hour expiry. Startup failure logs remain at the path in the error.
 
+### Browser interaction checks
+
+The `e2e/ui-*.spec.ts` Playwright specs drive the built `/app/` (`frontend/dist`) in
+Chrome and assert how an interaction behaves, not only what it shows. The server
+side runs from source. Each file seeds its own temporary database through
+`e2e/isolated-db.ts` (which also moves the hook and execution spools there),
+serves it with `createApp()` on an OS-assigned loopback port, waits for its fixture to render, and removes the directory afterwards. They
+never touch the installed service, its database, or port 3141.
+
+```bash
+pnpm build
+pnpm exec playwright test --project=chromium e2e/ui-*.spec.ts
+```
+
+| Behavior | Entry point | Spec | Expected outcome |
+| --- | --- | --- | --- |
+| Popover opens from its trigger | Monitor: Tokens breakdown (left), Quota (right) | `ui-motion` | `transform-origin` is the trigger-side top corner; `opacity` and `scale` transition from `0`/`0.95` over 140ms with the ease-out curve |
+| Reduced motion | Same popover with `prefers-reduced-motion: reduce` | `ui-motion` | The panel opens at rest and `document.getAnimations()` is empty |
+| Disclosure turns and reverses | Sessions viewer: a message's Thinking toggle | `ui-motion` | One glyph node rotates to 90deg; a second click mid-turn reverses from its current angle; `aria-expanded` follows |
+| Small controls have 24px targets | Analytics `ⓘ`; Monitor status dot and Tokens; viewer coverage button | `ui-hit-targets` | Every edge and corner point of the 24px box centred on the control hits it; the `ⓘ` still draws 20px and opens from a click 1.5px outside it |
+| Activity map has no dead gaps | Sessions viewer at desktop width | `ui-hit-targets` | The midpoint between two drawn bars hits one of the two bucket buttons |
+| Search accepts what people type | Sessions search box; the jump palette | `ui-search-input` | A hyphenated file name, a branch name and an unmatched quote each return their match and no syntax error |
+
+Timing assertions read the page's own animations one frame after a click made
+inside the page, so they do not depend on automation latency. Each check fails on
+a build without the behavior; rebuild before rerunning after a source change.
+
 ### Probing the installed service
 
 `pnpm --silent verify probe <name> --json` investigates the real install rather
@@ -1764,9 +1792,10 @@ Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
 `amon import` finds session files recorded under an older watcher or import
 parser version that the run will re-parse, `ensureParserUpgradeRollback` first
 makes sure `data/backups/rollback.db` holds the store as it was before that
-upgrade. An import upgrade counts when auto-import is on and for `amon import`.
-For Antigravity it always counts, because its watcher and `amon sync sessions`
-import its events themselves. An existing copy is kept in two cases:
+upgrade. An import upgrade counts when auto-import is on (including
+Antigravity live watcher runs) and for `amon import`, and does not count under
+`--no-import`, `AGENTMONITOR_AUTO_IMPORT_MINUTES=0`, or browse-only
+`amon sync sessions`. An existing copy is kept in two cases:
 
 - **It predates a schema migration** (its `PRAGMA user_version` is older than
   the store's), and no file waiting for the parser upgrade was parsed after it

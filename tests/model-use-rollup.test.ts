@@ -25,7 +25,7 @@ after(() => {
 
 const at = (day: number, hour: number, minute = 0) => new Date(Date.UTC(2026, 3, day, hour, minute)).toISOString();
 let seq = 0;
-function use(agent: string, model: string | null, when: string, source = 'api'): number {
+function use(agent: string, model: string | null, when: string | null, source = 'api'): number {
   const row = insertEvent({
     event_id: `use-${++seq}`,
     session_id: `s-${agent}`,
@@ -36,7 +36,7 @@ function use(agent: string, model: string | null, when: string, source = 'api'):
     tokens_out: 1,
     model: model ?? undefined,
     source,
-    client_timestamp: when,
+    client_timestamp: when ?? undefined,
     metadata: null,
   });
   return Number((row as { id: number }).id);
@@ -49,6 +49,7 @@ function fullScan(): Array<{ agent_type: string; model: string; first_at: string
       SELECT agent_type, model, julianday(COALESCE(client_timestamp, created_at)) AS jd
       FROM events
       WHERE model IS NOT NULL AND model NOT IN ('', 'codex-auto-review', '<synthetic>') AND source != 'benchmark'
+        AND (client_timestamp IS NOT NULL OR source IS NULL OR source != 'import')
     )
     WHERE jd IS NOT NULL
     GROUP BY agent_type, model, CAST((jd - 2440587.5) * 86400000 + 0.5 AS INTEGER) / 900000
@@ -78,6 +79,7 @@ function seed(): void {
   use('codex', 'codex-auto-review', at(2, 8));
   use('claude_code', '<synthetic>', at(2, 8));
   use('claude_code', 'claude-opus-5-5', at(1, 1), 'benchmark');
+  use('antigravity', 'gemini-undated-import', null, 'import');
   use('codex', '', at(1, 1));
   use('codex', null, at(1, 1));
 }

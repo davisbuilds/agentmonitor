@@ -351,13 +351,14 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   syncFile(
     db: Database.Database,
     filePath: string,
-    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number },
+    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number; excludePatterns?: string[] },
   ) {
     if (!fs.existsSync(filePath)) return { result: 'skipped' };
     return syncAntigravitySessionFileDetailed(db, filePath, {
       force: options?.force,
       parserVersion: options?.parserVersion ?? this.watcherParserVersion,
-      importParserVersion: options?.importParserVersion ?? this.importParserVersion,
+      importParserVersion: options?.importParserVersion,
+      excludePatterns: options?.excludePatterns,
     });
   },
 
@@ -366,7 +367,8 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
-      importParserVersion: options.importParserVersion ?? this.importParserVersion,
+      importParserVersion: options.importParserVersion,
+      onOutcome: options.onOutcome,
     });
   },
 
@@ -375,7 +377,8 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
       force: options.force,
       excludePatterns: options.excludePatterns,
       parserVersion: options.parserVersion ?? this.watcherParserVersion,
-      importParserVersion: options.importParserVersion ?? this.importParserVersion,
+      importParserVersion: options.importParserVersion,
+      onOutcome: options.onOutcome,
       signal: options.signal,
     });
   },

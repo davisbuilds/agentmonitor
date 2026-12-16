@@ -95,6 +95,17 @@ Borders carry structure — **shadow (`shadow-overlay`) is reserved for genuinel
 Animate `transform`/`opacity` only. Default duration 140ms, `ease-out`
 (`cubic-bezier(0.22, 1, 0.36, 1)`). No bounce/elastic, no layout-property transitions.
 
+- **Popovers grow from their trigger.** `ui/Popover` sets `transform-origin` to the
+  corner on its trigger's side and enters from `scale: 0.95` and transparent. Closing is
+  instant. Modals (the command palette) are not anchored to a trigger and stay centred.
+- **Use transitions for anything a reader can toggle**, so a second click reverses from
+  where the motion is. Keyframes are for one-shot entrances and loaders.
+- **Disclosures turn one glyph.** An expandable row renders `ui/DisclosureGlyph` (a `▸`
+  that rotates 90° when open) and sets `aria-expanded`, rather than swapping `▸` for `▾`.
+- **Reduced motion stops all of it.** A global `prefers-reduced-motion: reduce` rule in
+  `app.css` removes every transition and animation; programmatic scrolling uses
+  `jumpScrollBehavior()` (`lib/motion.ts`), which jumps instead of smooth-scrolling.
+
 ## Layout language
 
 - **Panels, not cards-per-thing.** Default container is a hairline-bordered `bg-surface` panel
@@ -166,5 +177,9 @@ The accent is the one hue, as in the app.
 ## Accessibility floor
 
 Body/secondary ≥ 4.5:1, large/numeric ≥ 3:1; all controls keyboard-reachable with a visible
-focus ring (`:focus-visible` is wired in `app.css` base). No feature removed on mobile — adapt
+focus ring (`:focus-visible` is wired in `app.css` base). Every pointer target is at least
+24×24px: a control drawn smaller (the `ⓘ` button, the status dot, inline text buttons) adds
+the `hit-target` utility, which extends its clickable box without changing its size or the
+layout. Adjacent targets in a strip, such as the activity map's buckets, pad each button
+instead of spacing them, so the gap between two drawn bars still belongs to one of them. No feature removed on mobile — adapt
 (stack / drawer / popover) rather than `hidden`.

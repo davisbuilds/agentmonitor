@@ -105,8 +105,32 @@ describe('Antigravity statusline bridge', () => {
     assert.equal(res.status, 202);
     assert.deepEqual(await res.json(), { accepted: true });
     const quota = getProviderQuotas().find(q => q.provider === 'antigravity')!;
-    assert.deepEqual(quota.buckets?.map(bucket => [bucket.id, bucket.remaining_percent, bucket.remaining_amount]), [
-      ['3p-5h', 10, null], ['argon-weekly', null, 42], ['gemini-5h', 90, null],
+    assert.deepEqual(quota.buckets?.map(bucket => [bucket.id, bucket.label, bucket.remaining_percent, bucket.remaining_amount]), [
+      ['3p-5h', 'Claude and GPT models · Five Hour Limit Remaining', 10, null],
+      ['argon-weekly', 'argon-weekly', null, 42],
+      ['gemini-5h', 'Gemini Models · Five Hour Limit Remaining', 90, null],
+    ]);
+  });
+
+  test('harmonizes standard Antigravity statusline bucket labels with antigravity-cli-usage and falls back to id', async () => {
+    const res = await postStatusline({
+      version: '1.5.27',
+      quota: {
+        'gemini-5h': { remaining_fraction: 0.9 },
+        'gemini-weekly': { remaining_fraction: 0.8 },
+        '3p-5h': { remaining_fraction: 0.7 },
+        '3p-weekly': { remaining_fraction: 0.6 },
+        'custom-pool': { remaining_fraction: 0.5 },
+      },
+    });
+    assert.equal(res.status, 202);
+    const quota = getProviderQuotas().find(q => q.provider === 'antigravity')!;
+    assert.deepEqual(quota.buckets.map(b => [b.id, b.label]), [
+      ['3p-5h', 'Claude and GPT models · Five Hour Limit Remaining'],
+      ['3p-weekly', 'Claude and GPT models · Weekly Limit Remaining'],
+      ['custom-pool', 'custom-pool'],
+      ['gemini-5h', 'Gemini Models · Five Hour Limit Remaining'],
+      ['gemini-weekly', 'Gemini Models · Weekly Limit Remaining'],
     ]);
   });
 

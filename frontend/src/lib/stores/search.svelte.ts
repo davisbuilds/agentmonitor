@@ -187,7 +187,7 @@ class SearchStore {
       if (version !== this.requestVersion) return;
       console.error('Search failed:', err);
       this.error = err instanceof Error && err.message.includes('400')
-        ? 'Invalid search syntax. Avoid unmatched quotes or malformed operators.'
+        ? 'Search could not read this query. Try plain words.'
         : 'Search failed. Check that the server is running.';
     } finally {
       if (version === this.requestVersion) {
