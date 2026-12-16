@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveDbPath } from './db-path.js';
-import { resolveClaudeDir } from './history-roots.js';
+import { resolveAntigravityDir, resolveClaudeDir } from './history-roots.js';
 import { isAgentMonitorPackageManifest } from './cli/package.js';
 import { resolveReportingTimeZone } from './util/time-zone.js';
 
@@ -221,7 +221,7 @@ function expandTilde(dir: string): string {
   return dir;
 }
 
-function parseSkillCatalogDirs(env: EnvMap): string[] {
+function parseSkillCatalogDirs(env: EnvMap, cwd: string): string[] {
   const override = env.AGENTMONITOR_SKILL_CATALOG_DIRS?.trim();
   if (override) {
     const dirs = override
@@ -238,7 +238,7 @@ function parseSkillCatalogDirs(env: EnvMap): string[] {
     path.join(os.homedir(), '.claude', 'skills'),
     path.join(codexHome, 'skills'),
     path.join(geminiHome, 'config', 'skills'),
-    path.join(geminiHome, 'antigravity-cli', 'builtin', 'skills'),
+    path.join(resolveAntigravityDir(env, cwd), 'builtin', 'skills'),
     path.join(os.homedir(), '.agents', 'skills'),
   ];
 }
@@ -270,6 +270,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     importThrottleSeconds: parseEnvInt(env.AGENTMONITOR_IMPORT_THROTTLE_SECONDS, 30, 1),
     projectsDir: resolveProjectsDir(env, cwd),
     claudeDir: resolveClaudeDir(env, cwd),
+    antigravityDir: resolveAntigravityDir(env, cwd),
     hookSpoolDir: env.AGENTMONITOR_HOOK_SPOOL_DIR
       ? path.resolve(cwd, expandTilde(env.AGENTMONITOR_HOOK_SPOOL_DIR))
       : path.join(os.homedir(), '.local', 'state', 'agentmonitor', 'hook-spool'),
@@ -282,7 +283,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     },
     live: parseLiveConfig(env),
     sync: parseSyncConfig(env),
-    skillCatalogDirs: parseSkillCatalogDirs(env),
+    skillCatalogDirs: parseSkillCatalogDirs(env, cwd),
     usage: {
       budgetsPath: env.AGENTMONITOR_USAGE_BUDGETS_PATH?.trim() || './config/budgets.json',
       findingsThresholdsPath: env.AGENTMONITOR_TRACE_QUALITY_FINDINGS_PATH?.trim()

@@ -53,6 +53,7 @@ const FILE_CHANGE_KINDS = new Set([
   'write_blob', 'move', 'delete_directory', 'write_file', 'edit_file',
   'replace_file_content', 'multi_replace_file_content',
 ]);
+const FILE_PATH_ARG_KEYS = ['Path', 'TargetFile', 'AbsolutePath', 'file_path', 'path'] as const;
 const TOOL_KIND_PREFIXES = ['browser_', 'mcp_', 'cloudsql_', 'blaze_', 'capture_'];
 const TOOL_KINDS = new Set([
   'run_command', 'command_status', 'send_command_input', 'shell_exec', 'grep_search',
@@ -114,6 +115,19 @@ function eventId(sessionId: string, tag: string): string {
   return `import-agr-${h}`;
 }
 
+function extractStepFilePath(argumentsJson: string | undefined): string | undefined {
+  const parsed = parseJsonObject(argumentsJson);
+  if (!parsed) return undefined;
+  for (const key of FILE_PATH_ARG_KEYS) {
+    const value = parsed[key];
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return undefined;
+}
+
 const iso = (ms: number | undefined): string | undefined => (ms === undefined ? undefined : new Date(ms).toISOString());
 
 export function antigravitySnapshotToEvents(
@@ -151,6 +165,7 @@ export function antigravitySnapshotToEvents(
 
   for (const step of steps) {
     const { type, toolName, status, outcomeUnrecorded } = resolveStepEvent(step);
+    const filePath = type === 'file_change' ? extractStepFilePath(step.toolCall?.argumentsJson) : undefined;
     events.push({
       event_id: eventId(sessionId, `step:${step.idx}`),
       session_id: sessionId,
@@ -168,6 +183,7 @@ export function antigravitySnapshotToEvents(
         kind: step.envelope.kind ?? null,
         step_type: step.step_type,
         ...(step.toolCall?.id ? { tool_call_id: step.toolCall.id } : {}),
+        ...(filePath ? { file_path: filePath } : {}),
         ...(outcomeUnrecorded ? { outcome: 'unrecorded' } : {}),
       },
       source: 'import',
@@ -993,7 +1009,7 @@ export function ingestAntigravitySnapshot(
         continue;
       }
 
-      const inserted = insertEvent(event, { gitBranch });
+      const inserted = insertEvent(event, { gitBranch, db });
       if (inserted) {
         ingestedEvents.push(inserted);
         eventsImported++;
