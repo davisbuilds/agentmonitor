@@ -573,6 +573,22 @@ test('remaining session and Live reads preserve the exact UI query contracts', a
   assert.deepEqual(JSON.parse(activity.stdout), queries.getSessionActivity('contract-session'));
   assert.ok((JSON.parse(activity.stdout) as { total_messages: number }).total_messages > 0);
 
+  getDb().prepare(`
+    INSERT INTO events (event_id, session_id, agent_type, event_type, tokens_in, cache_read_tokens, client_timestamp, source)
+    VALUES ('contract-context-1', 'contract-session', 'claude_code', 'llm_response', 30000, 0, '2026-06-15T10:00:30.000Z', 'import'),
+           ('contract-context-2', 'contract-session', 'claude_code', 'llm_response', 500, 79500, '2026-06-15T10:01:30.000Z', 'import')
+  `).run();
+  const context = await runCli(['sessions', 'context', 'contract-session', '--json']);
+  assert.equal(context.exitCode, 0, context.stderr);
+  assert.deepEqual(JSON.parse(context.stdout), queries.getSessionContext('contract-session'));
+  assert.deepEqual(
+    (({ requests, startup_tokens, peak_tokens }) => [requests, startup_tokens, peak_tokens])(queries.getSessionContext('contract-session')),
+    [3, 110, 80_000],
+  );
+  const contextText = await runCli(['sessions', 'context', 'contract-session']);
+  assert.equal(contextText.exitCode, 0, contextText.stderr);
+  assert.equal(contextText.stdout.trim(), ['Requests: 3', 'Start-up tokens: 110', 'Peak tokens: 80000', 'Compactions: 0'].join('\n'));
+
   const children = await runCli(['sessions', 'children', 'contract-session', '--json']);
   assert.equal(children.exitCode, 0, children.stderr);
   assert.deepEqual(JSON.parse(children.stdout), { data: queries.getSessionChildren('contract-session') });
@@ -602,6 +618,7 @@ test('remaining session and Live reads preserve the exact UI query contracts', a
 
   for (const command of [
     ['sessions', 'activity'],
+    ['sessions', 'context'],
     ['sessions', 'pins'],
     ['live', 'show'],
     ['live', 'turns'],
@@ -914,7 +931,7 @@ test('reporting help names every supported filter', async () => {
     'analytics outcome-comparison', 'analytics velocity', 'analytics hour-of-week', 'analytics skills daily',
     'analytics skills health', 'quality trace', 'quality observations', 'insights list',
     'insights show', 'benchmarks list', 'benchmarks show', 'projects list', 'agents list',
-    'sessions activity', 'sessions children', 'sessions pins', 'live settings', 'live show',
+    'sessions activity', 'sessions context', 'sessions children', 'sessions pins', 'live settings', 'live show',
     'live turns', 'monitor stats', 'monitor events', 'monitor sessions',
     'monitor filter-options', 'monitor tools', 'monitor show', 'monitor transcript',
     'monitor watch',

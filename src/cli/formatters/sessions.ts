@@ -7,6 +7,7 @@ import type {
   MessageRow,
   PinnedMessageRow,
   SessionActivity,
+  SessionContextSeries,
 } from '../../api/v2/types.js';
 import { formatTable, sanitizeTerminal } from '../output.js';
 
@@ -74,6 +75,16 @@ export function formatSessionActivity(activity: SessionActivity): string {
     `Untimestamped: ${activity.untimestamped_messages}`,
     `Navigation: ${sanitizeTerminal(activity.navigation_basis)}`,
     `Range: ${sanitizeTerminal(activity.first_timestamp ?? '-')} to ${sanitizeTerminal(activity.last_timestamp ?? '-')}`,
+  ].join('\n');
+}
+
+/** The totals; the per-run series stays in `--json`. */
+export function formatSessionContext(series: SessionContextSeries): string {
+  return [
+    `Requests: ${series.requests}`,
+    `Start-up tokens: ${series.startup_tokens ?? '-'}`,
+    `Peak tokens: ${series.peak_tokens ?? '-'}`,
+    `Compactions: ${series.compactions}`,
   ].join('\n');
 }
 
