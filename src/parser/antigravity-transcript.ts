@@ -9,7 +9,7 @@ import {
   extractAntigravitySkillNamesFromToolCall,
   fingerprintAntigravitySkillCall,
   hasAntigravityNonZeroExit,
-  isAntigravityShellTool,
+  isAntigravityShellExitTool,
 } from '../skills/invocation-detection.js';
 import { stripInlineImages } from '../util/inline-images.js';
 import { categorizeToolName, type ContentBlock, type ParsedMessage, type ParsedToolCall } from './claude-code.js';
@@ -56,6 +56,13 @@ export interface AntigravityTranscriptParseOptions {
   extraSkillRoots?: readonly string[];
 }
 
+export interface AntigravityPendingToolCall {
+  id: string;
+  nativeId?: string;
+  name: string;
+  canonicalInput: string | null;
+}
+
 export interface AntigravityTranscriptResult {
   messages: ParsedMessage[];
   toolCalls: ParsedToolCall[];
@@ -69,12 +76,11 @@ export interface AntigravityTranscriptResult {
   contextUsedTokens?: number;
   contextObservations: SessionContextObservation[];
   malformedRecords: number;
+  pendingCalls: AntigravityPendingToolCall[];
+  lateNativePendingCalls: AntigravityPendingToolCall[];
 }
 
-interface PendingToolCall {
-  id: string;
-  nativeId?: string;
-  name: string;
+interface PendingToolCall extends AntigravityPendingToolCall {
   toolCallIndex: number;
   inputJson: string | null;
   timestamp: string | null;
@@ -135,7 +141,28 @@ const BOOKKEEPING_ENTRY_TYPES = new Set([
   'CONVERSATION_HISTORY',
   'EPHEMERAL_MESSAGE',
   'CHECKPOINT',
+  'SUGGESTED_RESPONSES',
 ]);
+
+const USER_INPUT_ENTRY_TYPES = new Set([
+  'USER_INPUT',
+  'PLAN_INPUT',
+  'ASK_QUESTION',
+]);
+
+const SYSTEM_INSTRUCTION_ENTRY_TYPES = new Set([
+  'SYSTEM_MESSAGE',
+  'DIRECTORY_RULES',
+]);
+
+const ASSISTANT_TEXT_ENTRY_TYPES = new Set([
+  'NOTIFY_USER',
+  'TASK_BOUNDARY',
+]);
+
+const MAX_LATE_NATIVE_PENDING = 128;
+
+const SYSTEM_MESSAGE_PREAMBLE_RE = /The following is a <SYSTEM_MESSAGE> not actually sent by the user\.?\s*/g;
 
 const RESULT_TOOL_HINTS: Record<string, readonly string[]> = {
   LIST_DIRECTORY: ['list_dir', 'list_directory'],
@@ -298,6 +325,21 @@ export function extractAntigravitySystemText(raw: string): string {
   return raw.trim();
 }
 
+export function cleanAntigravitySummaryText(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('<USER_REQUEST>')) {
+    return promptTitleFromTexts([extractAntigravityUserText(trimmed)]);
+  }
+  let cleaned = trimmed.replace(SYSTEM_MESSAGE_PREAMBLE_RE, '');
+  cleaned = stripTaggedBlocks(cleaned, '<SYSTEM_MESSAGE>', '</SYSTEM_MESSAGE>');
+  cleaned = stripTaggedBlocks(cleaned, '<ADDITIONAL_METADATA>', '</ADDITIONAL_METADATA>');
+  cleaned = stripTaggedBlocks(cleaned, '<USER_SETTINGS_CHANGE>', '</USER_SETTINGS_CHANGE>');
+  cleaned = stripTaggedBlocks(cleaned, '<EPHEMERAL_MESSAGE>', '</EPHEMERAL_MESSAGE>');
+  return promptTitleFromTexts([cleaned]);
+}
+
 function asNonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -416,26 +458,126 @@ function extractSubagentConversationId(
   return match ? validChildConversationId(match[1], parentSessionId) : null;
 }
 
-function takeMatchingPendingCall(
-  pending: PendingToolCall[],
-  entry: AntigravityTranscriptEntry,
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeJsonValue);
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key];
+      if (entry !== undefined) sorted[key] = canonicalizeJsonValue(entry);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function canonicalJsonFromValue(value: unknown): string | null {
+  if (value == null) return null;
+  try {
+    return JSON.stringify(canonicalizeJsonValue(value));
+  } catch {
+    return null;
+  }
+}
+
+function canonicalJsonCandidatesFromArgsJson(argsJson: string | undefined): string[] {
+  if (!argsJson) return [];
+  const stripped = stripInlineImages(argsJson).trim();
+  if (!stripped) return [];
+  const candidates = new Set<string>();
+  try {
+    const parsed = JSON.parse(stripped) as unknown;
+    const direct = canonicalJsonFromValue(parsed);
+    if (direct !== null) candidates.add(direct);
+  } catch {
+    candidates.add(stripped);
+  }
+  const unwrapped = canonicalJsonFromValue(unwrapAntigravityToolArgs(stripped));
+  if (unwrapped !== null) candidates.add(unwrapped);
+  return [...candidates];
+}
+
+function archivePendingCalls<T extends AntigravityPendingToolCall>(
+  pending: T[],
+  lateNativePending: Map<string, T>,
+): void {
+  for (const call of pending) {
+    if (!call.nativeId) continue;
+    if (lateNativePending.has(call.nativeId)) {
+      lateNativePending.delete(call.nativeId);
+    } else if (lateNativePending.size >= MAX_LATE_NATIVE_PENDING) {
+      const oldestKey = lateNativePending.keys().next().value;
+      if (oldestKey !== undefined) lateNativePending.delete(oldestKey);
+    }
+    lateNativePending.set(call.nativeId, call);
+  }
+  pending.length = 0;
+}
+
+export function matchAntigravityPendingToolCall<T extends AntigravityPendingToolCall>(
+  pending: T[],
+  lateNativePending: Map<string, T>,
+  entry: Pick<AntigravityTranscriptEntry, 'tool_call_id' | 'call_id'>,
   entryType: string,
   sqliteStepCall?: AntigravityChatToolCall,
   consume = true,
-): PendingToolCall | undefined {
-  if (pending.length === 0) return undefined;
+): T | undefined {
+  const takeAt = (idx: number): T => (consume ? pending.splice(idx, 1)[0]! : pending[idx]!);
 
-  const takeAt = (idx: number): PendingToolCall => (consume ? pending.splice(idx, 1)[0]! : pending[idx]!);
+  const entryCallId = asNonEmptyString(entry.tool_call_id)
+    ?? asNonEmptyString(entry.call_id);
+  const sqliteCallId = asNonEmptyString(sqliteStepCall?.id);
+  const explicitCallId = entryCallId ?? sqliteCallId;
 
-  const explicitCallId = asNonEmptyString(entry.tool_call_id)
-    ?? asNonEmptyString(entry.call_id)
-    ?? asNonEmptyString(sqliteStepCall?.id);
   if (explicitCallId) {
     const matchIdx = pending.findIndex(
       call => call.nativeId === explicitCallId || call.id === explicitCallId,
     );
-    return matchIdx !== -1 ? takeAt(matchIdx) : undefined;
+    if (matchIdx !== -1) return takeAt(matchIdx);
+
+    const lateMatch = lateNativePending.get(explicitCallId);
+    if (lateMatch) {
+      if (consume) lateNativePending.delete(explicitCallId);
+      return lateMatch;
+    }
+
+    if (entryCallId || !sqliteStepCall) return undefined;
+
+    const syntheticIndices: number[] = [];
+    pending.forEach((call, index) => {
+      if (!call.nativeId) syntheticIndices.push(index);
+    });
+    if (syntheticIndices.length === 0) return undefined;
+
+    const sqliteName = asNonEmptyString(sqliteStepCall.name);
+    if (sqliteName) {
+      const nameMatches = syntheticIndices.filter(index => pending[index]!.name === sqliteName);
+      if (nameMatches.length === 0) return undefined;
+      const argCandidates = canonicalJsonCandidatesFromArgsJson(sqliteStepCall.argumentsJson);
+      if (argCandidates.length > 0) {
+        const argMatches = nameMatches.filter(index => {
+          const canonical = pending[index]!.canonicalInput;
+          return canonical !== null && argCandidates.includes(canonical);
+        });
+        if (argMatches.length === 1) return takeAt(argMatches[0]!);
+        if (argMatches.length > 1) return undefined;
+      }
+      return nameMatches.length === 1 ? takeAt(nameMatches[0]!) : undefined;
+    }
+
+    if (entryType && entryType !== 'GENERIC') {
+      const typeMatches = syntheticIndices.filter(index => entryMatchesToolName(entryType, pending[index]!.name));
+      return typeMatches.length === 1 ? takeAt(typeMatches[0]!) : undefined;
+    }
+
+    if (pending.length === 1 && !pending[0]!.nativeId) {
+      return takeAt(0);
+    }
+    return undefined;
   }
+
+  if (pending.length === 0) return undefined;
 
   if (entryType && entryType !== 'GENERIC') {
     const matches: number[] = [];
@@ -516,6 +658,7 @@ export function parseAntigravityTranscript(
   const messages: ParsedMessage[] = [];
   const toolCalls: ParsedToolCall[] = [];
   const pendingCalls: PendingToolCall[] = [];
+  const lateNativePending = new Map<string, PendingToolCall>();
   const contextObservations: SessionContextObservation[] = [];
   const projectIdentity = projectIdentityFromCwd(options?.cwd);
   let nextObservationOrdinal = 0;
@@ -554,8 +697,8 @@ export function parseAntigravityTranscript(
     const truncatedFields = extractTruncatedFields(entry.truncated_fields);
     if (truncatedFields.length > 0) hasTruncatedFields = true;
 
-    if (entryType === 'USER_INPUT') {
-      pendingCalls.length = 0;
+    if (USER_INPUT_ENTRY_TYPES.has(entryType)) {
+      archivePendingCalls(pendingCalls, lateNativePending);
       const rawText = typeof entry.content === 'string' ? extractAntigravityUserText(entry.content) : '';
       const text = appendTruncationNote(rawText, truncatedFields);
       if (!text) continue;
@@ -575,13 +718,8 @@ export function parseAntigravityTranscript(
       continue;
     }
 
-    if (entryType === 'SYSTEM_MESSAGE' || entryType === 'ERROR_MESSAGE') {
-      if (entryType === 'ERROR_MESSAGE') pendingCalls.length = 0;
-      const rawText = typeof entry.content === 'string' && entry.content.trim()
-        ? entry.content
-        : typeof entry.error === 'string'
-          ? entry.error
-          : '';
+    if (SYSTEM_INSTRUCTION_ENTRY_TYPES.has(entryType)) {
+      const rawText = typeof entry.content === 'string' ? entry.content : '';
       const cleanText = entryType === 'SYSTEM_MESSAGE'
         ? extractAntigravitySystemText(rawText)
         : rawText.trim();
@@ -601,8 +739,49 @@ export function parseAntigravityTranscript(
       continue;
     }
 
+    if (entryType === 'ERROR_MESSAGE') {
+      archivePendingCalls(pendingCalls, lateNativePending);
+      const rawText = typeof entry.content === 'string' && entry.content.trim()
+        ? entry.content
+        : typeof entry.error === 'string'
+          ? entry.error
+          : '';
+      const text = appendTruncationNote(rawText.trim(), truncatedFields);
+      if (!text) continue;
+      const content = stripInlineImages(JSON.stringify([{ type: 'text', text } satisfies ContentBlock]));
+      messages.push({
+        session_id: sessionId,
+        ordinal: messages.length,
+        role: 'error',
+        content,
+        timestamp,
+        has_thinking: 0,
+        has_tool_use: 0,
+        content_length: content.length,
+      });
+      continue;
+    }
+
+    if (ASSISTANT_TEXT_ENTRY_TYPES.has(entryType)) {
+      const rawText = typeof entry.content === 'string' ? entry.content.trim() : '';
+      const text = appendTruncationNote(rawText, truncatedFields);
+      if (!text) continue;
+      const content = stripInlineImages(JSON.stringify([{ type: 'text', text } satisfies ContentBlock]));
+      messages.push({
+        session_id: sessionId,
+        ordinal: messages.length,
+        role: 'assistant',
+        content,
+        timestamp,
+        has_thinking: 0,
+        has_tool_use: 0,
+        content_length: content.length,
+      });
+      continue;
+    }
+
     if (entryType === 'PLANNER_RESPONSE') {
-      pendingCalls.length = 0;
+      archivePendingCalls(pendingCalls, lateNativePending);
       if (typeof entry.model === 'string' && entry.model.trim()) {
         latestModel = entry.model.trim();
       }
@@ -651,6 +830,14 @@ export function parseAntigravityTranscript(
         const toolUseId = nativeId ?? `${callPrefix}:${callIdx}`;
         const input = unwrapAntigravityToolArgs(call.args);
         const inputJson = input != null ? stripInlineImages(JSON.stringify(input)) : null;
+        let canonicalInput: string | null = null;
+        if (inputJson !== null) {
+          try {
+            canonicalInput = canonicalJsonFromValue(JSON.parse(inputJson));
+          } catch {
+            canonicalInput = inputJson;
+          }
+        }
         blocks.push({
           type: 'tool_use',
           id: toolUseId,
@@ -664,6 +851,7 @@ export function parseAntigravityTranscript(
           id: toolUseId,
           nativeId,
           name,
+          canonicalInput,
           toolCallIndex,
           inputJson,
           timestamp,
@@ -707,17 +895,19 @@ export function parseAntigravityTranscript(
       : undefined;
     const isRunning = entry.status === 'RUNNING';
     const hasEntryError = entry.status === 'ERROR' || Boolean(typeof entry.error === 'string' && entry.error.trim());
-    const matchedCall = takeMatchingPendingCall(
+    const matchedCall = matchAntigravityPendingToolCall(
       pendingCalls,
+      lateNativePending,
       entry,
       entryType,
       sqliteStepCall,
       !(isRunning && !hasEntryError),
     );
     const resultText = formatToolResultContent(entry, truncatedFields);
+    const shellToolName = matchedCall?.name ?? (entryType ? entryType.toLowerCase() : '');
     const isShellFailure = Boolean(
-      matchedCall
-      && isAntigravityShellTool(matchedCall.name)
+      shellToolName
+      && isAntigravityShellExitTool(shellToolName)
       && hasAntigravityNonZeroExit(resultText),
     );
     const isError = hasEntryError || isShellFailure;
@@ -782,6 +972,13 @@ export function parseAntigravityTranscript(
 
   contextObservations.sort((left, right) => left.ordinal - right.ordinal);
 
+  const toPublicPending = (call: PendingToolCall): AntigravityPendingToolCall => ({
+    id: call.id,
+    ...(call.nativeId ? { nativeId: call.nativeId } : {}),
+    name: call.name,
+    canonicalInput: call.canonicalInput,
+  });
+
   return {
     messages,
     toolCalls,
@@ -795,5 +992,7 @@ export function parseAntigravityTranscript(
     contextUsedTokens,
     contextObservations,
     malformedRecords,
+    pendingCalls: pendingCalls.map(toPublicPending),
+    lateNativePendingCalls: [...lateNativePending.values()].map(toPublicPending),
   };
 }

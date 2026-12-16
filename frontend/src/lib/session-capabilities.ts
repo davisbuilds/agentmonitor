@@ -76,7 +76,7 @@ const SOURCE_LABELS: Record<string, string> = {
   'codex-otel': 'Codex telemetry',
   'codex-import': 'Codex history import',
   'codex-summary': 'Codex summary',
-  'antigravity-sqlite': 'Antigravity',
+  'antigravity-sqlite': 'Antigravity SQLite',
   'antigravity-transcript': 'Antigravity transcript',
   'antigravity-statusline': 'Antigravity statusline',
   'antigravity-cli': 'Antigravity',
