@@ -63,6 +63,7 @@ test('v2 router returns scoped 500 errors when the backing database is unavailab
     ['/api/v2/sessions/missing/messages', 'Failed to get messages'],
     ['/api/v2/sessions/missing/activity', 'Failed to get session activity'],
     ['/api/v2/sessions/missing/friction', 'Failed to get session friction'],
+    ['/api/v2/sessions/missing/context', 'Failed to get session context'],
     ['/api/v2/sessions/missing/git', 'Failed to get session git activity'],
     ['/api/v2/sessions/missing/pins', 'Failed to list session pins'],
     ['/api/v2/sessions/missing/messages/1/pin', 'Failed to pin message'],

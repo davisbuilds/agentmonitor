@@ -300,6 +300,34 @@ export interface ContextAgent {
   composition: ContextComposition | null;
 }
 
+/** A run of a session's consecutive requests, drawn as one column. */
+export interface SessionContextBucket {
+  /** Position of the run's first request, from 0. */
+  first_request: number;
+  requests: number;
+  /** The largest prompt in the run, in tokens. */
+  max_tokens: number;
+  /** When the run's first request was made. */
+  at: string | null;
+  /** The latest message at or before the run's first request, to open the session there; null when not known. */
+  ordinal: number | null;
+  /** Compactions the transcript records between the run's first request and the next run's. */
+  compactions: number;
+}
+
+/** One session's context over its own requests, from the usage its transcript import stored. */
+export interface SessionContextSeries {
+  /** Requests with a recorded prompt size; zero for a session known only from telemetry. */
+  requests: number;
+  /** The first request's prompt and the largest, in tokens; null with no requests. */
+  startup_tokens: number | null;
+  peak_tokens: number | null;
+  /** The requests in order, in at most 90 runs of equal length. */
+  buckets: SessionContextBucket[];
+  /** Compactions the transcript records, including any that cannot be placed in time. */
+  compactions: number;
+}
+
 /** Per agent, never pooled: each harness loads its own prompt and has its own context window. */
 export interface AnalyticsContext {
   /** A session counts once it has recorded this many requests. */

@@ -53,6 +53,7 @@ import type {
   AnalyticsHeadlines,
   AnalyticsSessionDepth,
   AnalyticsContext,
+  SessionContextSeries,
   AnalyticsDelegation,
   DelegationDay,
   DelegationSplit,
@@ -4321,23 +4322,11 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
   const ids = sessions.map(row => row.id);
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
-    // WHY: Claude files a subagent's requests under its parent, and a Codex compaction is the
-    // harness's own request; neither is a turn of the session's own context. Only a compaction the
-    // import stored as its own row is marked: one folded into Codex's cumulative counter is an
-    // ordinary row and stays in. The unary `+` keeps SQLite off the event-type index, which holds
-    // every response in the store, so it seeks each session instead.
     const rows = db.prepare(`
-      SELECT e.session_id,
-        COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0) AS prompt
+      SELECT e.session_id, ${REQUEST_PROMPT_TOKENS} AS prompt
       FROM events e
-      WHERE e.session_id IN (${chunk.map(() => '?').join(', ')})
-        AND e.source = 'import'
-        AND ${usageMetricPresenceCondition('e')}
-        AND +e.event_type = 'llm_response'
-        AND COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0) > 0
-        AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.agent_id') END IS NULL
-        AND COALESCE(CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$._usage_source') END, '') != 'compaction'
-      ORDER BY e.session_id, datetime(COALESCE(e.client_timestamp, e.created_at)), e.id
+      WHERE e.session_id IN (${chunk.map(() => '?').join(', ')}) AND ${OWN_REQUEST_CONDITION}
+      ORDER BY e.session_id, ${REQUEST_ORDER}
     `).all(...chunk) as Array<{ session_id: string; prompt: number }>;
     for (const row of rows) {
       const size = sizes.get(row.session_id);
@@ -4427,6 +4416,81 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
         composition: contextComposition(measured.map(row => ({ startupTokens: row.startup, blocks: blocks.get(row.id) ?? [] }))),
       };
     }),
+  };
+}
+
+/** One request's prompt size on an `events e` row: what the model was sent, cached or not. */
+const REQUEST_PROMPT_TOKENS = 'COALESCE(e.tokens_in, 0) + COALESCE(e.cache_read_tokens, 0) + COALESCE(e.cache_write_tokens, 0)';
+const REQUEST_ORDER = 'datetime(COALESCE(e.client_timestamp, e.created_at)), e.id';
+// WHY: Claude files a subagent's requests under its parent, and a Codex compaction is the harness's
+// own request; neither is a turn of the session's own context. Only a compaction the import stored
+// as its own row is marked: one folded into Codex's cumulative counter is an ordinary row and stays
+// in. The unary `+` keeps SQLite off the event-type index, which holds every response in the store,
+// so it seeks each session instead.
+const OWN_REQUEST_CONDITION = `e.source = 'import'
+  AND ${usageMetricPresenceCondition('e')}
+  AND +e.event_type = 'llm_response'
+  AND ${REQUEST_PROMPT_TOKENS} > 0
+  AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.agent_id') END IS NULL
+  AND COALESCE(CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$._usage_source') END, '') != 'compaction'`;
+
+const SESSION_CONTEXT_MAX_BUCKETS = 90;
+
+/**
+ * One session's context request by request, from the same rows the Context Size read measures:
+ * consecutive requests are grouped into at most 90 runs, each keeping its largest prompt.
+ */
+export function getSessionContext(sessionId: string): SessionContextSeries {
+  const db = getDb();
+  const requests = db.prepare(`
+    SELECT ${REQUEST_PROMPT_TOKENS} AS prompt, COALESCE(e.client_timestamp, e.created_at) AS at
+    FROM events e WHERE e.session_id = ? AND ${OWN_REQUEST_CONDITION}
+    ORDER BY ${REQUEST_ORDER}
+  `).all(sessionId) as Array<{ prompt: number; at: string | null }>;
+  const compactionTimes = (db.prepare(`
+    SELECT observed_at FROM session_context_observations WHERE session_id = ? AND kind = 'compaction'
+  `).all(sessionId) as Array<{ observed_at: string | null }>).map(row => (row.observed_at ? Date.parse(row.observed_at) : NaN));
+  if (requests.length === 0) {
+    return { requests: 0, startup_tokens: null, peak_tokens: null, buckets: [], compactions: compactionTimes.length };
+  }
+
+  const messages = (db.prepare(`
+    SELECT ordinal, timestamp FROM messages WHERE session_id = ? AND timestamp IS NOT NULL ORDER BY ordinal
+  `).all(sessionId) as Array<{ ordinal: number; timestamp: string }>)
+    .map(row => ({ ordinal: row.ordinal, time: Date.parse(row.timestamp) }))
+    .filter(row => Number.isFinite(row.time))
+    .sort((a, b) => a.time - b.time || a.ordinal - b.ordinal);
+
+  const size = Math.ceil(requests.length / SESSION_CONTEXT_MAX_BUCKETS);
+  const buckets: SessionContextSeries['buckets'] = [];
+  let message = -1;
+  for (let first = 0; first < requests.length; first += size) {
+    const run = requests.slice(first, first + size);
+    const time = run[0].at ? Date.parse(run[0].at) : NaN;
+    while (message + 1 < messages.length && messages[message + 1].time <= time) message += 1;
+    buckets.push({
+      first_request: first,
+      requests: run.length,
+      max_tokens: Math.max(...run.map(row => row.prompt)),
+      at: run[0].at,
+      ordinal: message >= 0 && Number.isFinite(time) ? messages[message].ordinal : null,
+      compactions: 0,
+    });
+  }
+  const starts = buckets.map(bucket => (bucket.at ? Date.parse(bucket.at) : NaN));
+  for (const time of compactionTimes) {
+    if (!Number.isFinite(time)) continue;
+    let index = -1;
+    while (index + 1 < starts.length && starts[index + 1] <= time) index += 1;
+    if (index >= 0) buckets[index].compactions += 1;
+  }
+
+  return {
+    requests: requests.length,
+    startup_tokens: requests[0].prompt,
+    peak_tokens: Math.max(...requests.map(row => row.prompt)),
+    buckets,
+    compactions: compactionTimes.length,
   };
 }
 

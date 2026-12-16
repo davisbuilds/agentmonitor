@@ -1100,9 +1100,10 @@ Follow-ups deferred from skill trigger health's first phase.
 - **Why it matters** — A current reading cannot show whether and when a
   compaction decreased occupancy.
 - **Evidence** — For sessions with a transcript, the import already stores
-  every request's prompt size; the Context Size read (`analytics.context`)
-  takes a session's first and largest from them. A per-session chart of those
-  rows needs no new capture. The sample buffer below is for live sessions.
+  every request's prompt size, and the session view charts them (the Context
+  strip, `sessions/:id/context`). What remains is the live case: a session
+  with no transcript import has no rows to chart. The sample buffer below is
+  for those.
 - **Next** — When selected, design a bounded sample buffer in the projection
   and determine its retention.
 - **Revisit when** — The context occupancy trajectory in
