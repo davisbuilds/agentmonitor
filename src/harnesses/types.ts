@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import type { createConfig } from '../config.js';
 import type { IntegrationMode } from '../contracts/integration-modes.js';
 import type { EventRow } from '../db/queries.js';
+import type { SqliteReadRetryOptions } from '../import/antigravity/sqlite.js';
 import type { ImportFileResult } from '../import/shared.js';
 import type { ProjectionFidelity } from '../live/projector.js';
 import type { SyncSessionOutcome, SyncStats } from '../watcher/index.js';
@@ -39,6 +40,7 @@ export interface HarnessSyncOptions extends HarnessDiscoveryOptions {
   force?: boolean;
   parserVersion?: number;
   importParserVersion?: number;
+  sqliteReadOptions?: SqliteReadRetryOptions;
   onOutcome?: (filePath: string, outcome: SyncSessionOutcome) => void;
 }
 
@@ -89,7 +91,13 @@ export interface HarnessAdapter {
   syncFile(
     db: Database.Database,
     filePath: string,
-    options?: { force?: boolean; parserVersion?: number; importParserVersion?: number; excludePatterns?: string[] },
+    options?: {
+      force?: boolean;
+      parserVersion?: number;
+      importParserVersion?: number;
+      excludePatterns?: string[];
+      sqliteReadOptions?: SqliteReadRetryOptions;
+    },
   ): SyncSessionOutcome;
   syncAll(db: Database.Database, options?: HarnessSyncOptions): SyncStats;
   syncAllAsync(db: Database.Database, options?: HarnessAsyncSyncOptions): Promise<SyncStats>;
