@@ -4,6 +4,7 @@ import { packageVersion } from '../cli/package.js';
 import {
   TRACE_QUALITY_COST_COVERAGES,
   TRACE_QUALITY_COST_PROVENANCES,
+  TRACE_QUALITY_LATENCY_COVERAGES,
   TRACE_QUALITY_TIMESTAMP_COVERAGES,
   TRACE_QUALITY_TOOL_OUTCOME_COVERAGES,
   TRACE_QUALITY_USAGE_COVERAGES,
@@ -12,10 +13,12 @@ import type {
   TraceQualityCostCoverage,
   TraceQualityCostProvenance,
   TraceQualityCoverage,
+  TraceQualityLatencyCoverage,
   TraceQualityTimestampCoverage,
   TraceQualityToolOutcomeCoverage,
   TraceQualityUsageCoverage,
 } from '../trace-quality/types.js';
+import { browserAgentName } from '../util/agent-identity.js';
 import type { WarehouseSessionTraceSummaryRow } from './source.js';
 import type { PublishLineage, WarehouseRunRow } from './types.js';
 
@@ -43,6 +46,7 @@ const RUN_ROW_KEYS = [
   'cost_provenance',
   'timestamp_coverage',
   'tool_outcome_coverage',
+  'latency_coverage',
   'has_full_transcript',
 ] as const satisfies readonly (keyof WarehouseRunRow)[];
 
@@ -52,6 +56,7 @@ const COST_COVERAGE_SET = new Set<string>(TRACE_QUALITY_COST_COVERAGES);
 const COST_PROVENANCE_SET = new Set<string>(TRACE_QUALITY_COST_PROVENANCES);
 const TIMESTAMP_COVERAGE_SET = new Set<string>(TRACE_QUALITY_TIMESTAMP_COVERAGES);
 const TOOL_OUTCOME_COVERAGE_SET = new Set<string>(TRACE_QUALITY_TOOL_OUTCOME_COVERAGES);
+const LATENCY_COVERAGE_SET = new Set<string>(TRACE_QUALITY_LATENCY_COVERAGES);
 
 export interface MinBatchResult {
   published: WarehouseRunRow[];
@@ -146,6 +151,7 @@ function resolveCoverageForExport(summary: WarehouseSessionTraceSummaryRow): {
   cost_provenance: TraceQualityCostProvenance;
   timestamp_coverage: TraceQualityTimestampCoverage;
   tool_outcome_coverage: TraceQualityToolOutcomeCoverage;
+  latency_coverage: TraceQualityLatencyCoverage;
   has_full_transcript: boolean;
 } {
   const coverage = parseCoverageJson(summary.coverage_json);
@@ -184,12 +190,18 @@ function resolveCoverageForExport(summary: WarehouseSessionTraceSummaryRow): {
       ? coverage.tool_outcome_coverage
       : coverage.has_tool_details === true ? 'unrecorded' : 'not_applicable';
 
+  const latency_coverage: TraceQualityLatencyCoverage =
+    typeof coverage.latency_coverage === 'string' && LATENCY_COVERAGE_SET.has(coverage.latency_coverage)
+      ? coverage.latency_coverage
+      : summary.latency_ms_total > 0 ? 'observed' : 'unavailable';
+
   return {
     usage_coverage,
     cost_coverage,
     cost_provenance,
     timestamp_coverage,
     tool_outcome_coverage,
+    latency_coverage,
     has_full_transcript: coverage.has_full_transcript === true,
   };
 }
@@ -204,6 +216,10 @@ export function mapSummaryToRunRow(
   const coverage = resolveCoverageForExport(summary);
   const usageObserved = coverage.usage_coverage !== 'unavailable';
   const costObserved = coverage.cost_coverage === 'priced' || coverage.cost_coverage === 'partial';
+  const latencyObserved = coverage.latency_coverage !== 'unavailable';
+  const normalizedAgentType = summary.agent_type != null && summary.agent_type !== ''
+    ? browserAgentName(summary.agent_type)
+    : null;
   return {
     account,
     session_id: summary.session_id,
@@ -213,13 +229,13 @@ export function mapSummaryToRunRow(
     cache_read_tokens: usageObserved ? summary.cache_read_tokens : null,
     cache_write_tokens: usageObserved ? summary.cache_write_tokens : null,
     cost_usd: costObserved ? summary.cost_usd : null,
-    latency_ms: summary.latency_ms_total,
+    latency_ms: latencyObserved ? summary.latency_ms_total : null,
     observation_count: summary.observation_count,
     error_count: summary.error_count,
     quality_score: summary.quality_score,
     quality_grade: summary.quality_grade,
     project: summary.project,
-    agent_type: summary.agent_type,
+    agent_type: normalizedAgentType,
     started_at: startedAt,
     day: dayFromTimestamp(startedAt),
     published_run_id: runId,
@@ -228,6 +244,7 @@ export function mapSummaryToRunRow(
     cost_provenance: coverage.cost_provenance,
     timestamp_coverage: coverage.timestamp_coverage,
     tool_outcome_coverage: coverage.tool_outcome_coverage,
+    latency_coverage: coverage.latency_coverage,
     has_full_transcript: coverage.has_full_transcript,
   };
 }
@@ -258,6 +275,7 @@ export function assertContentFree(row: WarehouseRunRow): void {
   assertEnum('cost_provenance', row.cost_provenance, COST_PROVENANCE_SET);
   assertEnum('timestamp_coverage', row.timestamp_coverage, TIMESTAMP_COVERAGE_SET);
   assertEnum('tool_outcome_coverage', row.tool_outcome_coverage, TOOL_OUTCOME_COVERAGE_SET);
+  assertEnum('latency_coverage', row.latency_coverage, LATENCY_COVERAGE_SET);
   if (typeof row.has_full_transcript !== 'boolean') {
     throw new Error('Warehouse row field has_full_transcript is not boolean');
   }
@@ -286,7 +304,13 @@ export function assertContentFree(row: WarehouseRunRow): void {
     assertNumber('cost_usd', row.cost_usd);
   }
 
-  assertNumber('latency_ms', row.latency_ms);
+  if (row.latency_coverage === 'unavailable') {
+    if (row.latency_ms !== null) {
+      throw new Error('Warehouse row latency_ms must be null when latency_coverage is unavailable');
+    }
+  } else {
+    assertNumber('latency_ms', row.latency_ms);
+  }
   assertNumber('observation_count', row.observation_count);
   assertNumber('error_count', row.error_count);
   assertNumber('quality_score', row.quality_score, true);

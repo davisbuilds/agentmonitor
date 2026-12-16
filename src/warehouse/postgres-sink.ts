@@ -26,6 +26,7 @@ const RUN_COLUMNS = [
   'cost_provenance',
   'timestamp_coverage',
   'tool_outcome_coverage',
+  'latency_coverage',
   'has_full_transcript',
 ] as const satisfies readonly (keyof WarehouseRunRow)[];
 
@@ -95,12 +96,12 @@ function ddlStatements(schema: string): string[] {
       'account text NOT NULL, ' +
       'session_id text NOT NULL, ' +
       'model text, ' +
-      'input_tokens integer, ' +
-      'output_tokens integer, ' +
-      'cache_read_tokens integer, ' +
-      'cache_write_tokens integer, ' +
+      'input_tokens bigint, ' +
+      'output_tokens bigint, ' +
+      'cache_read_tokens bigint, ' +
+      'cache_write_tokens bigint, ' +
       'cost_usd double precision, ' +
-      'latency_ms integer NOT NULL, ' +
+      'latency_ms bigint, ' +
       'observation_count integer NOT NULL, ' +
       'error_count integer NOT NULL, ' +
       'quality_score double precision, ' +
@@ -115,6 +116,7 @@ function ddlStatements(schema: string): string[] {
       "cost_provenance text NOT NULL DEFAULT 'unavailable', " +
       "timestamp_coverage text NOT NULL DEFAULT 'unavailable', " +
       "tool_outcome_coverage text NOT NULL DEFAULT 'not_applicable', " +
+      "latency_coverage text NOT NULL DEFAULT 'unavailable', " +
       'has_full_transcript boolean NOT NULL DEFAULT false, ' +
       'updated_at timestamptz NOT NULL DEFAULT now(), ' +
       'PRIMARY KEY (account, session_id))',
@@ -124,12 +126,30 @@ function ddlStatements(schema: string): string[] {
       'ALTER COLUMN cache_read_tokens DROP NOT NULL, ' +
       'ALTER COLUMN cache_write_tokens DROP NOT NULL, ' +
       'ALTER COLUMN cost_usd DROP NOT NULL, ' +
+      'ALTER COLUMN latency_ms DROP NOT NULL, ' +
       "ADD COLUMN IF NOT EXISTS usage_coverage text NOT NULL DEFAULT 'unavailable', " +
       "ADD COLUMN IF NOT EXISTS cost_coverage text NOT NULL DEFAULT 'unavailable', " +
       "ADD COLUMN IF NOT EXISTS cost_provenance text NOT NULL DEFAULT 'unavailable', " +
       "ADD COLUMN IF NOT EXISTS timestamp_coverage text NOT NULL DEFAULT 'unavailable', " +
       "ADD COLUMN IF NOT EXISTS tool_outcome_coverage text NOT NULL DEFAULT 'not_applicable', " +
+      "ADD COLUMN IF NOT EXISTS latency_coverage text NOT NULL DEFAULT 'unavailable', " +
       'ADD COLUMN IF NOT EXISTS has_full_transcript boolean NOT NULL DEFAULT false',
+    // WHY: Guard TYPE bigint against already-bigint tables so Postgres does not fail when a BI view depends on runs.
+    'DO $$ BEGIN ' +
+      'IF EXISTS (' +
+        'SELECT 1 FROM information_schema.columns ' +
+        `WHERE table_schema = '${schema}' AND table_name = 'runs' ` +
+          "AND column_name IN ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'latency_ms') " +
+          "AND data_type <> 'bigint'" +
+      ') THEN ' +
+        `ALTER TABLE ${schema}.runs ` +
+          'ALTER COLUMN input_tokens TYPE bigint, ' +
+          'ALTER COLUMN output_tokens TYPE bigint, ' +
+          'ALTER COLUMN cache_read_tokens TYPE bigint, ' +
+          'ALTER COLUMN cache_write_tokens TYPE bigint, ' +
+          'ALTER COLUMN latency_ms TYPE bigint; ' +
+      'END IF; ' +
+    'END $$',
     `CREATE TABLE IF NOT EXISTS ${schema}.publish_run (` +
       'run_id text PRIMARY KEY, ' +
       'created_at timestamptz NOT NULL, ' +

@@ -323,3 +323,66 @@ test('an imported row leaves out OTEL usage an earlier import already covered', 
   assert.equal(stored.tokens_in, derived.tokens_in);
   assert.equal(Math.round(stored.cost_usd * 1e6), Math.round(derived.cost_usd * 1e6));
 });
+
+test('summary normalizes agent_type and tracks latency_coverage across derive, bump, and backfill', async () => {
+  const db = getDb();
+  const event = db.prepare(`
+    INSERT INTO events (
+      id, event_id, session_id, agent_type, event_type, status, model,
+      tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
+      cost_usd, duration_ms, created_at, client_timestamp
+    ) VALUES (?, ?, ?, ?, 'llm_response', 'success', 'claude-sonnet-4-5', 100, 50, 0, 0, 0.01, ?, ?, ?)
+  `);
+
+  event.run(3001, 'norm-1', 's-norm-observed', 'claude_code', 0, '2026-05-05T10:00:00Z', '2026-05-05T10:00:00Z');
+  event.run(3002, 'norm-2', 's-norm-partial', 'claude_code', 250, '2026-05-05T10:01:00Z', '2026-05-05T10:01:00Z');
+  event.run(3003, 'norm-3', 's-norm-partial', 'claude_code', null, '2026-05-05T10:02:00Z', '2026-05-05T10:02:00Z');
+  event.run(3004, 'norm-4', 's-norm-unavail', 'claude-code', null, '2026-05-05T10:03:00Z', '2026-05-05T10:03:00Z');
+
+  const observed = deriveSessionTraceSummary('s-norm-observed');
+  assert.equal(observed.agent_type, 'claude');
+  assert.equal(observed.latency_ms_total, 0);
+  assert.equal(observed.coverage.latency_coverage, 'observed');
+
+  const partial = deriveSessionTraceSummary('s-norm-partial');
+  assert.equal(partial.agent_type, 'claude');
+  assert.equal(partial.latency_ms_total, 250);
+  assert.equal(partial.coverage.latency_coverage, 'partial');
+
+  const unavail = deriveSessionTraceSummary('s-norm-unavail');
+  assert.equal(unavail.agent_type, 'claude');
+  assert.equal(unavail.latency_ms_total, 0);
+  assert.equal(unavail.coverage.latency_coverage, 'unavailable');
+
+  bumpSessionTraceSummaryForEvent(3002);
+  bumpSessionTraceSummaryForEvent(3003);
+  const bumpedPartial = db.prepare(
+    'SELECT agent_type, latency_ms_total, coverage_json FROM session_trace_summary WHERE session_id = ?',
+  ).get('s-norm-partial') as { agent_type: string | null; latency_ms_total: number; coverage_json: string };
+  assert.equal(bumpedPartial.agent_type, 'claude');
+  assert.equal(bumpedPartial.latency_ms_total, 250);
+  assert.equal((JSON.parse(bumpedPartial.coverage_json) as { latency_coverage?: string }).latency_coverage, 'partial');
+
+  bumpSessionTraceSummaryForEvent(3004);
+  const bumpedUnavail = db.prepare(
+    'SELECT agent_type, coverage_json FROM session_trace_summary WHERE session_id = ?',
+  ).get('s-norm-unavail') as { agent_type: string | null; coverage_json: string };
+  assert.equal(bumpedUnavail.agent_type, 'claude');
+  assert.equal((JSON.parse(bumpedUnavail.coverage_json) as { latency_coverage?: string }).latency_coverage, 'unavailable');
+
+  db.prepare(`
+    UPDATE session_trace_summary
+    SET agent_type = 'claude_code', coverage_json = '{}', projection_version = 'sts:v9'
+    WHERE session_id = 's-norm-partial'
+  `).run();
+
+  const { ensureSessionTraceSummaryBackfill } = await import('../src/trace-quality/summary.js');
+  const backfilled = ensureSessionTraceSummaryBackfill();
+  assert.ok(backfilled >= 1);
+  const refreshed = db.prepare(
+    'SELECT agent_type, coverage_json, projection_version FROM session_trace_summary WHERE session_id = ?',
+  ).get('s-norm-partial') as { agent_type: string | null; coverage_json: string; projection_version: string };
+  assert.equal(refreshed.agent_type, 'claude');
+  assert.equal((JSON.parse(refreshed.coverage_json) as { latency_coverage?: string }).latency_coverage, 'partial');
+  assert.notEqual(refreshed.projection_version, 'sts:v9');
+});

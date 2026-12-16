@@ -6,6 +6,7 @@ import type {
   TRACE_QUALITY_EXPORT_STATUSES,
   TRACE_QUALITY_FINDING_KINDS,
   TRACE_QUALITY_FINDING_SEVERITIES,
+  TRACE_QUALITY_LATENCY_COVERAGES,
   TRACE_QUALITY_OBSERVATION_TYPES,
   TRACE_QUALITY_PAYLOAD_POLICIES,
   TRACE_QUALITY_PROJECTION_STATUSES,
@@ -35,6 +36,7 @@ export type TraceQualityCostCoverage = typeof TRACE_QUALITY_COST_COVERAGES[numbe
 export type TraceQualityCostProvenance = typeof TRACE_QUALITY_COST_PROVENANCES[number];
 export type TraceQualityTimestampCoverage = typeof TRACE_QUALITY_TIMESTAMP_COVERAGES[number];
 export type TraceQualityToolOutcomeCoverage = typeof TRACE_QUALITY_TOOL_OUTCOME_COVERAGES[number];
+export type TraceQualityLatencyCoverage = typeof TRACE_QUALITY_LATENCY_COVERAGES[number];
 export type TraceQualityFindingKind = typeof TRACE_QUALITY_FINDING_KINDS[number];
 export type TraceQualityFindingSeverity = typeof TRACE_QUALITY_FINDING_SEVERITIES[number];
 export type { TraceQualityFindingThresholds } from './constants.js';
@@ -57,6 +59,7 @@ export interface TraceQualityCoverage {
   cost_provenance?: TraceQualityCostProvenance;
   timestamp_coverage?: TraceQualityTimestampCoverage;
   tool_outcome_coverage?: TraceQualityToolOutcomeCoverage;
+  latency_coverage?: TraceQualityLatencyCoverage;
   projection_source?: string;
   projection_confidence?: 'high' | 'medium' | 'low' | 'unknown';
   [key: string]: unknown;
