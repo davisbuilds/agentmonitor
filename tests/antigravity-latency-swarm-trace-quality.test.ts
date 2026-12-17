@@ -34,6 +34,9 @@ const {
 } = await import('../src/trace-quality/summary.js');
 const { coverageForEvents } = await import('../src/trace-quality/projection.js');
 const { readToolTiming } = await import('../src/monitor/tool-timing.js');
+const { getLiveSession, listLiveSessions } = await import('../src/db/v2-queries.js');
+const { getSessionSkillContext } = await import('../src/skills/session-skill-context.js');
+const { upsertAntigravityStatuslineContext } = await import('../src/live/projector.js');
 
 initSchema();
 
@@ -373,7 +376,45 @@ test('conversation_summaries run-state drives Antigravity live_status (killed, n
     const stored = db.prepare('SELECT live_status FROM browsing_sessions WHERE id = ?')
       .get(tc.id) as { live_status: string };
     assert.equal(stored.live_status, tc.expected, `stored ${tc.id}`);
+    assert.equal(getLiveSession(tc.id)?.live_status, tc.expected, `v2 getLiveSession ${tc.id}`);
   }
+
+  assert.deepEqual(
+    listLiveSessions({ live_status: 'live', limit: 50 }).data.map(row => row.id).sort(),
+    ['rs-fallback-recent', 'rs-not-idle', 'rs-running'],
+    'v2 listLiveSessions(live) preserves authoritative running sessions past the 15-minute window',
+  );
+  assert.deepEqual(
+    listLiveSessions({ active_only: true, limit: 50 }).data.map(row => row.id).sort(),
+    ['rs-fallback-recent', 'rs-not-idle', 'rs-running'],
+    'v2 listLiveSessions(active_only) preserves authoritative running sessions past the 15-minute window',
+  );
+  assert.equal(getSessionSkillContext(db, 'rs-running')?.active, true);
+  assert.equal(getSessionSkillContext(db, 'rs-not-idle')?.active, true);
+  assert.equal(getSessionSkillContext(db, 'rs-killed')?.active, false);
+  assert.equal(getSessionSkillContext(db, 'rs-idle')?.active, false);
+
+  upsertAntigravityStatuslineContext(db, {
+    sessionId: 'rs-statusline-then-killed',
+    project: 'demo',
+    firstMessage: 'hello',
+    title: 'hello',
+    usedTokens: 1000,
+    windowTokens: 100_000,
+    observedAt: new Date((nowSecs + 5) * 1000).toISOString(),
+  });
+  const killedPath = writeConversationDb(home, 'rs-statusline-then-killed', {
+    steps: [{ idx: 0, stepType: 14, payload: buildStepPayload(14, 19), metadata: buildStepMeta(nowSecs) }],
+    summary: { status: 'CASCADE_RUN_STATUS_RUNNING', notFullyIdle: 1, killed: 1 },
+  });
+  const parsedKilled = parseAntigravitySessions(killedPath);
+  const { messagesKept: killedKept } = insertParsedSession(db, parsedKilled, killedPath, 100, 'h-rs-statusline-then-killed');
+  syncAntigravityLiveSession(db, parsedKilled, { keptMessages: killedKept });
+  assert.equal(
+    getLiveSession('rs-statusline-then-killed')?.live_status,
+    'ended',
+    'authoritative killed state overrides a slightly newer statusline live heartbeat',
+  );
 });
 
 test('swarm is in SUBAGENT_SPAWN_TOOLS and send_message + inbound [Message] project as inter_agent_message with privacy redaction', () => {

@@ -3,7 +3,7 @@ import type { AnalyticsParams, SkillConsultationAnalytics, SkillConsultationClas
 import { resolveVersionAt, type CatalogSnapshot } from './catalog.js';
 import { selectSkillInvocationOccurrences, type SkillInvocationOccurrence } from './invocation-ledger.js';
 import { dateParamLowerBound, dateParamUpperExclusive } from '../util/local-day.js';
-import { effectiveLiveStatusSql } from '../live/live-status.js';
+import { effectiveLiveStatusSql, hasLiveStatusAuthoritativeColumn } from '../live/live-status.js';
 import { OPEN_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import { browserAgentName } from '../util/agent-identity.js';
@@ -218,9 +218,12 @@ function selectScopedSessions(
     intervalValues.push(toExclusive);
   }
   if (from) {
+    const liveStatusSql = effectiveLiveStatusSql('', asOf, {
+      authoritativeColumn: hasLiveStatusAuthoritativeColumn(db),
+    });
     intervalClauses.push(`
       datetime(CASE
-        WHEN ${effectiveLiveStatusSql('', asOf)} IN (${sqlStringList(OPEN_LIVE_STATUSES)}) THEN ?
+        WHEN ${liveStatusSql} IN (${sqlStringList(OPEN_LIVE_STATUSES)}) THEN ?
         ELSE COALESCE(ended_at, last_item_at, ?)
       END) >= datetime(?)
     `);

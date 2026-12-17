@@ -49,16 +49,19 @@ const ENDED_SUMMARY_STATUSES = new Set([
   'TERMINATED',
 ]);
 
-function deriveAntigravityLiveStatus(metadata: ParsedSessionMetadata): string {
+function deriveAntigravityLiveStatus(metadata: ParsedSessionMetadata): {
+  liveStatus: string;
+  authoritative: boolean;
+} {
   const runState = metadata.run_state;
   if (runState) {
-    if (runState.killed === true) return 'ended';
-    if (runState.not_fully_idle === true) return 'live';
+    if (runState.killed === true) return { liveStatus: 'ended', authoritative: true };
+    if (runState.not_fully_idle === true) return { liveStatus: 'live', authoritative: true };
     const normalized = runState.status?.trim().toUpperCase().replace(/^CASCADE_RUN_STATUS_/, '') ?? '';
-    if (RUNNING_SUMMARY_STATUSES.has(normalized)) return 'live';
-    if (ENDED_SUMMARY_STATUSES.has(normalized)) return 'ended';
+    if (RUNNING_SUMMARY_STATUSES.has(normalized)) return { liveStatus: 'live', authoritative: true };
+    if (ENDED_SUMMARY_STATUSES.has(normalized)) return { liveStatus: 'ended', authoritative: true };
   }
-  return liveStatusFromActivity(metadata.ended_at);
+  return { liveStatus: liveStatusFromActivity(metadata.ended_at), authoritative: false };
 }
 
 function parseMessageBlocks(message: ParsedMessage): ContentBlock[] {
@@ -159,7 +162,7 @@ export function syncAntigravityLiveSession(
     }
   }
 
-  const liveStatus = deriveAntigravityLiveStatus(parsed.metadata);
+  const { liveStatus, authoritative } = deriveAntigravityLiveStatus(parsed.metadata);
   const usedTokens = parsed.metadata.context_used_tokens ?? null;
   const contextWindow = usedTokens != null
     ? resolveContextWindow({
@@ -185,6 +188,7 @@ export function syncAntigravityLiveSession(
     parent_session_id: parsed.metadata.parent_session_id,
     relationship_type: parsed.metadata.relationship_type,
     live_status: liveStatus,
+    live_status_authoritative: authoritative,
     last_item_at: parsed.metadata.ended_at,
     context_used_tokens: usedTokens,
     context_window_tokens: contextWindow,

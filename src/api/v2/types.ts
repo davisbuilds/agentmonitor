@@ -48,6 +48,7 @@ export interface BrowsingSessionDbRow
   extends Omit<BrowsingSessionRow, 'capabilities' | 'context_pct' | 'child_count' | 'trace_coverage'> {
   child_count?: number;
   capabilities_json: string | null;
+  live_status_authoritative?: number | null;
 }
 
 export type LiveSessionRow = BrowsingSessionRow;

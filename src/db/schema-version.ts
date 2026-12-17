@@ -3,8 +3,8 @@ import type Database from 'better-sqlite3';
 export const READ_COMPATIBLE_SCHEMA_VERSION = 34;
 export const REFERENCE_ROWS_SCHEMA_VERSION = 35;
 export const TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION = 39;
-const QUOTA_IDENTITY_OBSERVED_AT_SCHEMA_VERSION = 41;
-export const DATA_SCHEMA_VERSION = QUOTA_IDENTITY_OBSERVED_AT_SCHEMA_VERSION;
+const LIVE_STATUS_AUTHORITATIVE_SCHEMA_VERSION = 42;
+export const DATA_SCHEMA_VERSION = LIVE_STATUS_AUTHORITATIVE_SCHEMA_VERSION;
 
 export class DatabaseSchemaTooNewError extends Error {
   constructor(readonly found: number, readonly supported: number) {
