@@ -1,10 +1,18 @@
 
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import type { CatalogObservationEntry } from '../../skills/context-observations.js';
 import {
   STEP_FIELDS,
   STEP_PAYLOAD_KINDS,
   USAGE_METADATA_FIELDS,
   GEN_METADATA_WRAPPER_FIELD,
   GENERATOR_METADATA_FIELDS,
+  PROMPT_SECTION_FIELDS,
+  EXECUTOR_METADATA_FIELDS,
+  LOADED_CUSTOMIZATIONS_FIELDS,
+  LOADED_CUSTOMIZATION_FIELDS,
+  TRAJECTORY_METADATA_FIELDS,
   CHAT_START_METADATA_FIELDS,
   CORTEX_USAGE_FIELDS,
   PLANNER_RESPONSE_FIELDS,
@@ -359,5 +367,320 @@ export function deriveBillingTokens(u: CortexUsage): BillingTokens {
     cacheWriteTokens: u.cacheWriteTokens,
     cacheReadTokens: u.cacheReadTokens,
     thoughtsTokens: u.thinkingTokens,
+  };
+}
+
+const CUSTOMIZATION_TYPE_RULE = 1;
+const CUSTOMIZATION_TYPE_SKILL = 3;
+const CUSTOMIZATION_SCOPE_BUILTIN = 1;
+const CUSTOMIZATION_SCOPE_GLOBAL = 2;
+const CUSTOMIZATION_SCOPE_WORKSPACE = 3;
+const CUSTOMIZATION_STATUS_TRUNCATED = 3;
+const CUSTOMIZATION_STATUS_DEMOTED = 6;
+const CUSTOMIZATION_USER_GLOBAL = 1;
+const CUSTOMIZATION_USER_PERSONAL = 2;
+const CUSTOMIZATION_WORKSPACE = 3;
+const CUSTOMIZATION_REPO_SHARED = 4;
+const CUSTOMIZATION_ORG_RECOMMENDED = 5;
+const CUSTOMIZATION_ORG_REQUIRED = 6;
+const PROMPT_TOKEN_TYPE_RULES = 3;
+const PROMPT_TOKEN_TYPE_SKILLS = 5;
+
+export interface LoadedCustomization {
+  type?: number;
+  name?: string;
+  path?: string;
+  scope?: number;
+  status?: number;
+  customizationScope?: number;
+}
+
+export interface AntigravityInstructionLoadEvidence {
+  ruleId: string;
+  filePath: string | null;
+  memoryType: string;
+  scope: string | null;
+  utf8Bytes: number;
+}
+
+export interface AntigravitySkillCatalogEvidence {
+  entries: CatalogObservationEntry[];
+  utf8Bytes: number;
+  truncation: 'observed' | 'not_observed' | 'unknown';
+  observedAt: string | null;
+  model: string | null;
+}
+
+export interface AntigravityStartupContextEvidence {
+  source: 'prompt_sections' | 'system_prompt_fallback';
+  observedAt: string | null;
+  model: string | null;
+  hasUserRulesSection: boolean;
+  hasSkillsSection: boolean;
+  userRulesUtf8Bytes: number;
+  instructionLoads: AntigravityInstructionLoadEvidence[];
+  skillCatalog: AntigravitySkillCatalogEvidence | null;
+  hasMemorySnapshot: boolean;
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function isAbsoluteRulePath(value: string): boolean {
+  return value.startsWith('/') || /^[A-Za-z]:[/\\]/.test(value);
+}
+
+function resolveCustomizationScopeLabel(item: LoadedCustomization | undefined): string | null {
+  if (!item) return null;
+  if (item.scope === CUSTOMIZATION_SCOPE_BUILTIN) return 'builtin';
+  if (item.scope === CUSTOMIZATION_SCOPE_GLOBAL) return 'global';
+  if (item.scope === CUSTOMIZATION_SCOPE_WORKSPACE) return 'workspace';
+  if (item.customizationScope === CUSTOMIZATION_USER_GLOBAL || item.customizationScope === CUSTOMIZATION_USER_PERSONAL) {
+    return 'global';
+  }
+  if (item.customizationScope === CUSTOMIZATION_WORKSPACE || item.customizationScope === CUSTOMIZATION_REPO_SHARED) {
+    return 'workspace';
+  }
+  if (item.customizationScope === CUSTOMIZATION_ORG_RECOMMENDED || item.customizationScope === CUSTOMIZATION_ORG_REQUIRED) {
+    return 'org';
+  }
+  return null;
+}
+
+export function decodeExecutorLoadedCustomizations(blob: Buffer): LoadedCustomization[] | undefined {
+  const fields = decodeMessage(blob);
+  const containerBytes = getBytes(fields, EXECUTOR_METADATA_FIELDS.loadedCustomizations);
+  if (!containerBytes) return undefined;
+  const container = decodeMessage(containerBytes);
+  const rawItems = container.get(LOADED_CUSTOMIZATIONS_FIELDS.items) ?? [];
+  const items: LoadedCustomization[] = [];
+  for (const entry of rawItems) {
+    if (!entry.bytes) continue;
+    const f = decodeMessage(entry.bytes);
+    const type = getVarint(f, LOADED_CUSTOMIZATION_FIELDS.type);
+    const name = getString(f, LOADED_CUSTOMIZATION_FIELDS.name);
+    const itemPath = getString(f, LOADED_CUSTOMIZATION_FIELDS.path);
+    const scope = getVarint(f, LOADED_CUSTOMIZATION_FIELDS.scope);
+    const status = getVarint(f, LOADED_CUSTOMIZATION_FIELDS.status);
+    const customizationScope = getVarint(f, LOADED_CUSTOMIZATION_FIELDS.customizationScope);
+    items.push({
+      ...(type !== undefined ? { type } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(itemPath !== undefined ? { path: itemPath } : {}),
+      ...(scope !== undefined ? { scope } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(customizationScope !== undefined ? { customizationScope } : {}),
+    });
+  }
+  return items;
+}
+
+export function hasTrajectoryMemorySnapshot(blob: Buffer): boolean {
+  const fields = decodeMessage(blob);
+  const snapshotBytes = getBytes(fields, TRAJECTORY_METADATA_FIELDS.memorySnapshot);
+  return Boolean(snapshotBytes && snapshotBytes.length > 0);
+}
+
+function parseUserRulesSection(
+  sectionContent: string,
+  loadedCustomizations: readonly LoadedCustomization[] | undefined,
+): AntigravityInstructionLoadEvidence[] {
+  const rawRules: Array<{ ruleId: string; utf8Bytes: number }> = [];
+  const rulePattern = /<RULE\[([^\]]+)\]>[\s\S]*?<\/RULE\[\1\]>/g;
+  let match: RegExpExecArray | null;
+  while ((match = rulePattern.exec(sectionContent)) !== null) {
+    const ruleId = match[1]?.trim() ?? '';
+    if (!ruleId) continue;
+    rawRules.push({
+      ruleId,
+      utf8Bytes: Buffer.byteLength(match[0], 'utf8'),
+    });
+  }
+
+  const ruleCustomizations = (loadedCustomizations ?? []).filter(item => item.type === CUSTOMIZATION_TYPE_RULE);
+  const ruleByPath = new Map<string, LoadedCustomization>();
+  for (const item of ruleCustomizations) {
+    if (item.path) ruleByPath.set(item.path, item);
+  }
+
+  const explicitRulePaths = new Set(
+    rawRules
+      .map(rule => rule.ruleId)
+      .filter(ruleId => ruleId !== 'user_global' && isAbsoluteRulePath(ruleId)),
+  );
+  const unclaimedGlobalCandidates = ruleCustomizations.filter(item =>
+    Boolean(item.path)
+    && !explicitRulePaths.has(item.path!)
+    && (item.scope === CUSTOMIZATION_SCOPE_GLOBAL || item.customizationScope === CUSTOMIZATION_USER_GLOBAL),
+  );
+  const globalCustomization = unclaimedGlobalCandidates.find(item => item.scope === CUSTOMIZATION_SCOPE_GLOBAL)
+    ?? unclaimedGlobalCandidates[0];
+
+  return rawRules.map(rule => {
+    if (rule.ruleId === 'user_global') {
+      return {
+        ruleId: rule.ruleId,
+        filePath: globalCustomization?.path ?? null,
+        memoryType: 'user_global',
+        scope: resolveCustomizationScopeLabel(globalCustomization),
+        utf8Bytes: rule.utf8Bytes,
+      };
+    }
+    if (isAbsoluteRulePath(rule.ruleId)) {
+      const matched = ruleByPath.get(rule.ruleId);
+      const basename = path.posix.basename(rule.ruleId.replaceAll('\\', '/'));
+      return {
+        ruleId: rule.ruleId,
+        filePath: rule.ruleId,
+        memoryType: basename || rule.ruleId,
+        scope: resolveCustomizationScopeLabel(matched),
+        utf8Bytes: rule.utf8Bytes,
+      };
+    }
+    return {
+      ruleId: rule.ruleId,
+      filePath: null,
+      memoryType: rule.ruleId,
+      scope: null,
+      utf8Bytes: rule.utf8Bytes,
+    };
+  });
+}
+
+function parseSkillsSection(
+  sectionContent: string,
+  options: {
+    observedAt: string | null;
+    model: string | null;
+    loadedCustomizations: readonly LoadedCustomization[] | undefined;
+  },
+): AntigravitySkillCatalogEvidence {
+  const utf8Bytes = Buffer.byteLength(sectionContent, 'utf8');
+  const skillCustomizations = (options.loadedCustomizations ?? []).filter(
+    item => item.type === CUSTOMIZATION_TYPE_SKILL,
+  );
+  const byPath = new Map<string, LoadedCustomization>();
+  const byName = new Map<string, LoadedCustomization>();
+  for (const item of skillCustomizations) {
+    if (item.path) byPath.set(item.path, item);
+    if (item.name) byName.set(item.name, item);
+  }
+
+  const truncation: 'observed' | 'not_observed' | 'unknown' = skillCustomizations.length === 0
+    ? 'unknown'
+    : skillCustomizations.some(
+        item => item.status === CUSTOMIZATION_STATUS_TRUNCATED || item.status === CUSTOMIZATION_STATUS_DEMOTED,
+      )
+      ? 'observed'
+      : 'not_observed';
+
+  const marker = 'Available skills:';
+  const markerIndex = sectionContent.indexOf(marker);
+  const entries: CatalogObservationEntry[] = [];
+  if (markerIndex >= 0) {
+    const afterMarker = sectionContent.slice(markerIndex + marker.length);
+    const closingIndex = afterMarker.indexOf('</skills>');
+    const body = closingIndex >= 0 ? afterMarker.slice(0, closingIndex) : afterMarker;
+    const entryPattern = /^- ([^\s(]+)\s+\(([^)]+)\):\s*(.*)$/;
+    for (const line of body.split(/\r?\n/)) {
+      const matched = entryPattern.exec(line);
+      if (!matched) continue;
+      const name = matched[1]!.trim();
+      const sourceLocation = matched[2]!.trim() || null;
+      const rawDescription = matched[3]!.trim();
+      const description = rawDescription.length > 0 ? rawDescription : null;
+      const customization = (sourceLocation ? byPath.get(sourceLocation) : undefined) ?? byName.get(name);
+      entries.push({
+        name,
+        description,
+        descriptionFingerprint: description === null ? null : sha256(description),
+        sourceLocation,
+        scope: resolveCustomizationScopeLabel(customization),
+      });
+    }
+  }
+
+  return {
+    entries,
+    utf8Bytes,
+    truncation,
+    observedAt: options.observedAt,
+    model: options.model,
+  };
+}
+
+/**
+ * Extract content-free start-up context evidence (rules and skill catalog metadata) from a
+ * serialized `CortexStepGeneratorMetadata` row without retaining raw prompt or rule bodies.
+ */
+export function extractAntigravityStartupContext(
+  genBlob: Buffer,
+  options: {
+    observedAt: string | null;
+    model: string | null;
+    loadedCustomizations?: readonly LoadedCustomization[];
+    hasMemorySnapshot: boolean;
+  },
+): AntigravityStartupContextEvidence | null {
+  const wrapper = decodeMessage(genBlob);
+  const gmBytes = getBytes(wrapper, GEN_METADATA_WRAPPER_FIELD);
+  if (!gmBytes) return null;
+  const gm = decodeMessage(gmBytes);
+
+  const rawSections = gm.get(GENERATOR_METADATA_FIELDS.promptSections) ?? [];
+  let source: 'prompt_sections' | 'system_prompt_fallback';
+  let userRulesContent: string | undefined;
+  let skillsContent: string | undefined;
+
+  if (rawSections.length > 0) {
+    source = 'prompt_sections';
+    for (const entry of rawSections) {
+      if (!entry.bytes) continue;
+      const sf = decodeMessage(entry.bytes);
+      const title = getString(sf, PROMPT_SECTION_FIELDS.title);
+      const contentBytes = getBytes(sf, PROMPT_SECTION_FIELDS.content);
+      const tokenType = getVarint(sf, PROMPT_SECTION_FIELDS.tokenType);
+      if (contentBytes === undefined) continue;
+      if (title === 'user_rules' || (title === undefined && tokenType === PROMPT_TOKEN_TYPE_RULES)) {
+        userRulesContent = contentBytes.toString('utf8');
+      } else if (title === 'skills' || (title === undefined && tokenType === PROMPT_TOKEN_TYPE_SKILLS)) {
+        skillsContent = contentBytes.toString('utf8');
+      }
+    }
+  } else {
+    const sysPromptBytes = getBytes(gm, GENERATOR_METADATA_FIELDS.systemPrompt);
+    if (!sysPromptBytes || sysPromptBytes.length === 0) return null;
+    source = 'system_prompt_fallback';
+    const sysPrompt = sysPromptBytes.toString('utf8');
+    const userRulesMatch = /<user_rules>[\s\S]*?<\/user_rules>/.exec(sysPrompt);
+    if (userRulesMatch) userRulesContent = userRulesMatch[0];
+    const skillsMatch = /<skills>[\s\S]*?<\/skills>/.exec(sysPrompt);
+    if (skillsMatch) skillsContent = skillsMatch[0];
+  }
+
+  const hasUserRulesSection = userRulesContent !== undefined;
+  const hasSkillsSection = skillsContent !== undefined;
+  const instructionLoads = hasUserRulesSection
+    ? parseUserRulesSection(userRulesContent!, options.loadedCustomizations)
+    : [];
+  const skillCatalog = hasSkillsSection
+    ? parseSkillsSection(skillsContent!, {
+        observedAt: options.observedAt,
+        model: options.model,
+        loadedCustomizations: options.loadedCustomizations,
+      })
+    : null;
+
+  return {
+    source,
+    observedAt: options.observedAt,
+    model: options.model,
+    hasUserRulesSection,
+    hasSkillsSection,
+    userRulesUtf8Bytes: hasUserRulesSection ? Buffer.byteLength(userRulesContent!, 'utf8') : 0,
+    instructionLoads,
+    skillCatalog,
+    hasMemorySnapshot: options.hasMemorySnapshot,
   };
 }

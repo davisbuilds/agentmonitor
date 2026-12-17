@@ -83,3 +83,24 @@ test('a transcript that begins with a reply has no start-up text, and sessions w
   assert.deepEqual(result?.growth, { user: 0.5, assistant: 0.5, tool_calls: 0, tool_output: 0, harness: 0 });
   assert.equal(contextComposition([{ startupTokens: 1_000, blocks: [] }]), null);
 });
+
+test('external startupBytes attribute instructions and skills at four bytes per token while leaving unrecorded memory null', () => {
+  const result = contextComposition([{
+    startupTokens: 10_000,
+    blocks: [
+      text('user', 'Check the build', 2_000),
+      text('assistant', 'Done.', 100),
+    ],
+    startupBytes: {
+      instructions: 4_000,
+      skills: 8_000,
+      memory: null,
+    },
+  }]);
+  assert.equal(result?.sessions, 1);
+  near(result?.startup.instructions, 0.1);
+  near(result?.startup.skills, 0.2);
+  assert.equal(result?.startup.memory, null);
+  near(result?.startup.prompt, 0.05);
+  near(result?.startup.rest, 0.65);
+});
