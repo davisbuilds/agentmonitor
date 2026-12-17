@@ -11,10 +11,18 @@ export interface ContextBlock {
   text: string | null;
 }
 
+/** Optional observed start-up byte sizes recorded outside message blocks. */
+export interface ContextStartupBytes {
+  instructions?: number | null;
+  skills?: number | null;
+  memory?: number | null;
+}
+
 /** One session's blocks, in message order, and the prompt tokens of its first request. */
 export interface ContextSessionBlocks {
   startupTokens: number;
   blocks: ContextBlock[];
+  startupBytes?: ContextStartupBytes;
 }
 
 const CHARS_PER_TOKEN = 4;
@@ -78,6 +86,15 @@ export function contextComposition(sessions: ContextSessionBlocks[]): ContextCom
       } else {
         const kind = growthKind(block);
         if (kind) chars[kind] += block.chars;
+      }
+    }
+    if (session.startupBytes) {
+      for (const part of ['instructions', 'skills', 'memory'] as const) {
+        const bytes = session.startupBytes[part];
+        if (tokens[part] === 0 && typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0) {
+          tokens[part] += bytes / CHARS_PER_TOKEN;
+          recorded[part] = true;
+        }
       }
     }
     const identified = STARTUP_PARTS.reduce((sum, part) => sum + tokens[part], 0);

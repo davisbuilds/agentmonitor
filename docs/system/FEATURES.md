@@ -328,11 +328,13 @@ sized by the full output size its receipt records, not by the stored preview;
 an Antigravity field its own transcript clipped counts at the clipped length.
 At start-up, the user's
 instruction files, skill list and memory are sized at four characters a token
-against the first request where the transcript records them as blocks, which
-Codex's rollout does, and the remainder is the harness's own prompt and tool
-definitions, which no transcript records. Claude Code and Antigravity
-transcripts do not record those blocks, so their start-up is drawn hatched as
-not split, apart from the first prompt. Each share is the mean of the
+against the first request where the harness records them: Codex's rollout records
+all three as blocks, and Antigravity's latest `gen_metadata` row records the
+`user_rules` and `skills` prompt sections (with `memory` remaining unrecorded as
+`null`). The remainder is the harness's own prompt and tool definitions, which
+no transcript records. Claude Code transcripts do not record those blocks, so
+its start-up is drawn hatched as not split, apart from the first prompt. Each
+share is the mean of the
 sessions' own shares, applied to the median sizes; hidden reasoning and
 images have no stored text and count for nothing. `amon analytics context --json` returns
 the same read. Friction counts the started sessions where the agent got stuck,
@@ -491,7 +493,16 @@ skills by resolved locator. A same-name entry at an unfamiliar locator is
 ambiguous until a fresh full listing resolves it. Copied compaction history
 cannot add another presentation, and rollback makes the affected reconstruction
 unknown until fresh full evidence arrives. An instruction block can establish
-AGENTS.md presence even when its file path is unavailable.
+AGENTS.md presence even when its file path is unavailable. Antigravity start-up
+context evidence decodes `user_rules` and `skills` from the latest `gen_metadata`
+row's `prompt_sections` (falling back to `system_prompt` on older databases) and
+enriches rule paths (`user_global`), skill scopes (`builtin`, `global`, `workspace`),
+and catalog truncation/demotion status from `executor_metadata.loaded_customizations`
+when present. Because Antigravity trims prior `gen_metadata` rows, start-up
+observations reflect the latest retained generation rather than an immutable turn-0
+snapshot; raw prompt and `<RULE>` bodies are never stored. Antigravity memory
+remains explicitly unavailable (`null` in context composition) because neither
+`memory_snapshot` nor memory steps are emitted in current databases.
 
 ## Usage And Cost
 

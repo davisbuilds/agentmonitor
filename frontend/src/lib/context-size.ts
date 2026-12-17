@@ -17,9 +17,9 @@ export interface ContextSegment {
 /** The user's instruction files, skill list and memory at the median start-up, in tokens. */
 export interface ContextYours {
   tokens: number;
-  instructions: number;
-  skills: number;
-  memory: number;
+  instructions: number | null;
+  skills: number | null;
+  memory: number | null;
   ofStartup: number;
   ofPeak: number;
 }
@@ -75,10 +75,10 @@ function contextSegments(row: ContextAgent, scale: number): Pick<ContextSizeRow,
 
   const share = row.composition?.startup;
   const recorded = share !== undefined && (share.instructions !== null || share.skills !== null || share.memory !== null);
-  const instructions = (share?.instructions ?? 0) * startup;
-  const skills = (share?.skills ?? 0) * startup;
-  const memory = (share?.memory ?? 0) * startup;
-  const yours = instructions + skills + memory;
+  const instructions = share?.instructions == null ? null : share.instructions * startup;
+  const skills = share?.skills == null ? null : share.skills * startup;
+  const memory = share?.memory == null ? null : share.memory * startup;
+  const yours = (instructions ?? 0) + (skills ?? 0) + (memory ?? 0);
   const atStartup: PartTokens = share
     ? [[recorded ? 'harness' : 'unsplit', share.rest * startup], ['yours', yours], ['messages', share.prompt * startup]]
     : [['unsplit', startup]];
