@@ -121,6 +121,7 @@ describe('context segments', () => {
       composition: { sessions: 1, startup: { instructions: 0.2, skills: null, memory: null, prompt: 0, rest: 0.8 }, growth: null },
     })), 'c', 'over');
     expect(shape(quiet.peakSegments)).toEqual([['harness', 20_000, 8], ['yours', 5_000, 2], ['unsplit', 225_000, 90]]);
+    expect(quiet.yours).toEqual({ tokens: 5_000, instructions: 5_000, skills: null, memory: null, ofStartup: 0.2, ofPeak: 0.02 });
 
     const [none] = contextSizeRows(data(agent('antigravity', { startup_tokens: null, peak_tokens: null })), 'c', 'over');
     expect([none.startupSegments, none.peakSegments, none.yours]).toEqual([[], [], null]);

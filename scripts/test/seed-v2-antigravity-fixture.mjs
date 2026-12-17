@@ -91,7 +91,16 @@ function metaBlob(secs, toolCall) {
   ]);
 }
 
-function genBlob(model, inp, out, cached, createdSecs) {
+function promptSectionBytes(section) {
+  return [
+    ...sField(1, section.title),
+    ...sField(2, section.content),
+    ...(section.tokenType !== undefined ? vField(6, section.tokenType) : []),
+    ...(section.tokenSource !== undefined ? vField(7, section.tokenSource) : []),
+  ];
+}
+
+function genBlob(model, inp, out, cached, createdSecs, promptSections = []) {
   return Buffer.from(lField(1, [
     ...sField(19, model),
     ...lField(4, [
@@ -103,10 +112,22 @@ function genBlob(model, inp, out, cached, createdSecs) {
       ...vField(10, out),
     ]),
     ...lField(9, lField(4, vField(1, createdSecs))),
+    ...promptSections.flatMap(section => lField(16, promptSectionBytes(section))),
   ]));
 }
 
-function writeConversationDb(dbPath, { steps, generations }) {
+function executorMetadataBlob(items) {
+  return Buffer.from(lField(18, items.flatMap(item => lField(1, [
+    ...vField(1, item.type),
+    ...(item.name ? sField(2, item.name) : []),
+    ...(item.path ? sField(3, item.path) : []),
+    ...(item.scope !== undefined ? vField(4, item.scope) : []),
+    ...(item.status !== undefined ? vField(5, item.status) : []),
+    ...(item.customizationScope !== undefined ? vField(10, item.customizationScope) : []),
+  ]))));
+}
+
+function writeConversationDb(dbPath, { steps, generations, executorCustomizations }) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
   try {
@@ -126,8 +147,13 @@ function writeConversationDb(dbPath, { steps, generations }) {
     }
     const insGen = db.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)');
     generations.forEach((g, idx) => {
-      insGen.run(idx, genBlob(g.model, g.inp, g.out, g.cached, g.createdSecs));
+      insGen.run(idx, genBlob(g.model, g.inp, g.out, g.cached, g.createdSecs, g.promptSections));
     });
+    if (executorCustomizations) {
+      db.exec('CREATE TABLE IF NOT EXISTS executor_metadata(idx INTEGER, data BLOB);');
+      db.exec('DELETE FROM executor_metadata;');
+      db.prepare('INSERT INTO executor_metadata(idx, data) VALUES (?, ?)').run(0, executorMetadataBlob(executorCustomizations));
+    }
   } finally {
     db.close();
   }
@@ -159,6 +185,21 @@ const subagentToolCall = {
 };
 
 const conversationsDir = path.join(antigravityDir, 'conversations');
+const parentGlobalRulePath = '/Users/parity/.gemini/GEMINI.md';
+const parentWorkspaceRulePath = `${projectPath}/AGENTS.md`;
+const parentUserRulesSection = [
+  '<user_rules>',
+  `<RULE[user_global]>\nPARITY_SECRET_RULE_BODY_NEVER_STORE global\n</RULE[user_global]>`,
+  `<RULE[${parentWorkspaceRulePath}]>\nPARITY_SECRET_RULE_BODY_NEVER_STORE workspace\n</RULE[${parentWorkspaceRulePath}]>`,
+  '</user_rules>',
+].join('\n');
+const parentSkillsSection = [
+  '<skills>',
+  'Available skills:',
+  '- diagnose (/Users/parity/.gemini/config/skills/diagnose/SKILL.md): Disciplined debugging loop for parity tests.',
+  '- antigravity-guide (/Users/parity/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): Guide for Antigravity features.',
+  '</skills>',
+].join('\n');
 
 writeConversationDb(path.join(conversationsDir, `${parentSessionId}.db`), {
   steps: [
@@ -170,7 +211,23 @@ writeConversationDb(path.join(conversationsDir, `${parentSessionId}.db`), {
   ],
   generations: [
     { model: 'gemini-4-neon', inp: 100_000, out: 10_000, cached: 0, createdSecs: t0 + 5 },
-    { model: 'gemini-4-neon', inp: 50_000, out: 10_000, cached: 100_000, createdSecs: t0 + 25 },
+    {
+      model: 'gemini-4-neon',
+      inp: 50_000,
+      out: 10_000,
+      cached: 100_000,
+      createdSecs: t0 + 25,
+      promptSections: [
+        { title: 'user_rules', content: parentUserRulesSection, tokenType: 3, tokenSource: 1 },
+        { title: 'skills', content: parentSkillsSection, tokenType: 5, tokenSource: 1 },
+      ],
+    },
+  ],
+  executorCustomizations: [
+    { type: 1, path: parentWorkspaceRulePath, scope: 3, status: 1, customizationScope: 3 },
+    { type: 1, path: parentGlobalRulePath, scope: 2, status: 1, customizationScope: 1 },
+    { type: 3, name: 'diagnose', path: '/Users/parity/.gemini/config/skills/diagnose/SKILL.md', scope: 2, status: 1 },
+    { type: 3, name: 'antigravity-guide', path: '/Users/parity/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md', scope: 1, status: 1 },
   ],
 });
 

@@ -3,13 +3,24 @@ date: 2026-11-25
 author: Codex
 topic: antigravity-parity
 stage: spec
-status: draft
+status: reference
 source: read-only-local-investigation
 risk_profile: routine
-readiness: draft
+readiness: implemented
 ---
 
 # Antigravity Parity Investigation and Design Spec
+
+> **Implementation status:** Slices 1–5 (CLI accounting, shared WAL-aware
+> snapshot reader and atomic usage repair, transcript/tool projection,
+> skills/subagents/Git evidence, and explicit coverage provenance) and Slice 6
+> (`Antigravity.app` 2.36+ SQLite discovery under `~/.gemini/antigravity/`,
+> ignoring legacy May 2026 opaque `.pb` blobs) are implemented. Follow-up
+> correctness, performance, latency, verification, and documentation parity
+> waves were tracked and completed in
+> [Antigravity Parity v2 Plan](../plans/2026-12-15-antigravity-parity-v2-plan.md).
+> Slice 7 (quota-aligned plan comparison) remains tracked under
+> [Harness, model and plan cost comparison](../project/BACKLOG.md#harness-model-and-plan-cost-comparison).
 
 ## Problem
 
@@ -19,7 +30,7 @@ transcript and tool evidence that the adapter discards. The existing billing
 decoder adds a model enum to uncached input tokens. The separate legacy IDE
 history has a different, still opaque conversation format. These findings
 qualify both the Mac mini observation of no local capture and the CLI
-integration guide's claim of exact cost. [Parity backlog](../project/BACKLOG.md#antigravity-parity-with-claude-and-codex) · [Integration guide](../../hooks/antigravity/README.md)
+integration guide's claim of exact cost. [Parity v2 plan](../plans/2026-12-15-antigravity-parity-v2-plan.md) · [Integration guide](../../hooks/antigravity/README.md)
 
 ## Scope
 

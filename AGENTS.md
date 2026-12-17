@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Real-time localhost dashboard and session browser for monitoring AI agent activity
-across Claude Code and Codex: a Node/TypeScript + SQLite backend on
+across Claude Code, Codex, and Antigravity: a Node/TypeScript + SQLite backend on
 `127.0.0.1:3141` and a Svelte 5 SPA at `/app/`, the only human-facing surface.
 
 ## Documentation Map
@@ -19,7 +19,7 @@ remote settings. These references hold intent, boundaries, and procedures:
 - `docs/project/` — `VISION.md`, `ROADMAP.md`, `DECISIONS.md`, `BACKLOG.md`, and
   `GIT_HISTORY_POLICY.md` (merge strategy and required checks).
 - `frontend/AGENTS.md` — rules for work under `frontend/`.
-- `hooks/claude-code/README.md`, `hooks/codex/README.md` — hook setup.
+- `hooks/claude-code/README.md`, `hooks/codex/README.md`, `hooks/antigravity/README.md` — hook and integration setup.
 
 ## Implementation Guardrails
 

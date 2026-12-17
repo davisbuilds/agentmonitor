@@ -1,9 +1,9 @@
 
 import type Database from 'better-sqlite3';
 import { config } from '../config.js';
-import type { ContentBlock, ParsedSession, ParsedMessage } from '../parser/claude-code.js';
+import type { ContentBlock, ParsedSession, ParsedSessionMetadata, ParsedMessage } from '../parser/claude-code.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
-import { applyLivePrivacyPolicy, normalizeClaudeBlock } from './normalize.js';
+import { applyLivePrivacyPolicy, normalizeClaudeBlock, normalizeInterAgentBlock } from './normalize.js';
 import {
   clearProjectedSessionStream,
   FULL_PROJECTION_CAPABILITIES,
@@ -22,6 +22,47 @@ const ANTIGRAVITY_SUMMARY_CAPABILITIES = Object.freeze({
   tool_analytics: 'summary' as const,
   live_items: 'summary' as const,
 });
+
+const RUNNING_SUMMARY_STATUSES = new Set([
+  'RUNNING',
+  'BUSY',
+  'ACTIVE',
+  'IN_PROGRESS',
+  'PENDING',
+  'QUEUED',
+  'STREAMING',
+  'THINKING',
+]);
+
+const ENDED_SUMMARY_STATUSES = new Set([
+  'IDLE',
+  'COMPLETED',
+  'DONE',
+  'CANCELING',
+  'CANCELLING',
+  'CANCELED',
+  'CANCELLED',
+  'ERROR',
+  'FAILED',
+  'KILLED',
+  'STOPPED',
+  'TERMINATED',
+]);
+
+function deriveAntigravityLiveStatus(metadata: ParsedSessionMetadata): {
+  liveStatus: string;
+  authoritative: boolean;
+} {
+  const runState = metadata.run_state;
+  if (runState) {
+    if (runState.killed === true) return { liveStatus: 'ended', authoritative: true };
+    if (runState.not_fully_idle === true) return { liveStatus: 'live', authoritative: true };
+    const normalized = runState.status?.trim().toUpperCase().replace(/^CASCADE_RUN_STATUS_/, '') ?? '';
+    if (RUNNING_SUMMARY_STATUSES.has(normalized)) return { liveStatus: 'live', authoritative: true };
+    if (ENDED_SUMMARY_STATUSES.has(normalized)) return { liveStatus: 'ended', authoritative: true };
+  }
+  return { liveStatus: liveStatusFromActivity(metadata.ended_at), authoritative: false };
+}
 
 function parseMessageBlocks(message: ParsedMessage): ContentBlock[] {
   try {
@@ -75,16 +116,20 @@ export function syncAntigravityLiveSession(
   for (const message of parsed.messages) {
     if (message.ordinal < startOrdinal) continue;
     const blocks = parseMessageBlocks(message);
-    const items = blocks.map(block => normalizeClaudeBlock(
-      message.role === 'user' ? 'user' : 'assistant',
-      block,
-      block.timestamp ?? message.timestamp ?? undefined,
-    )).filter(item => item !== null);
+    const items = blocks.map(block => block.type === 'agent_message'
+      ? normalizeInterAgentBlock(block, block.timestamp ?? message.timestamp ?? undefined)
+      : normalizeClaudeBlock(
+        message.role === 'user' ? 'user' : 'assistant',
+        block,
+        block.timestamp ?? message.timestamp ?? undefined,
+      )).filter(item => item !== null);
     if (items.length === 0) continue;
 
     const sourceTurnId = `${sourceTurnPrefix}${message.ordinal}`;
     const titleBlock = blocks.find(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim());
-    const title = titleBlock?.text?.trim().slice(0, 120) || `${message.role} message ${message.ordinal + 1}`;
+    const agentBlock = blocks.find(block => block.type === 'agent_message');
+    const title = titleBlock?.text?.trim().slice(0, 120)
+      || (agentBlock ? `${agentBlock.author} → ${agentBlock.recipient}` : `${message.role} message ${message.ordinal + 1}`);
 
     const turnId = insertProjectedTurn(db, sessionId, {
       agent_type: 'antigravity',
@@ -117,7 +162,7 @@ export function syncAntigravityLiveSession(
     }
   }
 
-  const liveStatus = liveStatusFromActivity(parsed.metadata.ended_at);
+  const { liveStatus, authoritative } = deriveAntigravityLiveStatus(parsed.metadata);
   const usedTokens = parsed.metadata.context_used_tokens ?? null;
   const contextWindow = usedTokens != null
     ? resolveContextWindow({
@@ -143,6 +188,7 @@ export function syncAntigravityLiveSession(
     parent_session_id: parsed.metadata.parent_session_id,
     relationship_type: parsed.metadata.relationship_type,
     live_status: liveStatus,
+    live_status_authoritative: authoritative,
     last_item_at: parsed.metadata.ended_at,
     context_used_tokens: usedTokens,
     context_window_tokens: contextWindow,

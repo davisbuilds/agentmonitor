@@ -78,6 +78,7 @@ interface StoredAntigravityEventRow {
   project: string | null;
   cost_usd: number | null;
   cost_source: string | null;
+  duration_ms: number | null;
   client_timestamp: string | null;
   created_at: string;
   metadata: string;
@@ -142,6 +143,7 @@ function llmWriteValues(event: ParsedImportEvent) {
     project: event.project ?? null,
     cost_usd: event.cost_usd ?? null,
     cost_source: expectedCostSource(event),
+    duration_ms: event.duration_ms ?? null,
     client_timestamp: event.client_timestamp ?? null,
     metadata: serializeEventMetadata(event.metadata),
   };
@@ -158,6 +160,7 @@ function llmRowMatches(row: StoredAntigravityEventRow, event: ParsedImportEvent)
     && row.project === (event.project ?? null)
     && sameCost(row.cost_usd, event.cost_usd)
     && row.cost_source === expectedCostSource(event)
+    && row.duration_ms === (event.duration_ms ?? null)
     && row.client_timestamp === (event.client_timestamp ?? null)
     && row.metadata === serializeEventMetadata(event.metadata);
 }
@@ -313,7 +316,7 @@ function reconcileSessionInDb(
              COALESCE(tokens_out, 0) AS tokens_out,
              COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
              COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
-             model, project, cost_usd, cost_source, client_timestamp, created_at, metadata
+             model, project, cost_usd, cost_source, duration_ms, client_timestamp, created_at, metadata
       FROM events
       WHERE session_id = ? AND source = 'import' AND agent_type = 'antigravity' AND event_id LIKE 'import-agr-%'
     `).all(snapshot.sessionId) as StoredAntigravityEventRow[];
@@ -395,6 +398,7 @@ function reconcileSessionInDb(
           project = @project,
           cost_usd = @cost_usd,
           cost_source = @cost_source,
+          duration_ms = @duration_ms,
           client_timestamp = @client_timestamp,
           metadata = @metadata,
           payload_truncated = 0
@@ -416,7 +420,7 @@ function reconcileSessionInDb(
         cache_write_1h_tokens, source, cost_source, source_ref
       ) VALUES (
         @event_id, 1, @session_id, 'antigravity', 'llm_response', NULL, 'success',
-        @tokens_in, @tokens_out, NULL, @project, NULL, datetime('now'), @client_timestamp,
+        @tokens_in, @tokens_out, NULL, @project, @duration_ms, datetime('now'), @client_timestamp,
         @metadata, 0, @model, @cost_usd, @cache_read_tokens, @cache_write_tokens,
         0, 'import', @cost_source, @source_ref
       )

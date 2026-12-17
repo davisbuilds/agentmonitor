@@ -52,8 +52,12 @@ record in Antigravity CLI databases. The persisted usage lives inside
 `gen_metadata.data` → field **1** (`ChatModelMetadata`, `oneof metadata` on
 `exa.cortex_pb.CortexStepGeneratorMetadata`):
 
+- `ChatModelMetadata.system_prompt` (field **1**): `string` — concatenated system prompt (fallback when `prompt_sections` is absent on older DBs)
 - `ChatModelMetadata.usage` (field **4**): `.exa.codeium_common_pb.ModelUsageStats`
 - `ChatModelMetadata.chat_start_metadata` (field **9**): `.exa.cortex_pb.ChatStartMetadata`
+- `ChatModelMetadata.time_to_first_token` (field **11**): `google.protobuf.Duration` (`{ 1: int64 seconds, 2: int32 nanos }`; verified present in 3,392/3,392 generations across 30 local Antigravity DBs)
+- `ChatModelMetadata.streaming_duration` (field **12**): `google.protobuf.Duration` (`{ 1: int64 seconds, 2: int32 nanos }`; strictly post-TTFT streaming time, verified present in 3,392/3,392 generations across 30 local DBs). Total `llm_response` latency is `Math.round((ttftMs ?? 0) + (streamingMs ?? 0))` stored in `events.duration_ms`, with integer `time_to_first_token_ms` and `streaming_duration_ms` recorded in `events.metadata`.
+- `ChatModelMetadata.prompt_sections` (field **16**): `repeated PromptSection` — primary source for start-up context (`user_rules` and `skills`), retained on the latest `gen_metadata` row (`MAX(idx)`)
 - `ChatModelMetadata.response_model` (field **19**), `model_display_name` (field **21**), `response_model_full` (field **22**)
 
 | `ModelUsageStats` field (`gen_metadata` `1 → 4`) | # | Type / Meaning |
@@ -86,11 +90,72 @@ Each generation in `gen_metadata` resolves its timestamp in strict priority orde
 ### `ContextWindowMetadata` validation (`9 → 10`)
 
 `ChatStartMetadata.context_window_metadata` (field **10**) carries
-`estimated_tokens_used` (field **1**) and `max_context_tokens` (field **4**).
-Local corpus validation across 825 generations confirmed neither should replace the
-shipped occupancy numerator or denominator:
-- `estimated_tokens_used` is a pre-request heuristic (163 vs 18,241 actual prompt tokens on older `gemini-3.6-flash` turns; ~5k–7k above actual on Gemini 4 turns). Actual prompt occupancy comes from `input_tokens + cache_read_tokens + cache_write_tokens`.
-- `max_context_tokens` holds CLI truncation budgets (`128,000` for `gemini-pro-default`, `256,000` for `gemini-3.6-flash` / `3.8-flash`, `512,000` for `gemini-4-neon` / `gemini-4-hydrogen`), whereas the `agy` statusline bridge reports the underlying `1,048,576`-token model window (`ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW`).
+`estimated_tokens_used` (field **1**), `token_breakdown` (field **3**, `TokenBreakdown`),
+and `max_context_tokens` (field **4**).
+Local corpus validation confirmed none of these should replace the shipped billing or
+occupancy numerators/denominators:
+- `estimated_tokens_used` (field **1**) is a pre-request heuristic (163 vs 18,241 actual prompt tokens on older `gemini-3.6-flash` turns; ~5k–7k above actual on Gemini 4 turns). Actual prompt occupancy comes from `input_tokens + cache_read_tokens + cache_write_tokens`.
+- `token_breakdown` (field **3**) overestimates actual prompt tokens by **1.42× median** — do **not** treat it as billing-exact tokens.
+- `max_context_tokens` (field **4**) holds CLI truncation budgets (`128,000` for `gemini-pro-default`, `256,000` for `gemini-3.6-flash` / `3.8-flash`, `512,000` for `gemini-4-neon` / `gemini-4-hydrogen`), whereas the `agy` statusline bridge reports the underlying `1,048,576`-token model window (`ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW`).
+
+## Start-Up Context Evidence (`prompt_sections`, `executor_metadata`, `trajectory_metadata_blob`)
+
+Corpus validation across 138 CLI conversation DBs (136 with `gen_metadata`, 30 recent
+top-level CLI sessions) and 1 Desktop App SQLite DB established the authoritative
+start-up context sources and ruled out several non-emitting candidates.
+
+### Primary source: `ChatModelMetadata.prompt_sections` (`gen_metadata.data` `1 → 16`, fallback `1 → 1`)
+
+Verified present in **136/136** CLI sessions with `gen_metadata` (30/30 recent top-level
+CLI, 1/1 Desktop App). **Latest-row retention caveat:** Antigravity trims `prompt_sections`
+and `system_prompt` from prior `gen_metadata` rows and retains them only on the latest
+generation row (`MAX(idx)`). Consequently, start-up rule and skill catalog observations
+reflect the latest retained generation's system prompt sections (timestamped by that
+generation's resolved timestamp) rather than a historical turn-0 snapshot if rules or
+skills changed mid-session.
+
+| `PromptSection` field (`1 → 16`) | # | Wire / Type | Meaning |
+|---|---|---|---|
+| `title` | 1 | string | Section title (`user_rules`, `skills`, `identity`, etc.) |
+| `content` | 2 | string | UTF-8 XML section text (parsed for metadata & byte sizes only; raw bodies are never persisted) |
+| `metadata` | 4 | `PromptSectionMetadata` | `{ 1: source_type, 2: template_key, 3: is_internal }` |
+| `token_type` | 6 | `TokenType` varint | `1=SYSTEM_PROMPT, 2=TOOLS, 3=RULES, 4=MCP_TOOLS, 5=SKILLS, 6=SUBAGENTS, 7=CHAT_MESSAGES, 8=WORKFLOWS, 9=PLUGINS, 10=FLOWS` |
+| `token_source` | 7 | `TokenSource` varint | `1=SYSTEM, 2=USER` |
+
+- **`user_rules` (`title === 'user_rules'`):** wrapped in `<user_rules>...</user_rules>` with `<RULE[<id>]>...</RULE[<id>]>` blocks (`user_global` or absolute file paths). Each block's exact UTF-8 byte length is recorded content-free (`utf8_bytes`).
+- **`skills` (`title === 'skills'`):** wrapped in `<skills>...Available skills:\n...</skills>`. Entries are parsed strictly from `- <name> (<path>): <description>` lines **after** `Available skills:` (ignoring prose bullets before the marker), with exact section UTF-8 byte length recorded as `retained_catalog_block_utf8_bytes/v1`.
+- **Fallback (`1 → 1` `system_prompt`):** when `prompt_sections` is absent on an older DB, `<user_rules>...</user_rules>` and `<skills>...</skills>` are extracted directly from `ChatModelMetadata.system_prompt`.
+
+### Complementary source: `ExecutorMetadata.loaded_customizations` (`executor_metadata.data` field `18`)
+
+Verified present in **83%** of recent CLI sessions and **100%** of Desktop App DBs
+(guarded by `sqlite_master` table existence check so minimal DBs never fail).
+
+| Message / Field | # | Type / Values |
+|---|---|---|
+| `ExecutorMetadata.loaded_customizations` | 18 | `LoadedCustomizations { 1: repeated LoadedCustomization }` |
+| `LoadedCustomization.type` | 1 | `RefreshCustomizationType`: `1=RULE, 2=WORKFLOW, 3=SKILL, 4=AGENT, 5=PLUGIN, 6=HOOKS, 7=MCP, 8=FLOW` |
+| `LoadedCustomization.name` | 2 | `string` |
+| `LoadedCustomization.path` | 3 | `string` |
+| `LoadedCustomization.scope` | 4 | `Scope`: `1=BUILTIN, 2=GLOBAL, 3=WORKSPACE` |
+| `LoadedCustomization.status` | 5 | `Status`: `1=ENABLED, 2=DISABLED, 3=TRUNCATED, 4=ERROR, 5=FORCE_DISABLED, 6=DEMOTED` |
+| `LoadedCustomization.customization_scope` | 10 | `CustomizationScope`: `1=USER_GLOBAL, 2=USER_PERSONAL, 3=WORKSPACE, 4=REPO_SHARED, 5=ORG_RECOMMENDED, 6=ORG_REQUIRED` |
+
+Used strictly for enrichment:
+- Resolves `<RULE[user_global]>` to its actual `path` via unclaimed global `RULE` entries (`type === 1 && (scope === 2 || customization_scope === 1)`), falling back to `file_path: null, memory_type: 'user_global'`.
+- Enriches skill catalog entry `scope` (`builtin` / `global` / `workspace`) by matching `path` or `name`.
+- Derives catalog `truncation`: `'observed'` if any `SKILL` entry has status `3` (`TRUNCATED`) or `6` (`DEMOTED`), `'not_observed'` if `loaded_customizations` contains `SKILL` entries and none are truncated/demoted, else `'unknown'`.
+
+### Verified absent / non-start-up candidates (do not treat as start-up sources)
+
+| Candidate | Location / Schema | Empirical coverage | Disposition |
+|---|---|---|---|
+| `directory_rules` | `Step` `oneof 156` (`CortexStepDirectoryRules { 1: content, 2: repeated rule_file_uris }`) | 0/138 CLI, 0/1 App | Not emitted in shipped DBs |
+| `ephemeral_message` | `Step` `oneof 103` (`CortexStepEphemeralMessage { 1: content, 2: media, 3: triggered_heuristics, 4: attachments, 5: dom_tree_uri, 6: metadata }`) | 53/138 CLI | 100% `bash_command_reminder`; carries no rules, skills, or memory |
+| `conversation_history` | `Step` `oneof 111` (`CortexStepConversationHistory { 1: content }`) | 60/138 CLI (0/60 non-empty) | Always empty |
+| Pre-first-`USER_INPUT` `system_message` | `Step` `oneof 114` (`CortexStepSystemMessage { 1: message, 2: render_info, 3: event_type, 4: agent_message, 5: metadata, 6: media }`) | 0/89 top-level CLI, 0/1 App | Not used for start-up context |
+| `ChatStartMetadata` fields `1..9` | `gen_metadata.data` `1 → 9` | Present | Checkpoint, cache, and timing metadata only |
+| `CortexTrajectoryMetadata.memory_snapshot` & memory steps | `trajectory_metadata_blob.data` field `26` (`MemorySessionSnapshot { 1: access_mode, 2: project_key, 3: project_display_name, 4: frozen_agent_memory, 5: frozen_write_tools_mounted }`); `Step` oneofs `38`, `43`, `112`, `129` | 0/138 CLI, 0/1 App | Memory stays honestly unavailable/unobserved (`null` in context composition) |
 
 ## Pinned: token usage schema — `google.cloud.aiplatform.master.UsageMetadata`
 
@@ -176,11 +241,43 @@ export const USAGE_METADATA_FIELDS = {
 export const GEN_METADATA_WRAPPER_FIELD = 1;
 
 export const GENERATOR_METADATA_FIELDS = {
+  systemPrompt: 1,
   usage: 4,
   chatStartMetadata: 9,
+  timeToFirstToken: 11,
+  streamingDuration: 12,
+  promptSections: 16,
   model: 19,
   modelDisplay: 21,
   modelFull: 22,
+} as const;
+
+export const PROMPT_SECTION_FIELDS = {
+  title: 1,
+  content: 2,
+  tokenType: 6,
+  tokenSource: 7,
+} as const;
+
+export const EXECUTOR_METADATA_FIELDS = {
+  loadedCustomizations: 18,
+} as const;
+
+export const LOADED_CUSTOMIZATIONS_FIELDS = {
+  items: 1,
+} as const;
+
+export const LOADED_CUSTOMIZATION_FIELDS = {
+  type: 1,
+  name: 2,
+  path: 3,
+  scope: 4,
+  status: 5,
+  customizationScope: 10,
+} as const;
+
+export const TRAJECTORY_METADATA_FIELDS = {
+  memorySnapshot: 26,
 } as const;
 
 export const CHAT_START_METADATA_FIELDS = {

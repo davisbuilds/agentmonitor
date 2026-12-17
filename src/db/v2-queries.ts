@@ -104,7 +104,11 @@ import type {
   BenchmarkCostBasis,
 } from '../api/v2/types.js';
 import { inferProjectionCapabilities } from '../live/projector.js';
-import { effectiveLiveStatus, effectiveLiveStatusSql } from '../live/live-status.js';
+import {
+  effectiveLiveStatus,
+  effectiveLiveStatusSql,
+  hasLiveStatusAuthoritativeColumn,
+} from '../live/live-status.js';
 import { RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS, type UsageSpeed } from '../pricing/index.js';
@@ -145,7 +149,7 @@ import { normalizeAuthorEmail } from '../git/author-identity.js';
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { modelUseBuckets } from './model-use-rollup.js';
 import { browserAgentName, eventAgentType } from '../util/agent-identity.js';
-import { contextComposition, type ContextBlock } from '../analytics/context-composition.js';
+import { contextComposition, type ContextBlock, type ContextStartupBytes } from '../analytics/context-composition.js';
 import {
   dateParamLowerBound,
   dateParamUpperExclusive,
@@ -187,7 +191,12 @@ function mapBrowsingSessionRow(row: BrowsingSessionDbRow): BrowsingSessionRow {
     parent_session_id: row.parent_session_id,
     relationship_type: row.relationship_type,
     agent_handle: row.agent_handle ?? null,
-    live_status: effectiveLiveStatus(row.live_status, row.last_item_at ?? row.ended_at),
+    live_status: effectiveLiveStatus(
+      row.live_status,
+      row.last_item_at ?? row.ended_at,
+      Date.now(),
+      row.live_status_authoritative === 1,
+    ),
     last_item_at: row.last_item_at,
     integration_mode: row.integration_mode,
     fidelity: row.fidelity,
@@ -639,8 +648,13 @@ export function listLiveSessions(params: LiveSessionsListParams = {}): LiveSessi
     conditions.push('agent = ?');
     values.push(params.agent);
   }
+  const liveStatusSql = (params.live_status || params.active_only)
+    ? effectiveLiveStatusSql('', undefined, {
+        authoritativeColumn: hasLiveStatusAuthoritativeColumn(db),
+      })
+    : '';
   if (params.live_status) {
-    conditions.push(`${effectiveLiveStatusSql()} = ?`);
+    conditions.push(`${liveStatusSql} = ?`);
     values.push(params.live_status);
   }
   if (params.fidelity) {
@@ -648,7 +662,7 @@ export function listLiveSessions(params: LiveSessionsListParams = {}): LiveSessi
     values.push(params.fidelity);
   }
   if (params.active_only) {
-    conditions.push(`COALESCE(${effectiveLiveStatusSql()}, '') IN (${sqlStringList(RECENT_LIVE_STATUSES)})`);
+    conditions.push(`COALESCE(${liveStatusSql}, '') IN (${sqlStringList(RECENT_LIVE_STATUSES)})`);
   }
 
   const filterWhere = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -4339,9 +4353,11 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
   }
 
   const blocks = new Map<string, ContextBlock[]>();
+  const startupBytesBySession = new Map<string, ContextStartupBytes>();
   const measuredIds = ids.filter(id => (sizes.get(id)?.requests ?? 0) >= CONTEXT_MIN_REQUESTS);
   for (let i = 0; i < measuredIds.length; i += 500) {
     const chunk = measuredIds.slice(i, i + 500);
+    const placeholders = chunk.map(() => '?').join(', ');
     // WHY: Codex's import keeps a preview of each tool result and the full output's size in bytes.
     // The full size is the one that was in the context, so it is converted to characters at the
     // preview's own bytes-per-character rate, and taken as is when no preview was kept.
@@ -4360,13 +4376,37 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
         CASE WHEN json_extract(j.value, '$.type') = 'text' AND m.role IN ('user', 'developer', 'system')
           THEN json_extract(j.value, '$.text') END AS text
       FROM messages m, json_each(m.content) j
-      WHERE m.session_id IN (${chunk.map(() => '?').join(', ')}) AND json_valid(m.content) AND json_type(m.content) = 'array'
+      WHERE m.session_id IN (${placeholders}) AND json_valid(m.content) AND json_type(m.content) = 'array'
       ORDER BY m.session_id, m.ordinal, j.key
     `).all(...chunk) as Array<{ session_id: string; ordinal: number; role: string; type: string | null; chars: number | null; text: string | null }>;
     for (const row of rows) {
       const list = blocks.get(row.session_id) ?? [];
       list.push({ ordinal: row.ordinal, role: row.role, type: row.type ?? '', chars: row.chars ?? 0, text: row.text });
       blocks.set(row.session_id, list);
+    }
+
+    const startupRows = db.prepare(`
+      SELECT session_id, kind,
+        CASE kind
+          WHEN 'instruction_load' THEN json_extract(metadata_json, '$.utf8_bytes')
+          WHEN 'catalog_presentation' THEN json_extract(metadata_json, '$.measurement.value')
+        END AS utf8_bytes
+      FROM session_context_observations
+      WHERE session_id IN (${placeholders})
+        AND source = 'antigravity_prompt_section'
+        AND kind IN ('instruction_load', 'catalog_presentation')
+        AND json_valid(metadata_json)
+      ORDER BY session_id, ordinal, id
+    `).all(...chunk) as Array<{ session_id: string; kind: string; utf8_bytes: number | null }>;
+    for (const row of startupRows) {
+      if (typeof row.utf8_bytes !== 'number' || !Number.isFinite(row.utf8_bytes) || row.utf8_bytes < 0) continue;
+      const entry = startupBytesBySession.get(row.session_id) ?? { instructions: null, skills: null, memory: null };
+      if (row.kind === 'instruction_load') {
+        entry.instructions = (entry.instructions ?? 0) + row.utf8_bytes;
+      } else if (row.kind === 'catalog_presentation') {
+        entry.skills = row.utf8_bytes;
+      }
+      startupBytesBySession.set(row.session_id, entry);
     }
   }
 
@@ -4413,7 +4453,11 @@ export function getAnalyticsContext(params: AnalyticsParams = {}): AnalyticsCont
           const values = startupByDay.get(date) ?? [];
           return { date, sessions: values.length, median_startup_tokens: spread(values)?.median ?? null };
         }),
-        composition: contextComposition(measured.map(row => ({ startupTokens: row.startup, blocks: blocks.get(row.id) ?? [] }))),
+        composition: contextComposition(measured.map(row => ({
+          startupTokens: row.startup,
+          blocks: blocks.get(row.id) ?? [],
+          startupBytes: startupBytesBySession.get(row.id),
+        }))),
       };
     }),
   };
@@ -4620,8 +4664,11 @@ export function selectSessionSkillContextSession(
   db: Database,
   sessionId: string,
 ): SessionSkillContextSessionRow | undefined {
+  const liveStatusSql = effectiveLiveStatusSql('', undefined, {
+    authoritativeColumn: hasLiveStatusAuthoritativeColumn(db),
+  });
   return db.prepare(`
-    SELECT id, agent, started_at, ended_at, ${effectiveLiveStatusSql()} AS live_status,
+    SELECT id, agent, started_at, ended_at, ${liveStatusSql} AS live_status,
            skill_context_capabilities_json
     FROM browsing_sessions
     WHERE id = ?

@@ -15,11 +15,43 @@ export const USAGE_METADATA_FIELDS = {
 export const GEN_METADATA_WRAPPER_FIELD = 1;
 
 export const GENERATOR_METADATA_FIELDS = {
+  systemPrompt: 1,
   usage: 4,
   chatStartMetadata: 9,
+  timeToFirstToken: 11,
+  streamingDuration: 12,
+  promptSections: 16,
   model: 19,
   modelDisplay: 21,
   modelFull: 22,
+} as const;
+
+export const PROMPT_SECTION_FIELDS = {
+  title: 1,
+  content: 2,
+  tokenType: 6,
+  tokenSource: 7,
+} as const;
+
+export const EXECUTOR_METADATA_FIELDS = {
+  loadedCustomizations: 18,
+} as const;
+
+export const LOADED_CUSTOMIZATIONS_FIELDS = {
+  items: 1,
+} as const;
+
+export const LOADED_CUSTOMIZATION_FIELDS = {
+  type: 1,
+  name: 2,
+  path: 3,
+  scope: 4,
+  status: 5,
+  customizationScope: 10,
+} as const;
+
+export const TRAJECTORY_METADATA_FIELDS = {
+  memorySnapshot: 26,
 } as const;
 
 export const CHAT_START_METADATA_FIELDS = {

@@ -1,7 +1,18 @@
 import path from 'node:path';
-import { readAntigravityConversationSnapshot } from '../import/antigravity/snapshot.js';
+import { stepKindToEvent } from '../import/antigravity.js';
+import {
+  readAntigravityConversationSnapshot,
+  type AntigravityConversationSnapshot,
+  type AntigravityStepRecord,
+} from '../import/antigravity/snapshot.js';
 import { LIVE_SQLITE_READ_OPTIONS } from '../import/antigravity/sqlite.js';
 import type { AntigravityChatToolCall } from '../import/antigravity/proto.js';
+import {
+  canonicalAntigravityToolInput,
+  matchAntigravityPendingToolCall,
+  normalizeAntigravityCallId,
+  type AntigravityPendingToolCall,
+} from '../parser/antigravity-transcript.js';
 import { findSubagentBoundary } from '../parser/codex-subagent-boundary.js';
 import { decodeClaudeChildAgent } from '../parser/shared-decoders.js';
 import {
@@ -332,18 +343,61 @@ function* readClaudeEvents(
   }
 }
 
-const ANTIGRAVITY_RESULT_HINTS: Record<string, readonly string[]> = {
-  LIST_DIRECTORY: ['list_dir', 'list_directory'],
-  EDIT_FILE: ['edit_file', 'replace_file_content', 'multi_replace_file_content'],
-  WRITE_FILE: ['write_file', 'write_to_file'],
-};
+const ANTIGRAVITY_SKIPPED_ENTRY_TYPES = new Set([
+  'CONVERSATION_HISTORY',
+  'EPHEMERAL_MESSAGE',
+  'CHECKPOINT',
+  'SUGGESTED_RESPONSES',
+  'SYSTEM_MESSAGE',
+  'DIRECTORY_RULES',
+  'NOTIFY_USER',
+  'TASK_BOUNDARY',
+]);
 
-function antigravityStepMatchesTool(entryType: string, toolName: string): boolean {
-  const lowerType = entryType.toLowerCase();
-  const lowerTool = toolName.toLowerCase();
-  if (lowerType === lowerTool) return true;
-  const hints = ANTIGRAVITY_RESULT_HINTS[entryType];
-  return hints ? hints.includes(lowerTool) : false;
+const ANTIGRAVITY_TURN_BOUNDARY_TYPES = new Set([
+  'USER_INPUT',
+  'PLAN_INPUT',
+  'ASK_QUESTION',
+  'ERROR_MESSAGE',
+]);
+
+const ANTIGRAVITY_SQLITE_SKIPPED_KINDS = new Set([
+  'conversation_history',
+  'ephemeral_message',
+  'checkpoint',
+  'suggested_responses',
+  'system_message',
+  'directory_rules',
+  'notify_user',
+  'task_boundary',
+]);
+
+const ANTIGRAVITY_SQLITE_BOUNDARY_KINDS = new Set([
+  'user_input',
+  'plan_input',
+  'ask_question',
+  'error_message',
+]);
+
+const ANTIGRAVITY_STEP_STATUS_DONE = 3;
+const ANTIGRAVITY_STEP_STATUS_ERROR = 7;
+const MAX_ANTIGRAVITY_LATE_NATIVE_PENDING = 128;
+
+function archiveAntigravityPending(
+  pending: AntigravityPendingToolCall[],
+  lateNativePending: Map<string, AntigravityPendingToolCall>,
+): void {
+  for (const call of pending) {
+    if (!call.nativeId) continue;
+    if (lateNativePending.has(call.nativeId)) {
+      lateNativePending.delete(call.nativeId);
+    } else if (lateNativePending.size >= MAX_ANTIGRAVITY_LATE_NATIVE_PENDING) {
+      const oldest = lateNativePending.keys().next().value;
+      if (oldest !== undefined) lateNativePending.delete(oldest);
+    }
+    lateNativePending.set(call.nativeId, call);
+  }
+  pending.length = 0;
 }
 
 function* antigravityToolEvents(
@@ -370,36 +424,44 @@ function* antigravityToolEvents(
     return a.order - b.order;
   });
 
-  const pending: Array<{ id: string; name: string }> = [];
-  const skipped = new Set(['CONVERSATION_HISTORY', 'EPHEMERAL_MESSAGE', 'CHECKPOINT']);
+  const pending: AntigravityPendingToolCall[] = [];
+  const lateNativePending = new Map<string, AntigravityPendingToolCall>();
 
   for (const { record, order: lineOrder } of ordered) {
     const entryType = typeof record.type === 'string' ? record.type : '';
-    if (skipped.has(entryType)) continue;
+    if (ANTIGRAVITY_SKIPPED_ENTRY_TYPES.has(entryType)) continue;
     const timestamp = parseTimestamp(record.created_at);
     const stepIndex = typeof record.step_index === 'number' && Number.isFinite(record.step_index)
       ? record.step_index
       : undefined;
 
-    if (entryType === 'USER_INPUT' || entryType === 'ERROR_MESSAGE') {
-      pending.length = 0;
+    if (ANTIGRAVITY_TURN_BOUNDARY_TYPES.has(entryType)) {
+      archiveAntigravityPending(pending, lateNativePending);
       continue;
     }
-    if (entryType === 'SYSTEM_MESSAGE') continue;
 
     if (entryType === 'PLANNER_RESPONSE') {
-      pending.length = 0;
+      archiveAntigravityPending(pending, lateNativePending);
       const sqliteCalls = stepIndex !== undefined ? stepCorrelation.get(stepIndex)?.plannerToolCalls : undefined;
       const rawCalls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
       const prefix = stepIndex !== undefined ? `antigravity:${stepIndex}` : `antigravity:line:${lineOrder}`;
       rawCalls.forEach((rawCall, callIdx) => {
         const call = asRecord(rawCall);
-        const name = token(call?.name);
+        const name = normalizeAntigravityCallId(call?.name);
         if (!name) return;
         const sqliteCall = sqliteCalls?.[callIdx];
-        const sqliteId = sqliteCall && sqliteCall.name === name ? token(sqliteCall.id) : undefined;
-        const id = token(call?.id) ?? token(call?.tool_call_id) ?? token(call?.call_id) ?? sqliteId ?? `${prefix}:${callIdx}`;
-        pending.push({ id, name });
+        const sqliteNativeId = sqliteCall && sqliteCall.name === name ? normalizeAntigravityCallId(sqliteCall.id) : undefined;
+        const nativeId = normalizeAntigravityCallId(call?.id)
+          ?? normalizeAntigravityCallId(call?.tool_call_id)
+          ?? normalizeAntigravityCallId(call?.call_id)
+          ?? sqliteNativeId;
+        const id = nativeId ?? `${prefix}:${callIdx}`;
+        pending.push({
+          id,
+          nativeId,
+          name,
+          canonicalInput: canonicalAntigravityToolInput(call?.args),
+        });
       });
       for (const call of pending) {
         yield { id: call.id, call: { name: call.name, timestamp, kind: 'antigravity' } };
@@ -416,19 +478,88 @@ function* antigravityToolEvents(
     if (!hasResult) continue;
 
     const sqliteStepCall = stepIndex !== undefined ? stepCorrelation.get(stepIndex)?.stepToolCall : undefined;
-    const explicitId = token(record.tool_call_id) ?? token(record.call_id) ?? token(sqliteStepCall?.id);
-    let matchedId: string | undefined;
-    if (explicitId) {
-      const idx = pending.findIndex(call => call.id === explicitId);
-      if (idx !== -1) matchedId = pending.splice(idx, 1)[0]!.id;
-      else matchedId = explicitId;
-    } else if (entryType && entryType !== 'GENERIC') {
-      const matches = pending.map((call, idx) => (antigravityStepMatchesTool(entryType, call.name) ? idx : -1)).filter(idx => idx !== -1);
-      if (matches.length === 1) matchedId = pending.splice(matches[0]!, 1)[0]!.id;
-    } else if (pending.length === 1) {
-      matchedId = pending.shift()!.id;
+    const matched = matchAntigravityPendingToolCall(
+      pending,
+      lateNativePending,
+      record,
+      entryType,
+      sqliteStepCall,
+      true,
+    );
+    const explicitId = normalizeAntigravityCallId(record.tool_call_id)
+      ?? normalizeAntigravityCallId(record.call_id)
+      ?? normalizeAntigravityCallId(sqliteStepCall?.id);
+    const matchedId = matched?.id ?? explicitId;
+
+    if (!matchedId) {
+      coverage.unmatchedReturns++;
+      continue;
+    }
+    yield { id: matchedId, timestamp, kind: 'antigravity', timer: null };
+  }
+}
+
+function isAntigravitySqliteToolStep(step: AntigravityStepRecord): boolean {
+  if (step.envelope.kind === 'generic' && Boolean(step.toolCall)) return true;
+  const { type } = stepKindToEvent(step.envelope.kind);
+  return type === 'tool_use' || type === 'file_change' || type === 'git_commit';
+}
+
+function* antigravitySqliteToolEvents(
+  steps: readonly AntigravityStepRecord[],
+  coverage: ToolTimingCoverage,
+): Generator<TimingEvent> {
+  const pending: AntigravityPendingToolCall[] = [];
+  const lateNativePending = new Map<string, AntigravityPendingToolCall>();
+
+  for (const step of steps) {
+    const kind = step.envelope.kind ?? '';
+    if (ANTIGRAVITY_SQLITE_SKIPPED_KINDS.has(kind)) continue;
+    if (ANTIGRAVITY_SQLITE_BOUNDARY_KINDS.has(kind)) {
+      archiveAntigravityPending(pending, lateNativePending);
+      continue;
     }
 
+    const timestamp = step.timestampMs ?? null;
+    if (kind === 'planner_response') {
+      archiveAntigravityPending(pending, lateNativePending);
+      const calls = step.envelope.plannerToolCalls ?? [];
+      calls.forEach((call, callIdx) => {
+        const name = normalizeAntigravityCallId(call.name);
+        if (!name) return;
+        const nativeId = normalizeAntigravityCallId(call.id);
+        const id = nativeId ?? `antigravity:${step.idx}:${callIdx}`;
+        pending.push({
+          id,
+          nativeId,
+          name,
+          canonicalInput: canonicalAntigravityToolInput(call.argumentsJson),
+        });
+      });
+      for (const call of pending) {
+        yield { id: call.id, call: { name: call.name, timestamp, kind: 'antigravity' } };
+      }
+      continue;
+    }
+
+    if (!isAntigravitySqliteToolStep(step)) continue;
+    const isError = step.status === ANTIGRAVITY_STEP_STATUS_ERROR
+      || step.envelope.status === ANTIGRAVITY_STEP_STATUS_ERROR
+      || step.envelope.hasError;
+    const isDone = step.status === ANTIGRAVITY_STEP_STATUS_DONE
+      || step.envelope.status === ANTIGRAVITY_STEP_STATUS_DONE;
+    if (!isDone && !isError) continue;
+
+    const matched = matchAntigravityPendingToolCall(
+      pending,
+      lateNativePending,
+      {},
+      kind.toUpperCase(),
+      step.toolCall,
+      true,
+    );
+    const explicitId = normalizeAntigravityCallId(step.toolCall?.id);
+    const matchedId = matched?.id ?? explicitId;
     if (!matchedId) {
       coverage.unmatchedReturns++;
       continue;
@@ -444,12 +575,14 @@ function* readAntigravityEvents(
   coverage: ToolTimingCoverage,
 ): Generator<TimingEvent> {
   const stepCorrelation = new Map<number, { plannerToolCalls?: AntigravityChatToolCall[]; stepToolCall?: AntigravityChatToolCall }>();
+  let snapshot: AntigravityConversationSnapshot | null = null;
   if (input.antigravityDbPath) {
     try {
-      const snapshot = readAntigravityConversationSnapshot(input.antigravityDbPath, {
+      snapshot = readAntigravityConversationSnapshot(input.antigravityDbPath, {
         ...LIVE_SQLITE_READ_OPTIONS,
         includeSummary: false,
         includeTranscript: false,
+        includeGenerations: false,
         throwOnError: false,
       });
       for (const step of snapshot.steps) {
@@ -463,6 +596,18 @@ function* readAntigravityEvents(
     } catch {
       // WHY: Missing or unreadable SQLite correlation degrades to explicit JSONL pairing.
     }
+  }
+
+  if (paths.length === 0) {
+    if (input.antigravityDbPath) {
+      if (snapshot?.dbPresent && snapshot.hasStepsTable) {
+        yield* antigravitySqliteToolEvents(snapshot.steps, coverage);
+        coverage.filesRead++;
+      } else {
+        coverage.unresolvedFiles++;
+      }
+    }
+    return;
   }
 
   for (const file of paths) {

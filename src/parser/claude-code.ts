@@ -151,6 +151,12 @@ export interface ParsedSessionMetadata {
   context_window_reported?: number;
   integration_mode?: IntegrationMode;
   fidelity?: 'summary' | 'full';
+  /** Producer-reported run state when the harness tracks live execution status. */
+  run_state?: {
+    status: string | null;
+    not_fully_idle: boolean | null;
+    killed: boolean | null;
+  };
 }
 
 export interface ParsedSession {

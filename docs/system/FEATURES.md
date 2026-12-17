@@ -56,10 +56,13 @@ Antigravity CLI poll beside its statusline), the reading stays current and the
 popover notes that another refresh source failed, with its error.
 Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
 default using Claude Code's existing sign-in. The statusline bridge supplies
-quota readings as a fallback on every platform. Antigravity polls native
-`agy usage --json` on CLI 1.5.22 or later and also accepts its statusline bridge.
-Its Gemini and Claude/GPT pools remain separate in the popover. Count quotas show
-their remaining amount; disabled pools do not affect the header percentage.
+quota readings as a fallback on every platform. Antigravity polls native `agy usage --json` on CLI 1.5.22 or later and also
+accepts its statusline bridge. Its Gemini and Claude/GPT pools remain separate
+in the popover. Count quotas show their remaining amount; disabled pools do not
+affect the header percentage or staleness. Alternating `antigravity-cli-usage`
+polls and `antigravity-statusline` pushes share canonical bucket labels and
+carry recent statusline account/plan identity across bounded intervals so
+healthy readings maintain history continuity without splitting segments.
 A provider without a reading shows quota as unavailable. Repeated equal readings
 extend compressed history intervals; collection failures and gaps break continuity.
 See [Operations](OPERATIONS.md#provider-quota-polling) for polling settings.
@@ -80,7 +83,7 @@ session when the live view is turned off (`AGENTMONITOR_ENABLE_LIVE_TAB=false`, 
 name kept for compatibility), shows those events in place of the stream.
 
 Use `amon monitor tools --session-id <id>` to inspect the local native transcript for
-one Claude Code or Codex session. The report orders paired calls by elapsed time.
+one Claude Code, Codex, or Antigravity session. The report orders paired calls by elapsed time.
 Elapsed time runs from the call record to its result record. A separate reported
 duration identifies its source in JSON. Recognized timers include Codex Code Mode
 and shell wrapper wall time and Claude Code's tool-specific WebFetch duration.
@@ -124,8 +127,7 @@ put as they arrive. Scrolling to the bottom loads the page before. A tool call
 shows how long it took, from the call to its result.
 Instructions a harness injects for the model (Codex's developer-role messages:
 permissions, skills, memory) read as Instructions rather than as the assistant,
-and the prompt capture setting governs them as it does prompts. It governs
-Codex messages between agents too: with prompt capture off, such an item keeps
+and the prompt capture setting governs them as it does prompts. It governs Codex and Antigravity messages between agents too: with prompt capture off, such an item keeps
 its sender, recipient and type and reads as redacted. Its fidelity is
 explicit:
 
@@ -150,7 +152,7 @@ explicit:
   receipt carries:
   - when the output arrived, so the stream shows how long the call took;
   - the output's size;
-  - a preview of at most 2,000 characters, kept only while tool-argument capture
+  - a bounded head+tail preview of at most 8,192 characters, kept only while tool-argument capture
     is on (`AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`).
 
   Codex records no exit code or success flag linked to the call, so receipts
@@ -165,20 +167,30 @@ explicit:
   marker in place of the ciphertext, which is also replaced wherever message
   text quotes it. Codex OTEL tool events and prompts get the same markers at
   ingest, and `amon database scrub-otel-metadata` marks rows stored earlier.
-- Antigravity conversation files feed an `antigravity-transcript` projection
-  when `transcript_full.jsonl` (preferred) or the bounded `transcript.jsonl`
-  mirror is present alongside the conversation database (exposing prompts,
-  reasoning, assistant responses, tool calls, tool outputs, and full-text
-  search). Untruncated logs project at `full` fidelity; bounded mirrors with
-  `truncated_fields` mark truncated fields visibly (`[truncated: ...]`) and stay
-  at `summary` fidelity (`has_full_transcript=false`). Sessions without a
-  parseable transcript fall back to a `summary`-fidelity projection
-  (`antigravity-sqlite`) from SQLite `steps`, and trailing unflushed SQLite steps
-  ahead of a lagging transcript preserve `ended_at` and activity until flushed.
-  Trace summaries, session detail coverage popovers, and warehouse exports surface
-  explicit provenance for observed vs measured-zero vs unavailable usage, priced
-  vs partial vs unpriced cost (preserving exact token buckets when a model lacks
-  a rate card), exact vs approximate/unavailable timestamps, and complete vs
+- Antigravity conversation files are discovered and watched live across both CLI
+  (`~/.gemini/antigravity-cli/`) and Desktop App 2.36+ (`~/.gemini/antigravity/`)
+  roots (ignoring legacy `.pb` blobs) and feed an `antigravity-transcript`
+  projection when `transcript_full.jsonl` (preferred) or the bounded
+  `transcript.jsonl` mirror is present alongside the conversation database
+  (exposing prompts, reasoning, assistant responses, tool calls, bounded
+  8,192-character head+tail tool outputs gated by tool-argument capture,
+  `swarm` spawns, `send_message` / `<SYSTEM_MESSAGE>` inter-agent messages, and
+  full-text search). Untruncated logs project at `full` fidelity; bounded
+  mirrors with `truncated_fields` mark truncated fields visibly
+  (`[truncated: ...]`) and stay at `summary` fidelity
+  (`has_full_transcript=false`). Sessions without a parseable transcript fall
+  back to a `summary`-fidelity projection (`antigravity-sqlite`) from SQLite
+  `steps`, and trailing unflushed SQLite steps ahead of a lagging transcript
+  preserve `ended_at` and activity until flushed. Native LLM latency
+  (`time_to_first_token` + `streaming_duration` -> `duration_ms`) is imported
+  from `gen_metadata`, and authoritative run-state (`status`, `not_fully_idle`,
+  `killed`) from `conversation_summaries.db` drives live status. Trace
+  summaries upgrade `projection_confidence` to `high` when `fidelity` is `full`,
+  reconcile shell errors from `session_items` into `error_count`, and together
+  with session detail coverage popovers and warehouse exports surface explicit
+  provenance for observed vs measured-zero vs unavailable usage, priced vs
+  partial vs unpriced cost (preserving exact token buckets when a model lacks a
+  rate card), exact vs approximate/unavailable timestamps, and complete vs
   partial vs unrecorded tool outcomes.
 
 Context occupancy is absent when the source cannot support it. Its numerator is
@@ -190,12 +202,12 @@ product never substitutes a misleading `0%` for missing evidence.
 - Session browsing provides incremental transcript loading, child-session context,
   tool calls, metadata, and an activity minimap for long sessions. Codex's
   injected developer-role messages are labelled Instructions, with their own
-  entry in the author filter. Codex messages between agents read as their own
+  entry in the author filter. Codex and Antigravity messages between agents read as their own
   turns, filtered as Agents. Each shows who it came from or went to, its type
   (message, final answer, new task) and a link to that agent's session.
   Codex encrypts most of them, so a run of encrypted messages folds into one
   line ("3 encrypted messages from /root/review, /root/tests") that expands,
-  while final answers show in full. A session that met friction shows it above the
+  while final answers and Antigravity inter-agent messages show in full. A session that met friction shows it above the
   transcript, and each signal jumps to the message where it starts. Beside it,
   the commits the session proved it made and the pull requests it opened, each
   linked to GitHub and marked when merged.
@@ -216,7 +228,7 @@ product never substitutes a misleading `0%` for missing evidence.
   name its harness gave it (Claude Code's own title, or a subagent's task), else
   by its first prompt, skipping the context harnesses
   inject ahead of it (Codex AGENTS.md and environment blocks, Claude Code command
-  wrappers), else "Untitled <agent> session". Every page uses the same title.
+  wrappers, Antigravity XML harness tags), else "Untitled <agent> session". Every page uses the same title.
 - Session lists nest a subagent under its parent whenever the parent is stored,
   and hide internal jobs: the Codex app's own background threads and its
   approval reviews.
@@ -275,7 +287,8 @@ period just before and with a daily trend: cost (counted as Usage counts it,
 with cost per session over the usage sessions that have a transcript), prompts,
 sessions started (with the share of delegated work), tool error rate, and active
 hours. Tool error rates stay per agent, each from that agent's own record of
-failures (Claude Code transcripts, Codex telemetry), and are never pooled.
+failures (Claude Code transcripts, Codex telemetry, Antigravity transcripts and
+SQLite steps), and are never pooled.
 Active hours are inferred from message times on one timeline across sessions,
 each gap counting up to 15 minutes, so parallel sessions add no time. Below
 them, Overview covers activity over time, projects, agents, tools,
@@ -315,11 +328,13 @@ sized by the full output size its receipt records, not by the stored preview;
 an Antigravity field its own transcript clipped counts at the clipped length.
 At start-up, the user's
 instruction files, skill list and memory are sized at four characters a token
-against the first request where the transcript records them as blocks, which
-Codex's rollout does, and the remainder is the harness's own prompt and tool
-definitions, which no transcript records. Claude Code and Antigravity
-transcripts do not record those blocks, so their start-up is drawn hatched as
-not split, apart from the first prompt. Each share is the mean of the
+against the first request where the harness records them: Codex's rollout records
+all three as blocks, and Antigravity's latest `gen_metadata` row records the
+`user_rules` and `skills` prompt sections (with `memory` remaining unrecorded as
+`null`). The remainder is the harness's own prompt and tool definitions, which
+no transcript records. Claude Code transcripts do not record those blocks, so
+its start-up is drawn hatched as not split, apart from the first prompt. Each
+share is the mean of the
 sessions' own shares, applied to the median sizes; hidden reasoning and
 images have no stored text and count for nothing. `amon analytics context --json` returns
 the same read. Friction counts the started sessions where the agent got stuck,
@@ -349,7 +364,7 @@ first used a model it then used on three or more local days (by the events' own
 times; benchmark runs, Codex's internal auto-review model, and Claude Code's
 own error and rate-limit notices are left out), and,
 with a project selected, the days that project's commits changed an
-AGENTS.md or CLAUDE.md at any depth (merges left out, one mark per day).
+AGENTS.md, CLAUDE.md, or GEMINI.md at any depth (merges left out, one mark per day).
 Across all projects those land on most days, so they are counted under the
 chart instead of drawn. Per-day
 averages in Analytics and Usage divide by the days of the selected range, or,
@@ -425,8 +440,11 @@ commits were only close in time to a
 session's commit or carry a Claude co-author trailer with no session here, and
 lists commits and pull requests by agent and project. Pull requests are the
 links `gh pr create` printed, including those a Codex call printed after it
-returned, in later polls of its process, and the `url` a GitHub tool's
-`create_pull_request` returned (an MCP server or a Codex app). One is merged
+returned, in later polls of its process, those an Antigravity backgrounded
+`run_command` / `shell_exec` printed in subsequent `command_status`,
+`manage_task`, or `<SYSTEM_MESSAGE>` completions (when confirmed non-error),
+and the `url` a GitHub tool's `create_pull_request` returned (an MCP server or
+a Codex app). One is merged
 when local git has its merge commit or, with GitHub lookups on, GitHub says so. Merge commits are not
 counted as anyone's work. A repository renamed after its pull requests were
 opened is asked about under the name the link used, which GitHub follows to the
@@ -475,7 +493,16 @@ skills by resolved locator. A same-name entry at an unfamiliar locator is
 ambiguous until a fresh full listing resolves it. Copied compaction history
 cannot add another presentation, and rollback makes the affected reconstruction
 unknown until fresh full evidence arrives. An instruction block can establish
-AGENTS.md presence even when its file path is unavailable.
+AGENTS.md presence even when its file path is unavailable. Antigravity start-up
+context evidence decodes `user_rules` and `skills` from the latest `gen_metadata`
+row's `prompt_sections` (falling back to `system_prompt` on older databases) and
+enriches rule paths (`user_global`), skill scopes (`builtin`, `global`, `workspace`),
+and catalog truncation/demotion status from `executor_metadata.loaded_customizations`
+when present. Because Antigravity trims prior `gen_metadata` rows, start-up
+observations reflect the latest retained generation rather than an immutable turn-0
+snapshot; raw prompt and `<RULE>` bodies are never stored. Antigravity memory
+remains explicitly unavailable (`null` in context composition) because neither
+`memory_snapshot` nor memory steps are emitted in current databases.
 
 ## Usage And Cost
 

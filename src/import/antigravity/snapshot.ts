@@ -10,12 +10,17 @@ import {
   type AntigravityTranscriptResult,
 } from '../../parser/antigravity-transcript.js';
 import {
+  decodeExecutorLoadedCustomizations,
   decodeGeneratorMetadata,
   decodeStepEnvelope,
   decodeStepTimestampMs,
   decodeStepToolCall,
+  extractAntigravityStartupContext,
+  hasTrajectoryMemorySnapshot,
   type AntigravityChatToolCall,
+  type AntigravityStartupContextEvidence,
   type GeneratorMetadata,
+  type LoadedCustomization,
   type StepEnvelope,
 } from './proto.js';
 import { openReadOnlySqliteWithRetry, type SqliteReadRetryOptions } from './sqlite.js';
@@ -58,9 +63,12 @@ export interface AntigravityComputedHashes {
 export interface AntigravitySnapshotOptions extends SqliteReadRetryOptions {
   includeTranscript?: boolean;
   includeSummary?: boolean;
+  includeGenerations?: boolean;
+  includeStartupContext?: boolean;
   preloadedSummary?: AntigravitySummaryMetadata | null;
   summaryLoader?: AntigravitySummaryLoader;
   preReadTranscript?: AntigravityPreReadTranscript;
+  captureToolOutput?: boolean;
 }
 
 export interface AntigravityStepRecord {
@@ -90,6 +98,7 @@ export interface AntigravityConversationSnapshot {
   hasGenMetadataTable: boolean;
   steps: AntigravityStepRecord[];
   generations: AntigravityGenRecord[];
+  startupContext: AntigravityStartupContextEvidence | null;
   summary: AntigravitySummaryMetadata | null;
   transcript: AntigravityTranscriptResult | null;
   startedAtIso: string | null;
@@ -169,6 +178,7 @@ function loadPreferredTranscript(
     stepCorrelation: ReadonlyMap<number, AntigravityStepToolEvidence>;
     cwd: string | null;
     preReadTranscript?: AntigravityPreReadTranscript;
+    captureToolOutput?: boolean;
   },
 ): AntigravityTranscriptResult | null {
   const { fullPath, compactPath } = resolveAntigravityTranscriptPaths(filePath, sessionId);
@@ -176,6 +186,7 @@ function loadPreferredTranscript(
     stepCorrelation: options.stepCorrelation,
     cwd: options.cwd,
     extraSkillRoots: config.skillCatalogDirs,
+    ...(options.captureToolOutput !== undefined ? { captureToolOutput: options.captureToolOutput } : {}),
   };
   if (options.preReadTranscript) {
     if (options.preReadTranscript.path === fullPath) {
@@ -494,28 +505,38 @@ export function hashAntigravityWatcher(
 function readRawSqliteRows(
   filePath: string,
   options?: AntigravitySnapshotOptions,
-): { dbPresent: boolean; hasStepsTable: boolean; hasGenMetadataTable: boolean; steps: RawStepRow[]; genRows: RawGenRow[] } {
-  if (!fs.existsSync(filePath)) {
-    return { dbPresent: false, hasStepsTable: false, hasGenMetadataTable: false, steps: [], genRows: [] };
-  }
+): {
+  dbPresent: boolean;
+  hasStepsTable: boolean;
+  hasGenMetadataTable: boolean;
+  steps: RawStepRow[];
+  genRows: RawGenRow[];
+  loadedCustomizations?: LoadedCustomization[];
+  hasMemorySnapshot: boolean;
+} {
+  const empty = {
+    dbPresent: false,
+    hasStepsTable: false,
+    hasGenMetadataTable: false,
+    steps: [] as RawStepRow[],
+    genRows: [] as RawGenRow[],
+    hasMemorySnapshot: false,
+  };
+  if (!fs.existsSync(filePath)) return empty;
 
   try {
     const stat = fs.statSync(filePath);
-    if (stat.size === 0) {
-      return { dbPresent: true, hasStepsTable: false, hasGenMetadataTable: false, steps: [], genRows: [] };
-    }
+    if (stat.size === 0) return { ...empty, dbPresent: true };
   } catch (err) {
     const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
-    if (code === 'ENOENT') {
-      return { dbPresent: false, hasStepsTable: false, hasGenMetadataTable: false, steps: [], genRows: [] };
-    }
+    if (code === 'ENOENT') return empty;
     throw err;
   }
 
   try {
     const rows = openReadOnlySqliteWithRetry(filePath, (db) => {
       const tableRows = db.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('steps', 'gen_metadata')",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('steps', 'gen_metadata', 'executor_metadata', 'trajectory_metadata_blob')",
       ).all() as Array<{ name: string }>;
       const tables = new Set(tableRows.map((row) => row.name));
       const hasStepsTable = tables.has('steps');
@@ -523,26 +544,62 @@ function readRawSqliteRows(
       const steps = hasStepsTable
         ? db.prepare('SELECT idx, step_type, status, step_payload, metadata FROM steps ORDER BY idx').all() as RawStepRow[]
         : [];
-      const genRows = hasGenMetadataTable
+      const genRows = hasGenMetadataTable && options?.includeGenerations !== false
         ? db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').all() as RawGenRow[]
         : [];
-      return { hasStepsTable, hasGenMetadataTable, steps, genRows };
+
+      let loadedCustomizations: LoadedCustomization[] | undefined;
+      let hasMemorySnapshot = false;
+      if (options?.includeStartupContext) {
+        if (tables.has('executor_metadata')) {
+          try {
+            const cols = db.prepare('PRAGMA table_info(executor_metadata)').all() as Array<{ name: string }>;
+            const colNames = new Set(cols.map(col => col.name));
+            if (colNames.has('data')) {
+              const orderExpr = colNames.has('idx') ? 'idx DESC' : 'rowid DESC';
+              const row = db.prepare(`SELECT data FROM executor_metadata ORDER BY ${orderExpr} LIMIT 1`).get() as
+                | { data: Buffer | null }
+                | undefined;
+              if (row?.data && Buffer.isBuffer(row.data)) {
+                loadedCustomizations = decodeExecutorLoadedCustomizations(row.data);
+              }
+            }
+          } catch {
+            loadedCustomizations = undefined;
+          }
+        }
+        if (tables.has('trajectory_metadata_blob')) {
+          try {
+            const cols = db.prepare('PRAGMA table_info(trajectory_metadata_blob)').all() as Array<{ name: string }>;
+            if (cols.some(col => col.name === 'data')) {
+              const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get() as
+                | { data: Buffer | null }
+                | undefined;
+              if (row?.data && Buffer.isBuffer(row.data)) {
+                hasMemorySnapshot = hasTrajectoryMemorySnapshot(row.data);
+              }
+            }
+          } catch {
+            hasMemorySnapshot = false;
+          }
+        }
+      }
+
+      return { hasStepsTable, hasGenMetadataTable, steps, genRows, loadedCustomizations, hasMemorySnapshot };
     }, options);
 
-    if (!rows) {
-      return { dbPresent: false, hasStepsTable: false, hasGenMetadataTable: false, steps: [], genRows: [] };
-    }
+    if (!rows) return empty;
     return {
       dbPresent: true,
       hasStepsTable: rows.hasStepsTable,
       hasGenMetadataTable: rows.hasGenMetadataTable,
       steps: rows.steps,
       genRows: rows.genRows,
+      ...(rows.loadedCustomizations !== undefined ? { loadedCustomizations: rows.loadedCustomizations } : {}),
+      hasMemorySnapshot: rows.hasMemorySnapshot,
     };
   } catch (err) {
-    if (options?.throwOnError === false) {
-      return { dbPresent: false, hasStepsTable: false, hasGenMetadataTable: false, steps: [], genRows: [] };
-    }
+    if (options?.throwOnError === false) return empty;
     throw err;
   }
 }
@@ -552,7 +609,19 @@ export function readAntigravityConversationSnapshot(
   options?: AntigravitySnapshotOptions,
 ): AntigravityConversationSnapshot {
   const sessionId = path.basename(filePath, '.db');
-  const { dbPresent, hasStepsTable, hasGenMetadataTable, steps: rawSteps, genRows: rawGens } = readRawSqliteRows(filePath, {
+  const includeGenerations = options?.includeGenerations !== false;
+  const includeStartupContext = options?.includeStartupContext ?? (options?.includeTranscript !== false);
+  const {
+    dbPresent,
+    hasStepsTable,
+    hasGenMetadataTable,
+    steps: rawSteps,
+    genRows: rawGens,
+    loadedCustomizations,
+    hasMemorySnapshot,
+  } = readRawSqliteRows(filePath, {
+    includeGenerations,
+    includeStartupContext: includeStartupContext && includeGenerations,
     retryDelaysMs: options?.retryDelaysMs,
     busyTimeoutMs: options?.busyTimeoutMs,
     throwOnError: options?.throwOnError ?? true,
@@ -565,7 +634,7 @@ export function readAntigravityConversationSnapshot(
     const timestampMs = row.metadata ? decodeStepTimestampMs(row.metadata) : undefined;
     const envelope = decodeStepEnvelope(row.step_payload);
     const toolCall = (row.metadata ? decodeStepToolCall(row.metadata) : undefined) ?? envelope.metadataToolCall;
-    if (envelope.kind === 'planner_response' && envelope.plannerIds) {
+    if (includeGenerations && envelope.kind === 'planner_response' && envelope.plannerIds) {
       addPlannerMatch(plannerByMessageId, envelope.plannerIds.messageId, timestampMs);
       addPlannerMatch(plannerByProviderId, envelope.plannerIds.providerAssignedMessageId, timestampMs);
     }
@@ -597,6 +666,23 @@ export function readAntigravityConversationSnapshot(
     };
   });
 
+  let startupContext: AntigravityStartupContextEvidence | null = null;
+  if (includeStartupContext && includeGenerations) {
+    for (let i = generations.length - 1; i >= 0; i--) {
+      const gen = generations[i]!;
+      const extracted = extractAntigravityStartupContext(gen.data, {
+        observedAt: gen.timestampMs !== undefined ? new Date(gen.timestampMs).toISOString() : null,
+        model: gen.decoded.model ?? null,
+        loadedCustomizations,
+        hasMemorySnapshot,
+      });
+      if (extracted) {
+        startupContext = extracted;
+        break;
+      }
+    }
+  }
+
   const summary = options?.includeSummary === false
     ? null
     : options?.preloadedSummary !== undefined
@@ -610,6 +696,7 @@ export function readAntigravityConversationSnapshot(
         stepCorrelation: buildStepCorrelation(steps),
         cwd: summary?.cwd ?? null,
         preReadTranscript: options?.preReadTranscript,
+        captureToolOutput: options?.captureToolOutput,
       });
 
   let minMs: number | undefined;
@@ -640,6 +727,7 @@ export function readAntigravityConversationSnapshot(
     hasGenMetadataTable,
     steps,
     generations,
+    startupContext,
     summary,
     transcript,
     startedAtIso: minMs !== undefined ? new Date(minMs).toISOString() : null,

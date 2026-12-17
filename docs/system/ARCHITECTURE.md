@@ -358,19 +358,24 @@ decided in one place (`src/import/claude-line-lineage.ts`), read by both
 re-bills a copy the repair zeroed; the append-only path never writes usage onto
 a row that bills nothing.
 
-Antigravity importer and watcher share one read-only SQLite snapshot
-reader with bounded `SQLITE_BUSY` retries (`src/import/antigravity/snapshot.ts`)
-and one WAL-aware hash token folding `.db`, committed `.db-wal` frames, the
-conversation's `conversation_summaries.db` row, and `transcript_full.jsonl` /
-`transcript.jsonl`, so WAL-only writes update both browser and event/usage
-projections without waiting for a checkpoint. The token leaves out `.db-shm` and
-an empty `.db-wal`: any reader, the sync included, creates them, and counting
-them re-parsed unchanged conversations. It also keeps
+Antigravity importer and watcher discover SQLite conversation databases across
+both `~/.gemini/antigravity-cli/` and `~/.gemini/antigravity/` (ignoring legacy
+`.pb` blobs, with single-root override via `AGENTMONITOR_ANTIGRAVITY_DIR`),
+share one read-only SQLite snapshot reader (`src/import/antigravity/snapshot.ts`,
+using fast-fail + async backoff requeue on `SQLITE_BUSY` in live watcher passes
+and bounded retries in standalone CLI commands), and use composite stat-stamp
+fast-skip plus separate WAL-aware hashes (`importHash` over `.db` + non-empty
+`.db-wal` + summary row, and `watcherHash` also folding the preferred
+transcript), so WAL-only writes update both browser and event/usage projections
+without waiting for a checkpoint. The token leaves out `.db-shm` and an empty
+`.db-wal`: any reader, the sync included, creates them, and counting them
+re-parsed unchanged conversations. It also keeps
 `watched_files.parser_version` and `import_state.parser_version` independent so
 each pipeline can upgrade without forcing a full re-parse of the other. Antigravity generation events key
 by stable identity (`messageId`, then `providerAssignedMessageId`, then
 `gen_metadata.idx`) while bridging legacy ordinal `gen:i` IDs against duplicates,
-and `amon costs repair-antigravity-usage` atomically reconciles legacy rows,
+decode native LLM latency (`time_to_first_token` + `streaming_duration`) into
+`events.duration_ms`, and `amon costs repair-antigravity-usage` atomically reconciles legacy rows,
 `sessions` totals, and `session_trace_summary`. Benchmark
 events use `source='benchmark'` and remain excluded from normal activity and usage
 aggregates unless a benchmark-aware read explicitly includes them.
@@ -630,14 +635,22 @@ Live adapters under `src/live/` normalize current sessions and declare fidelity:
   fidelity when complete with no `truncated_fields`) or `transcript.jsonl`
   (marking `truncated_fields` visibly at `summary` fidelity), correlating
   parallel tool calls with native SQLite `ChatToolCall` IDs (`planner_response`
-  field 7 and `steps.metadata` field 4), preserving any trailing unflushed
-  SQLite `steps`, and falling back to `summary`-fidelity (`antigravity-sqlite`)
-  from SQLite `steps` when absent. Verified skill-file reads under recognized
-  skill roots and `CHECKPOINT` compactions feed `session_context_observations`
-  and the skill invocation ledger; parent/subagent lineage combines
-  `conversation_summaries.db` (`parent_conversation_id`, `nesting_depth`,
-  `agent_name`) with explicitly correlated `invoke_subagent` result
-  `conversationId` fields; and Antigravity Git/PR commands enter Git
+  field 7 and `steps.metadata` field 4, with compacted-step fallback matching),
+  bounding stored tool outputs to 8,192 head+tail characters (after extracting
+  exit codes, subagent IDs, and skill reads on full text), preserving any
+  trailing unflushed SQLite `steps`, and falling back to `summary`-fidelity
+  (`antigravity-sqlite`) from SQLite `steps` when absent. Authoritative
+  run-state (`status`, `not_fully_idle`, `killed`) from
+  `conversation_summaries.db` drives live status. Verified skill-file reads
+  under recognized skill roots and `CHECKPOINT` compactions feed
+  `session_context_observations` and the skill invocation ledger;
+  parent/subagent lineage combines `conversation_summaries.db`
+  (`parent_conversation_id`, `nesting_depth`, `agent_name`) with explicitly
+  correlated `invoke_subagent` and `swarm` result `conversationId` fields;
+  outbound `send_message` and inbound `<SYSTEM_MESSAGE>` `[Message]` frames
+  project as `inter_agent_message` live items; and Antigravity Git/PR commands
+  (including backgrounded `run_command` / `shell_exec` results stitched from
+  `command_status`, `manage_task`, or `<SYSTEM_MESSAGE>` completions) enter Git
   attribution only with confirming correlated results. The same sync also
   ingests Antigravity `events` (promoting `generic` steps with SQLite
   `ChatToolCall` metadata to named `tool_use` / `file_change` events) and
@@ -645,12 +658,13 @@ Live adapters under `src/live/` normalize current sessions and declare fidelity:
   otherwise) so active root and subagent conversations reach **Monitor -> Active
   Agents** live and follow standard `active -> idle -> ended` sweep transitions.
   When a `full`-fidelity transcript exists alongside ingested events,
-  `session_trace_summary` preserves `has_full_transcript` coverage and records
-  explicit `usage_coverage`, `cost_coverage`, `cost_provenance`,
-  `timestamp_coverage`, and `tool_outcome_coverage` signals (rebuilt atomically
-  on import, sync, usage repair, and cost recalculation, and carried into the
-  content-free warehouse export). `amon sync sessions` supports
-  `--source claude|codex|antigravity|all` with `--antigravity-dir`.
+  `session_trace_summary` preserves `has_full_transcript` coverage, upgrades
+  `projection_confidence` to `high`, reconciles `session_items` shell errors
+  into `error_count`, and records explicit `usage_coverage`, `cost_coverage`,
+  `cost_provenance`, `timestamp_coverage`, and `tool_outcome_coverage` signals
+  (rebuilt atomically on import, sync, usage repair, and cost recalculation,
+  and carried into the content-free warehouse export). `amon sync sessions`
+  supports `--source claude|codex|antigravity|all` with `--antigravity-dir`.
 - The Antigravity statusline bridge creates an `antigravity-statusline`
   (`summary`-fidelity) row for a session it sees before any conversation file.
 

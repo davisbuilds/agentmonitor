@@ -18,6 +18,7 @@ import type { hashFile as hashImportFileFn, parseAntigravityFile as parseAgrFile
 import type { repairAntigravityImportUsage as repairAgrFn } from '../src/import/antigravity-usage-repair.js';
 import type { readAntigravityConversationSnapshot as readSnapshotFn } from '../src/import/antigravity/snapshot.js';
 import type { runImport as runImportFn } from '../src/import/index.js';
+import type { antigravityHarnessAdapter as antigravityAdapterValue } from '../src/harnesses/antigravity.js';
 import type { parseAntigravitySessions as parseAgrSessionsFn } from '../src/parser/antigravity-sessions.js';
 import type { broadcaster as broadcasterType } from '../src/sse/emitter.js';
 import type { hashAntigravityDb as hashAgrDbFn, syncAntigravitySessionFileDetailed as syncAgrDetailedFn } from '../src/watcher/index.js';
@@ -145,6 +146,7 @@ let parseAntigravityFile: typeof parseAgrFileFn;
 let repairAntigravityImportUsage: typeof repairAgrFn;
 let parseAntigravitySessions: typeof parseAgrSessionsFn;
 let runImport: typeof runImportFn;
+let antigravityHarnessAdapter: typeof antigravityAdapterValue;
 let hashAntigravityDb: typeof hashAgrDbFn;
 let syncAntigravitySessionFileDetailed: typeof syncAgrDetailedFn;
 let startWatcher: typeof startWatcherFn;
@@ -177,6 +179,7 @@ before(async () => {
   ({ repairAntigravityImportUsage } = await import('../src/import/antigravity-usage-repair.js'));
   ({ parseAntigravitySessions } = await import('../src/parser/antigravity-sessions.js'));
   ({ runImport } = await import('../src/import/index.js'));
+  ({ antigravityHarnessAdapter } = await import('../src/harnesses/antigravity.js'));
   ({ hashAntigravityDb, syncAntigravitySessionFileDetailed } = await import('../src/watcher/index.js'));
   ({ startWatcher, stopWatcher } = await import('../src/watcher/service.js'));
   ({ broadcaster } = await import('../src/sse/emitter.js'));
@@ -240,7 +243,9 @@ describe('Slice 2: Antigravity shared snapshot reader, WAL parity, live Monitor 
 
       const mainBytesBefore = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
 
-      const sync0 = syncAntigravitySessionFileDetailed(getDb(), dbPath, { importParserVersion: 1 });
+      const sync0 = syncAntigravitySessionFileDetailed(getDb(), dbPath, {
+        importParserVersion: antigravityHarnessAdapter.importParserVersion,
+      });
       assert.equal(sync0.result, 'parsed');
       assert.equal(getLiveSession(id)?.message_count, 1);
 

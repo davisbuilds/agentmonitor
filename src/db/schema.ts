@@ -709,6 +709,7 @@ function initSchemaLocked(db: Database, target: number): void {
       parent_session_id TEXT,
       relationship_type TEXT,
       live_status TEXT,
+      live_status_authoritative INTEGER,
       last_item_at TEXT,
       integration_mode TEXT,
       fidelity TEXT,
@@ -734,6 +735,9 @@ function initSchemaLocked(db: Database, target: number): void {
 
   if (!browsingSessionColumns.has('live_status')) {
     db.exec('ALTER TABLE browsing_sessions ADD COLUMN live_status TEXT');
+  }
+  if (!browsingSessionColumns.has('live_status_authoritative')) {
+    db.exec('ALTER TABLE browsing_sessions ADD COLUMN live_status_authoritative INTEGER');
   }
   if (!browsingSessionColumns.has('last_item_at')) {
     db.exec('ALTER TABLE browsing_sessions ADD COLUMN last_item_at TEXT');
@@ -1314,6 +1318,7 @@ function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): b
     && /\bidentity_observed_at\s+TEXT\b/i.test(stored('provider_quota_collection_state') ?? '')
     && ITEM_REFERENCE_COLUMNS.every(column => new RegExp(`\\b${column}\\s+(INTEGER|TEXT)\\b`, 'i').test(stored('session_items') ?? ''))
     && /\bagent_handle\s+TEXT\b/i.test(stored('browsing_sessions') ?? '')
+    && /\blive_status_authoritative\s+INTEGER\b/i.test(stored('browsing_sessions') ?? '')
     && /\bsubagent_handle\s+TEXT\b/i.test(stored('tool_calls') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')

@@ -227,12 +227,15 @@ export function antigravitySnapshotToEvents(
       project: summaryProject,
       cost_usd: cost ?? undefined,
       cost_source: cost != null ? 'estimated' : undefined,
+      duration_ms: gm.durationMs,
       client_timestamp: at,
       metadata: {
         _source: 'antigravity_db',
         thoughts_tokens: b.thoughtsTokens,
         timestamp_source: gen.timestampSource,
         usage_observed: true,
+        ...(gm.timeToFirstTokenMs !== undefined ? { time_to_first_token_ms: gm.timeToFirstTokenMs } : {}),
+        ...(gm.streamingDurationMs !== undefined ? { streaming_duration_ms: gm.streamingDurationMs } : {}),
       },
       source: 'import',
       source_ref: antigravityGenSourceRef(gen.idx),
@@ -532,6 +535,7 @@ interface ExistingAntigravityRow extends LegacyGenerationRowCandidate {
   project: string | null;
   cost_usd: number | null;
   cost_source: string | null;
+  duration_ms: number | null;
 }
 
 function targetAntigravitySessionStatus(
@@ -699,6 +703,7 @@ export function antigravityRowMatches(
     && existing.project === nextProject
     && sameCost(existing.cost_usd, event.cost_usd)
     && existing.cost_source === (event.cost_source ?? null)
+    && existing.duration_ms === (event.duration_ms ?? null)
     && existing.client_timestamp === (event.client_timestamp ?? null)
     && (existing.metadata ?? '{}') === metadataValue;
 }
@@ -790,7 +795,7 @@ export function loadExistingAntigravityRows(db: Database.Database, sessionId: st
            COALESCE(tokens_out, 0) AS tokens_out,
            COALESCE(cache_read_tokens, 0) AS cache_read_tokens,
            COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
-           model, cost_usd, cost_source, metadata
+           model, cost_usd, cost_source, duration_ms, metadata
     FROM events
     WHERE session_id = ? AND agent_type = 'antigravity' AND source = 'import' AND event_id IS NOT NULL
   `).all(sessionId) as ExistingAntigravityRow[];
@@ -915,6 +920,7 @@ export function ingestAntigravitySnapshot(
           project = @project,
           cost_usd = @costUsd,
           cost_source = @costSource,
+          duration_ms = @durationMs,
           client_timestamp = @clientTimestamp,
           metadata = @metadata,
           payload_truncated = @truncated
@@ -936,7 +942,7 @@ export function ingestAntigravitySnapshot(
     `);
     const updateLateAttributedGen = db.prepare(`
       UPDATE events
-      SET client_timestamp = ?, model = ?, cost_usd = ?, cost_source = ?, metadata = ?
+      SET client_timestamp = ?, model = ?, cost_usd = ?, cost_source = ?, duration_ms = ?, metadata = ?
       WHERE id = ? AND session_id = ? AND agent_type = 'antigravity' AND source = 'import'
     `);
 
@@ -971,6 +977,7 @@ export function ingestAntigravitySnapshot(
               project: nextProject,
               costUsd: priced.cost_usd ?? null,
               costSource: priced.cost_source ?? null,
+              durationMs: event.duration_ms ?? null,
               clientTimestamp: event.client_timestamp ?? null,
               metadata: meta.value,
               truncated: meta.truncated ? 1 : 0,
@@ -1023,6 +1030,7 @@ export function ingestAntigravitySnapshot(
             event.model ?? existing.model,
             event.cost_usd ?? null,
             event.cost_source ?? null,
+            event.duration_ms ?? null,
             JSON.stringify(event.metadata ?? {}),
             existing.id,
             snapshot.sessionId,

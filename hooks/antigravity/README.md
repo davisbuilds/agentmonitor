@@ -1,50 +1,71 @@
-# AgentMonitor: Antigravity CLI Integration
+# AgentMonitor: Antigravity Integration
 
 **No event hooks or OTEL setup are required for Antigravity.** AgentMonitor
-integrates automatically by watching and importing the conversation databases
-Antigravity writes to disk (`~/.gemini/antigravity-cli/` and
-`~/.gemini/antigravity/`). For live turn-level context-window occupancy and
-push quota readings (including account and plan identity), install the optional
-Antigravity statusline bridge with `amon hooks install antigravity-statusline`.
+integrates automatically by discovering, watching, and importing the SQLite
+conversation databases Antigravity writes to disk across both CLI
+(`~/.gemini/antigravity-cli/`) and Desktop App 2.36+ (`~/.gemini/antigravity/`),
+ignoring legacy `.pb` blobs. Set `AGENTMONITOR_ANTIGRAVITY_DIR` (or pass
+`--antigravity-dir <path>` on CLI commands) to restrict discovery to a single
+root. For live turn-level context-window occupancy and push quota readings
+(including account and plan identity), install the optional Antigravity
+statusline bridge with `amon hooks install antigravity-statusline`.
 
 ## How it works
 
-Antigravity CLI stores each conversation as a per-conversation SQLite file and,
-for newer sessions, JSONL transcript logs:
+Antigravity CLI and Desktop App 2.36+ store each conversation as a
+per-conversation SQLite file, a sibling `conversation_summaries.db`, and JSONL
+transcript logs under their root (`~/.gemini/antigravity-cli/` or
+`~/.gemini/antigravity/`):
 
 ```
-~/.gemini/antigravity-cli/conversations/<uuid>.db
-~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl
-~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
+<antigravity-root>/conversations/<uuid>.db
+<antigravity-root>/conversation_summaries.db
+<antigravity-root>/brain/<uuid>/.system_generated/logs/transcript_full.jsonl
+<antigravity-root>/brain/<uuid>/.system_generated/logs/transcript.jsonl
 ```
+
+When the same conversation ID exists under both roots, AgentMonitor picks the
+copy with the newer DB/WAL mtime, breaking ties by step count and then CLI over
+Desktop App. Legacy opaque `.pb` files are ignored.
 
 The `steps` and `gen_metadata` tables hold **plaintext protobuf** blobs (no
 encryption, no compression). AgentMonitor decodes them with descriptor-pinned +
-empirically-pinned field maps to recover activity, model, token usage, and cost
-estimates. See `docs/specs/baselines/antigravity-proto-fieldmap.md` for the field map and
-its provenance. AgentMonitor prefers `transcript_full.jsonl` when present and non-empty
-and falls back to the bounded `transcript.jsonl` mirror (marking truncated fields
-visibly) so the session browser and full-text search index prompts, reasoning,
-assistant replies, tool calls, and tool outputs directly.
+empirically-pinned field maps to recover activity, model, token usage, native
+LLM latency (`time_to_first_token` + `streaming_duration` -> `duration_ms`),
+and cost estimates. See
+[antigravity-proto-fieldmap.md](../../docs/specs/baselines/antigravity-proto-fieldmap.md)
+for the field map and its provenance. AgentMonitor prefers
+`transcript_full.jsonl` when present and non-empty and falls back to the
+bounded `transcript.jsonl` mirror (marking truncated fields visibly) so the
+session browser and full-text search index prompts, reasoning, assistant
+replies, tool calls, bounded head+tail tool outputs (8,192 characters max,
+preserving trailing exit codes and Git/PR proofs), and inter-agent messages
+directly.
 
 ## Setup
 
-Nothing to configure. Just import:
+Nothing to configure. Run the standard `amon` CLI commands (or start
+`amon serve`, which watches and imports automatically):
 
 ```bash
-# Event/usage/cost backfill
-pnpm cli -- import --source antigravity
+# Check discovered roots, agy >= 1.5.22 quota-polling readiness, and bridge status
+amon doctor
 
-# Session-browser sync (dry-run or apply)
-pnpm cli -- sync sessions --source antigravity --dry-run --json
-pnpm cli -- sync sessions --source antigravity --force
+# Preview or run event/usage/cost backfill
+amon import --source antigravity --dry-run
+amon import --source antigravity
 
-# Preview import first
-pnpm cli -- import --source antigravity --dry-run
+# Browse-only session-browser sync (dry-run or forced rebuild)
+amon sync sessions --source antigravity --dry-run --json
+amon sync sessions --source antigravity --force
 
-# Point at a non-default root
-pnpm cli -- import --source antigravity --antigravity-dir /path/to/antigravity-cli
-pnpm cli -- sync sessions --source antigravity --antigravity-dir /path/to/antigravity-cli
+# Repair project names from conversation_summaries.db
+amon sessions repair-projects --json
+
+# Target a single non-default root
+amon import --source antigravity --antigravity-dir /path/to/antigravity-cli
+amon sync sessions --source antigravity --antigravity-dir /path/to/antigravity-cli
+amon sessions repair-projects --antigravity-dir /path/to/antigravity-cli --json
 ```
 
 ## Live Watcher & Statusline Bridge
@@ -52,35 +73,40 @@ pnpm cli -- sync sessions --source antigravity --antigravity-dir /path/to/antigr
 The **session browser** rows (`browsing_sessions` / `messages` / `session_items`)
 and, when auto-import is enabled on the live watcher, **Monitor** event/session
 rows (`events` / `sessions`) are projected together from one shared read-only
-SQLite snapshot reader (`src/import/antigravity/snapshot.ts` with bounded
-retries for WAL churn / `SQLITE_BUSY`) and one shared WAL-aware change token
-(folding the `.db` bytes, the `.db-wal` bytes when non-empty, the conversation's
-row in `conversation_summaries.db`, and companion `transcript_full.jsonl` /
-`transcript.jsonl` bytes; never the `.db-shm`, whose read marks change on every
-connection). Manual `amon sync sessions --source antigravity` is browse-only
-(matching Claude Code and Codex); use `amon import --source antigravity` for
-standalone CLI event import.
-The watcher runs on startup, on real-time changes under
-`~/.gemini/antigravity-cli/conversations/` (`.db`, `.db-wal`, `.db-shm`) and
-`~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/`
-(`transcript_full.jsonl` and `transcript.jsonl`), and on each 15-minute periodic
-resync.
+SQLite snapshot reader (`src/import/antigravity/snapshot.ts`). Live watcher
+passes fast-fail on `SQLITE_BUSY` and re-queue onto an async exponential-backoff
+timer (never blocking the server event loop), throttle active per-file syncs,
+and use composite stat-stamp fast-skip plus separate WAL-aware hashes
+(`importHash` over `.db` + non-empty `.db-wal` + summary row, and `watcherHash`
+also folding the preferred transcript; `.db-shm` is ignored so reader opens do
+not trigger re-hash loops). Manual `amon sync sessions --source antigravity` is
+browse-only (matching Claude Code and Codex); use
+`amon import --source antigravity` for standalone CLI event import.
+The watcher runs on startup, on real-time changes under each resolved root's
+`conversations/` (`.db`, `.db-wal`), `conversation_summaries.db` (and `-wal`),
+and `brain/<uuid>/.system_generated/logs/` (`transcript_full.jsonl` and
+`transcript.jsonl`), and on each 15-minute periodic resync.
 
 During sync, live changes ingest new/updated Antigravity `events` (deduped by
-stable `event_id` with legacy `gen:i` bridging), reconcile `sessions` bounds and
-lifecycle (marking active root and subagent conversations `status='active'` with
-`<ContextPill>` prompt occupancy while their latest activity stays within the
-configured session timeout, keeping historical conversations `ended`, and letting
-`idle_check` sweeps transition `active -> idle -> ended`), and broadcast SSE
-`event` and `session_update` updates so active conversations appear live in
-**Monitor -> Active Agents**. AgentMonitor reads `gen_metadata` prompt token
-counts for context occupancy and reads
-`~/.gemini/antigravity-cli/conversation_summaries.db` (read-only, fail-open on
-optional reads) for project identity, session titles, and parent/subagent lineage.
+stable `event_id` with legacy `gen:i` bridging, including native `duration_ms`),
+reconcile `sessions` bounds and lifecycle (marking active root and subagent
+conversations `status='active'` with `<ContextPill>` prompt occupancy while
+their latest activity stays within the configured session timeout, keeping
+historical conversations `ended`, and letting `idle_check` sweeps transition
+`active -> idle -> ended`), apply authoritative run-state (`status`,
+`not_fully_idle`, `killed`) from `conversation_summaries.db` to live status,
+and broadcast SSE `event` and `session_update` updates so active conversations
+appear live in **Monitor -> Active Agents**. AgentMonitor reads `gen_metadata`
+prompt token counts for context occupancy and reads each root's
+`conversation_summaries.db` (read-only, fail-open on optional reads) for
+project identity, session titles, run state, and parent/subagent lineage.
 
 For subscriber quotas, AgentMonitor polls `agy usage --json` every five minutes
-on CLI 1.5.22 or later. It preserves separate Gemini and Claude/GPT pools, including
-count quotas, and disables CLI automatic updates for its child commands. See
+on CLI 1.5.22 or later. It preserves separate Gemini and Claude/GPT pools,
+including count quotas, disables CLI automatic updates for its child commands,
+and shares canonical bucket labels and bounded account/plan identity continuity
+with the statusline bridge so alternating collectors do not fragment quota
+history. See
 [polling configuration](../../docs/system/OPERATIONS.md#provider-quota-polling).
 
 For turn-level context-window updates and push quota readings, install the
@@ -99,12 +125,13 @@ amon hooks install antigravity-statusline --uninstall --force
 ```
 
 The installer stages `statusline_bridge.sh` into user state
-(`~/.local/state/agentmonitor/hooks/antigravity/statusline_bridge.sh`), backs up
-`~/.gemini/antigravity-cli/settings.json`, and either configures `statusLine`
-standalone or wraps an existing `statusLine.command` (saving the original
-command to `~/.gemini/antigravity-cli/agentmonitor-statusline-forward.txt` so
-your existing statusline still renders normally). The bridge forwards stdin JSON
-asynchronously to:
+(`${XDG_STATE_HOME:-~/.local/state}/agentmonitor/hooks/antigravity/statusline_bridge.sh`),
+backs up `~/.gemini/antigravity-cli/settings.json`, and either configures
+`statusLine` standalone or wraps an existing `statusLine.command` (saving the
+original command to `~/.gemini/antigravity-cli/agentmonitor-statusline-forward.txt`
+so your existing statusline still renders normally). The bridge forwards stdin
+JSON asynchronously (1-second `curl` timeout, backgrounded so statusline
+rendering never blocks) to:
 
 ```text
 POST /api/provider-quotas/antigravity/statusline
@@ -179,13 +206,18 @@ coverage, session detail coverage popovers, and the content-free warehouse expor
   `/api/v2/sessions/:id/skill-context`, with `CHECKPOINT` entries tracked as
   compactions. Prose path mentions, file edits, failed reads, and unlinked
   ambiguous reads never emit consultations.
-- **Child/subagent lineage:** Parent/child relationships combine
-  `conversation_summaries.db` (`parent_conversation_id`, `nesting_depth`,
-  `agent_name`) with explicitly correlated non-error `invoke_subagent` tool
-  results (`conversationId` + `Role` title fallback). Children with missing
-  parents remain visible at top level without losing `parent_session_id`.
+- **Child/subagent lineage & inter-agent messages:** Parent/child relationships
+  combine `conversation_summaries.db` (`parent_conversation_id`,
+  `nesting_depth`, `agent_name`) with explicitly correlated non-error
+  `invoke_subagent` and `swarm` spawn tool results (`conversationId` + `Role`
+  title fallback). Children with missing parents remain visible at top level
+  without losing `parent_session_id`. Outbound `send_message` calls and inbound
+  `<SYSTEM_MESSAGE>` `[Message]` frames project as `inter_agent_message` items
+  governed by prompt-capture redaction.
 - **Git attribution:** Repository discovery uses `browsing_sessions.cwd` from
   `conversation_summaries.db`. Antigravity `run_command` / `shell_exec` Git
   commit and PR calls enter Git attribution only when paired with a confirming
-  non-error, non-running tool result; unconfirmed commands produce no commit or
-  PR attribution.
+  non-error, non-running tool result (including backgrounded commands stitched
+  from subsequent `command_status`, `manage_task`, or `<SYSTEM_MESSAGE>`
+  completion receipts); unconfirmed commands produce no commit or PR
+  attribution.

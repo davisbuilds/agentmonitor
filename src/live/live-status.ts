@@ -1,4 +1,5 @@
 
+import type { Database } from 'better-sqlite3';
 import { RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { sqlStringList } from '../util/sql-literals.js';
 
@@ -26,12 +27,19 @@ export function liveStatusFromActivity(lastActivityAt: string | null, now: numbe
   return 'ended';
 }
 
+// WHY: Read-only commands also open pre-v42 stores that lack live_status_authoritative.
+export function hasLiveStatusAuthoritativeColumn(db: Database): boolean {
+  return db.prepare("SELECT 1 FROM pragma_table_info('browsing_sessions') WHERE name = 'live_status_authoritative'").get() !== undefined;
+}
+
 /** What a stored status means at `now`. */
 export function effectiveLiveStatus(
   stored: string | null,
   lastActivityAt: string | null,
   now: number = Date.now(),
+  authoritative = false,
 ): string | null {
+  if (authoritative && stored !== null) return stored;
   if (!RECENT_LIVE_STATUS_SET.has(stored ?? '')) return stored;
   if (!lastActivityAt || Number.isNaN(activityTimeMs(lastActivityAt))) return stored;
   return liveStatusFromActivity(lastActivityAt, now);
@@ -41,7 +49,11 @@ export function effectiveLiveStatus(
  * SQL for `effectiveLiveStatus` over a browsing_sessions row. `nowIso` pins the
  * instant (an ISO timestamp from `Date#toISOString`); it defaults to SQLite's now.
  */
-export function effectiveLiveStatusSql(alias = '', nowIso?: string): string {
+export function effectiveLiveStatusSql(
+  alias = '',
+  nowIso?: string,
+  options?: { authoritativeColumn?: boolean },
+): string {
   if (nowIso !== undefined && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(nowIso)) {
     throw new Error(`effectiveLiveStatusSql: not an ISO instant: ${nowIso}`);
   }
@@ -50,7 +62,10 @@ export function effectiveLiveStatusSql(alias = '', nowIso?: string): string {
   const activity = `COALESCE(${column('last_item_at')}, ${column('ended_at')})`;
   const now = nowIso === undefined ? "'now'" : `'${nowIso}'`;
   const idleMs = `CAST(round((julianday(${now}) - julianday(${activity})) * 86400000.0) AS INTEGER)`;
-  return `(CASE WHEN ${stored} IN (${sqlStringList(RECENT_LIVE_STATUSES)}) AND ${activity} GLOB '${ACTIVITY_TIME_GLOB}'
+  const authoritativeClause = options?.authoritativeColumn
+    ? `WHEN ${column('live_status_authoritative')} = 1 AND ${stored} IS NOT NULL THEN ${stored}\n      `
+    : '';
+  return `(CASE ${authoritativeClause}WHEN ${stored} IN (${sqlStringList(RECENT_LIVE_STATUSES)}) AND ${activity} GLOB '${ACTIVITY_TIME_GLOB}'
       AND julianday(${activity}) IS NOT NULL THEN
       CASE WHEN ${idleMs} <= ${LIVE_WINDOW_MS} THEN 'live'
         WHEN ${idleMs} <= ${ACTIVE_WINDOW_MS} THEN 'active'

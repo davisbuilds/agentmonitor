@@ -9,6 +9,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-codex-tool-e
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
 
 const { parseCodexSessionMessages } = await import('../src/parser/codex-sessions.js');
+const { TOOL_OUTPUT_PREVIEW_CHARS } = await import('../src/parser/tool-output.js');
 const { initSchema } = await import('../src/db/schema.js');
 const { closeDb, getDb } = await import('../src/db/connection.js');
 const watcher = await import('../src/watcher/index.js');
@@ -63,11 +64,16 @@ describe('Codex tool evidence from the rollout', () => {
     assert.deepEqual(receipt, { type: 'tool_result', tool_use_id: 'call-1', content: '', timestamp: at(5), output_bytes: 13, outcome: 'unrecorded' });
   });
 
-  test('a long output keeps only a bounded preview', () => {
-    const parsed = parseCodexSessionMessages(jsonl([meta, prompt, call('call-1', 2), output('call-1', 5, 'x'.repeat(10_000))]), SESSION);
+  test('a long output keeps only a bounded head+tail preview', () => {
+    const longOutput = `HEAD:${'x'.repeat(9_990)}:TAIL`;
+    const parsed = parseCodexSessionMessages(jsonl([meta, prompt, call('call-1', 2), output('call-1', 5, longOutput)]), SESSION);
     const receipt = blocks(parsed.messages.find(message => message.has_tool_use === 1)!.content)[1];
-    assert.equal((receipt.content as string).length, 2_000);
-    assert.equal(receipt.output_bytes, 10_000);
+    const preview = receipt.content as string;
+    assert.ok(preview.length <= TOOL_OUTPUT_PREVIEW_CHARS);
+    assert.ok(preview.startsWith('HEAD:'));
+    assert.ok(preview.endsWith(':TAIL'));
+    assert.match(preview, /\n… \[truncated \d+ chars\] …\n/);
+    assert.equal(receipt.output_bytes, Buffer.byteLength(longOutput, 'utf8'));
   });
 
   test('receipts add no message and change no role or human-turn count', () => {

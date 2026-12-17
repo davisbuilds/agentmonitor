@@ -666,7 +666,7 @@ export function insertEvent(event: {
         event.tokens_out,
         event.branch || null,
         event.project || null,
-        event.duration_ms || null,
+        event.duration_ms ?? null,
         event.client_timestamp || null,
         metadata.value,
         metadata.truncated ? 1 : 0,

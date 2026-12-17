@@ -4,7 +4,7 @@
   import { InfoTip } from '../ui';
   import { DailyBarChart, type DailyBar } from '../ui/chart';
   import { changeMarkerDays } from '../../change-markers';
-  import { agentChangeMarkers, contextCountsLabel, contextSizeRows, type ContextPart, type ContextSegment, type ContextSizeRow } from '../../context-size';
+  import { agentChangeMarkers, contextCountsLabel, contextSizeRows, type ContextPart, type ContextSegment, type ContextSizeRow, type ContextYours } from '../../context-size';
   import { OTHER_COLOR, SERIES_COLORS } from '../usage/model-colors';
   import ChangeMarkerLegend from './ChangeMarkerLegend.svelte';
 
@@ -39,6 +39,11 @@
   const instructions = $derived(analytics.project !== '');
 
   const formatTick = (value: number) => formatNumber(value).replace('.0', '');
+  const yoursBreakdown = (yours: ContextYours) => [
+    yours.instructions !== null ? `instructions ${formatNumber(Math.round(yours.instructions))}` : '',
+    yours.skills !== null ? `skill list ${formatNumber(Math.round(yours.skills))}` : '',
+    yours.memory !== null ? `memory ${formatNumber(Math.round(yours.memory))}` : '',
+  ].filter(Boolean).join(', ');
 
   function dayLabel(item: ContextSizeRow) {
     const sessionsByDate = new Map(item.row.daily.map(day => [day.date, day.sessions]));
@@ -57,7 +62,7 @@
     <h3 id="context-size-heading" class="text-h3">Context Size</h3>
     <InfoTip label="Context Size">
       <p>How much sessions you started held in context, in the prompt tokens each agent reported per request. Start-up is a session's first request: the system prompt, tool definitions, instructions, memory and skill list, before any work. Peak is its largest request.</p>
-      <p>The colours are an estimate of what fills it. From the first reply on, a session's stored messages are shared out by their length in characters: your messages and the agent's replies, tool calls, tool output, and notices the harness adds (including instructions it sends again after a compaction). At start-up, your instruction files, skill list and memory are sized at four characters a token where the transcript records them, which Codex's does; what is left is the harness's own prompt and tool definitions. Where the transcript does not record them, start-up is drawn hatched and not split.</p>
+      <p>The colours are an estimate of what fills it. From the first reply on, a session's stored messages are shared out by their length in characters: your messages and the agent's replies, tool calls, tool output, and notices the harness adds (including instructions it sends again after a compaction). At start-up, your instruction files, skill list and memory are sized at four characters a token where the harness records them, which Codex and Antigravity do (Antigravity does not record memory); what is left is the harness's own prompt and tool definitions. Where the harness does not record them, start-up is drawn hatched and not split.</p>
       <p>Figures are medians over sessions with {minRequests} or more requests. Subagents and Codex app jobs are left out. A session continued under a new id starts at the size it inherited. Sessions known only from telemetry record no request sizes and are counted apart. Each agent has its own prompt and context window, so they are never pooled.</p>
     </InfoTip>
   </div>
@@ -112,7 +117,7 @@
             {#if item.yours}
               <p class="mt-2 text-meta text-text-muted" data-testid={`context-size-${row.agent}-yours`}>
                 Yours is <span class="tabular font-mono text-text">{(item.yours.ofPeak * 100).toFixed(1)}%</span> of the median peak:
-                instructions {formatNumber(Math.round(item.yours.instructions))}, skill list {formatNumber(Math.round(item.yours.skills))}, memory {formatNumber(Math.round(item.yours.memory))}.
+                {yoursBreakdown(item.yours)}.
               </p>
             {/if}
             <p class="{item.yours ? 'mt-0.5' : 'mt-2'} text-meta text-text-muted">
