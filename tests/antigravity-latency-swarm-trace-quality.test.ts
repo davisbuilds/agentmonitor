@@ -778,3 +778,65 @@ test('tool-timing skips gen_metadata via includeGenerations=false, aligns call I
   assert.equal(jsonlResult.intervals[0].callId, 'default_api/run_command#1');
   assert.equal(jsonlResult.intervals[0].returnedAt - jsonlResult.intervals[0].startedAt, 2000);
 });
+
+test('bumped Antigravity watcherParserVersion rebuilds previously v2-indexed projections on unchanged DB hash', () => {
+  const home = path.join(tempDir, 'watcher-v3-upgrade');
+  const sessionId = 'e1111111-2222-3333-4444-555555555555';
+  const parentId = 'e0000000-2222-3333-4444-555555555555';
+  const t0 = 1797415200;
+  const convPath = writeConversationDb(home, sessionId, {
+    steps: [
+      { idx: 0, stepType: 20, status: 3, payload: buildStepPayload(20, 20, 3), metadata: buildStepMeta(t0) },
+    ],
+    gens: [{
+      idx: 0,
+      blob: buildGenBlob({
+        model: 'gemini-4-neon',
+        input: 1000,
+        output: 200,
+        createdAtSecs: t0 + 1,
+        ttftSecs: 1,
+        streamingSecs: 2,
+      }),
+    }],
+    transcriptLines: [
+      {
+        step_index: 0,
+        created_at: '2026-12-16T10:00:00.000Z',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T10:00:00Z sender=${parentId} priority=MESSAGE_PRIORITY_HIGH content=Upgrade projection check\n</SYSTEM_MESSAGE>`,
+      },
+    ],
+  });
+
+  const db = getDb();
+  const initial = syncAntigravitySessionFileDetailed(db, convPath, {
+    parserVersion: 2,
+    importParserVersion: 1,
+  });
+  assert.equal(initial.result, 'parsed');
+
+  db.prepare(`
+    UPDATE session_items SET kind = 'instructions' WHERE session_id = ? AND kind = 'inter_agent_message'
+  `).run(sessionId);
+  assert.equal(
+    db.prepare(`SELECT COUNT(*) FROM session_items WHERE session_id = ? AND kind = 'inter_agent_message'`).pluck().get(sessionId),
+    0,
+  );
+
+  const upgraded = antigravityHarnessAdapter.syncFile(db, convPath, {
+    importParserVersion: antigravityHarnessAdapter.importParserVersion,
+  });
+  assert.equal(upgraded.result, 'parsed');
+  assert.equal(upgraded.parserUpgrade, true);
+  assert.equal(
+    db.prepare('SELECT parser_version FROM watched_files WHERE file_path = ?').pluck().get(convPath),
+    antigravityHarnessAdapter.watcherParserVersion,
+  );
+  assert.equal(
+    db.prepare(`SELECT COUNT(*) FROM session_items WHERE session_id = ? AND kind = 'inter_agent_message'`).pluck().get(sessionId),
+    1,
+    'upgraded watcherParserVersion must re-project existing v2 sessions instead of taking the import-only fast path',
+  );
+});
