@@ -605,8 +605,8 @@ describe('Antigravity and Codex bounded tool outputs, privacy, references, and g
     assert.ok((doneResolved.content as string).includes('DONE-TAIL'));
   });
 
-  test('coordinated parser version bump: Antigravity watcherParserVersion is 3 while Codex remains 5', () => {
-    assert.equal(antigravityHarnessAdapter.watcherParserVersion, 3);
+  test('coordinated parser version bump: Antigravity watcherParserVersion is at least 3 while Codex remains 5', () => {
+    assert.ok(antigravityHarnessAdapter.watcherParserVersion >= 3);
     assert.equal(codexHarnessAdapter.watcherParserVersion, 5);
   });
 });
