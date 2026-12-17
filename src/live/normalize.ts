@@ -141,6 +141,20 @@ export function applyLivePrivacyPolicy(
     };
   }
 
+  if (item.kind === 'tool_result' && !policy.captureToolArguments) {
+    const redacted: Record<string, unknown> = { ...item.payload };
+    if ('content' in redacted) redacted.content = '';
+    if ('output' in redacted) redacted.output = '';
+    if ('content_preview' in redacted) delete redacted.content_preview;
+    return {
+      ...item,
+      payload: {
+        ...redacted,
+        output_redacted: true,
+      },
+    };
+  }
+
   if (item.kind === 'diff_snapshot' && policy.diffPayloadMaxBytes > 0) {
     const encoded = JSON.stringify(item.payload);
     if (utf8Size(encoded) <= policy.diffPayloadMaxBytes) return item;

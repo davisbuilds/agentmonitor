@@ -22,6 +22,7 @@ import type {
   syncAntigravitySessionFileDetailed as syncAgrDetailedFn,
 } from '../src/watcher/index.js';
 import type { getDailyConversationActivity as dailyActivityFn, getLiveSession as getLiveSessionFn, searchMessages as searchMessagesFn } from '../src/db/v2-queries.js';
+import { TOOL_OUTPUT_PREVIEW_CHARS } from '../src/parser/tool-output.js';
 
 function varint(n: number): number[] {
   const out: number[] = [];
@@ -416,7 +417,13 @@ describe('Antigravity full-fidelity transcript parser and FTS search', () => {
     assert.equal(readResultBlocks[0].type, 'tool_result');
     assert.equal(readResultBlocks[0].tool_use_id, parsed.toolCalls[0].tool_use_id);
     assert.equal(readResultBlocks[0].is_error, false);
-    assert.equal(readResultBlocks[0].content, `File contents: ${hugeOutput}`, 'preserves full tool output without artificial Antigravity cap');
+    const fullReadOutput = `File contents: ${hugeOutput}`;
+    const storedReadOutput = readResultBlocks[0].content as string;
+    assert.equal(readResultBlocks[0].output_bytes, Buffer.byteLength(fullReadOutput, 'utf8'));
+    assert.ok(storedReadOutput.length <= TOOL_OUTPUT_PREVIEW_CHARS, 'bounds large tool output to head+tail preview');
+    assert.ok(storedReadOutput.startsWith('File contents: x'));
+    assert.ok(storedReadOutput.endsWith('xxxx'));
+    assert.match(storedReadOutput, /\n… \[truncated \d+ chars\] …\n/);
 
     const cmdErrorBlocks = JSON.parse(parsed.messages[4].content) as Array<Record<string, unknown>>;
     assert.equal(cmdErrorBlocks[0].type, 'tool_result');

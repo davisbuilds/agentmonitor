@@ -126,6 +126,24 @@ test('applyLivePrivacyPolicy redacts disabled prompt, reasoning, and tool argume
     applyLivePrivacyPolicy({ kind: 'tool_call', payload: { tool_name: 'Bash', input: { command: 'pwd' } } }, basePolicy).payload,
     { tool_name: 'Bash', input: { redacted: true }, input_redacted: true },
   );
+  assert.deepEqual(
+    applyLivePrivacyPolicy({ kind: 'tool_result', payload: { content: 'secret output', is_error: false } }, basePolicy).payload,
+    { content: '', is_error: false, output_redacted: true },
+  );
+  assert.deepEqual(
+    applyLivePrivacyPolicy(
+      { kind: 'tool_result', payload: { content: 'secret output', output_bytes: 13, outcome: 'unrecorded' } },
+      basePolicy,
+    ).payload,
+    { content: '', output_bytes: 13, outcome: 'unrecorded', output_redacted: true },
+  );
+  assert.deepEqual(
+    applyLivePrivacyPolicy(
+      { kind: 'tool_result', payload: { tool_name: 'shell', call_id: 'c1', output: 'secret stdout', content_preview: 'secret' } },
+      basePolicy,
+    ).payload,
+    { tool_name: 'shell', call_id: 'c1', output: '', output_redacted: true },
+  );
 });
 
 test('applyLivePrivacyPolicy treats inter-agent message text as a prompt and keeps its routing', () => {

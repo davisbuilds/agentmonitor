@@ -62,6 +62,7 @@ export interface AntigravitySnapshotOptions extends SqliteReadRetryOptions {
   preloadedSummary?: AntigravitySummaryMetadata | null;
   summaryLoader?: AntigravitySummaryLoader;
   preReadTranscript?: AntigravityPreReadTranscript;
+  captureToolOutput?: boolean;
 }
 
 export interface AntigravityStepRecord {
@@ -170,6 +171,7 @@ function loadPreferredTranscript(
     stepCorrelation: ReadonlyMap<number, AntigravityStepToolEvidence>;
     cwd: string | null;
     preReadTranscript?: AntigravityPreReadTranscript;
+    captureToolOutput?: boolean;
   },
 ): AntigravityTranscriptResult | null {
   const { fullPath, compactPath } = resolveAntigravityTranscriptPaths(filePath, sessionId);
@@ -177,6 +179,7 @@ function loadPreferredTranscript(
     stepCorrelation: options.stepCorrelation,
     cwd: options.cwd,
     extraSkillRoots: config.skillCatalogDirs,
+    ...(options.captureToolOutput !== undefined ? { captureToolOutput: options.captureToolOutput } : {}),
   };
   if (options.preReadTranscript) {
     if (options.preReadTranscript.path === fullPath) {
@@ -613,6 +616,7 @@ export function readAntigravityConversationSnapshot(
         stepCorrelation: buildStepCorrelation(steps),
         cwd: summary?.cwd ?? null,
         preReadTranscript: options?.preReadTranscript,
+        captureToolOutput: options?.captureToolOutput,
       });
 
   let minMs: number | undefined;

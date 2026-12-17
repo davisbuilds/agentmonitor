@@ -443,6 +443,7 @@ export function parseAntigravitySessions(
     retryDelaysMs: options?.retryDelaysMs,
     busyTimeoutMs: options?.busyTimeoutMs,
     throwOnError: options?.throwOnError ?? true,
+    ...(options?.captureToolOutput !== undefined ? { captureToolOutput: options.captureToolOutput } : {}),
   });
   return antigravitySnapshotToParsedSession(snapshot);
 }
