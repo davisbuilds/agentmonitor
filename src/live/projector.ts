@@ -36,6 +36,7 @@ export interface ProjectedSessionSnapshot {
   parent_session_id?: string | null;
   relationship_type?: string | null;
   live_status: string | null;
+  live_status_authoritative?: boolean;
   last_item_at: string | null;
   context_used_tokens?: number | null;
   context_window_tokens?: number | null;
@@ -230,9 +231,9 @@ export function upsertProjectedSessionSnapshot(
   db.prepare(`
     INSERT INTO browsing_sessions (
       id, project, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
-      parent_session_id, relationship_type, live_status, last_item_at, integration_mode, fidelity, capabilities_json,
+      parent_session_id, relationship_type, live_status, live_status_authoritative, last_item_at, integration_mode, fidelity, capabilities_json,
       context_used_tokens, context_window_tokens
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(excluded.project, browsing_sessions.project),
       agent = COALESCE(excluded.agent, browsing_sessions.agent),
@@ -249,6 +250,8 @@ export function upsertProjectedSessionSnapshot(
       parent_session_id = COALESCE(excluded.parent_session_id, browsing_sessions.parent_session_id),
       relationship_type = COALESCE(excluded.relationship_type, browsing_sessions.relationship_type),
       live_status = CASE
+        WHEN excluded.live_status_authoritative = 1 AND excluded.live_status IS NOT NULL
+          THEN excluded.live_status
         WHEN browsing_sessions.live_status = 'live'
           AND browsing_sessions.last_item_at IS NOT NULL
           AND (
@@ -265,6 +268,28 @@ export function upsertProjectedSessionSnapshot(
           )
           THEN browsing_sessions.live_status
         ELSE COALESCE(excluded.live_status, browsing_sessions.live_status)
+      END,
+      live_status_authoritative = CASE
+        WHEN excluded.live_status_authoritative = 1 AND excluded.live_status IS NOT NULL
+          THEN 1
+        WHEN browsing_sessions.live_status = 'live'
+          AND browsing_sessions.last_item_at IS NOT NULL
+          AND (
+            excluded.last_item_at IS NULL
+            OR (
+              julianday(excluded.last_item_at) IS NOT NULL
+              AND julianday(browsing_sessions.last_item_at) IS NOT NULL
+              AND julianday(excluded.last_item_at) < julianday(browsing_sessions.last_item_at)
+            )
+            OR (
+              (julianday(excluded.last_item_at) IS NULL OR julianday(browsing_sessions.last_item_at) IS NULL)
+              AND excluded.last_item_at < browsing_sessions.last_item_at
+            )
+          )
+          THEN browsing_sessions.live_status_authoritative
+        WHEN excluded.live_status IS NOT NULL
+          THEN 0
+        ELSE browsing_sessions.live_status_authoritative
       END,
       last_item_at = CASE
         WHEN browsing_sessions.last_item_at IS NULL THEN excluded.last_item_at
@@ -298,6 +323,7 @@ export function upsertProjectedSessionSnapshot(
     session.parent_session_id ?? null,
     session.relationship_type ?? null,
     session.live_status,
+    session.live_status_authoritative ? 1 : 0,
     session.last_item_at,
     encoded.integration_mode,
     encoded.fidelity,
@@ -316,15 +342,19 @@ export function upsertAntigravityStatuslineContext(
   db.prepare(`
     INSERT INTO browsing_sessions (
       id, project, cwd, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
-      live_status, last_item_at, integration_mode, fidelity, capabilities_json,
+      live_status, live_status_authoritative, last_item_at, integration_mode, fidelity, capabilities_json,
       context_used_tokens, context_window_tokens
-    ) VALUES (?, ?, ?, 'antigravity', ?, ?, ?, NULL, 0, 0, 'live', ?, ?, 'summary', ?, ?, ?)
+    ) VALUES (?, ?, ?, 'antigravity', ?, ?, ?, NULL, 0, 0, 'live', 0, ?, ?, 'summary', ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(browsing_sessions.project, excluded.project),
       cwd = COALESCE(browsing_sessions.cwd, excluded.cwd),
       first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
       title = COALESCE(browsing_sessions.title, excluded.title),
       live_status = 'live',
+      live_status_authoritative = CASE
+        WHEN browsing_sessions.live_status = 'live' THEN browsing_sessions.live_status_authoritative
+        ELSE 0
+      END,
       last_item_at = CASE
         WHEN browsing_sessions.last_item_at IS NULL THEN excluded.last_item_at
         WHEN julianday(excluded.last_item_at) IS NOT NULL AND julianday(browsing_sessions.last_item_at) IS NOT NULL THEN

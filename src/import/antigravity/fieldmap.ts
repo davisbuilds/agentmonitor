@@ -17,6 +17,8 @@ export const GEN_METADATA_WRAPPER_FIELD = 1;
 export const GENERATOR_METADATA_FIELDS = {
   usage: 4,
   chatStartMetadata: 9,
+  timeToFirstToken: 11,
+  streamingDuration: 12,
   model: 19,
   modelDisplay: 21,
   modelFull: 22,

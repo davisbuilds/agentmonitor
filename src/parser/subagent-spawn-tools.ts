@@ -1,5 +1,5 @@
 /** Tools whose calls start a subagent, across Claude Code, Codex and Antigravity. */
-export const SUBAGENT_SPAWN_TOOLS: readonly string[] = ['Agent', 'Task', 'spawn_agent', 'invoke_subagent'];
+export const SUBAGENT_SPAWN_TOOLS: readonly string[] = ['Agent', 'Task', 'spawn_agent', 'invoke_subagent', 'swarm'];
 
 const CLAUDE_AGENT_ID = /^[A-Za-z0-9._-]+$/;
 const CLAUDE_AGENT_ID_TRAILER = /^agentId: ([A-Za-z0-9._-]+)/gm;

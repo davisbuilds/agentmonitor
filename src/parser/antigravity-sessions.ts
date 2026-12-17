@@ -310,6 +310,13 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
   const summaryTitle = cleanAntigravitySummaryText(summary?.title);
   const summaryPreview = summary?.title ? null : cleanAntigravitySummaryText(summary?.firstMessage);
   const agentHandle = summary?.agentName ?? null;
+  const runState = summary && (summary.status !== null || summary.notFullyIdle !== null || summary.killed !== null)
+    ? {
+        status: summary.status,
+        not_fully_idle: summary.notFullyIdle,
+        killed: summary.killed,
+      }
+    : undefined;
 
   const skillContext: ParsedSkillContext = transcript
     ? {
@@ -387,6 +394,7 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
         model: latestModel ?? transcript.latestModel,
         integration_mode: 'antigravity-transcript',
         fidelity: transcript.hasTruncatedFields ? 'summary' : 'full',
+        ...(runState ? { run_state: runState } : {}),
       },
       skillContext,
     };
@@ -419,6 +427,7 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
       model: latestModel,
       integration_mode: 'antigravity-sqlite',
       fidelity: 'summary',
+      ...(runState ? { run_state: runState } : {}),
     },
     skillContext,
   };

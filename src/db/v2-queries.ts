@@ -104,7 +104,11 @@ import type {
   BenchmarkCostBasis,
 } from '../api/v2/types.js';
 import { inferProjectionCapabilities } from '../live/projector.js';
-import { effectiveLiveStatus, effectiveLiveStatusSql } from '../live/live-status.js';
+import {
+  effectiveLiveStatus,
+  effectiveLiveStatusSql,
+  hasLiveStatusAuthoritativeColumn,
+} from '../live/live-status.js';
 import { RECENT_LIVE_STATUSES } from '../contracts/session-lifecycle.js';
 import { sqlStringList } from '../util/sql-literals.js';
 import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS, type UsageSpeed } from '../pricing/index.js';
@@ -187,7 +191,12 @@ function mapBrowsingSessionRow(row: BrowsingSessionDbRow): BrowsingSessionRow {
     parent_session_id: row.parent_session_id,
     relationship_type: row.relationship_type,
     agent_handle: row.agent_handle ?? null,
-    live_status: effectiveLiveStatus(row.live_status, row.last_item_at ?? row.ended_at),
+    live_status: effectiveLiveStatus(
+      row.live_status,
+      row.last_item_at ?? row.ended_at,
+      Date.now(),
+      row.live_status_authoritative === 1,
+    ),
     last_item_at: row.last_item_at,
     integration_mode: row.integration_mode,
     fidelity: row.fidelity,
@@ -639,8 +648,13 @@ export function listLiveSessions(params: LiveSessionsListParams = {}): LiveSessi
     conditions.push('agent = ?');
     values.push(params.agent);
   }
+  const liveStatusSql = (params.live_status || params.active_only)
+    ? effectiveLiveStatusSql('', undefined, {
+        authoritativeColumn: hasLiveStatusAuthoritativeColumn(db),
+      })
+    : '';
   if (params.live_status) {
-    conditions.push(`${effectiveLiveStatusSql()} = ?`);
+    conditions.push(`${liveStatusSql} = ?`);
     values.push(params.live_status);
   }
   if (params.fidelity) {
@@ -648,7 +662,7 @@ export function listLiveSessions(params: LiveSessionsListParams = {}): LiveSessi
     values.push(params.fidelity);
   }
   if (params.active_only) {
-    conditions.push(`COALESCE(${effectiveLiveStatusSql()}, '') IN (${sqlStringList(RECENT_LIVE_STATUSES)})`);
+    conditions.push(`COALESCE(${liveStatusSql}, '') IN (${sqlStringList(RECENT_LIVE_STATUSES)})`);
   }
 
   const filterWhere = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -4620,8 +4634,11 @@ export function selectSessionSkillContextSession(
   db: Database,
   sessionId: string,
 ): SessionSkillContextSessionRow | undefined {
+  const liveStatusSql = effectiveLiveStatusSql('', undefined, {
+    authoritativeColumn: hasLiveStatusAuthoritativeColumn(db),
+  });
   return db.prepare(`
-    SELECT id, agent, started_at, ended_at, ${effectiveLiveStatusSql()} AS live_status,
+    SELECT id, agent, started_at, ended_at, ${liveStatusSql} AS live_status,
            skill_context_capabilities_json
     FROM browsing_sessions
     WHERE id = ?

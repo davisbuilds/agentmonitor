@@ -98,3 +98,40 @@ test('the live session list and detail read a stale live session as ended', () =
   assert.equal(getSessionSkillContext(db, 'quiet-since-yesterday')?.active, false, 'skill context agrees with the detail');
   assert.equal(getSessionSkillContext(db, 'paused')?.active, true);
 });
+
+test('authoritative live_status overrides activity-age decay in both TypeScript and SQL', () => {
+  assert.equal(effectiveLiveStatus('live', ago(24 * 60), NOW, true), 'live');
+  assert.equal(effectiveLiveStatus('ended', ago(1), NOW, true), 'ended');
+  assert.equal(effectiveLiveStatus(null, ago(1), NOW, true), null);
+
+  const db = new Database(':memory:');
+  db.exec('CREATE TABLE browsing_sessions (live_status TEXT, live_status_authoritative INTEGER, last_item_at TEXT, ended_at TEXT)');
+  const insert = db.prepare('INSERT INTO browsing_sessions VALUES (?, ?, ?, ?)');
+  for (const authoritative of [null, 0, 1]) {
+    for (const stored of ['live', 'active', 'ended', 'available', null]) {
+      for (const minutes of [1, 10, 24 * 60]) {
+        insert.run(stored, authoritative, ago(minutes), null);
+      }
+      insert.run(stored, authoritative, null, ago(24 * 60));
+    }
+  }
+  const rows = db.prepare(`
+    SELECT live_status, live_status_authoritative, last_item_at, ended_at,
+           ${effectiveLiveStatusSql('', new Date(NOW).toISOString(), { authoritativeColumn: true })} AS effective
+    FROM browsing_sessions
+  `).all() as Array<{
+    live_status: string | null;
+    live_status_authoritative: number | null;
+    last_item_at: string | null;
+    ended_at: string | null;
+    effective: string | null;
+  }>;
+  for (const row of rows) {
+    assert.equal(
+      row.effective,
+      effectiveLiveStatus(row.live_status, row.last_item_at ?? row.ended_at, NOW, row.live_status_authoritative === 1),
+      `${row.live_status} auth=${row.live_status_authoritative} last=${row.last_item_at}`,
+    );
+  }
+  assert.ok(rows.some(row => row.live_status === 'live' && row.live_status_authoritative === 1 && row.effective === 'live'));
+});

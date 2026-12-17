@@ -26,6 +26,7 @@ import {
   coverageForEvents,
   createEventToolOutcomeAccumulator,
   deriveSessionItemToolOutcomeCoverage,
+  extractSessionItemCallId,
   isMeasuredUsageEvent,
   projectTraceQuality,
   type EventCoverageInput,
@@ -52,7 +53,7 @@ import type {
  * changes; the startup guard re-backfills every row whose stored version
  * differs, so derivation changes propagate without a manual reset.
  */
-export const SESSION_TRACE_SUMMARY_VERSION = 'sts:v10';
+export const SESSION_TRACE_SUMMARY_VERSION = 'sts:v11';
 
 /**
  * Stable, deterministic trace id for a session. The lean view presents one trace
@@ -210,7 +211,7 @@ function computeQualityScalar(
 ): { score: number | null; grade: string | null } {
   if (observationCount === 0) return { score: null, grade: null };
 
-  const successRate = 1 - errorCount / observationCount;
+  const successRate = Math.max(0, 1 - errorCount / observationCount);
   const confidence = coverage.projection_confidence ?? 'unknown';
   const confidenceWeight = CONFIDENCE_WEIGHT[confidence] ?? 0.6;
   const signalFlags = [
@@ -362,11 +363,27 @@ function readEventSessionMetadata(db: Database, sessionId: string): SessionMetad
   };
 }
 
-function readSessionItemToolOutcomeCoverage(
+function readEventErrorCallId(metadata: string | null): string | null {
+  if (!metadata) return null;
+  try {
+    const parsed = JSON.parse(metadata) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    for (const key of ['tool_call_id', 'tool_use_id', 'call_id'] as const) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readSessionItemToolOutcomeAndErrors(
   db: Database,
   sessionId: string,
   events: readonly EventSummarySource[],
-): TraceQualityToolOutcomeCoverage | null {
+): { toolOutcomeCoverage: TraceQualityToolOutcomeCoverage | null; extraItemErrors: number } {
   const rows = db.prepare(`
     SELECT
       kind,
@@ -382,13 +399,23 @@ function readSessionItemToolOutcomeCoverage(
     WHERE session_id = ?
       AND kind IN ('tool_call', 'command_execution', 'tool_result')
   `).all(sessionId) as SessionItemToolOutcomeInput[];
-  if (rows.length === 0) return null;
+  if (rows.length === 0) return { toolOutcomeCoverage: null, extraItemErrors: 0 };
 
   const existingSourceIds = new Set(
     rows.map(row => row.source_item_id).filter((id): id is string => typeof id === 'string' && id.length > 0),
   );
   const codexEventInputs: SessionItemToolOutcomeInput[] = [];
+  const eventErrorCallIds = new Set<string>();
+  let unkeyedToolErrorEvents = 0;
   for (const event of events) {
+    if (event.status === 'error') {
+      const errorCallId = readEventErrorCallId(event.metadata);
+      if (errorCallId) {
+        eventErrorCallIds.add(errorCallId);
+      } else if (event.event_type === 'tool_use' || event.event_type === 'file_change') {
+        unkeyedToolErrorEvents += 1;
+      }
+    }
     if (event.agent_type !== 'codex' || event.source !== 'otel' || event.event_type !== 'tool_use') continue;
     if (!event.metadata) continue;
     let parsed: Record<string, unknown> | null = null;
@@ -418,7 +445,26 @@ function readSessionItemToolOutcomeCoverage(
     });
   }
 
-  return deriveSessionItemToolOutcomeCoverage(codexEventInputs.length > 0 ? [...rows, ...codexEventInputs] : rows);
+  let extraItemErrors = 0;
+  if (events.length > 0) {
+    const unmatchedKeyedItemErrors = new Set<string>();
+    let unkeyedItemErrors = 0;
+    for (const row of rows) {
+      if (row.kind !== 'tool_result' || row.status !== 'error' || row.outcome === 'unrecorded') continue;
+      const callId = extractSessionItemCallId(row);
+      if (callId) {
+        if (!eventErrorCallIds.has(callId)) unmatchedKeyedItemErrors.add(callId);
+      } else {
+        unkeyedItemErrors += 1;
+      }
+    }
+    extraItemErrors = Math.max(0, (unmatchedKeyedItemErrors.size + unkeyedItemErrors) - unkeyedToolErrorEvents);
+  }
+
+  return {
+    toolOutcomeCoverage: deriveSessionItemToolOutcomeCoverage(codexEventInputs.length > 0 ? [...rows, ...codexEventInputs] : rows),
+    extraItemErrors,
+  };
 }
 
 export function deriveSessionTraceSummary(sessionId: string, db: Database = getDb()): SessionTraceSummary {
@@ -437,6 +483,7 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
     // preserve transcript coverage without scanning message or item tables.
     if (metadata.browsingSession?.fidelity === 'full') {
       rollup.coverage.has_full_transcript = true;
+      rollup.coverage.projection_confidence = 'high';
     }
   } else {
     const input = readTraceQualityProjectionInputForSession(sessionId, db);
@@ -449,10 +496,13 @@ export function deriveSessionTraceSummary(sessionId: string, db: Database = getD
     };
   }
 
-  const itemToolOutcomeCoverage = readSessionItemToolOutcomeCoverage(db, sessionId, events);
+  const { toolOutcomeCoverage: itemToolOutcomeCoverage, extraItemErrors } = readSessionItemToolOutcomeAndErrors(db, sessionId, events);
   if (itemToolOutcomeCoverage !== null) {
     rollup.coverage.has_tool_details = true;
     rollup.coverage.tool_outcome_coverage = itemToolOutcomeCoverage;
+  }
+  if (extraItemErrors > 0) {
+    rollup.errorCount += extraItemErrors;
   }
 
   const { score, grade } = computeQualityScalar(rollup.count, rollup.errorCount, rollup.coverage);
@@ -716,6 +766,13 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
     maintainSessionTraceSummary(event.session_id, db);
     return;
   }
+  if (
+    (isFirst || isErr === 1)
+    && db.prepare("SELECT 1 FROM session_items WHERE session_id = ? AND kind = 'tool_result' AND status = 'error' LIMIT 1").get(event.session_id)
+  ) {
+    maintainSessionTraceSummary(event.session_id, db);
+    return;
+  }
   const prior = JSON.parse(row.coverage_json) as TraceQualityCoverage;
   const usageCoverage = isFirst
     ? eventCov.usage_coverage
@@ -775,8 +832,10 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
   }
   const mergedHasTokens = prior.has_token_usage === true || hasTokens;
   const mergedHasCost = prior.has_cost === true || hasCost;
+  const hasFullTranscript = prior.has_full_transcript === true
+    || db.prepare('SELECT fidelity FROM browsing_sessions WHERE id = ?').pluck().get(event.session_id) === 'full';
   const coverage: TraceQualityCoverage = {
-    has_full_transcript: prior.has_full_transcript === true,
+    has_full_transcript: hasFullTranscript,
     has_token_usage: mergedHasTokens,
     has_cost: mergedHasCost,
     has_tool_details: prior.has_tool_details === true || hasToolDetails,
@@ -787,7 +846,11 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
     tool_outcome_coverage: toolOutcomeCoverage,
     latency_coverage: latencyCoverage,
     projection_source: 'events',
-    projection_confidence: mergedHasTokens || mergedHasCost ? 'medium' : 'low',
+    projection_confidence: hasFullTranscript
+      ? 'high'
+      : mergedHasTokens || mergedHasCost
+        ? 'medium'
+        : 'low',
   };
   const { score, grade } = computeQualityScalar(row.observation_count, row.error_count, coverage);
   db.prepare('UPDATE session_trace_summary SET coverage_json = ?, quality_score = ?, quality_grade = ? WHERE session_id = ?')

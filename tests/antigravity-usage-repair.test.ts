@@ -16,6 +16,7 @@ import type { repairAntigravityImportUsage as repairFn } from '../src/import/ant
 import type { hashFile as hashFileFn, parseAntigravityFile as parseAgrFileFn } from '../src/import/antigravity.js';
 import type { readAntigravityConversationSnapshot as readSnapshotFn } from '../src/import/antigravity/snapshot.js';
 import type { runImport as runImportFn } from '../src/import/index.js';
+import type { antigravityHarnessAdapter as antigravityAdapterValue } from '../src/harnesses/antigravity.js';
 import type { pricingRegistry as pricingRegistryValue } from '../src/pricing/index.js';
 import type { recalculateEventCosts as recalcFn } from '../src/pricing/recalc.js';
 import type { acquireRuntimeOwnership as acquireOwnershipFn } from '../src/runtime-ownership.js';
@@ -134,6 +135,7 @@ let acquireRuntimeOwnership: typeof acquireOwnershipFn;
 let maintainSessionTraceSummary: typeof maintainSummaryFn;
 let recalculateEventCosts: typeof recalcFn;
 let pricingRegistry: typeof pricingRegistryValue;
+let antigravityHarnessAdapter: typeof antigravityAdapterValue;
 
 function snapshotTables() {
   const db = getDb();
@@ -296,6 +298,7 @@ before(async () => {
   ({ maintainSessionTraceSummary } = await import('../src/trace-quality/summary.js'));
   ({ recalculateEventCosts } = await import('../src/pricing/recalc.js'));
   ({ pricingRegistry } = await import('../src/pricing/index.js'));
+  ({ antigravityHarnessAdapter } = await import('../src/harnesses/antigravity.js'));
 });
 
 beforeEach(() => {
@@ -738,7 +741,7 @@ describe('Antigravity usage repair', () => {
       parser_version: number;
     } | undefined;
     assert.equal(state?.file_hash, hashFile(file));
-    assert.equal(state?.parser_version, 1);
+    assert.equal(state?.parser_version, antigravityHarnessAdapter.importParserVersion);
 
     const next = runImport({ source: 'antigravity', antigravityDir: agrDir });
     assert.equal(next.skippedFiles, 1);
