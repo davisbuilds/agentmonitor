@@ -1024,18 +1024,21 @@ Follow-ups deferred from skill trigger health's first phase.
 
 ### Context occupancy
 
-#### Start-up split for Claude Code and Antigravity
-- **What**: Split their start-up in the Context Size panel into the harness's
-  share and the user's instruction files, skill list and memory, as Codex's
-  already is.
-- **Why or evidence**: Their transcripts, as imported, hold no block for those
-  parts, so the panel draws start-up as not split. Codex's rollout records
-  each as a message with a fixed opening, which is what the estimate reads.
+#### Start-up split for Claude Code (and Antigravity memory)
+- **What**: Split Claude Code's start-up in the Context Size panel into the
+  harness's share and the user's instruction files, skill list and memory (as
+  Codex already does, and as Antigravity does for `instructions` and `skills`
+  via PR #447), and add Antigravity `memory` once Antigravity emits it.
+- **Why or evidence**: Claude Code transcripts, as imported, hold no block for
+  those parts, so the panel draws start-up as not split. Antigravity's latest
+  `gen_metadata` row records `user_rules` and `skills` prompt sections (PR #447),
+  but `memory_snapshot` and memory steps are absent in current databases, so
+  `memory` remains `null`.
 - **Next**: For Claude Code, the native attachments in the
   [Claude attachment spec](../specs/2026-11-27-claude-native-context-attachments-spec.md)
   carry the skill listing and instruction loads; size them once they are
-  projected. Antigravity waits on Task 4.4 of the
-  [parity plan](../plans/2026-12-15-antigravity-parity-v2-plan.md).
+  projected. For Antigravity memory, revisit if `CortexTrajectoryMetadata.memory_snapshot`
+  or memory steps begin appearing in local databases.
 
 #### Context composition at the peak request
 - **What**: Estimate what filled the context at a session's largest request
