@@ -10,6 +10,7 @@ import {
   projectIdentityFromCwd,
   unavailableSkillContext,
   type ParsedSkillContext,
+  type SessionContextObservation,
 } from '../skills/context-observations.js';
 import { isAntigravityShellExitTool } from '../skills/invocation-detection.js';
 import {
@@ -291,8 +292,111 @@ function emptySession(sessionId: string): ParsedSession {
   };
 }
 
+function buildAntigravitySkillContext(
+  projectIdentity: string | null,
+  transcript: AntigravityConversationSnapshot['transcript'],
+  startupContext: AntigravityConversationSnapshot['startupContext'],
+): ParsedSkillContext {
+  const startupObservations: SessionContextObservation[] = [];
+  const diagnostics: string[] = [];
+
+  if (startupContext?.hasUserRulesSection) {
+    for (const load of startupContext.instructionLoads) {
+      startupObservations.push({
+        ordinal: startupObservations.length,
+        kind: 'instruction_load',
+        source: 'antigravity_prompt_section',
+        timestamp: startupContext.observedAt,
+        projectIdentity: projectIdentity ?? undefined,
+        metadata: {
+          file_path: load.filePath,
+          memory_type: load.memoryType,
+          load_reason: 'startup_prompt_section',
+          utf8_bytes: load.utf8Bytes,
+          ...(load.scope ? { scope: load.scope } : {}),
+        },
+      });
+    }
+  }
+
+  if (startupContext?.hasSkillsSection && startupContext.skillCatalog) {
+    startupObservations.push({
+      ordinal: startupObservations.length,
+      kind: 'catalog_presentation',
+      source: 'antigravity_prompt_section',
+      timestamp: startupContext.skillCatalog.observedAt,
+      projectIdentity: projectIdentity ?? undefined,
+      catalogEntries: startupContext.skillCatalog.entries,
+      metadata: {
+        measurement: {
+          value: startupContext.skillCatalog.utf8Bytes,
+          unit: 'utf8_bytes',
+          method: 'retained_catalog_block_utf8_bytes/v1',
+        },
+        truncation: startupContext.skillCatalog.truncation,
+        runtime: {
+          harnessVersion: null,
+          model: startupContext.skillCatalog.model,
+          modelVersion: null,
+          contextWindowIdentity: null,
+          representation: startupContext.source === 'prompt_sections'
+            ? 'prompt_section_latest_gen'
+            : 'system_prompt_latest_gen',
+        },
+      },
+    });
+    if (startupContext.skillCatalog.truncation === 'observed') {
+      diagnostics.push('catalog_truncation_observed');
+    }
+  }
+
+  const offset = startupObservations.length;
+  const transcriptObservations: SessionContextObservation[] = transcript
+    ? transcript.contextObservations.map(obs => ({ ...obs, ordinal: obs.ordinal + offset }))
+    : [];
+  if (transcript && transcript.malformedRecords > 0) {
+    diagnostics.push('malformed_source_record');
+  }
+
+  const instructionLoads = startupContext === null
+    ? { observable: false, reason: 'harness_signal_unavailable' }
+    : startupContext.hasUserRulesSection
+      ? { observable: true }
+      : { observable: false, reason: 'instruction_load_signal_absent' };
+
+  const catalogPresentation = startupContext === null
+    ? { observable: false, reason: 'harness_signal_unavailable' }
+    : startupContext.hasSkillsSection
+      ? { observable: true }
+      : { observable: false, reason: 'presentation_signal_absent' };
+
+  const orderedConsultations = transcript
+    ? (transcript.malformedRecords === 0
+        ? { observable: true }
+        : { observable: false, reason: 'malformed_source_record' })
+    : { observable: false, reason: 'harness_signal_unavailable' };
+
+  const compactionVisibility = transcript
+    ? (transcript.malformedRecords === 0
+        ? { observable: true }
+        : { observable: false, reason: 'malformed_source_record' })
+    : { observable: false, reason: 'harness_signal_unavailable' };
+
+  return {
+    projectIdentity,
+    observations: [...startupObservations, ...transcriptObservations],
+    capabilities: {
+      orderedConsultations,
+      compactionVisibility,
+      catalogPresentation,
+      instructionLoads,
+      diagnostics,
+    },
+  };
+}
+
 export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversationSnapshot): ParsedSession {
-  const { sessionId, steps, generations, summary, transcript } = snapshot;
+  const { sessionId, steps, generations, startupContext, summary, transcript } = snapshot;
 
   let latestModel: string | undefined;
   let contextUsedTokens: number | undefined;
@@ -318,32 +422,7 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
       }
     : undefined;
 
-  const skillContext: ParsedSkillContext = transcript
-    ? {
-        projectIdentity,
-        observations: transcript.contextObservations,
-        capabilities: {
-          orderedConsultations: transcript.malformedRecords === 0
-            ? { observable: true }
-            : { observable: false, reason: 'malformed_source_record' },
-          compactionVisibility: transcript.malformedRecords === 0
-            ? { observable: true }
-            : { observable: false, reason: 'malformed_source_record' },
-          catalogPresentation: {
-            observable: false,
-            reason: 'harness_signal_unavailable',
-          },
-          instructionLoads: {
-            observable: false,
-            reason: 'instruction_load_signal_absent',
-          },
-          diagnostics: transcript.malformedRecords > 0 ? ['malformed_source_record'] : [],
-        },
-      }
-    : {
-        ...unavailableSkillContext(),
-        projectIdentity,
-      };
+  const skillContext = buildAntigravitySkillContext(projectIdentity, transcript, startupContext);
 
   if (transcript) {
     const messages = [...transcript.messages];

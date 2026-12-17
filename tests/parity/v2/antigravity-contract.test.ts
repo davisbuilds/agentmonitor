@@ -318,3 +318,89 @@ test('antigravity usage summary, models, and daily endpoints aggregate billed ge
   assert.ok(flattened.some(row => row.model === 'gemini-4-neon' && row.usage_events >= 1));
   assert.ok(flattened.some(row => row.model === 'gemini-4-hydrogen' && row.usage_events >= 1));
 });
+
+test('antigravity session skill-context exposes start-up instruction loads, skill catalog, and content-free privacy', async () => {
+  const res = await getJson(`/api/v2/sessions/${encodeURIComponent(parentSessionId)}/skill-context`);
+  assert.equal(res.status, 200);
+  const rawText = await res.text();
+  assert.equal(
+    rawText.includes('PARITY_SECRET_RULE_BODY_NEVER_STORE'),
+    false,
+    'rule bodies must never appear in skill-context API responses',
+  );
+
+  const body = JSON.parse(rawText) as {
+    sessionId: string;
+    harness: string;
+    instructions: {
+      observable: boolean;
+      occurrences: Array<{
+        source: string;
+        filePath: string | null;
+        memoryType: string | null;
+        loadReason: string | null;
+      }>;
+    };
+    catalog: {
+      observable: boolean;
+      occurrences: Array<{
+        source: string;
+        truncation: string;
+        measurement: { value: number; unit: string; method: string; exact: boolean } | null;
+        runtime: { model: string | null; representation: string | null };
+        entries: Array<{
+          name: string;
+          descriptionFingerprint: string | null;
+          sourceLocation: string | null;
+          sourceScope: string | null;
+        }>;
+      }>;
+    };
+  };
+
+  assert.equal(body.sessionId, parentSessionId);
+  assert.equal(body.harness, 'antigravity');
+
+  assert.equal(body.instructions.observable, true);
+  assert.equal(body.instructions.occurrences.length, 2);
+  assert.equal(body.instructions.occurrences[0]?.source, 'antigravity_prompt_section');
+  assert.equal(body.instructions.occurrences[0]?.filePath, '/Users/parity/.gemini/GEMINI.md');
+  assert.equal(body.instructions.occurrences[0]?.memoryType, 'user_global');
+  assert.equal(body.instructions.occurrences[0]?.loadReason, 'startup_prompt_section');
+  assert.equal(body.instructions.occurrences[1]?.filePath, `/Users/parity/Dev/${project}/AGENTS.md`);
+  assert.equal(body.instructions.occurrences[1]?.memoryType, 'AGENTS.md');
+
+  assert.equal(body.catalog.observable, true);
+  assert.equal(body.catalog.occurrences.length, 1);
+  const occurrence = body.catalog.occurrences[0]!;
+  assert.equal(occurrence.source, 'antigravity_prompt_section');
+  assert.equal(occurrence.truncation, 'not_observed');
+  assert.ok(occurrence.measurement && occurrence.measurement.value > 0);
+  assert.equal(occurrence.measurement.unit, 'utf8_bytes');
+  assert.equal(occurrence.measurement.method, 'retained_catalog_block_utf8_bytes/v1');
+  assert.equal(occurrence.measurement.exact, true);
+  assert.equal(occurrence.runtime.model, 'gemini-4-neon');
+  assert.equal(occurrence.runtime.representation, 'prompt_section_latest_gen');
+  assert.deepEqual(
+    occurrence.entries.map(entry => ({
+      name: entry.name,
+      sourceLocation: entry.sourceLocation,
+      sourceScope: entry.sourceScope,
+      hasFingerprint: typeof entry.descriptionFingerprint === 'string' && entry.descriptionFingerprint.length === 64,
+    })),
+    [
+      {
+        name: 'diagnose',
+        sourceLocation: '/Users/parity/.gemini/config/skills/diagnose/SKILL.md',
+        sourceScope: 'global',
+        hasFingerprint: true,
+      },
+      {
+        name: 'antigravity-guide',
+        sourceLocation: '/Users/parity/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md',
+        sourceScope: 'builtin',
+        hasFingerprint: true,
+      },
+    ],
+  );
+});
