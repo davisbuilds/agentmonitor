@@ -548,6 +548,31 @@ function parseUserRulesSection(
   });
 }
 
+function parseSkillCatalogLine(line: string): {
+  name: string;
+  sourceLocation: string;
+  description: string | null;
+} | null {
+  if (!line.startsWith('- ')) return null;
+  let pos = 2;
+  while (pos < line.length && !/\s/.test(line[pos]!) && line[pos] !== '(') pos += 1;
+  const name = line.slice(2, pos);
+  if (!name) return null;
+  const wsStart = pos;
+  while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t')) pos += 1;
+  if (pos === wsStart || line[pos] !== '(') return null;
+  const closeSep = line.indexOf('):', pos + 1);
+  if (closeSep < 0) return null;
+  const sourceLocation = line.slice(pos + 1, closeSep).trim();
+  if (!sourceLocation) return null;
+  const rawDescription = line.slice(closeSep + 2).trim();
+  return {
+    name,
+    sourceLocation,
+    description: rawDescription.length > 0 ? rawDescription : null,
+  };
+}
+
 function parseSkillsSection(
   sectionContent: string,
   options: {
@@ -582,15 +607,11 @@ function parseSkillsSection(
     const afterMarker = sectionContent.slice(markerIndex + marker.length);
     const closingIndex = afterMarker.indexOf('</skills>');
     const body = closingIndex >= 0 ? afterMarker.slice(0, closingIndex) : afterMarker;
-    const entryPattern = /^- ([^\s(]+)\s+\(([^)]+)\):\s*(.*)$/;
     for (const line of body.split(/\r?\n/)) {
-      const matched = entryPattern.exec(line);
-      if (!matched) continue;
-      const name = matched[1]!.trim();
-      const sourceLocation = matched[2]!.trim() || null;
-      const rawDescription = matched[3]!.trim();
-      const description = rawDescription.length > 0 ? rawDescription : null;
-      const customization = (sourceLocation ? byPath.get(sourceLocation) : undefined) ?? byName.get(name);
+      const parsed = parseSkillCatalogLine(line);
+      if (!parsed) continue;
+      const { name, sourceLocation, description } = parsed;
+      const customization = byPath.get(sourceLocation) ?? byName.get(name);
       entries.push({
         name,
         description,

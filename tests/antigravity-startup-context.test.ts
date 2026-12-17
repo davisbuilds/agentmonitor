@@ -740,4 +740,41 @@ test('distinguishes prompt_sections missing user_rules/skills, disambiguates use
   assert.equal(snap.startupContext?.instructionLoads[0]?.filePath, trueGlobalRulePath);
   assert.equal(snap.startupContext?.instructionLoads[1]?.filePath, explicitGlobalRulePath);
   assert.equal(snap.startupContext?.skillCatalog?.truncation, 'observed');
+
+  const parenPath = '/work/demo (copy)/.agents/skills/helper/SKILL.md';
+  const parenSkillsSection = [
+    '<skills>',
+    'Available skills:',
+    `- helper (${parenPath}): Helps with (parenthesized): tasks`,
+    '- simple (/work/simple/SKILL.md): Plain description',
+    '</skills>',
+  ].join('\n');
+  const parenId = 'aaaaaaaa-bbbb-4bbb-8bbb-aaaaaaaaaaaa';
+  const parenConvPath = writeConversationDb(home, parenId, {
+    steps: [{ idx: 0, type: 14, oneof: 19, tsSecs: t0 }],
+    generations: [{
+      model: 'gemini-4-neon',
+      inp: 10_000,
+      out: 100,
+      createdSecs: t0 + 2,
+      promptSections: [
+        { title: 'skills', content: parenSkillsSection, tokenType: 5, tokenSource: 1 },
+      ],
+    }],
+    executorMetadataRows: [
+      buildExecutorMetadataBlob([
+        { type: 3, name: 'helper', path: parenPath, scope: 3, status: 1 },
+        { type: 3, name: 'simple', path: '/work/simple/SKILL.md', scope: 3, status: 1 },
+      ]),
+    ],
+  });
+  const parenSnap = readAntigravityConversationSnapshot(parenConvPath, { includeTranscript: false, includeStartupContext: true });
+  assert.equal(parenSnap.startupContext?.skillCatalog?.entries.length, 2);
+  assert.deepEqual(parenSnap.startupContext?.skillCatalog?.entries[0], {
+    name: 'helper',
+    description: 'Helps with (parenthesized): tasks',
+    descriptionFingerprint: parenSnap.startupContext?.skillCatalog?.entries[0]?.descriptionFingerprint,
+    sourceLocation: parenPath,
+    scope: 'workspace',
+  });
 });
