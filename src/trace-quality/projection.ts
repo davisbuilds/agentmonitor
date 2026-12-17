@@ -952,7 +952,7 @@ export interface SessionItemToolOutcomeInput {
   tool_name?: string | null;
 }
 
-function extractSessionItemCallId(item: SessionItemToolOutcomeInput): string | null {
+export function extractSessionItemCallId(item: SessionItemToolOutcomeInput): string | null {
   if (typeof item.call_id === 'string' && item.call_id.length > 0) return item.call_id;
   if (typeof item.tool_use_id === 'string' && item.tool_use_id.length > 0) return item.tool_use_id;
   const sourceId = typeof item.source_item_id === 'string' && item.source_item_id.length > 0
@@ -1067,6 +1067,7 @@ function deriveLatencyCoverageForEvents(
 
 export function coverageForEvents(
   events: readonly EventCoverageInput[],
+  options?: { hasFullTranscript?: boolean },
 ): TraceQualityCoverage {
   const measured = events.filter(isMeasuredUsageEvent);
   let usageCoverage: TraceQualityUsageCoverage = 'unavailable';
@@ -1107,8 +1108,10 @@ export function coverageForEvents(
   const toolOutcomeCoverage = deriveEventToolOutcomeCoverage(events);
   const latencyCoverage = deriveLatencyCoverageForEvents(events);
 
+  const hasFullTranscript = options?.hasFullTranscript === true;
+
   return {
-    has_full_transcript: false,
+    has_full_transcript: hasFullTranscript,
     has_tool_details: hasToolDetails,
     has_token_usage: hasTokenUsage,
     has_cost: hasCost,
@@ -1124,7 +1127,7 @@ export function coverageForEvents(
     tool_outcome_coverage: toolOutcomeCoverage,
     latency_coverage: latencyCoverage,
     projection_source: 'events',
-    projection_confidence: hasTokenUsage || hasCost ? 'medium' : 'low',
+    projection_confidence: hasFullTranscript ? 'high' : (hasTokenUsage || hasCost ? 'medium' : 'low'),
   };
 }
 
@@ -1305,7 +1308,7 @@ function projectEventTraces(input: TraceQualityProjectionInput, events: readonly
         event_source: event.source,
       },
       tags: ['events'],
-      coverage: coverageForEvents([event]),
+      coverage: coverageForEvents([event], { hasFullTranscript: input.browsingSession?.fidelity === 'full' }),
     }));
     observations.push(projectEventObservation(traceId, event));
   }

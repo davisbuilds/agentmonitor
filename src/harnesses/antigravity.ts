@@ -534,7 +534,7 @@ export const antigravityHarnessAdapter: HarnessAdapter = {
   id: 'antigravity',
   eventAgentType: 'antigravity',
   importSource: 'antigravity',
-  importParserVersion: 1,
+  importParserVersion: 2,
   watcherParserVersion: 2,
   watcherImportsEvents: true,
   defaultIntegrationMode: 'antigravity-sqlite',

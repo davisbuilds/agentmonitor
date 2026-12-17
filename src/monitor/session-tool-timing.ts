@@ -47,6 +47,15 @@ function currentNativeRollout(codexHome: string, id: string): string | undefined
   }
 }
 
+function isNonEmptyFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 function sessionFiles(session: NonNullable<ReturnType<typeof getToolTimingSession>>) {
   if (session.agent === 'codex') {
     const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -82,7 +91,7 @@ function sessionFiles(session: NonNullable<ReturnType<typeof getToolTimingSessio
   if (session.agent === 'antigravity') {
     if (session.file_path && fs.existsSync(session.file_path)) {
       const transcript = resolveAntigravityTranscriptPath(session.file_path, session.session_id);
-      if (fs.existsSync(transcript)) {
+      if (isNonEmptyFile(transcript)) {
         return { selection: 'monitor_index' as const, files: [transcript], antigravityDbPath: session.file_path };
       }
       return { selection: 'monitor_index' as const, files: [], antigravityDbPath: session.file_path };
@@ -97,7 +106,7 @@ function sessionFiles(session: NonNullable<ReturnType<typeof getToolTimingSessio
     );
     if (winningDb) {
       const transcript = resolveAntigravityTranscriptPath(winningDb, session.session_id);
-      if (fs.existsSync(transcript)) {
+      if (isNonEmptyFile(transcript)) {
         return { selection: 'filename' as const, files: [transcript], antigravityDbPath: winningDb };
       }
       return { selection: 'filename' as const, files: [], antigravityDbPath: winningDb };

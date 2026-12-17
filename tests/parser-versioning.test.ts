@@ -16,6 +16,7 @@ const { insertEvent } = await import('../src/db/queries.js');
 const { runImport, runImportAsync } = await import('../src/import/index.js');
 const { claudeHarnessAdapter } = await import('../src/harnesses/claude.js');
 const { codexHarnessAdapter } = await import('../src/harnesses/codex.js');
+const { antigravityHarnessAdapter } = await import('../src/harnesses/antigravity.js');
 const { fileSourceKey } = await import('../src/import/source-ref.js');
 const {
   clearParseCheckpoints,
@@ -566,7 +567,8 @@ test('Antigravity import persists compact source_ref, reconciles renames/deletes
     VALUES ('import-agr-stale', ?, 'antigravity', 'response', 'success', 0, 0, 'import', 'agr:step:999', '{}')
   `).run(sessionId);
 
-  const second = runImport({ source: 'antigravity', antigravityDir: agrDir, parserVersion: 2 });
+  const nextVersion = antigravityHarnessAdapter.importParserVersion + 1;
+  const second = runImport({ source: 'antigravity', antigravityDir: agrDir, parserVersion: nextVersion });
   assert.equal(second.parserUpgrades, 1);
   assert.equal(second.totalEventsRefreshed, 1);
   assert.equal(second.totalEventsRemoved, 1);
@@ -581,7 +583,7 @@ test('Antigravity import persists compact source_ref, reconciles renames/deletes
   assert.ok(db.prepare('SELECT 1 FROM events WHERE event_id = ?').get('agr-hook-keep'));
   assert.equal(
     (db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').get(convPath) as { parser_version: number }).parser_version,
-    2,
+    nextVersion,
   );
 });
 

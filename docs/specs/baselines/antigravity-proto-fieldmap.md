@@ -54,6 +54,8 @@ record in Antigravity CLI databases. The persisted usage lives inside
 
 - `ChatModelMetadata.usage` (field **4**): `.exa.codeium_common_pb.ModelUsageStats`
 - `ChatModelMetadata.chat_start_metadata` (field **9**): `.exa.cortex_pb.ChatStartMetadata`
+- `ChatModelMetadata.time_to_first_token` (field **11**): `google.protobuf.Duration` (`{ 1: int64 seconds, 2: int32 nanos }`; verified present in 3,392/3,392 generations across 30 local Antigravity DBs)
+- `ChatModelMetadata.streaming_duration` (field **12**): `google.protobuf.Duration` (`{ 1: int64 seconds, 2: int32 nanos }`; strictly post-TTFT streaming time, verified present in 3,392/3,392 generations across 30 local DBs). Total `llm_response` latency is `Math.round((ttftMs ?? 0) + (streamingMs ?? 0))` stored in `events.duration_ms`, with integer `time_to_first_token_ms` and `streaming_duration_ms` recorded in `events.metadata`.
 - `ChatModelMetadata.response_model` (field **19**), `model_display_name` (field **21**), `response_model_full` (field **22**)
 
 | `ModelUsageStats` field (`gen_metadata` `1 → 4`) | # | Type / Meaning |
@@ -178,6 +180,8 @@ export const GEN_METADATA_WRAPPER_FIELD = 1;
 export const GENERATOR_METADATA_FIELDS = {
   usage: 4,
   chatStartMetadata: 9,
+  timeToFirstToken: 11,
+  streamingDuration: 12,
   model: 19,
   modelDisplay: 21,
   modelFull: 22,

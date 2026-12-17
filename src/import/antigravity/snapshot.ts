@@ -58,6 +58,7 @@ export interface AntigravityComputedHashes {
 export interface AntigravitySnapshotOptions extends SqliteReadRetryOptions {
   includeTranscript?: boolean;
   includeSummary?: boolean;
+  includeGenerations?: boolean;
   preloadedSummary?: AntigravitySummaryMetadata | null;
   summaryLoader?: AntigravitySummaryLoader;
   preReadTranscript?: AntigravityPreReadTranscript;
@@ -523,7 +524,7 @@ function readRawSqliteRows(
       const steps = hasStepsTable
         ? db.prepare('SELECT idx, step_type, status, step_payload, metadata FROM steps ORDER BY idx').all() as RawStepRow[]
         : [];
-      const genRows = hasGenMetadataTable
+      const genRows = hasGenMetadataTable && options?.includeGenerations !== false
         ? db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').all() as RawGenRow[]
         : [];
       return { hasStepsTable, hasGenMetadataTable, steps, genRows };
@@ -552,7 +553,9 @@ export function readAntigravityConversationSnapshot(
   options?: AntigravitySnapshotOptions,
 ): AntigravityConversationSnapshot {
   const sessionId = path.basename(filePath, '.db');
+  const includeGenerations = options?.includeGenerations !== false;
   const { dbPresent, hasStepsTable, hasGenMetadataTable, steps: rawSteps, genRows: rawGens } = readRawSqliteRows(filePath, {
+    includeGenerations,
     retryDelaysMs: options?.retryDelaysMs,
     busyTimeoutMs: options?.busyTimeoutMs,
     throwOnError: options?.throwOnError ?? true,
@@ -565,7 +568,7 @@ export function readAntigravityConversationSnapshot(
     const timestampMs = row.metadata ? decodeStepTimestampMs(row.metadata) : undefined;
     const envelope = decodeStepEnvelope(row.step_payload);
     const toolCall = (row.metadata ? decodeStepToolCall(row.metadata) : undefined) ?? envelope.metadataToolCall;
-    if (envelope.kind === 'planner_response' && envelope.plannerIds) {
+    if (includeGenerations && envelope.kind === 'planner_response' && envelope.plannerIds) {
       addPlannerMatch(plannerByMessageId, envelope.plannerIds.messageId, timestampMs);
       addPlannerMatch(plannerByProviderId, envelope.plannerIds.providerAssignedMessageId, timestampMs);
     }

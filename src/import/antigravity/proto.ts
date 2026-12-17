@@ -257,12 +257,33 @@ export interface CortexUsage {
   answerTokens: number;
 }
 
+const MAX_DURATION_SECONDS = 86_400 * 7;
+
+function decodeProtoDurationMs(bytes: Buffer): number | undefined {
+  if (bytes.length === 0) return 0;
+  const fields = decodeMessage(bytes);
+  if (!fields.has(1) && !fields.has(2)) return undefined;
+  const secEntry = fields.get(1)?.[0];
+  if (secEntry && (secEntry.wire !== 0 || secEntry.value === undefined)) return undefined;
+  const nanoEntry = fields.get(2)?.[0];
+  if (nanoEntry && (nanoEntry.wire !== 0 || nanoEntry.value === undefined)) return undefined;
+  const secs = secEntry?.value ?? 0;
+  const nanos = nanoEntry?.value ?? 0;
+  if (!Number.isSafeInteger(secs) || secs < 0 || secs > MAX_DURATION_SECONDS) return undefined;
+  if (!Number.isSafeInteger(nanos) || nanos < 0 || nanos >= 1_000_000_000) return undefined;
+  const ms = secs * 1000 + nanos / 1_000_000;
+  return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
 export interface GeneratorMetadata {
   model?: string;
   usage?: CortexUsage;
   timestampMs?: number;
   messageId?: string;
   providerAssignedMessageId?: string;
+  timeToFirstTokenMs?: number;
+  streamingDurationMs?: number;
+  durationMs?: number;
 }
 
 export function decodeGeneratorMetadata(blob: Buffer): GeneratorMetadata {
@@ -294,12 +315,25 @@ export function decodeGeneratorMetadata(blob: Buffer): GeneratorMetadata {
     messageId = getString(u, CORTEX_USAGE_FIELDS.messageId);
     providerAssignedMessageId = getString(u, CORTEX_USAGE_FIELDS.providerAssignedMessageId);
   }
+  const ttftBytes = getBytes(gm, GENERATOR_METADATA_FIELDS.timeToFirstToken);
+  const streamingBytes = getBytes(gm, GENERATOR_METADATA_FIELDS.streamingDuration);
+  const rawTtftMs = ttftBytes !== undefined ? decodeProtoDurationMs(ttftBytes) : undefined;
+  const rawStreamingMs = streamingBytes !== undefined ? decodeProtoDurationMs(streamingBytes) : undefined;
+  const timeToFirstTokenMs = rawTtftMs !== undefined ? Math.round(rawTtftMs) : undefined;
+  const streamingDurationMs = rawStreamingMs !== undefined ? Math.round(rawStreamingMs) : undefined;
+  const durationMs = rawTtftMs !== undefined || rawStreamingMs !== undefined
+    ? Math.round((rawTtftMs ?? 0) + (rawStreamingMs ?? 0))
+    : undefined;
+
   return {
     model,
     usage,
     timestampMs: decodeGenerationTimestampMs(gm),
     ...(messageId !== undefined ? { messageId } : {}),
     ...(providerAssignedMessageId !== undefined ? { providerAssignedMessageId } : {}),
+    ...(timeToFirstTokenMs !== undefined ? { timeToFirstTokenMs } : {}),
+    ...(streamingDurationMs !== undefined ? { streamingDurationMs } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
   };
 }
 
