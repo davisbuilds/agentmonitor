@@ -79,9 +79,9 @@ export function registerMaintenanceCommands(): void {
   registerCommand({
     name: 'import',
     group: 'Data Commands',
-    summary: 'Import historical Claude Code and Codex events',
+    summary: 'Import historical Claude Code, Codex, and Antigravity events',
     usage: 'import [--source claude-code|codex|antigravity|all] [--from <date>] [--to <date>] [--dry-run] [--force]',
-    examples: ['import --source codex --dry-run', 'import --source all --from 2026-06-01 --json'],
+    examples: ['import --source codex --dry-run', 'import --source antigravity --dry-run', 'import --source all --from 2026-06-01 --json'],
     async handler(ctx, args) {
       const parsed = parseOptionSet(
         args,
@@ -665,7 +665,7 @@ export function registerMaintenanceCommands(): void {
   registerCommand({
     name: 'sessions repair-projects',
     group: 'Data Commands',
-    summary: 'Rename stored projects to their repository, re-derived from each session transcript',
+    summary: 'Rename stored projects to their repository, re-derived from each session transcript or conversation summary',
     usage: 'sessions repair-projects [--apply] [--claude-dir <path>] [--codex-dir <path>] [--antigravity-dir <path>] [--names <file>]',
     examples: [
       'sessions repair-projects --json',
