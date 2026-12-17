@@ -3,13 +3,40 @@ date: 2026-12-15
 author: Antigravity
 topic: antigravity-parity-v2
 stage: plan
-status: in_progress
+status: completed
 source: codebase-audit
 risk_profile: high
-readiness: ready
+readiness: completed
 ---
 
 # Antigravity Parity v2 Plan
+
+## Execution Status
+
+All waves (Waves 1–5) are implemented, and all five maintainer decisions
+(D1–D5) were resolved as **Option A** (with D3 also applying the 8,192-character
+head+tail tool-output preview cap to Codex):
+
+| Wave | Task | Scope | Status / PR |
+| --- | --- | --- | --- |
+| Wave 1 | 1.1 | Compacted-step pairing, error/step classification, SQLite fallback | Shipped (#420) |
+| Wave 1 | 1.2 | Live Stream PascalCase args, UI parity polish, `pack-smoke` guard | Shipped (#418) |
+| Wave 1 | 1.3 | Import DB-handle integrity, repair `source_ref`, `sync sessions`/`--no-import`, config, Insights fix | Shipped (#421) |
+| Wave 1 | 1.4 | Background `run_command` Git attribution, live status/`cwd`/`trace_coverage`, Analytics/Skills SQL parity | Shipped (#422) |
+| Wave 2 | 2.1 | Quota collector hardening & dual-collector continuity (D1 Option A) | Shipped (#430) |
+| Wave 2 | 2.2 | Undated generation timestamp isolation (D2 Option A) | Shipped (#431) |
+| Wave 2 | 2.3 | Pricing registry refresh, 3P/case-insensitive classification, model-aware context windows | Shipped (#429) |
+| Wave 3 | 3.1 | Composite stat-stamp fast-skip, `.db-shm` filtering, batched summary lookup, summary watching | Shipped (#433) |
+| Wave 3 | 3.2 | Fast-fail `SQLITE_BUSY` async backoff & active Antigravity sync throttling | Shipped (#438) |
+| Wave 3 | 3.3 | Bounded 8,192-char head+tail tool outputs for Antigravity & Codex (D3 Option A) | Shipped (#444) |
+| Wave 4 | 4.1 | `Antigravity.app` 2.36+ multi-root SQLite discovery (Slice 6, D4 Option A) | Shipped (#439) |
+| Wave 4 | 4.2 | Native LLM latency, `swarm`/inter-agent messages, run-state, trace-quality & tool-timing parity | Shipped (#445) |
+| Wave 4 | 4.3 | CLI setup & maintenance parity (`repair-projects`, `doctor`, statusline bridge) | Shipped (#440) |
+| Wave 4 | 4.4 | Start-up context evidence (rules, skill catalog, memory) | Implemented (PR #447) |
+| Wave 5 | 5.1 | V2 contract suite & built-browser `verify run antigravity-live` scenario | Shipped (#437) |
+| Wave 5 | 5.2 | Probe parity (`record-types`, `pipelines`, `resync`, `plans`, `hotspots`) | Shipped (#441) |
+| Wave 5 | 5.3 | Warehouse export hardening & Postgres `bigint`/nullable latency upgrade (D5 Option A) | Shipped (#435) |
+| Wave 5 | 5.4 | Documentation reconciliation | Implemented (reconciliation PR) |
 
 ## Goal
 
@@ -146,43 +173,36 @@ source inspection:
 - Wave 5 (`5.2` `ingestion` probe) depends on Tasks `3.1` (hash contract) and
   `4.1` (multi-root discovery).
 
-## Maintainer Decisions Needed (Gated Tasks)
+## Maintainer Decisions (Resolved)
 
-Tasks that do not depend on these decisions execute immediately. Tasks marked
-**[Decision-Gated]** pause for maintainer direction before implementation:
+All five gated decisions (D1–D5) were resolved as **Option A** and implemented:
 
-1. **D1 — Dual quota-collector continuity (Wave 2, Task 2.1):**
+1. **D1 — Dual quota-collector continuity (Wave 2, Task 2.1 — Resolved: Option A, shipped in #430):**
    `agy usage --json` omits account and plan identity while statusline
-   supplies both.
-   - *Option A (Recommended):* Standardize bucket labels across both
-     collectors, and teach `recordQuotaObservation` / `antigravity` ingestion
-     not to break continuity when the polling collector omits identity while a
-     recent statusline observation on the same host established it (preserving
-     explicit provenance so unknown accounts remain visible when no statusline
-     exists).
-   - *Option B:* Suppress `antigravity-cli-usage` polling in
-     `src/provider-quotas/service.ts` while statusline has pushed recently
-     (e.g., within 10 minutes), using the poller only for offline gaps.
-2. **D2 — Undated generation timestamp handling (Wave 2, Task 2.2):**
-   Excluding imported events with `client_timestamp IS NULL` from date-bounded
-   usage queries and `model-use-rollup.ts` stops old undated rows from landing
-   on import dates and contaminating Slice 7 quota windows, but moves affected
-   historical rows out of daily buckets into an explicit undated bucket.
-   Measure affected row count on a snapshot copy before deciding.
-3. **D3 — `transcript_full.jsonl` tool-output cap (Wave 3, Task 3.3):**
-   Match Codex's `TOOL_OUTPUT_PREVIEW_CHARS = 2_000` (with `output_bytes` and
-   `captureToolArguments` gating), or adopt a larger cap (e.g., 8,192 chars)
-   with head+tail retention so trailing exit codes and commit SHAs survive.
-4. **D4 — `Antigravity.app` multi-root discovery default (Wave 4, Task 4.1):**
-   Discover `~/.gemini/antigravity/` SQLite DBs alongside
-   `~/.gemini/antigravity-cli/` by default when no explicit directory override
-   is set (ignoring legacy `.pb` blobs and deduplicating by conversation ID),
-   or gate behind an explicit env/flag.
-5. **D5 — Warehouse Postgres schema upgrade (Wave 5, Task 5.3):**
-   Changing `runs.{input,output,cache_read,cache_write}_tokens` and
-   `latency_ms` from 32-bit `integer` to `bigint` (plus nullable `latency_ms`
-   and `latency_coverage`) requires a DDL migration on the optional Postgres
-   sink (`ALTER TABLE ... TYPE bigint`, `ALTER COLUMN latency_ms DROP NOT NULL`).
+   supplies both. Standardized canonical bucket labels across both collectors
+   and carried recent statusline account/plan identity across bounded intervals
+   in `recordQuotaObservation` without fabricating identity when no statusline
+   exists.
+2. **D2 — Undated generation timestamp handling (Wave 2, Task 2.2 — Resolved: Option A, shipped in #431):**
+   Excluded imported events with `client_timestamp IS NULL` from date-bounded
+   usage queries, outcome attribution, and `model-use-rollup.ts` while
+   preserving covering expression indexes and routing undated spend into the
+   explicit undated bucket.
+3. **D3 — `transcript_full.jsonl` tool-output cap (Wave 3, Task 3.3 — Resolved: Option A, shipped in #444):**
+   Adopted the bounded 8,192-character head+tail preview cap across both
+   Antigravity and Codex (after extracting exit codes, subagent IDs, and skill
+   reads from full output) so trailing exit codes, commit SHAs, and PR URLs
+   survive while keeping `src/live/item-resolver-v1.ts` frozen.
+4. **D4 — `Antigravity.app` multi-root discovery default (Wave 4, Task 4.1 — Resolved: Option A, shipped in #439):**
+   Enabled default multi-root SQLite discovery across
+   `~/.gemini/antigravity-cli/` and `~/.gemini/antigravity/` (ignoring legacy
+   `.pb` blobs, deduplicating by conversation ID, and preserving single-root
+   override isolation via `AGENTMONITOR_ANTIGRAVITY_DIR` / `--antigravity-dir`).
+5. **D5 — Warehouse Postgres schema upgrade (Wave 5, Task 5.3 — Resolved: Option A, shipped in #435):**
+   Upgraded `runs.{input,output,cache_read,cache_write}_tokens` and
+   `latency_ms` to `bigint` with nullable `latency_ms` and `latency_coverage`
+   in the optional Postgres sink alongside benchmark exclusion and normalized
+   `agent_type`.
 
 ---
 

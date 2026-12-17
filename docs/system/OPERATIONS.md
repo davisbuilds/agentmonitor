@@ -11,6 +11,7 @@ Related references:
 - API ownership: [../api/README.md](../api/README.md)
 - Claude integration: [../../hooks/claude-code/README.md](../../hooks/claude-code/README.md)
 - Codex integration: [../../hooks/codex/README.md](../../hooks/codex/README.md)
+- Antigravity integration: [../../hooks/antigravity/README.md](../../hooks/antigravity/README.md)
 
 ## Built Product
 
@@ -55,7 +56,9 @@ inspects that state. `--no-portless` remains accepted as an explicit override of
 
 `amon doctor [--url <url>] [--json]` runs read-only checks covering the Node.js runtime,
 `better-sqlite3`, database path and file permissions, built frontend and pricing assets,
-local agent history roots, optional live hooks/OTEL integrations, and server health.
+local agent history roots (including Antigravity `conversations/` across resolved roots),
+Antigravity CLI availability and `>= 1.5.22` quota-polling readiness,
+optional live hooks/OTEL/statusline integrations, and server health.
 It reports Claude hooks only when the settings file `amon hooks install claude`
 writes (under `CLAUDE_CONFIG_DIR`, else `~/.claude`) holds AgentMonitor hook
 entries; a statusline bridge or another mention of AgentMonitor does not count.
@@ -88,14 +91,21 @@ watcher attaches. A file whose event was dropped updates at the next 15-minute
 sweep; see the
 [backlog entry](../project/BACKLOG.md#live-transcript-events-can-be-lost-on-macos).
 
-Antigravity sources include `~/.gemini/antigravity-cli/conversations/`,
-`~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
-or its `transcript.jsonl` fallback, and `conversation_summaries.db` alongside the
+Antigravity sources are discovered across both `~/.gemini/antigravity-cli/`
+(CLI) and `~/.gemini/antigravity/` (Desktop App 2.36+) by default, ignoring
+legacy `.pb` blobs (set `AGENTMONITOR_ANTIGRAVITY_DIR` or pass
+`--antigravity-dir` to restrict discovery to one root). Each root holds
+`conversations/<uuid>.db`,
+`brain/<uuid>/.system_generated/logs/transcript_full.jsonl` or its
+`transcript.jsonl` fallback, and `conversation_summaries.db` alongside the
 conversation databases. When auto-import is enabled, live file and WAL updates
 and resyncs use the shared read-only snapshot reader
 (`src/import/antigravity/snapshot.ts`) to update browser tables and
-`events`/`sessions` in one pass. Conversations active within
-`AGENTMONITOR_SESSION_TIMEOUT` become `active` and older imports stay `ended`.
+`events`/`sessions` in one pass (fast-failing on `SQLITE_BUSY` with async
+backoff requeue and per-file throttling on the live server). Conversations
+active within `AGENTMONITOR_SESSION_TIMEOUT` become `active` (with
+authoritative run-state from `conversation_summaries.db` reflected in live
+status) and older imports stay `ended`.
 
 With auto-import enabled, Claude and Codex watcher passes check `import_state`
 staleness on every file pass and trigger a throttled per-file event import
@@ -159,8 +169,11 @@ retained, without inferring that each change is a new quota cycle.
 
 Account identifiers are hashed in history; unavailable identities and source
 versions remain unknown. The native AGY response currently supplies no account
-or plan identity, so account changes cannot be established from that source alone.
-No credentials or broad native response envelopes are stored. Legacy
+or plan identity, so alternating `antigravity-cli-usage` polls and
+`antigravity-statusline` pushes share canonical bucket labels and carry recent
+statusline account/plan identity across bounded intervals to preserve
+continuity; when no statusline identity was observed, account changes remain
+unknown. No credentials or broad native response envelopes are stored. Legacy
 `provider_quotas` windows and `provider_quota_samples` remain supported; future
 legacy samples also preserve all changes and collection gaps. Existing history
 is neither rewritten nor backfilled with inferred continuity. New history will
@@ -399,6 +412,49 @@ Codex `otel-only` mode is summary-oriented. It provides live activity and usage,
 while the separate local-session watcher supplies historical transcript-derived
 data where available. It does not claim Claude-equivalent live transcript,
 reasoning, or diff fidelity.
+
+### Antigravity
+
+No event hooks or OTLP setup are required. AgentMonitor automatically discovers
+and watches SQLite conversation databases (`conversations/<uuid>.db`),
+`conversation_summaries.db`, and companion transcript logs
+(`brain/<uuid>/.system_generated/logs/transcript_full.jsonl` or
+`transcript.jsonl`) across both `~/.gemini/antigravity-cli/` (CLI) and
+`~/.gemini/antigravity/` (Desktop App 2.36+), ignoring legacy `.pb` blobs. When
+the same conversation ID exists under both roots, the copy with the newer
+DB/WAL mtime wins (ties break by step count, then CLI over Desktop App). Set
+`AGENTMONITOR_ANTIGRAVITY_DIR` (or pass `--antigravity-dir <path>` on CLI
+commands) to restrict discovery to a single root.
+
+To forward turn-level context-window occupancy and push quota readings
+(including account and plan identity), install the optional statusline bridge:
+
+```bash
+amon hooks install antigravity-statusline --dry-run
+amon hooks install antigravity-statusline --force
+```
+
+`amon hooks install antigravity-statusline` stages `statusline_bridge.sh` into
+`${XDG_STATE_HOME:-~/.local/state}/agentmonitor/hooks/antigravity`, backs up
+`~/.gemini/antigravity-cli/settings.json`, and configures `statusLine`
+standalone or wraps an existing `statusLine.command` (saving the original to
+`~/.gemini/antigravity-cli/agentmonitor-statusline-forward.txt`). Pass
+`--uninstall` to remove the bridge and restore any wrapped command.
+
+CLI maintenance, diagnostics, and verification commands for Antigravity:
+
+```bash
+amon doctor                                             # checks conversations/ across roots, agy >= 1.5.22 quota readiness, and bridge
+amon import --source antigravity                        # event/usage/cost backfill (--dry-run, --force, --antigravity-dir)
+amon sync sessions --source antigravity                 # browse-only session sync (--dry-run, --force, --antigravity-dir)
+amon sessions repair-projects --antigravity-dir <path>  # re-derive projects from conversation_summaries.db (--apply to write)
+pnpm --silent verify run antigravity-live --json        # compiled-app live WAL + browser verification
+```
+
+Antigravity is also covered by `verify probe` (`ingestion`, `pipelines`,
+`resync`, `plans`, `hotspots`). See
+[../../hooks/antigravity/README.md](../../hooks/antigravity/README.md) for
+statusline payload details, fidelity rules, and usage repair.
 
 ## Import And Session Recovery
 
@@ -1217,9 +1273,10 @@ New sessions are named after their repository (see FEATURES). Rows stored
 earlier carry the old names: the working directory's basename for events,
 Monitor sessions and Codex browser rows, and a decoded folder name for Claude
 browser rows. `amon sessions repair-projects` re-derives each session from its
-transcript and renames those rows; event and session rows change only where they
-still carry the old basename. It reports by default and writes only with
-`--apply`:
+transcript or Antigravity `conversation_summaries.db` (supporting `--claude-dir`,
+`--codex-dir`, and `--antigravity-dir`) and renames those rows; event and
+session rows change only where they still carry the old basename. It reports by
+default and writes only with `--apply`:
 
 ```sh
 amon sessions repair-projects --json            # preview, no writes
@@ -1455,7 +1512,7 @@ pnpm --silent verify probe monitor-stats --agent codex --json # per-statement ti
 pnpm --silent verify probe outcome-comparison --json          # controlled (project, size) cost-per-outcome comparison
 pnpm --silent verify probe quota-forecast --json             # quota coverage and conditional pace backtests
 pnpm --silent verify probe snapshot --json                   # disposable copy for probes that write
-pnpm --silent verify probe resync <transcript.jsonl> [--db <snapshot>] --json
+pnpm --silent verify probe resync <transcript.jsonl|conversation.db> [--db <snapshot>] --json
 pnpm --silent verify probe plans --db <snapshot> --index-sql 'CREATE INDEX ...' --json  # index impact
 pnpm --silent verify probe hotspots --db <snapshot> --json   # slowest reads behind the routes
 pnpm --silent verify probe layout --db <snapshot> --json     # column heights of each page's panel layout
@@ -1683,21 +1740,22 @@ storage change is expected to move them. On a store of a few hundred thousand
 items a run takes between a quarter of an hour and three quarters, depending on
 machine load, most of it the per-session Git route.
 
-`pipelines` checks that changes to the Claude or Codex watcher and import
+`pipelines` checks that changes to the Claude, Codex, or Antigravity watcher and import
 write paths preserve stored rows across all ten Contract tables (`events`,
 `sessions`, `import_state`, `browsing_sessions`, `messages`, `tool_calls`,
 `session_turns`, `session_items`, `watched_files`, and
 `session_trace_summary`). It copies both the read-only `--db` snapshot and the
 frozen `--corpus` directory (`claude/projects/.../*.jsonl` or `claude/*.jsonl`,
-`codex/sessions/.../*.jsonl[.zst]`, optional `codex/archived_sessions/...`, and
-optional `codex/config.toml`) into `pipelines-copy/` inside the evidence
+`codex/sessions/.../*.jsonl[.zst]`, optional `codex/archived_sessions/...`,
+optional `codex/config.toml`, `antigravity/conversations/.../*.db`, and optional
+`antigravity/conversation_summaries.db` + `antigravity/brain/...`) into `pipelines-copy/` inside the evidence
 directory, never writing either source, and removes `pipelines-copy/` on exit
 or `SIGKILL`. It pins `Date.now`, deterministic file mtimes, an empty
 `AGENTMONITOR_PROJECTS_DIR`, and a pinned `config.toml`, then runs three
 modes:
 
 - **clean**: clears only the corpus sessions' owned rows and state rows from a
-  snapshot copy, runs Claude and Codex watcher sync plus import, and dumps
+  snapshot copy, runs Claude, Codex, and Antigravity watcher sync plus import, and dumps
   content-free per-field digests;
 - **steady**: runs one watcher sync and import pass directly on the primed
   clean-replay store with no file changes and asserts zero SQLite writes
@@ -1924,8 +1982,9 @@ providers, `missing_browser_projection` counts files marked parsed by the
 watcher that lack a browsing session. An Antigravity database can be parsed
 successfully with zero browsable messages.
 
-For Claude and Codex, `record_types` tallies the lines of each discovered transcript
-against `src/parser/record-types.ts` in three buckets:
+For Claude, Codex, and Antigravity, `record_types` tallies each discovered
+transcript (and for Antigravity, SQLite step kinds and transcript entry
+types/fields) against `src/parser/record-types.ts` in three buckets:
 - `read`: types a parser or check consumes;
 - `known_unused`: types skipped on purpose, each with a stated reason;
 - `unknown`: types that are neither.
@@ -2046,7 +2105,7 @@ dependency because `~/Dev` is not a monorepo.
 2. Open `https://agentmonitor.localhost` and confirm the root redirects to `/app/`.
 3. Open an agent card on Monitor and confirm its **Capture** settings match your
    configuration.
-4. Start a Claude or Codex session and verify new activity appears without a full
+4. Start a Claude, Codex, or Antigravity session and verify new activity appears without a full
    page reload.
 5. When capture is disabled, confirm payloads render redacted.
 6. Treat Codex `otel-only` sessions as summary-oriented.
