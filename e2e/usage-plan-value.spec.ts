@@ -49,12 +49,21 @@ for (const width of [1280, 390]) {
     const max = section.getByRole('button', { name: /Weekly secondary\s*Plan unknown/ }).filter({ visible: true });
     await expect(max).toHaveCount(1);
     await expect(section.getByText('4 of 4', { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(section.getByText('$33.33–$150 · n=4').filter({ visible: true }).first()).toBeVisible();
     await expect(section.getByText('$25.00–$150 · n=4').filter({ visible: true }).first()).toBeVisible();
 
     await max.click();
     await expect(max).toHaveAttribute('aria-expanded', 'true');
     await expect(section.getByText('Plan changed during this window').filter({ visible: true })).toHaveCount(0);
     await expect(section.getByText('Jun 22 – Jun 28', { exact: true }).filter({ visible: true })).toBeVisible();
+
+    const fiveHour = section.getByRole('button', { name: /5-hour primary/ }).filter({ visible: true });
+    await expect(section.getByText('1 window', { exact: true }).filter({ visible: true })).toBeVisible();
+    await fiveHour.click();
+    await expect(section.getByText('Used elsewhere: 100% of movement had no usage here').filter({ visible: true })).toBeVisible();
+
+    await section.getByRole('button', { name: /5-hour gemini-5h/ }).filter({ visible: true }).click();
+    await expect(section.getByText('Dollars incomplete: 50% of tokens have no price').filter({ visible: true })).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBe(0);
   });
@@ -75,6 +84,14 @@ test('plan value marks a declared plan change and an open window', async ({ page
     const open = section.getByRole('button', { name: /5-hour primary/ }).filter({ visible: true });
     await open.click();
     await expect(section.getByTestId('plan-value-cycle').filter({ visible: true }).getByText('open', { exact: true })).toBeVisible();
+
+    const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000).toLocaleDateString('en-CA');
+    await page.goto(`${baseUrl}/app/#analytics?view=usage&from=${threeDaysAgo}&to=${today}`);
+    await expect(section.getByText(/1 open · 1 ended early/).filter({ visible: true })).toBeVisible();
+    await section.getByRole('button', { name: /Weekly gemini-weekly/ }).filter({ visible: true }).click();
+    const replaced = section.getByTestId('plan-value-cycle').filter({ visible: true }).filter({ hasText: 'Ended early: new window' });
+    await expect(replaced).toHaveCount(1);
+    await expect(replaced.getByText('open', { exact: true })).toHaveCount(0);
   } finally {
     fs.rmSync(config.usage.planPricesPath, { force: true });
   }

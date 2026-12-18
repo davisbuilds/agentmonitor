@@ -1559,6 +1559,9 @@ export interface UsagePlanValueStat {
 }
 
 export type UsagePlanValuePlanState = 'single' | 'unknown' | 'straddles_plan_change' | 'partially_declared';
+export type UsagePlanValueEnded = 'reset' | 'superseded' | 'plan_changed';
+export type UsagePlanValueExcludedReason = 'straddles_plan_change' | 'partially_declared' | 'pool_models_unknown'
+  | 'movement_below_minimum' | 'used_elsewhere' | 'unpriced_usage';
 
 export interface UsagePlanValueCycle {
   provider: string;
@@ -1568,6 +1571,8 @@ export interface UsagePlanValueCycle {
   window_start: string;
   resets_at: string;
   open: boolean;
+  ended: UsagePlanValueEnded | null;
+  ended_at: string | null;
   plan: string | null;
   plan_source: 'observed' | 'declared' | null;
   plan_state: UsagePlanValuePlanState;
@@ -1584,14 +1589,18 @@ export interface UsagePlanValueCycle {
   usage: {
     events: number;
     unpriced_events: number;
+    unpriced_tokens: number;
+    unpriced_event_share: number | null;
+    unpriced_token_share: number | null;
     api_usd: number;
     tokens: { input: number; output: number; cache_read: number; cache_write: number };
     models: Array<{ model: string; events: number; api_usd: number; tokens: number; cost_share: number | null }>;
   };
+  unpriced_usage: boolean;
   api_usd_per_100_percent: number | null;
-  api_usd_per_100_percent_explained: number | null;
-  yield_blocker: 'pool_models_unknown' | 'movement_below_minimum' | null;
-  price: { monthly_usd: number; weekly_usd: number; multiple: number | null; multiple_explained: number | null } | null;
+  api_usd_per_100_percent_floor: number | null;
+  excluded_reason: UsagePlanValueExcludedReason | null;
+  price: { monthly_usd: number; weekly_usd: number; multiple: number | null; multiple_floor: number | null } | null;
   in_summary: boolean;
 }
 
@@ -1606,18 +1615,20 @@ export interface UsagePlanValueSummary {
   cycles: number;
   included_cycles: number;
   open_cycles: number;
-  excluded: Record<string, number>;
+  ended_early_cycles: number;
+  used_elsewhere_cycles: number;
+  excluded: Partial<Record<UsagePlanValueExcludedReason, number>>;
   first_reset: string;
   last_reset: string;
   api_usd_per_100_percent: UsagePlanValueStat | null;
-  api_usd_per_100_percent_explained: UsagePlanValueStat | null;
+  api_usd_per_100_percent_floor: UsagePlanValueStat | null;
+  price_multiple: UsagePlanValueStat | null;
+  price_multiple_floor: UsagePlanValueStat | null;
   observed_fraction: UsagePlanValueStat | null;
   movement_points: number;
   unexplained_points: number;
   unexplained_share: number | null;
   api_usd: number;
-  price_multiple: UsagePlanValueStat | null;
-  price_multiple_explained: UsagePlanValueStat | null;
   cycle_rows: UsagePlanValueCycle[];
 }
 
@@ -1648,6 +1659,9 @@ export interface UsagePlanValue {
     handoff_max_gap_minutes: number;
     usage_lag_minutes: number;
     minimum_movement_points: number;
+    max_unexplained_share: number;
+    max_unpriced_token_share: number;
+    max_unpriced_event_share: number;
     price_convention: string;
   };
   definitions: Record<string, string>;
