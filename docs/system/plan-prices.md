@@ -3,8 +3,10 @@
 A subscription's price cannot be observed, and some providers' quota history
 records no plan. An optional local JSON file declares both: which plan each
 provider was on over which dates, and what it cost per month. It is read by
+Analytics → Usage → Plan value, `GET /api/v2/usage/plan-value` and
+`amon usage plan-value` on every request, so an edit needs no restart, and by
 `pnpm --silent verify probe plan-yield` (OPERATIONS.md → Probing the installed
-service); no product route reads it yet.
+service).
 
 [`src/usage/plan-prices.ts`](../../src/usage/plan-prices.ts) owns parsing and
 validation. This document owns the file's shape and meaning.

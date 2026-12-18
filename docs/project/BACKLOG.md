@@ -578,19 +578,18 @@ and the Git sub-view panel) is implemented.
 - **Why or evidence** — Design and investigation are done (2026-12-18): the
   [plan value design](../design/2026-12-18-plan-value-design.md) records the
   survey (nothing ported), the quota-to-usage join, its window, identity, pool
-  and plan conditions, and the unexplained-movement measure.
-  `pnpm --silent verify probe plan-yield` runs the join on the installed store,
-  and [plan prices](../system/plan-prices.md) declares plans and prices the
-  history lacks. Per-model yield is not estimable from one movement per cycle;
-  only the model mix is reported. Quota is account-wide while a store is one
-  machine's, so accounts used on several machines show unexplained movement.
-- **Next**: build the Plan value section in Analytics → Usage on a
-  `GET /api/v2/usage/plan-value` endpoint and an `amon usage plan-value`
-  command, moving the probe's analysis into `src/`. Then add quota per merged
-  pull request in the Git sub-view beside cost per pull request.
-- **Done when** — Analytics → Usage shows per-plan yield with its range,
-  observed fraction and unexplained share from the v2 endpoint, and the Git
-  sub-view shows quota per merged pull request.
+  and plan conditions, and the unexplained-movement measure. The first stage is
+  built: Analytics → Usage → Plan value, `GET /api/v2/usage/plan-value` and
+  `amon usage plan-value` serve per-plan yield with its range, observed
+  fraction and unexplained share from the analysis in `src/usage/plan-yield.ts`,
+  which `pnpm --silent verify probe plan-yield` also runs. Per-model yield is
+  not estimable from one movement per cycle; only the model mix is reported.
+  Quota is account-wide while a store is one machine's, so accounts used on
+  several machines show unexplained movement.
+- **Next**: add quota per merged pull request in the Git sub-view beside cost
+  per pull request, allocated the way cost per outcome allocates dollars, from
+  the movement per run the analysis already computes.
+- **Done when** — the Git sub-view shows quota per merged pull request.
 
 #### A merged pull request reported missing never gets its details
 - **What**: a merged pull request stored before its size and commits were read

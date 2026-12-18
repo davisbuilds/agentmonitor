@@ -1598,6 +1598,13 @@ count, median and range across cycles. `--plan-prices PATH` names the
 `config/plan-prices.json`, and `observations.plan_prices_source` says which.
 `observations.definitions` defines every measure, and the
 [plan value design](../design/2026-12-18-plan-value-design.md) records why.
+The analysis lives in `src/usage/plan-yield.ts`, the same code Analytics →
+Usage → Plan value, `GET /api/v2/usage/plan-value` and
+`amon usage plan-value [--date-from <date>] [--date-to <date>] [--json]` run.
+The product read differs only in scope: it reads the history and usage for the
+requested days (default the last 30) plus an eight-day lead on each side, and it
+treats each provider as one account unless two are observed, where the probe
+reads the whole history and needs `--assume-single-account`.
 
 Backtests use only actual endpoints at or before each cutoff and keep cutoff
 and outcome in the same segment. They compare all three methods on identical

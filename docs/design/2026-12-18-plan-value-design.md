@@ -8,8 +8,10 @@ status: active
 # Plan value: what a subscription window yields
 
 Status: design settled and probed with `pnpm --silent verify probe plan-yield`.
-The product surface below is proposed, not built. The backlog entry "Harness,
-model and plan cost comparison" tracks the next stage.
+Step 1 of the product surface below is built (Analytics → Usage → Plan value,
+`GET /api/v2/usage/plan-value`, `amon usage plan-value`). Step 2, quota per
+merged pull request, is not; the backlog entry "Harness, model and plan cost
+comparison" tracks it.
 
 ## Question
 
@@ -153,3 +155,9 @@ tells whether they account for the gap.
 Before either ships: the Claude collector records no plan, so Claude cycles
 need declared periods until it does, and multi-machine accounts need either
 per-machine stores combined or the unexplained share shown beside every figure.
+
+As built, step 1 shows the unexplained share beside every figure, and the
+product treats each provider as one account unless two identities are
+observed in the history it reads: readings with no account join the one
+observed, and a provider with two is left out with the reason shown. The read
+is bounded to the requested days plus an eight-day lead on each side.
