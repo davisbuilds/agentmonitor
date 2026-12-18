@@ -14,7 +14,7 @@ import type {
 } from '../api/v2/types.js';
 import { loadPlanPrices } from './plan-prices.js';
 import { analyzePlanYieldRows, HARNESS_BY_PROVIDER, summaryKey, type UsageEvent } from './plan-yield.js';
-import { present, readBucketHistoryBetween } from './quota-segments.js';
+import { present, readBucketHistoryBetween, type BucketRow } from './quota-segments.js';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;
@@ -24,12 +24,13 @@ const PROVIDERS: ProviderName[] = ['claude', 'codex', 'antigravity'];
 const LEAD_MS = 8 * DAY_MS;
 
 const BLOCKED_REASON = 'More than one account was observed for this provider in the history read. Plan value assumes one account per provider, so it is not computed.';
-const ASSUMED_REASON = 'Some readings record no account. They are treated as the one account observed for this provider.';
+const ASSUMED_REASON = 'Some readings record no account; they are treated as the one account observed for this provider.';
+const UNIDENTIFIED_REASON = 'Its readings record no account, so they are all treated as one account.';
 
 const LIMITS = [
   'Read-only: quota history and this store\'s usage events inside the range plus an eight-day lead on each side, and the optional plan price file. No provider requests.',
   'Quota is account-wide and this store is one machine\'s: movement from other machines, cloud tasks or chat apps is unattributed. The unexplained share is a lower bound on it, and both yields are lower estimates of local yield when other sources used the account.',
-  'Each provider is treated as one account unless two identities are observed for it in the history read; such a provider is blocked rather than split. An account switch the history does not record cannot be detected.',
+  'Each provider is treated as one account unless two identities are observed for it in the history read: readings that record no account join the one observed, and a provider with two is blocked rather than split. An account switch the history does not record cannot be detected.',
   'Quota is not denominated in API dollars: model mix and cache reads move the ratio. Per-model yield is not estimated; each cycle reports its model mix only.',
   'Usage joins only the pool that meters its model: Antigravity gemini-* pools take Gemini models and 3p-* pools the rest; an unrecognized Antigravity pool gets no usage or yield.',
   'A cycle with less than 5 points of movement has no yield: most collectors report whole percents.',
@@ -76,7 +77,7 @@ function planPricesPath(): string {
   return path.resolve(process.cwd(), config.usage.planPricesPath);
 }
 
-function accountsOf(rows: ReturnType<typeof readBucketHistoryBetween>): UsagePlanValueAccount[] {
+function accountsOf(rows: BucketRow[]): UsagePlanValueAccount[] {
   const providers = new Map<string, { identities: Set<string>; unknown: number }>();
   for (const row of rows) {
     const entry = providers.get(row.provider) ?? { identities: new Set<string>(), unknown: 0 };
@@ -92,8 +93,20 @@ function accountsOf(rows: ReturnType<typeof readBucketHistoryBetween>): UsagePla
       observed_identity_count: entry.identities.size,
       status: blocked ? 'blocked' : assumed ? 'assumed_single_account' : 'observed',
       rests_on_assumption: assumed,
-      reason: blocked ? BLOCKED_REASON : assumed ? ASSUMED_REASON : null,
+      reason: blocked ? BLOCKED_REASON : !assumed ? null : entry.identities.size === 0 ? UNIDENTIFIED_REASON : ASSUMED_REASON,
     };
+  });
+}
+
+function asOneAccount(rows: BucketRow[]): BucketRow[] {
+  const identities = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!present(row.account_key)) continue;
+    identities.set(row.provider, (identities.get(row.provider) ?? new Set<string>()).add(row.account_key!));
+  }
+  return rows.map(row => {
+    const known = identities.get(row.provider);
+    return present(row.account_key) || known?.size !== 1 ? row : { ...row, account_key: [...known][0] };
   });
 }
 
@@ -125,7 +138,7 @@ export function getUsagePlanValue(range: PlanValueRange, db = getDb(), now = Dat
   const prices = loadPlanPrices(planPricesPath());
   const accounts = accountsOf(rows);
   const blocked = new Set(accounts.filter(account => account.status === 'blocked').map(account => account.provider));
-  const report = analyzePlanYieldRows({ present: true, rows }, usage, now,
+  const report = analyzePlanYieldRows({ present: true, rows: asOneAccount(rows) }, usage, now,
     { assumeSingleAccount: PROVIDERS, prices, range: { from, to: toExclusive } });
   const { measurements, observations } = report;
   const cyclesByKey = new Map<string, UsagePlanValueCycle[]>();

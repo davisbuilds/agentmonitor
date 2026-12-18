@@ -39,6 +39,7 @@ function insertPool(db: Database.Database, pool: {
  * change to Fixture Max, two under Fixture Max) and records no account, so it
  * rests on the single-account assumption. Its five-hour pool has one June cycle
  * and one cycle open at `now`. Codex reports two accounts and is blocked.
+ * Antigravity reports one account on some readings and none on others.
  */
 export function seedPlanValueFixture(db: Database.Database, now: number): void {
   insertPool(db, {
@@ -63,6 +64,12 @@ export function seedPlanValueFixture(db: Database.Database, now: number): void {
       cycles: [{ reset: at(day, 5), readings: [{ at: at(day, 1), used: 0 }, { at: at(day, 2), used: 40 }] }],
     });
   }
+  for (const [account, day] of [['fixture-account-c', 3], [null, 4]] as const) {
+    insertPool(db, {
+      provider: 'antigravity', bucket_id: 'gemini-5h', window_minutes: 300, account_key: account, plan_type: 'fixture-plan',
+      cycles: [{ reset: at(day, 5), readings: [{ at: at(day, 1), used: 0 }, { at: at(day, 2), used: 20 }] }],
+    });
+  }
   const usage = db.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, project, tokens_in, tokens_out, cost_usd, client_timestamp, source)
     VALUES (?, ?, 'llm_response', ?, 'fixture-project', 1000, 100, ?, ?, 'import')`);
   for (const [when, cost, model] of [
@@ -73,4 +80,5 @@ export function seedPlanValueFixture(db: Database.Database, now: number): void {
     [now - 60 * 60_000, 9, 'claude-opus-4-1'],
   ] as const) usage.run('fixture-claude', 'claude_code', model, cost, iso(when));
   usage.run('fixture-codex', 'codex', 'gpt-5.4', 12, iso(at(2, 1, 30)));
+  for (const day of [3, 4]) usage.run('fixture-antigravity', 'antigravity', 'gemini-3-pro', 5, iso(at(day, 1, 30)));
 }

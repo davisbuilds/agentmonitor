@@ -118,6 +118,14 @@ test('plan value treats a provider as one account unless two are observed, and s
   assert.equal(report.summaries.filter(summary => summary.provider === 'codex').length, 0);
   assert.ok(report.pools.filter(pool => pool.provider === 'codex').every(pool => pool.blocked && pool.cycles === 0));
   assert.ok(!JSON.stringify(report).includes('fixture-account-a'), 'account keys are never returned');
+
+  const antigravity = report.accounts.find(account => account.provider === 'antigravity')!;
+  assert.equal(antigravity.status, 'assumed_single_account');
+  assert.equal(antigravity.observed_identity_count, 1);
+  const pools = report.summaries.filter(summary => summary.provider === 'antigravity');
+  assert.equal(pools.length, 1, 'readings with no account join the one observed account');
+  assert.equal(pools[0].cycles, 2);
+  assert.deepEqual(pools[0].api_usd_per_100_percent, { n: 2, median: 25, min: 25, max: 25 });
 });
 
 test('plan value keeps only cycles whose window overlaps the range, and marks open cycles', async () => {
