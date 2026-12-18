@@ -389,6 +389,21 @@ test('plan yield links an idle window whose reset slides into the cycle it ancho
   assert.equal(cycles[0].movement_points, 20);
 });
 
+test('plan yield keeps a lagging reading of a reset an idle window slid through in that window', () => {
+  const base = Date.parse('2026-11-23T10:00:00Z');
+  const at = (minutes: number) => iso(base + minutes * 60_000);
+  const idle = (minutes: number, used: number, reset: number, fields: Partial<Reading> = {}): Reading => ({
+    ...yieldRow(0, 0, used), provider: 'codex', bucket_id: 'primary', window_minutes: 300, sampled_at: at(minutes), observed_until: at(minutes + 1),
+    resets_at: iso(base + reset * 60_000), reset_raw: JSON.stringify(iso(base + reset * 60_000)), ...fields,
+  });
+  const rows = [idle(0, 0, 300, { start_reason: 'initial' }), idle(5, 0, 305, { source: 'fixture-b', plan_type: 'Fixture Plan' }),
+    idle(10, 0, 300, { plan_type: 'Fixture Plan' }), idle(15, 4, 312, { source: 'fixture-b', plan_type: 'Fixture Plan' }),
+    idle(20, 12, 312, { source: 'fixture-b', plan_type: 'Fixture Plan', end_reason: null })];
+  const report = planYield(rows, [spend(17 / 60, 10, 'fixture-model-a', 'codex', base)]);
+  assert.deepEqual(cyclesOf(report).map(cycle => [cycle.ended, cycle.open, cycle.sources]), [['reset', false, ['fixture-a', 'fixture-b']]]);
+  assert.equal(report.measurements.pools[0].idle_cycles, 0, 'the lagging reading is neither stale nor another window');
+});
+
 test('plan yield separates local and unexplained movement and defines both yields', () => {
   const rows = [yieldRow(0, 1, 0, { start_reason: 'initial' }), yieldRow(1.1, 2, 15), yieldRow(2.1, 3, 25, { end_reason: null })];
   const report = planYield(rows, [spend(1.05, 10)]);
@@ -667,4 +682,34 @@ test('plan yield judges a replaced window idle when its only positive reading is
   const report = planYield(rows, [spend(48.5, 5)], {}, cycleStart + 72 * hour);
   assert.deepEqual(cyclesOf(report).map(cycle => cycle.resets_at), [later], 'the replaced window is idle, not an excluded active window');
   assert.equal(report.measurements.pools[0].idle_cycles, 1);
+});
+
+test('plan yield drops a stale reading of an ended window even after that window\'s nominal reset', () => {
+  const later = iso(cycleStart + 48 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }), yieldRow(2, 2, 10, { plan_type: 'Fixture Low' }),
+    yieldRow(48, 48, 0, { plan_type: 'Fixture Low', resets_at: later }), yieldRow(49, 49, 5, { plan_type: 'Fixture Low', resets_at: later }),
+    yieldRow(170, 170, 10, { plan_type: 'Fixture High', source: 'fixture-stale', end_reason: null })];
+  const [replaced] = cyclesOf(planYield(rows, [spend(1.5, 5), spend(48.5, 5)], {}, cycleStart + 200 * hour));
+  assert.deepEqual([replaced.ended, replaced.plan_state, replaced.plan], ['superseded', 'single', 'Fixture Low'],
+    'the stale reading\'s plan is no evidence about the window it repeats');
+  assert.deepEqual(replaced.sources, ['fixture-a']);
+});
+
+test('plan yield builds cycles from the windows its succession assigned, not from a second reset comparison', () => {
+  const reset = cycleStart + week;
+  const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }),
+    yieldRow(1.1, 1.1, 10, { plan_type: 'Fixture Low', resets_at: iso(reset + 50_000) }),
+    yieldRow(3, 3, 0, { plan_type: 'Fixture High', resets_at: iso(reset + 100_000), start_reason: 'gap' }),
+    yieldRow(4, 4, 20, { plan_type: 'Fixture High', resets_at: iso(reset + 100_000), end_reason: null })];
+  const usage = [spend(1.05, 5), spend(3.5, 5)];
+  const cycles = cyclesOf(planYield(rows, usage, {}, cycleStart + 72 * hour));
+  assert.deepEqual(cycles.map(cycle => [cycle.plan, cycle.plan_state, cycle.ended, cycle.open, cycle.movement_points]),
+    [['Fixture Low', 'single', 'plan_changed', false, 10], ['Fixture High', 'single', null, true, 20]]);
+});
+
+test('plan yield drops a reading taken after its window reset, before any successor was seen', () => {
+  const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }), yieldRow(2, 2, 10, { plan_type: 'Fixture Low' }),
+    yieldRow(170, 170, 10, { plan_type: 'Fixture High', source: 'fixture-stale', end_reason: null })];
+  const [ended] = cyclesOf(planYield(rows, [spend(1.5, 5)], {}, cycleStart + 200 * hour));
+  assert.deepEqual([ended.ended, ended.plan_state, ended.plan, ended.sources], ['reset', 'single', 'Fixture Low', ['fixture-a']]);
 });

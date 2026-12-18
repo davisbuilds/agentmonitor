@@ -55,7 +55,8 @@ the probe's definitions and limits rather than as code.
 The probe reuses quota-forecast's per-pool segmentation, blockers and account
 assumptions (`scripts/verify/quota-analysis.ts`) and adds three layers.
 
-**Run.** Consecutive eligible segments are joined into a run only across a
+**Run.** Consecutive eligible segments of the same window of the pool's
+succession (see "End of a window") are joined into a run only across a
 collector handoff (source or source version changed), or reset jitter, and only
 when the next reading starts within 15 minutes of the previous one. Two
 collectors can report the same reset with timestamps that differ by under a
@@ -66,12 +67,19 @@ failure, unavailability, a missing bucket, an account, plan or window change,
 or an invalid reading. Movement is never inferred between runs.
 
 **Idle anchoring.** Some providers report a reset that slides forward while the
-window is unused (zero used percent) and anchors when usage starts. A run whose
-readings are all zero links to the next segment when the reset moved forward by
-less than the window, so the cycle's movement starts from zero.
+window is unused (zero used percent) and anchors when usage starts. While a
+window has no usage, a reading within 15 minutes of its last one whose reset
+moved forward by less than the window moves the window's reset instead of
+starting another, so the cycle's movement starts from zero. A slower collector
+can still report a reset the window slid through; that reading belongs to the
+window, not to a new one and not as stale. A sliding reset is about now plus
+the window, so such a reading may be taken a second before its own window
+starts; a reading within the tolerance of its window's start counts as inside
+it for the succession. Runs still join only across handoffs, so a gap or a
+failure between idle readings splits the run but not the window.
 
-**Cycle.** Runs of one pool, account and window length whose resets agree
-within the tolerance form a cycle. A cycle with no reading above zero is idle
+**Cycle.** A cycle is one window of the pool's succession, with the runs of
+that window; it takes its reset, length and ending from the window. A cycle with no reading above zero is idle
 and only counted.
 
 **Movement.** Within a cycle, a high-water mark of used percent rises between
@@ -103,13 +111,26 @@ length (`plan_changed`). It is dated to that reading (`ended_at`), not to its
 nominal reset, which never happened. A reading with an earlier reset does not
 end a window. A status line from an idle session keeps repeating the reset of
 the window it last saw, so readings of a window can arrive after its
-successor's first reading. Any reading that reports an ended window is stale
-and dropped for every purpose before runs are built: it adds no movement,
-usage, observed span or plan evidence, does not make an idle window active,
-cannot reopen its window, and is no evidence about any other window, so a
-stale reading of an old plan cannot close the window that replaced it. A
-reading with an earlier reset that matches no ended window is not stale; it
-forms its own cycle, as before, and does not change the succession.
+successor's first reading. Any reading that reports an ended window, or the
+current window after its reset, is stale and dropped for every purpose before
+runs are built, whether or not it falls inside that window: it adds no
+movement, usage, observed span or plan evidence, does not make an idle window
+active, cannot reopen its window, and is no evidence about any other window,
+so a stale reading of an old plan cannot close the window that replaced it or
+make an ended window straddle a plan change. Staleness is decided before the
+in-window check; only starting a window needs a reading inside it. A reading
+with an earlier reset than the current window that matches no ended window,
+or a reading of a window that has not started, is not stale: it forms its own
+window outside the succession, ends nothing, and its plan reaches only that
+window; a reading of a not-yet-started window becomes the current window's
+successor once a reading inside it arrives.
+
+The succession is the only place window membership is decided. Runs join only
+segments of the same window, and each cycle is one window, taking its reset,
+length and ending from it; no later step compares resets again. A window
+keeps the reset it was first seen with, within the tolerance, so resets that
+drift by more than the tolerance start a new window. The one exception is an
+idle window, whose reset can slide (see "Idle anchoring").
 
 **Observed fraction.** Time covered by runs inside the window over the span
 the window lasted: start to reset, to `ended_at` for a window that ended
