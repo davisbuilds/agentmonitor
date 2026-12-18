@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { ProviderName } from '../src/db/queries.js';
 import Database from 'better-sqlite3';
 import { analyzeQuotaDatabase } from '../scripts/verify/quota-analysis.js';
-import { analyzePlanYield, type PlanYieldOptions, type UsageEvent } from '../scripts/verify/plan-yield.js';
+import { analyzePlanYield, type PlanYieldOptions, type UsageEvent } from '../src/usage/plan-yield.js';
 import type { PlanPriceConfig } from '../src/usage/plan-prices.js';
 
 const hour = 3_600_000;

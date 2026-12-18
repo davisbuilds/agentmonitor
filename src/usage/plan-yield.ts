@@ -1,10 +1,10 @@
 import type Database from 'better-sqlite3';
-import type { ProviderName } from '../../src/db/queries.js';
-import { periodsOverlapping, planKey, weeklyPriceUsd, type PlanPriceConfig, type PlanPricePeriod } from '../../src/usage/plan-prices.js';
+import type { ProviderName } from '../db/queries.js';
+import { periodsOverlapping, planKey, weeklyPriceUsd, type PlanPriceConfig, type PlanPricePeriod } from './plan-prices.js';
 import {
   accountLabels, accountScope, freshness, points, poolRows, readBucketHistory, segmentBlockers, segmentRows, time,
   type BucketRow, type Point, type Segment,
-} from './quota-analysis.js';
+} from './quota-segments.js';
 
 export interface UsageEvent {
   timestamp: string; agent_type: string; model: string; cost_usd: number;
@@ -298,15 +298,26 @@ function summarize(cycles: Cycle[]) {
 }
 
 /**
- * Join provider quota history with the store's usage events per quota cycle.
- * `usage` holds the store's usage rows for the harnesses in HARNESS_BY_PROVIDER;
- * `prices` is the parsed plan price file, or null when none is configured.
+ * Join provider quota history with the store's usage events per quota cycle,
+ * reading the whole history. `usage` holds the store's usage rows for the
+ * harnesses in HARNESS_BY_PROVIDER; `prices` is the parsed plan price file, or
+ * null when none is configured.
  */
 export function analyzePlanYield(db: Database.Database, usage: UsageEvent[], now = Date.now(), options: PlanYieldOptions = {}) {
   const snapshot = db.transaction(() => {
     const present = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'provider_quota_bucket_history'").get();
     return { present, rows: present ? readBucketHistory(db) : [] };
   }).deferred();
+  return analyzePlanYieldRows(snapshot, usage, now, options);
+}
+
+export type PlanYieldReport = ReturnType<typeof analyzePlanYieldRows>;
+
+/**
+ * The same join over history rows the caller read, in insertion order.
+ * `present` says whether the history table exists.
+ */
+export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketRow[] }, usage: UsageEvent[], now = Date.now(), options: PlanYieldOptions = {}) {
   const prices = options.prices ?? null;
   const periods = prices?.valid ? prices.periods : [];
   const { identities, accountAssumptions } = accountScope(snapshot.rows, options.assumeSingleAccount);
