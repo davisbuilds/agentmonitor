@@ -130,7 +130,8 @@ poll uses `/usr/bin/security` to read the existing `Claude Code-credentials`
 Keychain item. It sends a valid Claude plan access token as bearer
 authentication to `GET https://api.anthropic.com/api/oauth/usage`. The request
 consumes no inference quota. AgentMonitor reads the credential without modifying
-the Keychain, refreshing the token, or storing or logging credential fields.
+the Keychain, refreshing the token, or storing or logging credential fields;
+it stores only the plan derived from them ([Quota history](#quota-history)).
 It records a sanitized failure if the credential is missing, expired, or lacks a
 supported plan (Pro, Max, Team, or Enterprise).
 
@@ -173,7 +174,14 @@ or plan identity, so alternating `antigravity-cli-usage` polls and
 `antigravity-statusline` pushes share canonical bucket labels and carry recent
 statusline account/plan identity across bounded intervals to preserve
 continuity; when no statusline identity was observed, account changes remain
-unknown. No credentials or broad native response envelopes are stored. Legacy
+unknown. The Claude OAuth poll records the plan from Claude Code's sign-in:
+the subscription type, narrowed to the stored rate-limit tier when that tier
+names it (`max_5x`, `max_20x`); a missing or malformed tier records the
+subscription type alone. `claude-statusline` pushes carry the plan the poll
+last observed for up to 24 hours, so Claude history no longer alternates
+between a plan and none; a change of Claude source still starts a separate
+interval. Claude history written before plan recording has no plan and is not
+backfilled. No credentials or broad native response envelopes are stored. Legacy
 `provider_quotas` windows and `provider_quota_samples` remain supported; future
 legacy samples also preserve all changes and collection gaps. Existing history
 is neither rewritten nor backfilled with inferred continuity. New history will

@@ -135,14 +135,23 @@ export function readProviderQuotaBuckets(db: Database.Database, provider: Provid
 }
 
 const ANTIGRAVITY_COMPANION_SOURCES = new Set(['antigravity-statusline', 'antigravity-cli-usage']);
-const ANTIGRAVITY_IDENTITY_CARRY_MS = 24 * 60 * 60_000;
+const CLAUDE_COMPANION_SOURCES = new Set(['claude-oauth-usage', 'claude-statusline']);
+const COMPANION_IDENTITY_CARRY_MS = 24 * 60 * 60_000;
 
 function readCollectionState(db: Database.Database, provider: ProviderName): CollectionState | undefined {
   return db.prepare('SELECT * FROM provider_quota_collection_state WHERE provider = ?')
     .get(provider) as CollectionState | undefined;
 }
 
-function resolveAntigravityCarry(
+function carryAnchor(previous: CollectionState, observedAt: string): string | null {
+  const anchorIso = previous.identity_observed_at ?? previous.observed_at;
+  const anchorMs = Date.parse(anchorIso);
+  const observedAtMs = Date.parse(observedAt);
+  return Number.isFinite(anchorMs) && Number.isFinite(observedAtMs)
+    && observedAtMs >= anchorMs && observedAtMs - anchorMs <= COMPANION_IDENTITY_CARRY_MS ? anchorIso : null;
+}
+
+function resolveIdentityCarry(
   input: ProviderQuotaSnapshotInput,
   previous: CollectionState | undefined,
   observedAt: string,
@@ -156,6 +165,14 @@ function resolveAntigravityCarry(
       plan: explicitPlan ?? previous?.plan_type ?? null,
       identityObservedAt: explicitAccount !== null ? observedAt : (previous?.identity_observed_at ?? null),
     };
+  }
+  if (input.provider === 'claude') {
+    if (explicitPlan !== null) return { account: explicitAccount, plan: explicitPlan, identityObservedAt: observedAt };
+    const anchor = input.source === 'claude-statusline' && previous?.plan_type
+      && CLAUDE_COMPANION_SOURCES.has(previous.source ?? '') ? carryAnchor(previous, observedAt) : null;
+    return anchor && previous
+      ? { account: explicitAccount, plan: previous.plan_type, identityObservedAt: anchor }
+      : { account: explicitAccount, plan: null, identityObservedAt: explicitAccount !== null ? observedAt : null };
   }
   if (input.provider !== 'antigravity') {
     return {
@@ -175,18 +192,10 @@ function resolveAntigravityCarry(
     || !ANTIGRAVITY_COMPANION_SOURCES.has(previous.source ?? '')) {
     return { account: null, plan: explicitPlan, identityObservedAt: null };
   }
-  const anchorIso = previous.identity_observed_at ?? previous.observed_at;
-  const anchorMs = Date.parse(anchorIso);
-  const observedAtMs = Date.parse(observedAt);
-  if (Number.isFinite(anchorMs) && Number.isFinite(observedAtMs)
-    && observedAtMs >= anchorMs && observedAtMs - anchorMs <= ANTIGRAVITY_IDENTITY_CARRY_MS) {
-    return {
-      account: previous.account_key,
-      plan: explicitPlan ?? previous.plan_type,
-      identityObservedAt: anchorIso,
-    };
-  }
-  return { account: null, plan: explicitPlan, identityObservedAt: null };
+  const anchor = carryAnchor(previous, observedAt);
+  return anchor
+    ? { account: previous.account_key, plan: explicitPlan ?? previous.plan_type, identityObservedAt: anchor }
+    : { account: null, plan: explicitPlan, identityObservedAt: null };
 }
 
 export function resolveProviderQuotaPlanType(
@@ -196,7 +205,7 @@ export function resolveProviderQuotaPlanType(
   status: CollectionStatus,
 ): string | null {
   const previous = readCollectionState(db, input.provider);
-  return resolveAntigravityCarry(input, previous, observedAt, status).plan;
+  return resolveIdentityCarry(input, previous, observedAt, status).plan;
 }
 
 export function recordQuotaObservation(
@@ -211,7 +220,7 @@ export function recordQuotaObservation(
   const previous = readCollectionState(db, input.provider);
   const inputSource = boundedText(input.source ?? (status !== 'available' ? previous?.source : null), 128);
   const sourceVersion = boundedText(input.source_version ?? (status !== 'available' ? previous?.source_version : null), 128);
-  const { account, plan, identityObservedAt } = resolveAntigravityCarry(input, previous, observedAt, status);
+  const { account, plan, identityObservedAt } = resolveIdentityCarry(input, previous, observedAt, status);
   const sameAntigravityCompanion = input.provider === 'antigravity'
     && !!previous
     && ANTIGRAVITY_COMPANION_SOURCES.has(previous.source ?? '')

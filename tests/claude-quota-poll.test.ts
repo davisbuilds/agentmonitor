@@ -30,11 +30,15 @@ const usage = {
 const claude = () => getProviderQuotas().find(row => row.provider === 'claude')!;
 const sampleCount = () => getDb().prepare('SELECT COUNT(*) AS count FROM provider_quota_samples').get();
 
-function credentials(expiresAt: number, subscriptionType = 'max', accessToken = marker) {
+function credentials(expiresAt: number, subscriptionType = 'max', accessToken = marker, rateLimitTier?: unknown) {
   process.env.TEST_CLAUDE_KEYCHAIN_PAYLOAD = JSON.stringify({
-    claudeAiOauth: { accessToken, expiresAt, subscriptionType },
+    claudeAiOauth: { accessToken, expiresAt, subscriptionType, rateLimitTier, refreshToken: `refresh-${marker}`, scopes: [marker] },
   });
 }
+const historyPlans = () => getDb().prepare('SELECT source, plan_type, observation_count, start_reason, end_reason FROM provider_quota_bucket_history WHERE bucket_id = ? ORDER BY id')
+  .all('primary') as Array<{ source: string; plan_type: string | null; observation_count: number; start_reason: string; end_reason: string | null }>;
+const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+const samplePlans = () => getDb().prepare('SELECT plan_type FROM provider_quota_samples ORDER BY id').pluck().all();
 
 let requests: Array<{ url?: string; method?: string; beta?: string | string[]; contentType?: string; userAgent?: string; authenticated: boolean }>;
 let respond: (req: IncomingMessage, res: ServerResponse) => void;
@@ -96,7 +100,8 @@ printf '%s' "$TEST_CLAUDE_KEYCHAIN_PAYLOAD"
 beforeEach(() => {
   const db = getDb();
   assert.equal(fs.realpathSync(db.name), fs.realpathSync(dbPath));
-  db.exec('DELETE FROM provider_quotas; DELETE FROM provider_quota_samples;');
+  db.exec(`DELETE FROM provider_quotas; DELETE FROM provider_quota_samples;
+    DELETE FROM provider_quota_bucket_history; DELETE FROM provider_quota_collection_state;`);
   delete process.env.TEST_CLAUDE_KEYCHAIN_FAILURE;
   credentials(Date.now() + 60_000);
   requests = [];
@@ -136,6 +141,73 @@ test('Claude OAuth usage writes both plan windows and a history sample', async (
 
   await postStatusline();
   assert.equal(claude().source, 'claude-statusline');
+});
+
+test('Claude OAuth usage records the subscription plan, narrowed by a rate-limit tier that names it', async () => {
+  for (const [subscriptionType, tier, expected] of [
+    ['max', 'default_claude_max_5x', 'max_5x'],
+    ['max', 'default_claude_max_20x', 'max_20x'],
+    ['max', undefined, 'max'],
+    ['pro', 'default_claude_ai', 'pro'],
+    ['pro', 'default_claude_pro', 'pro'],
+    ['team', 'team_premium', 'team_premium'],
+  ] as const) {
+    credentials(Date.now() + 60_000, subscriptionType, marker, tier);
+    await poll();
+    assert.equal(claude().status, 'available', lastPoll);
+    assert.equal(claude().plan_type, expected, `${subscriptionType} ${tier}`);
+    assert.equal(historyPlans().at(-1)?.plan_type, expected);
+    assert.equal(samplePlans().at(-1), expected);
+  }
+});
+
+test('a token-like, oversized or malformed rate-limit tier records the subscription type alone', async () => {
+  for (const tier of [
+    `sk-ant-oat01-${marker}`,
+    `default_claude_max_${'a'.repeat(400)}`,
+    `max_${'0123456789abcdef'.repeat(2)}`,
+    'default_claude_MAX_5x',
+    'default_claude_max_5x\n',
+    'max__5x',
+    42,
+    { tier: 'max_5x' },
+  ]) {
+    credentials(Date.now() + 60_000, 'max', marker, tier);
+    await poll();
+    assert.equal(claude().status, 'available', lastPoll);
+    assert.equal(claude().plan_type, 'max', JSON.stringify(tier));
+  }
+  assert.deepEqual(new Set(historyPlans().map(row => row.plan_type)), new Set(['max']));
+  const files = fs.readdirSync(tempDir).filter(name => name.startsWith(path.basename(dbPath)));
+  for (const file of files) {
+    assert.equal(fs.readFileSync(path.join(tempDir, file)).includes(marker), false, `credential field in ${file}`);
+  }
+});
+
+test('statusline readings carry the plan the OAuth poll last observed, and only a plan change starts a new interval', async () => {
+  credentials(Date.now() + 60_000, 'max', marker, 'default_claude_max_5x');
+  await poll();
+  await poll();
+  await postStatusline();
+  assert.equal(claude().source, 'claude-statusline');
+  assert.equal(claude().plan_type, 'max_5x');
+  await postStatusline();
+  await tick();
+  await poll();
+
+  credentials(Date.now() + 60_000, 'max', marker, 'default_claude_max_20x');
+  await poll();
+  await postStatusline();
+  assert.equal(claude().plan_type, 'max_20x');
+
+  assert.deepEqual(historyPlans(), [
+    { source: 'claude-oauth-usage', plan_type: 'max_5x', observation_count: 2, start_reason: 'initial', end_reason: 'context_changed' },
+    { source: 'claude-statusline', plan_type: 'max_5x', observation_count: 2, start_reason: 'context_changed', end_reason: 'context_changed' },
+    { source: 'claude-oauth-usage', plan_type: 'max_5x', observation_count: 1, start_reason: 'context_changed', end_reason: 'context_changed' },
+    { source: 'claude-oauth-usage', plan_type: 'max_20x', observation_count: 1, start_reason: 'context_changed', end_reason: 'context_changed' },
+    { source: 'claude-statusline', plan_type: 'max_20x', observation_count: 1, start_reason: 'context_changed', end_reason: null },
+  ]);
+  assert.deepEqual(samplePlans(), ['max_5x', 'max_5x', 'max_5x', 'max_20x', 'max_20x']);
 });
 
 test('an exhausted window above 100 percent is kept at 100 instead of being dropped', async () => {
