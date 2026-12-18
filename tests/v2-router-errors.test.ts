@@ -105,6 +105,7 @@ test('v2 router returns scoped 500 errors when the backing database is unavailab
     ['/api/v2/usage/models', 'Failed to get usage by model'],
     ['/api/v2/usage/agents', 'Failed to get usage by agent'],
     ['/api/v2/usage/top-sessions', 'Failed to get top usage sessions'],
+    ['/api/v2/usage/plan-value', 'Failed to get plan value'],
     ['/api/v2/insights', 'Failed to list insights'],
     ['/api/v2/insights/1', 'Failed to get insight'],
     ['/api/v2/insights/1', 'Failed to delete insight'],

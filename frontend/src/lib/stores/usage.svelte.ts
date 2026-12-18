@@ -1,6 +1,8 @@
 import {
   fetchUsageOverview,
   fetchUsageFacets,
+  fetchUsagePlanValue,
+  type UsagePlanValue,
   type UsageSummary,
   type UsageCoverage,
   type UsageDailyPoint,
@@ -42,6 +44,9 @@ type FiltersSnapshot = {
 
 class UsageStore {
   private readonly overviewRequests = latestRequest();
+  private readonly planValueRequests = latestRequest();
+  private planValueController: AbortController | null = null;
+  private planValueSlice: string | null = null;
   private overviewController: AbortController | null = null;
   private overviewSlice = $state<string | null>(null);
   private initialized = false;
@@ -74,6 +79,10 @@ class UsageStore {
   priorCosts = $state<UsagePriorCosts | null>(null);
 
   coverage = $state<UsageCoverage | null>(null);
+
+  planValue = $state<UsagePlanValue | null>(null);
+  planValueLoading = $state(false);
+  planValueError = $state<string | null>(null);
 
   loading = $state<Record<PanelKey, boolean>>({
     summary: false,
@@ -156,7 +165,7 @@ class UsageStore {
       this.initialized = true;
     }
 
-    await this.fetchAll();
+    await Promise.all([this.fetchAll(), this.fetchPlanValue(true)]);
   }
 
   dispose(): void {
@@ -166,6 +175,7 @@ class UsageStore {
     }
     this.overviewController?.abort();
     this.filterOptionsController?.abort();
+    this.planValueController?.abort();
   }
 
   /**
@@ -223,6 +233,35 @@ class UsageStore {
 
 
 
+
+  /** Plan value reads only the date range; other filters leave it as it is unless `force`. */
+  async fetchPlanValue(force = false): Promise<void> {
+    const params = { date_from: this.from, date_to: this.to };
+    const slice = JSON.stringify(params);
+    if (!force && slice === this.planValueSlice && (this.planValue || this.planValueLoading)) return;
+    const isCurrent = this.planValueRequests.begin();
+    this.planValueController?.abort();
+    const controller = new AbortController();
+    this.planValueController = controller;
+    if (slice !== this.planValueSlice) this.planValue = null;
+    this.planValueSlice = slice;
+    this.planValueLoading = true;
+    this.planValueError = null;
+    try {
+      const result = await fetchUsagePlanValue(params, { signal: controller.signal });
+      if (!isCurrent() || controller.signal.aborted) return;
+      this.planValue = result;
+    } catch (err) {
+      if (!isCurrent() || isAbortError(err)) return;
+      console.error('Failed to load plan value:', err);
+      this.planValueError = 'Failed to load plan value.';
+    } finally {
+      if (isCurrent()) {
+        this.planValueController = null;
+        this.planValueLoading = false;
+      }
+    }
+  }
 
   // WHY: Let shared filter subscribers reload so these callers cannot start a duplicate request.
   async setDateRange(from: string, to: string): Promise<void> {
@@ -290,6 +329,7 @@ class UsageStore {
     await Promise.all([
       this.fetchFilterOptions(),
       this.fetchAll(),
+      this.fetchPlanValue(),
     ]);
   }
 

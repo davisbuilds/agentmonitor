@@ -179,6 +179,7 @@ const COMMANDS_NEEDING_A_STORE: string[][] = [
   ['usage', 'daily'],
   ['usage', 'statusline'],
   ['usage', 'budgets'],
+  ['usage', 'plan-value'],
   ['usage', 'tier-feedback'],
   ['analytics', 'overview'],
   ['analytics', 'outcome-comparison'],

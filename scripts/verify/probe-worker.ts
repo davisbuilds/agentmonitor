@@ -42,7 +42,7 @@ import { once } from 'node:events';
 import Database from 'better-sqlite3';
 import { openReadOnly } from './readonly.js';
 import { analyzeQuotaDatabase } from './quota-analysis.js';
-import { analyzePlanYield, HARNESS_BY_PROVIDER, type UsageEvent } from './plan-yield.js';
+import { analyzePlanYield, HARNESS_BY_PROVIDER, type UsageEvent } from '../../src/usage/plan-yield.js';
 import { loadPlanPrices } from '../../src/usage/plan-prices.js';
 import { createCandidateIndex } from './candidate-index.js';
 import { planFlags } from './plan-flags.js';

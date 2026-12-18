@@ -1,5 +1,7 @@
 import { formatTable, sanitizeTerminal } from '../output.js';
-import type { AnalyticsContext, AnalyticsOutcomeComparison, AnalyticsOverview, UsageFacets, UsageOverview } from '../../api/v2/types.js';
+import type {
+  AnalyticsContext, AnalyticsOutcomeComparison, AnalyticsOverview, UsageFacets, UsageOverview, UsagePlanValueResponse, UsagePlanValueStat,
+} from '../../api/v2/types.js';
 
 export function formatCurrency(value: number | null | undefined): string {
   return `$${(value ?? 0).toFixed(4)}`;
@@ -104,6 +106,54 @@ export function formatOutcomeComparison(report: AnalyticsOutcomeComparison): str
         ]),
       ]),
     );
+  }
+  return lines.join('\n');
+}
+
+function formatStat(stat: UsagePlanValueStat | null, format: (value: number) => string): string {
+  if (!stat) return '-';
+  return stat.min === stat.max ? `${format(stat.median)} (n=${stat.n})` : `${format(stat.median)} (${format(stat.min)}-${format(stat.max)}, n=${stat.n})`;
+}
+
+function formatShare(value: number | null): string {
+  return value === null ? '-' : `${Math.round(value * 100)}%`;
+}
+
+function formatWindow(minutes: number | null): string {
+  if (minutes === null) return '-';
+  return minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+}
+
+export function formatUsagePlanValue(report: UsagePlanValueResponse): string {
+  const dollars = (value: number) => `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const lines = [`Plan value: quota cycles overlapping ${report.range.date_from} to ${report.range.date_to}`];
+  if (report.history.first_sampled_at === null) {
+    lines.push('No quota history recorded yet. It is collected while AgentMonitor runs with provider quota collection on.');
+  } else if (report.summaries.length === 0) {
+    lines.push(`No quota cycles with movement in this range (history from ${report.history.first_sampled_at} to ${report.history.last_observed_at}).`);
+  }
+  if (!report.plan_prices.present) lines.push(`No plan price file at ${sanitizeTerminal(report.plan_prices.path)}: no price multiples.`);
+  else if (!report.plan_prices.valid) lines.push(`Plan price file is invalid: ${sanitizeTerminal(report.plan_prices.errors.join('; '))}`);
+  for (const account of report.accounts) {
+    if (account.reason) lines.push(`${sanitizeTerminal(account.provider)}: ${sanitizeTerminal(account.reason)}`);
+  }
+  if (report.summaries.length > 0) {
+    lines.push(formatTable([
+      ['PROVIDER', 'POOL', 'WINDOW', 'PLAN', 'CYCLES', 'USD/100%', 'EXPLAINED USD/100%', 'UNEXPLAINED', 'OBSERVED', 'PRICE MULTIPLE'],
+      ...report.summaries.map(summary => [
+        sanitizeTerminal(summary.provider),
+        sanitizeTerminal(summary.bucket_id),
+        formatWindow(summary.window_minutes),
+        sanitizeTerminal(summary.plan ?? summary.plan_state.replaceAll('_', ' ')),
+        `${summary.included_cycles}/${summary.cycles}${summary.open_cycles ? ` (${summary.open_cycles} open)` : ''}`,
+        formatStat(summary.api_usd_per_100_percent, dollars),
+        formatStat(summary.api_usd_per_100_percent_explained, dollars),
+        formatShare(summary.unexplained_share),
+        formatStat(summary.observed_fraction, value => `${Math.round(value * 100)}%`),
+        formatStat(summary.price_multiple, value => `${value.toFixed(2)}x`),
+      ]),
+    ]));
+    lines.push('Medians with (min-max, n) across included cycles. API-rate dollars per 100% of a window are lower estimates when other machines or apps used the account; see --json for definitions, limits and per-cycle rows.');
   }
   return lines.join('\n');
 }

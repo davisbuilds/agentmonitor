@@ -6,6 +6,7 @@ import test, { after, before } from 'node:test';
 
 import type { closeDb as closeDbType, getDb as getDbType } from '../src/db/connection.js';
 import type * as V2Queries from '../src/db/v2-queries.js';
+import type * as PlanValue from '../src/usage/plan-value.js';
 
 // WHY: An agent-led seek can visit the agent’s full history to apply a narrow window. The covering
 // window index avoids those lookups.
@@ -14,6 +15,7 @@ let tempDir = '';
 let closeDb: typeof closeDbType;
 let getDb: typeof getDbType;
 let queries: typeof V2Queries;
+let planValue: typeof PlanValue;
 
 before(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-usage-agent-window-'));
@@ -24,6 +26,7 @@ before(async () => {
   getDb = dbModule.getDb;
   schema.initSchema();
   queries = await import('../src/db/v2-queries.js');
+  planValue = await import('../src/usage/plan-value.js');
   assert.equal(getDb().name, path.join(tempDir, 'plans.db'));
   const insert = getDb().prepare(`
     INSERT INTO events (event_id, session_id, agent_type, event_type, model, tokens_in, tokens_out, cost_usd, created_at, source)
@@ -56,6 +59,13 @@ for (const agent of ['codex', 'claude_code']) {
     }
   });
 }
+
+test('the plan value usage read seeks its date window in the covering index, not each harness\'s history', () => {
+  const statement = planValue.planValueUsageStatement('2026-08-01T00:00:00.000Z', '2026-09-30T00:00:00.000Z');
+  const detail = plan(statement);
+  assert.match(detail, /SEARCH e USING COVERING INDEX idx_events_usage_covering \(<expr>>\? AND <expr><\?\)/, detail);
+  assert.ok((getDb().prepare(statement.sql).all(...statement.values) as unknown[]).length > 0);
+});
 
 test('an agent filter without a window keeps the agent index, which suits a rare agent', () => {
   for (const statement of [queries.usageRowsStatement({ agent: 'antigravity' }), queries.usageCostTotalStatement({ agent: 'antigravity' })]) {

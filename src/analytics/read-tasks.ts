@@ -35,6 +35,7 @@ import {
   type OutcomeComparisonQueryParams,
 } from '../db/v2-queries.js';
 import { getUsageBudgets } from '../usage/budgets.js';
+import { getUsagePlanValue, type PlanValueRange } from '../usage/plan-value.js';
 import { getUsageTierFeedback } from '../usage/tier-feedback.js';
 import type { AnalyticsParams } from '../api/v2/types.js';
 import { getDb } from '../db/connection.js';
@@ -86,6 +87,7 @@ export const READ_TASKS = {
   'usage.agents': (params: AnalyticsParams) => withUsageCoverage(params, getUsageAgents),
   'usage.topSessions': (params: AnalyticsParams) => withUsageCoverage(params, getUsageTopSessions),
   'usage.budgets': () => getUsageBudgets(),
+  'usage.planValue': (range: PlanValueRange) => getUsagePlanValue(range),
   'usage.tierFeedback': (params: AnalyticsParams) => getUsageTierFeedback(params),
 };
 

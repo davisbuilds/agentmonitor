@@ -589,6 +589,25 @@ Monitor's today and 30-day figures.
   aggregate warehouse export is the exception and keeps UTC days.
 - Usage responses disclose when matching events lack token or cost data.
 
+Plan value, at the foot of the page, shows what each subscription quota window
+yielded: this machine's usage in the window at API rates, per 100% of the
+provider's own quota meter, per provider, pool and plan. Every median carries its
+range and the number of windows behind it, beside the windows counted of those
+seen, the observed fraction and the unexplained share: meter movement with no
+local usage at the time, from other machines, cloud tasks or chat apps, which
+makes the figures lower estimates. "Local only" divides by explained movement
+instead. Each row opens its windows; open windows and plan changes are marked,
+and a window that straddles a plan change is listed but not counted. With a
+[plan price file](plan-prices.md) it adds the multiple of the weekly plan price
+for 7-day windows; without one, the section says how to add it. It reads only
+the date range, never the project, agent or model filters, because quota is
+account-wide. Each provider is treated as one account unless two accounts are
+observed for it, and then it is left out with the reason shown; the section
+names the providers that rest on that assumption. Per-model yield is not
+estimated: one meter movement per window cannot separate models. Served by
+`GET /api/v2/usage/plan-value` and `amon usage plan-value`; the
+[plan value design](../design/2026-12-18-plan-value-design.md) records the join.
+
 Read-only budgets use an optional local JSON configuration and report alert state
 without blocking agents or hooks. See [usage-budgets.md](usage-budgets.md).
 

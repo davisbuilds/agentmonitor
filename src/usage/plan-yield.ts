@@ -1,22 +1,27 @@
 import type Database from 'better-sqlite3';
-import type { ProviderName } from '../../src/db/queries.js';
-import { periodsOverlapping, planKey, weeklyPriceUsd, type PlanPriceConfig, type PlanPricePeriod } from '../../src/usage/plan-prices.js';
+import type { ProviderName } from '../db/queries.js';
+import { periodsOverlapping, planKey, weeklyPriceUsd, type PlanPriceConfig, type PlanPricePeriod } from './plan-prices.js';
 import {
   accountLabels, accountScope, freshness, points, poolRows, readBucketHistory, segmentBlockers, segmentRows, time,
   type BucketRow, type Point, type Segment,
-} from './quota-analysis.js';
+} from './quota-segments.js';
 
 export interface UsageEvent {
   timestamp: string; agent_type: string; model: string; cost_usd: number;
   tokens_in: number; tokens_out: number; cache_read_tokens: number; cache_write_tokens: number;
 }
 
-export interface PlanYieldOptions { assumeSingleAccount?: ProviderName[]; prices?: PlanPriceConfig | null }
+export interface PlanYieldOptions {
+  assumeSingleAccount?: ProviderName[];
+  prices?: PlanPriceConfig | null;
+  /** Keep only cycles whose window overlaps [from, to), epoch milliseconds. */
+  range?: { from: number; to: number };
+}
 
 export const HARNESS_BY_PROVIDER: Record<string, string> = { claude: 'claude_code', codex: 'codex', antigravity: 'antigravity' };
-export const RESET_TOLERANCE_MS = 60_000;
-export const USAGE_LAG_MS = 5 * 60_000;
-export const MINIMUM_MOVEMENT_POINTS = 5;
+const RESET_TOLERANCE_MS = 60_000;
+const USAGE_LAG_MS = 5 * 60_000;
+const MINIMUM_MOVEMENT_POINTS = 5;
 const WEEK_MINUTES = 7 * 24 * 60;
 const HANDOFF_REASONS = new Set(['source_changed', 'source_version_changed', 'resets_at_changed', 'reset_raw_changed', 'context_changed']);
 const SUMMARIZED_STATES = new Set(['single', 'unknown']);
@@ -24,7 +29,7 @@ const SUMMARIZED_STATES = new Set(['single', 'unknown']);
 type PoolModels = 'all' | 'gemini' | 'non_gemini' | 'unknown';
 const GEMINI_MODEL = /gemini/i;
 
-export function poolModels(provider: string, bucketId: string): PoolModels {
+function poolModels(provider: string, bucketId: string): PoolModels {
   if (provider !== 'antigravity') return 'all';
   if (bucketId.startsWith('gemini-')) return 'gemini';
   if (bucketId.startsWith('3p-')) return 'non_gemini';
@@ -250,7 +255,7 @@ function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[]
     decreases: { count: decreases, largest_points: largest },
     usage: spent,
     api_usd_per_100_percent: yieldAll, api_usd_per_100_percent_explained: yieldExplained,
-    yield_blocker: scope === 'unknown' ? 'pool_models_unknown' : yieldAll === null ? 'movement_below_minimum' : null,
+    yield_blocker: scope === 'unknown' ? 'pool_models_unknown' as const : yieldAll === null ? 'movement_below_minimum' as const : null,
     price: pricePeriod && weekly !== null ? { monthly_usd: pricePeriod.monthly_usd, weekly_usd: round(weekly), multiple: multiple(yieldAll), multiple_explained: multiple(yieldExplained) } : null,
     in_summary: SUMMARIZED_STATES.has(state) && yieldAll !== null,
   };
@@ -258,11 +263,16 @@ function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[]
 
 type Cycle = ReturnType<typeof analyzeCycle>;
 
+/** The summary a cycle belongs to: provider, pool, window, account and plan. */
+export function summaryKey(cycle: Pick<Cycle, 'provider' | 'bucket_id' | 'window_minutes' | 'account' | 'plan' | 'plan_state'>): string {
+  const plan = cycle.plan_state === 'single' && cycle.plan ? planKey(cycle.plan) : null;
+  return JSON.stringify([cycle.provider, cycle.bucket_id, cycle.window_minutes, cycle.account, plan, plan ? 'single' : cycle.plan_state]);
+}
+
 function summarize(cycles: Cycle[]) {
   const groups = new Map<string, Cycle[]>();
   for (const cycle of cycles) {
-    const plan = cycle.plan_state === 'single' && cycle.plan ? planKey(cycle.plan) : null;
-    const key = JSON.stringify([cycle.provider, cycle.bucket_id, cycle.window_minutes, cycle.account, plan, plan ? 'single' : cycle.plan_state]);
+    const key = summaryKey(cycle);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(cycle);
   }
@@ -298,15 +308,26 @@ function summarize(cycles: Cycle[]) {
 }
 
 /**
- * Join provider quota history with the store's usage events per quota cycle.
- * `usage` holds the store's usage rows for the harnesses in HARNESS_BY_PROVIDER;
- * `prices` is the parsed plan price file, or null when none is configured.
+ * Join provider quota history with the store's usage events per quota cycle,
+ * reading the whole history. `usage` holds the store's usage rows for the
+ * harnesses in HARNESS_BY_PROVIDER; `prices` is the parsed plan price file, or
+ * null when none is configured.
  */
 export function analyzePlanYield(db: Database.Database, usage: UsageEvent[], now = Date.now(), options: PlanYieldOptions = {}) {
   const snapshot = db.transaction(() => {
     const present = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'provider_quota_bucket_history'").get();
     return { present, rows: present ? readBucketHistory(db) : [] };
   }).deferred();
+  return analyzePlanYieldRows(snapshot, usage, now, options);
+}
+
+export type PlanYieldReport = ReturnType<typeof analyzePlanYieldRows>;
+
+/**
+ * The same join over history rows the caller read, in insertion order.
+ * `present` says whether the history table exists.
+ */
+export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketRow[] }, usage: UsageEvent[], now = Date.now(), options: PlanYieldOptions = {}) {
   const prices = options.prices ?? null;
   const periods = prices?.valid ? prices.periods : [];
   const { identities, accountAssumptions } = accountScope(snapshot.rows, options.assumeSingleAccount);
@@ -325,13 +346,15 @@ export function analyzePlanYield(db: Database.Database, usage: UsageEvent[], now
       if (cycle) cycle.runs.push(run);
       else grouped.push({ account, window, reset, runs: [run] });
     }
-    const active = grouped.filter(entry => entry.runs.some(run => run.points.some(point => point.used > 0)));
+    const range = options.range;
+    const inRange = range ? grouped.filter(entry => entry.reset > range.from && entry.reset - (entry.window ?? 0) * 60_000 < range.to) : grouped;
+    const active = inRange.filter(entry => entry.runs.some(run => run.points.some(point => point.used > 0)));
     const cycles = active.map(entry => analyzeCycle(entry.runs, index, periods, labels.get(entry.account ?? '') ?? null, now))
       .sort((a, b) => a.resets_at.localeCompare(b.resets_at));
     return {
       provider: pool[0].provider, bucket_id: pool[0].bucket_id, usage_models: poolModels(pool[0].provider, pool[0].bucket_id), segments: segments.length,
       eligible_segments: runs.reduce((sum, run) => sum + run.segments.length, 0), excluded_segments: excluded,
-      runs: runs.length, idle_cycles: grouped.length - active.length, cycles,
+      runs: runs.length, idle_cycles: inRange.length - active.length, cycles,
     };
   });
   const cycles = pools.flatMap(pool => pool.cycles);
