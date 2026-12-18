@@ -1951,6 +1951,13 @@ not count. New copies are logged on stderr. After the sweep, check
 `/api/health`, the migrated data, and the re-parsed sessions, then delete
 `rollback.db`.
 
+When several changes that raise a parser version are merging together, upgrade the
+running service once, after the last of them. Each upgrade in between copies the
+whole store again and re-parses every affected session. If you do upgrade in
+between, let the sweep finish and delete its copy before the next upgrade: a
+second parser upgrade that starts during an unfinished sweep replaces the copy
+that sweep took.
+
 A schema upgrade that takes a rollback copy (v33, v35, v38 and v39) keeps an
 existing `rollback.db` when it is the copy of a parser upgrade that stopped
 partway, by the resuming rule above with every harness and both parser phases
