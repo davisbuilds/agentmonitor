@@ -5,6 +5,7 @@ import { resolveDbPath } from './db-path.js';
 import { resolveAntigravityDir, resolveClaudeDir } from './history-roots.js';
 import { isAgentMonitorPackageManifest } from './cli/package.js';
 import { resolveReportingTimeZone } from './util/time-zone.js';
+import { DEFAULT_PLAN_PRICES_PATH } from './usage/plan-prices.js';
 
 type EnvMap = NodeJS.ProcessEnv;
 
@@ -89,6 +90,7 @@ interface InsightsConfig {
 
 interface UsageConfig {
   budgetsPath: string;
+  planPricesPath: string;
   findingsThresholdsPath: string;
 }
 
@@ -286,6 +288,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
     skillCatalogDirs: parseSkillCatalogDirs(env, cwd),
     usage: {
       budgetsPath: env.AGENTMONITOR_USAGE_BUDGETS_PATH?.trim() || './config/budgets.json',
+      planPricesPath: env.AGENTMONITOR_PLAN_PRICES_PATH?.trim() || DEFAULT_PLAN_PRICES_PATH,
       findingsThresholdsPath: env.AGENTMONITOR_TRACE_QUALITY_FINDINGS_PATH?.trim()
         || './config/trace-quality-findings.json',
     } satisfies UsageConfig,

@@ -328,6 +328,55 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  await t.test('plan yield joins one quota cycle with the store\'s usage and declared price without changing its source', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verification-plan-yield-'));
+    try {
+      const source = path.join(dir, 'plan-yield.db');
+      fs.copyFileSync(fixture, source);
+      const writer = new Database(source);
+      assert.equal(fs.realpathSync(writer.name), fs.realpathSync(source));
+      writer.exec("DELETE FROM provider_quota_bucket_history; DELETE FROM events WHERE agent_type = 'codex';");
+      const insert = writer.prepare(`INSERT INTO provider_quota_bucket_history
+        (provider, bucket_id, source, source_version, account_key, plan_type, used_percent, resets_at, reset_raw, window_minutes,
+         disabled, sampled_at, observed_until, observation_count, max_gap_ms, start_reason, end_reason)
+        VALUES ('codex', 'weekly', ?, '1', ?, NULL, ?, ?, ?, 10080, 0, ?, ?, 1, 0, ?, ?)`);
+      const account = 'e'.repeat(64);
+      const reset = (ms: number) => new Date(Date.parse('2026-11-30T00:00:00Z') + ms).toISOString();
+      insert.run('fixture-a', account, 10, reset(0), JSON.stringify(reset(0)), '2026-11-24T00:00:00Z', '2026-11-24T01:00:00Z', 'initial', 'context_changed');
+      insert.run('fixture-b', account, 9, reset(700), JSON.stringify(reset(700)), '2026-11-24T01:05:00Z', '2026-11-24T01:06:00Z', 'context_changed', 'context_changed');
+      insert.run('fixture-a', account, 30, reset(0), JSON.stringify(reset(0)), '2026-11-24T01:10:00Z', '2026-11-24T02:00:00Z', 'context_changed', null);
+      const event = writer.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, cost_usd, tokens_in, tokens_out, client_timestamp, created_at, source)
+        VALUES ('plan-yield-fixture', 'codex', 'llm_response', ?, ?, 100, 10, ?, ?, 'import')`);
+      event.run('fixture-model-a', 6, '2026-11-24T00:30:00.000Z', '2026-11-24 00:30:00');
+      event.run('fixture-model-b', 18, '2026-11-24T01:30:00.000Z', '2026-11-24 01:30:00');
+      event.run('fixture-model-b', 50, '2026-11-24T05:00:00.000Z', '2026-11-24 05:00:00');
+      writer.close();
+      const prices = path.join(dir, 'plan-prices.json');
+      fs.writeFileSync(prices, JSON.stringify({ plans: [{ provider: 'codex', plan: 'Fixture Plan', monthly_usd: 52, effective_from: '2026-11-01' }] }));
+      const before = digest(source);
+      const result = await probe('plan-yield', { db: source, planPrices: prices });
+      assert.equal(result.status, 'observed', result.errors.join(' '));
+      const measurements = result.measurements as {
+        pools: Array<{ cycles: Array<{ runs: number; movement_points: number; usage: { api_usd: number; models: Array<{ model: string }> };
+          api_usd_per_100_percent: number; plan: string; plan_source: string; price: { weekly_usd: number; multiple: number } }> }>;
+        summaries: Array<{ api_usd_per_100_percent: { n: number; median: number } }>;
+      };
+      const [cycle] = measurements.pools[0].cycles;
+      assert.equal(measurements.pools[0].cycles.length, 1);
+      assert.equal(cycle.runs, 1);
+      assert.equal(cycle.movement_points, 20);
+      assert.equal(cycle.usage.api_usd, 24, 'usage after the observed span is not counted');
+      assert.deepEqual(cycle.usage.models.map(model => model.model), ['fixture-model-b', 'fixture-model-a']);
+      assert.equal(cycle.api_usd_per_100_percent, 120);
+      assert.deepEqual([cycle.plan, cycle.plan_source, cycle.price.weekly_usd, cycle.price.multiple], ['Fixture Plan', 'declared', 12, 10]);
+      assert.deepEqual(measurements.summaries[0].api_usd_per_100_percent, { n: 1, median: 120, min: 120, max: 120 });
+      assert.equal(result.observations.plan_prices_source, 'flag');
+      assert.ok(result.limits.some(limit => /account-wide/.test(limit)));
+      assert.ok(!JSON.stringify(result.measurements).includes(account));
+      assert.equal(digest(source), before);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   await t.test('monitor-stats times the product statements, applies its filter, and leaves the file unchanged', async () => {
     const before = digest(fixture);
     const all = await probe('monitor-stats', { db: fixture });
@@ -1673,11 +1722,16 @@ test('quota forecast CLI scopes explicit assumptions and leaves its database unc
       assert.equal(series.current.models.persistence !== null, series.provider !== 'codex');
       assert.equal(series.segments[0].account, null);
     }
+    const yieldScope = invoke('probe', 'plan-yield', '--db', source, '--assume-single-account', 'claude', '--plan-prices', path.join(dir, 'absent.json'));
+    assert.equal(yieldScope.exit, 0, JSON.stringify(yieldScope.output.errors));
+    assert.deepEqual(yieldScope.output.observations.account_scope.assumed_providers, ['claude']);
+    assert.equal(yieldScope.output.observations.plan_prices.present, false);
     for (const args of [
       ['probe', 'quota-forecast', '--assume-single-account', 'invalid'],
       ['probe', 'health', '--assume-single-account', 'claude'],
       ['list', '--assume-single-account', 'claude'],
       ['probe', 'quota-forecast', '--assume-single-account'],
+      ['probe', 'quota-forecast', '--plan-prices', 'prices.json'],
     ]) {
       const rejected = invoke(...args);
       assert.equal(rejected.exit, 2);

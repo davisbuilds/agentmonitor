@@ -3,6 +3,8 @@ import test from 'node:test';
 import type { ProviderName } from '../src/db/queries.js';
 import Database from 'better-sqlite3';
 import { analyzeQuotaDatabase } from '../scripts/verify/quota-analysis.js';
+import { analyzePlanYield, type PlanYieldOptions, type UsageEvent } from '../scripts/verify/plan-yield.js';
+import type { PlanPriceConfig } from '../src/usage/plan-prices.js';
 
 const hour = 3_600_000;
 const reset = Date.parse('2026-12-17T00:00:00Z');
@@ -283,4 +285,197 @@ test('explicit assumptions permit paired backtests but retain all other eligibil
   const blocked = run(rows.map(row => ({ ...row, source: null })), reset + hour,
     { assumeSingleAccount: ['codex'] }).measurements.series[0];
   assert.equal(blocked.backtests.find(b => b.horizon_hours === 9)!.paired_segments, 0);
+});
+
+const cycleStart = Date.parse('2026-11-23T00:00:00Z');
+const round4 = (value: number) => Math.round(value * 10_000) / 10_000;
+const week = 7 * 24 * hour;
+const yieldRow = (h0: number, h1: number, used: number, fields: Partial<Reading> = {}): Reading => {
+  const resets = fields.resets_at ?? iso(cycleStart + week);
+  return { provider: 'claude', bucket_id: 'weekly', source: 'fixture-a', source_version: '1', account_key: account,
+    plan_type: null, used_percent: used, remaining_amount: null, resets_at: resets, reset_raw: JSON.stringify(resets), window_minutes: 10080,
+    disabled: 0, sampled_at: iso(cycleStart + h0 * hour), observed_until: iso(cycleStart + h1 * hour), observation_count: 1,
+    max_gap_ms: 0, start_reason: 'changed', end_reason: 'changed', ...fields, ...(fields.reset_raw ? {} : { reset_raw: JSON.stringify(resets) }) };
+};
+const spend = (h: number, cost: number, model = 'fixture-model-a', agent = 'claude_code', base = cycleStart): UsageEvent => ({
+  timestamp: iso(base + h * hour), agent_type: agent, model, cost_usd: cost, tokens_in: 100, tokens_out: 10, cache_read_tokens: 1000, cache_write_tokens: 50,
+});
+function planYield(rows: Reading[], usage: UsageEvent[], options: PlanYieldOptions = {}, at = cycleStart + 30 * 24 * hour) {
+  const db = fixture();
+  try {
+    for (const row of rows) add(db, row);
+    return analyzePlanYield(db, usage, at, options);
+  } finally { db.close(); }
+}
+const cyclesOf = (report: ReturnType<typeof analyzePlanYield>) => report.measurements.pools.flatMap(pool => pool.cycles);
+const handoff = (jitterMs: number) => [
+  yieldRow(0, 1, 10, { start_reason: 'initial', end_reason: 'context_changed' }),
+  yieldRow(1.05, 1.1, 9, { source: 'fixture-b', resets_at: iso(cycleStart + week + jitterMs), start_reason: 'context_changed', end_reason: 'context_changed' }),
+  yieldRow(1.15, 2, 20, { start_reason: 'context_changed' }),
+  yieldRow(2.05, 3, 30, { end_reason: null }),
+];
+const handoffSpend = [spend(0.5, 5), spend(1.5, 10, 'fixture-model-b'), spend(2.5, 5)];
+
+test('plan yield keeps one cycle across collectors whose reset timestamps differ slightly', () => {
+  const report = planYield(handoff(400), handoffSpend);
+  const cycles = cyclesOf(report);
+  assert.equal(cycles.length, 1);
+  const [cycle] = cycles;
+  assert.equal(cycle.runs, 1);
+  assert.deepEqual(cycle.sources, ['fixture-a', 'fixture-b']);
+  assert.equal(cycle.movement_points, 20, 'a lagging lower reading from the second collector adds nothing');
+  assert.equal(cycle.decreases.count, 1);
+  assert.equal(cycle.usage.api_usd, 20);
+  assert.equal(cycle.api_usd_per_100_percent, 100);
+  assert.equal(cycle.observed_fraction, round4(3 / 168));
+  assert.deepEqual(cycle.usage.tokens, { input: 300, output: 30, cache_read: 3000, cache_write: 150 });
+  assert.deepEqual(cycle.usage.models.map(model => [model.model, model.api_usd, model.cost_share]),
+    [['fixture-model-a', 10, 0.5], ['fixture-model-b', 10, 0.5]]);
+  assert.doesNotMatch(JSON.stringify(report), new RegExp(account));
+  const far = planYield(handoff(-2 * hour), handoffSpend);
+  assert.equal(cyclesOf(far).length, 2, 'a reset far outside the tolerance is another cycle');
+});
+
+test('plan yield never infers movement across gaps, failures, identity changes or late handoffs', () => {
+  for (const [name, change] of [
+    ['gap', { start_reason: 'gap' }], ['failure', { start_reason: 'failure' }], ['unavailable', { start_reason: 'unavailable' }],
+    ['late handoff', { sampled_at: iso(cycleStart + 1.5 * hour) }],
+  ] as const) {
+    const rows = handoff(0);
+    rows[2] = { ...rows[2], ...change };
+    const cycles = cyclesOf(planYield(rows, handoffSpend));
+    assert.equal(cycles.length, 1, name);
+    assert.equal(cycles[0].runs, 2, name);
+    assert.equal(cycles[0].movement_points, 10, name);
+  }
+  const switched = handoff(0).map((row, index) => index >= 2 ? { ...row, account_key: 'other-account' } : row);
+  const cycles = cyclesOf(planYield(switched, handoffSpend));
+  assert.equal(cycles.reduce((sum, cycle) => sum + cycle.movement_points, 0), 10);
+  assert.deepEqual(cycles.map(cycle => cycle.account), ['account-1', 'account-2']);
+});
+
+test('plan yield treats a decrease as a reset or correction, never negative consumption', () => {
+  const rows = [yieldRow(0, 1, 20, { start_reason: 'initial' }), yieldRow(1.1, 2, 30), yieldRow(2.1, 3, 10), yieldRow(3.1, 4, 35),
+    yieldRow(168.1, 169, 0, { resets_at: iso(cycleStart + 2 * week) }), yieldRow(169.1, 170, 12, { resets_at: iso(cycleStart + 2 * week), end_reason: null })];
+  const cycles = cyclesOf(planYield(rows, []));
+  assert.equal(cycles.length, 2);
+  assert.equal(cycles[0].movement_points, 15);
+  assert.deepEqual(cycles[0].decreases, { count: 1, largest_points: 20 });
+  assert.equal(cycles[1].movement_points, 12);
+  assert.equal(cycles[1].decreases.count, 0);
+});
+
+test('plan yield counts a run only above the level earlier runs of the cycle reached', () => {
+  const rows = [yieldRow(0, 1, 10, { start_reason: 'initial' }), yieldRow(1.1, 2, 40, { end_reason: 'gap' }),
+    yieldRow(3, 3.1, 5, { start_reason: 'gap' }), yieldRow(3.2, 4, 45, { end_reason: 'failure' }),
+    yieldRow(5, 5.1, 50, { start_reason: 'failure' }), yieldRow(5.2, 6, 60, { end_reason: null })];
+  const [cycle] = cyclesOf(planYield(rows, []));
+  assert.equal(cycle.runs, 3);
+  assert.equal(cycle.movement_points, 30 + 5 + 10, 'a stale low reading after a break cannot re-count movement');
+  assert.ok(cycle.movement_points <= cycle.peak_used_percent - cycle.first_used_percent!);
+});
+
+test('plan yield links an idle window whose reset slides into the cycle it anchors', () => {
+  const base = Date.parse('2026-11-23T10:00:00Z');
+  const at = (minutes: number) => iso(base + minutes * 60_000);
+  const idle = (minutes: number, used: number, reset: number, fields: Partial<Reading> = {}): Reading => ({
+    ...yieldRow(0, 0, used), provider: 'codex', bucket_id: 'primary', window_minutes: 300, sampled_at: at(minutes), observed_until: at(minutes + 4),
+    resets_at: iso(base + reset * 60_000), reset_raw: JSON.stringify(iso(base + reset * 60_000)), ...fields,
+  });
+  const rows = [idle(0, 0, 300, { start_reason: 'initial' }), idle(5, 0, 305), idle(10, 0, 310), idle(15, 4, 312), idle(20, 12, 312), idle(25, 20, 312, { end_reason: null })];
+  const cycles = cyclesOf(planYield(rows, [spend(17 / 60, 10, 'fixture-model-a', 'codex', base)]));
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].runs, 1);
+  assert.equal(cycles[0].movement_points, 20);
+});
+
+test('plan yield separates local and unexplained movement and defines both yields', () => {
+  const rows = [yieldRow(0, 1, 0, { start_reason: 'initial' }), yieldRow(1.1, 2, 10), yieldRow(2.1, 3, 25, { end_reason: null })];
+  const report = planYield(rows, [spend(1.05, 10)]);
+  const [cycle] = cyclesOf(report);
+  assert.equal(cycle.movement_points, 25);
+  assert.equal(cycle.unexplained_points, 15);
+  assert.equal(cycle.api_usd_per_100_percent, 40);
+  assert.equal(cycle.api_usd_per_100_percent_explained, 100);
+  const definitions = report.observations.definitions as Record<string, string>;
+  assert.match(definitions.unexplained_points, /no usage/);
+  assert.match(definitions.unexplained_points, /lower bound/);
+});
+
+test('plan yield summarizes cycles with count, median and range, never one bare number', () => {
+  const cycle = (index: number, used: number): Reading[] => {
+    const resets = iso(cycleStart + (index + 1) * week);
+    return [yieldRow(index * 168 + 1, index * 168 + 2, 0, { resets_at: resets, start_reason: 'gap' }),
+      yieldRow(index * 168 + 2.1, index * 168 + 3, used, { resets_at: resets })];
+  };
+  const rows = [...cycle(0, 10), ...cycle(1, 10), ...cycle(2, 10), ...cycle(3, 3)];
+  const usage = [spend(2.05, 10), spend(170.05, 20), spend(338.05, 40), spend(506.05, 40)];
+  const report = planYield(rows, usage);
+  const [summary] = report.measurements.summaries;
+  assert.equal(summary.cycles, 4);
+  assert.equal(summary.included_cycles, 3);
+  assert.deepEqual(summary.excluded, { movement_below_minimum: 1 });
+  assert.deepEqual(summary.api_usd_per_100_percent, { n: 3, median: 200, min: 100, max: 400 });
+});
+
+test('plan yield resolves declared plans, reports straddles and conflicts, and prices weekly yield', () => {
+  const second = iso(cycleStart + 2 * week);
+  const rows = [yieldRow(1, 2, 0, { start_reason: 'initial' }), yieldRow(2.1, 3, 40),
+    yieldRow(169, 170, 0, { resets_at: second, start_reason: 'gap' }), yieldRow(170.1, 171, 50, { resets_at: second, end_reason: null }),
+    { ...yieldRow(169, 170, 0, { resets_at: second, start_reason: 'initial' }), provider: 'codex', plan_type: 'Fixture Observed' },
+    { ...yieldRow(170.1, 171, 50, { resets_at: second, end_reason: null }), provider: 'codex', plan_type: 'Fixture Observed' }];
+  const prices: PlanPriceConfig = { path: null, present: true, valid: true, errors: [], periods: [
+    { provider: 'claude', plan: 'Fixture Low', monthly_usd: 52, effective_from: '2026-11-01T00:00:00.000Z', effective_to: '2026-11-26T12:00:00.000Z' },
+    { provider: 'claude', plan: 'Fixture High', monthly_usd: 104, effective_from: '2026-11-26T12:00:00.000Z', effective_to: null },
+    { provider: 'codex', plan: 'Fixture Declared', monthly_usd: 52, effective_from: '2026-11-01T00:00:00.000Z', effective_to: null },
+  ] };
+  const report = planYield(rows, [spend(2.05, 10), spend(170.05, 60), spend(170.05, 30, 'fixture-model-a', 'codex')], { prices });
+  const claude = cyclesOf(report).filter(cycle => cycle.provider === 'claude');
+  assert.equal(claude[0].plan_state, 'straddles_plan_change');
+  assert.equal(claude[0].in_summary, false);
+  assert.equal(claude[1].plan, 'Fixture High');
+  assert.equal(claude[1].plan_source, 'declared');
+  assert.equal(claude[1].api_usd_per_100_percent, 120);
+  assert.deepEqual(claude[1].price, { monthly_usd: 104, weekly_usd: 24, multiple: 5, multiple_explained: 5 });
+  const codex = cyclesOf(report).find(cycle => cycle.provider === 'codex')!;
+  assert.equal(codex.plan, 'Fixture Observed');
+  assert.equal(codex.plan_source, 'observed');
+  assert.equal(codex.price, null);
+  assert.deepEqual(report.measurements.plan_conflicts.map(conflict => [conflict.provider, conflict.observed_plan, conflict.declared_plan]),
+    [['codex', 'Fixture Observed', 'Fixture Declared']]);
+  const summaries = report.measurements.summaries.filter(summary => summary.provider === 'claude');
+  const straddle = summaries.find(summary => summary.plan_state === 'straddles_plan_change')!;
+  assert.equal(straddle.cycles, 1);
+  assert.equal(straddle.api_usd_per_100_percent, null);
+  const high = summaries.find(summary => summary.plan === 'Fixture High')!;
+  assert.deepEqual(high.price_multiple, { n: 1, median: 5, min: 5, max: 5 });
+  assert.match(String(report.observations.price_convention), /52 weeks/);
+});
+
+test('plan yield attributes usage only to the pool its model draws from', () => {
+  const pool = (bucket: string, used: number[]): Reading[] => used.map((value, index) => ({
+    ...yieldRow(index * 1.1, index * 1.1 + 1, value, index === 0 ? { start_reason: 'initial' } : {}), provider: 'antigravity', bucket_id: bucket,
+  }));
+  const usage = [spend(1.05, 10, 'gemini-fixture-pro', 'antigravity'), spend(2.15, 4, 'claude-fixture', 'antigravity')];
+  const report = planYield([...pool('gemini-weekly', [0, 10, 10]), ...pool('3p-weekly', [0, 10, 20]), ...pool('other-weekly', [0, 10, 20])], usage);
+  const byBucket = Object.fromEntries(cyclesOf(report).map(cycle => [cycle.bucket_id, cycle]));
+  assert.equal(byBucket['gemini-weekly'].usage.api_usd, 10);
+  assert.deepEqual(byBucket['gemini-weekly'].usage.models.map(model => model.model), ['gemini-fixture-pro']);
+  assert.equal(byBucket['3p-weekly'].usage.api_usd, 4);
+  assert.equal(byBucket['3p-weekly'].unexplained_points, 10, 'a Gemini event does not explain third-party pool movement');
+  assert.equal(byBucket['other-weekly'].usage.api_usd, 0);
+  assert.equal(byBucket['other-weekly'].yield_blocker, 'pool_models_unknown');
+  assert.equal(byBucket['other-weekly'].in_summary, false);
+  assert.deepEqual(Object.fromEntries(report.measurements.pools.map(entry => [entry.bucket_id, entry.usage_models])),
+    { 'gemini-weekly': 'gemini', '3p-weekly': 'non_gemini', 'other-weekly': 'unknown' });
+});
+
+test('plan yield applies the quota identity rules: unknown accounts need an explicit assumption', () => {
+  const rows = handoff(0).map(row => ({ ...row, account_key: null }));
+  const strict = planYield(rows, handoffSpend);
+  assert.deepEqual(cyclesOf(strict), []);
+  assert.ok((strict.measurements.pools[0].excluded_segments.unknown_account ?? 0) > 0);
+  const assumed = planYield(rows, handoffSpend, { assumeSingleAccount: ['claude'] });
+  assert.equal(cyclesOf(assumed)[0].movement_points, 20);
+  assert.equal(cyclesOf(assumed)[0].account, null);
 });

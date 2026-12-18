@@ -570,29 +570,27 @@ and the Git sub-view panel) is implemented.
 [Revert detection](#whether-merged-work-stayed-merged) remains deferred.
 
 #### Harness, model and plan cost comparison
-- **What**: answer, per harness (Claude Code, Codex, Antigravity) and model:
-  how many tokens and how much API-equivalent cost a subscription plan yields
-  per 5-hour and weekly window; whether that yield changes over time (plan or
-  limit changes); and cost and tokens per task or merged outcome between
-  models. Requested by the maintainer on 2026-11-25. Design and investigation
-  come first.
-- **Why or evidence** — Schema 37's per-pool history and coverage probe establish
-  where quota observations can be compared. Usage events include model and
-  API-equivalent cost, including Antigravity CLI generations. Cost per outcome
-  allocates API-rate dollars to merged pull requests. No read path joins quota
-  movement to the usage or outcomes that consumed it as of 2026-12-09.
-- **Next**: survey projects that already measure this, such as `ccusage` and
-  Claude Code Usage Monitor, for window accounting, plan-limit estimation and
-  pricing logic worth porting, recording license and provenance. Then design
-  the joins: quota deltas per window against usage in the same window, per
-  model and plan. Account for sampling gaps, resets, identity changes and
-  models sharing a pool. Once observed windows and attribution support it,
-  compare quota consumed per outcome alongside API-equivalent cost, building on
-  the controlled outcome comparison already shipped.
-- **Done when** (design and investigation) — Record the reusable approaches
-  with license and provenance, and describe the quota-to-usage join and the
-  window, identity and pool conditions it needs to attribute usage by model
-  and plan.
+- **What**: answer, per harness (Claude Code, Codex, Antigravity) and plan: how
+  many tokens and how much API-equivalent cost a subscription plan yields per
+  5-hour and weekly window; whether that yield changes over time (plan or
+  limit changes); and quota consumed per merged outcome. Requested by the
+  maintainer on 2026-11-25.
+- **Why or evidence** — Design and investigation are done (2026-12-18): the
+  [plan value design](../design/2026-12-18-plan-value-design.md) records the
+  survey (nothing ported), the quota-to-usage join, its window, identity, pool
+  and plan conditions, and the unexplained-movement measure.
+  `pnpm --silent verify probe plan-yield` runs the join on the installed store,
+  and [plan prices](../system/plan-prices.md) declares plans and prices the
+  history lacks. Per-model yield is not estimable from one movement per cycle;
+  only the model mix is reported. Quota is account-wide while a store is one
+  machine's, so accounts used on several machines show unexplained movement.
+- **Next**: build the Plan value section in Analytics → Usage on a
+  `GET /api/v2/usage/plan-value` endpoint and an `amon usage plan-value`
+  command, moving the probe's analysis into `src/`. Then add quota per merged
+  pull request in the Git sub-view beside cost per pull request.
+- **Done when** — Analytics → Usage shows per-plan yield with its range,
+  observed fraction and unexplained share from the v2 endpoint, and the Git
+  sub-view shows quota per merged pull request.
 
 #### A merged pull request reported missing never gets its details
 - **What**: a merged pull request stored before its size and commits were read

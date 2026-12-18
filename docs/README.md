@@ -31,6 +31,7 @@ parsing, schema details, and repository settings.
 - App design system and brand assets: [system/DESIGN.md](system/DESIGN.md)
 - Local trace-quality layer: [system/trace-quality.md](system/trace-quality.md)
 - Read-only usage budgets: [system/usage-budgets.md](system/usage-budgets.md)
+- Declared plan prices: [system/plan-prices.md](system/plan-prices.md)
 
 ## Project
 

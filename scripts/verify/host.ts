@@ -44,6 +44,7 @@ Object.assign(process.env, {
   AGENTMONITOR_ENABLE_LIVE_TAB: 'true',
   AGENTMONITOR_TIMEZONE: 'UTC',
   AGENTMONITOR_USAGE_BUDGETS_PATH: path.join(directory, 'budgets.json'),
+  AGENTMONITOR_PLAN_PRICES_PATH: path.join(directory, 'plan-prices.json'),
   AGENTMONITOR_TRACE_QUALITY_FINDINGS_PATH: path.join(directory, 'findings.json'),
 });
 
