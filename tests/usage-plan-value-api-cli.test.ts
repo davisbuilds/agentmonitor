@@ -168,6 +168,9 @@ test('plan value rejects malformed and inverted date ranges', async () => {
     assert.equal(res.status, 400, query);
     assert.equal((await res.json() as { code: string }).code, 'invalid_query');
   }
+  for (const params of [{ date_from: '2026-13-01' }, { date_to: '2026-00-10' }, { date_from: '2026-02-31' }]) {
+    assert.match((resolvePlanValueRange(params) as { error: string }).error, /must be a date as YYYY-MM-DD/, JSON.stringify(params));
+  }
   assert.deepEqual(resolvePlanValueRange({ date_from: '2026-06-01' }, Date.parse('2026-05-01T00:00:00Z')),
     { range: { date_from: '2026-06-01', date_to: '2026-06-01', defaulted: false } });
 });
