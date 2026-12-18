@@ -50,8 +50,16 @@ export function planLabel(row: Pick<UsagePlanValueSummary, 'plan' | 'plan_state'
 
 const percentOf = (value: number | null) => `${Math.round((value ?? 0) * 100)}%`;
 
-/** Why a cycle is left out of its summary, or null when it is included. */
-export function cycleNote(cycle: UsagePlanValueCycle, minimumPoints: number): string | null {
+const usedElsewhereNote = (cycle: UsagePlanValueCycle) => `Used elsewhere: ${percentOf(cycle.unexplained_share)} of movement had no usage here`;
+
+function unpricedNote(cycle: UsagePlanValueCycle): string {
+  const { unpriced_token_share: tokens, unpriced_event_share: calls } = cycle.usage;
+  return (tokens ?? 0) >= (calls ?? 0)
+    ? `Dollars incomplete: ${percentOf(tokens)} of tokens have no price`
+    : `Dollars incomplete: ${percentOf(calls)} of calls have no price`;
+}
+
+function reasonNote(cycle: UsagePlanValueCycle, minimumPoints: number): string | null {
   switch (cycle.excluded_reason) {
     case null: return null;
     case 'straddles_plan_change': return 'Plan changed during this window';
@@ -59,15 +67,22 @@ export function cycleNote(cycle: UsagePlanValueCycle, minimumPoints: number): st
     case 'pool_models_unknown': return 'Models this pool meters are unknown';
     case 'movement_below_minimum':
       return cycle.movement_points < minimumPoints ? `Quota moved under ${minimumPoints} points` : `Usage here explains under ${minimumPoints} points`;
-    case 'used_elsewhere': return `Used elsewhere: ${percentOf(cycle.unexplained_share)} of movement had no usage here`;
-    case 'unpriced_usage': {
-      const { unpriced_token_share: tokens, unpriced_event_share: calls } = cycle.usage;
-      return (tokens ?? 0) >= (calls ?? 0)
-        ? `Dollars incomplete: ${percentOf(tokens)} of tokens have no price`
-        : `Dollars incomplete: ${percentOf(calls)} of calls have no price`;
-    }
+    case 'used_elsewhere': return usedElsewhereNote(cycle);
+    case 'unpriced_usage': return unpricedNote(cycle);
     default: return 'Left out';
   }
+}
+
+/**
+ * Why a cycle is left out of its summary, first reason first, then whether it
+ * was used elsewhere or has unpriced usage when another reason came first.
+ * Empty when it is included.
+ */
+export function cycleNotes(cycle: UsagePlanValueCycle, minimumPoints: number): string[] {
+  const notes = [reasonNote(cycle, minimumPoints)];
+  if (cycle.used_elsewhere && cycle.excluded_reason !== 'used_elsewhere') notes.push(usedElsewhereNote(cycle));
+  if (cycle.unpriced_usage && cycle.excluded_reason !== 'unpriced_usage') notes.push(unpricedNote(cycle));
+  return notes.filter((note): note is string => note !== null);
 }
 
 /** How a window that ended before its reset ended, or null for an open or normally reset window. */

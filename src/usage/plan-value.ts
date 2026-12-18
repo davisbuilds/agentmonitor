@@ -13,7 +13,7 @@ import type {
   UsagePlanValueSummary,
 } from '../api/v2/types.js';
 import { loadPlanPrices } from './plan-prices.js';
-import { analyzePlanYieldRows, HARNESS_BY_PROVIDER, summaryKey, type UsageEvent } from './plan-yield.js';
+import { analyzePlanYieldRows, HARNESS_BY_PROVIDER, PLAN_YIELD_USAGE_COLUMNS, summaryKey, type UsageEvent } from './plan-yield.js';
 import { present, readBucketHistoryBetween, type BucketRow } from './quota-segments.js';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -117,7 +117,7 @@ function asOneAccount(rows: BucketRow[]): BucketRow[] {
 export function planValueUsageStatement(from: string, to: string, db = getDb()): { sql: string; values: unknown[] } {
   const harnesses = Object.values(HARNESS_BY_PROVIDER);
   return usageRowsStatement({ date_from: from, date_to: to },
-    [`+e.agent_type IN (${harnesses.map(() => '?').join(', ')})`], harnesses, db);
+    [`+e.agent_type IN (${harnesses.map(() => '?').join(', ')})`], harnesses, db, PLAN_YIELD_USAGE_COLUMNS);
 }
 
 /**

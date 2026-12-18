@@ -82,6 +82,7 @@ test('plan value summarizes each pool and plan as a count, median and range with
   assert.deepEqual(max.api_usd_per_100_percent, { n: 2, median: 125, min: 100, max: 150 });
   assert.deepEqual(max.price_multiple, { n: 2, median: 5.21, min: 4.17, max: 6.25 });
   assert.deepEqual(max.cycle_rows.map(cycle => cycle.resets_at), ['2026-06-22T00:00:00.000Z', '2026-06-29T00:00:00.000Z']);
+  assert.equal(max.cycle_rows[1].usage.unpriced_events, 0, 'a cost reported as zero is a price, not a missing one');
   assert.ok(max.cycle_rows.every(cycle => cycle.open === false));
 
   const pro = find(report, 'secondary', 'Fixture Pro')!;
@@ -139,6 +140,7 @@ test('plan value treats a provider as one account unless two are observed, and s
   assert.deepEqual(pools[0].api_usd_per_100_percent, { n: 2, median: 25, min: 25, max: 25 },
     'a window whose usage is half unpriced does not feed the median');
   assert.deepEqual(pools[0].excluded, { unpriced_usage: 1 });
+  assert.equal(pools[0].unpriced_cycles, 1);
   const unpriced = pools[0].cycle_rows.find(cycle => cycle.unpriced_usage)!;
   assert.equal(unpriced.excluded_reason, 'unpriced_usage');
   assert.deepEqual([unpriced.usage.unpriced_event_share, unpriced.usage.unpriced_token_share], [0.5, 0.5]);
@@ -168,7 +170,8 @@ test('plan value keeps only cycles whose window overlaps the range, and marks op
   assert.equal(current.range.date_to, today);
   assert.equal(Date.parse(current.range.date_to) - Date.parse(current.range.date_from), 29 * 86_400_000);
   const open = current.summaries.flatMap(summary => summary.cycle_rows).filter(cycle => cycle.open);
-  assert.deepEqual(open.map(cycle => cycle.bucket_id).sort(), ['gemini-weekly', 'primary'], 'a replaced window is not open');
+  assert.deepEqual(open.map(cycle => cycle.bucket_id).sort(), ['gemini-weekly', 'primary'],
+    'a replaced window is not open, even after a stale reading repeats its reset');
   assert.equal(current.summaries.find(summary => summary.bucket_id === 'primary')!.open_cycles, 1);
   const weekly = current.summaries.find(summary => summary.bucket_id === 'gemini-weekly')!;
   assert.deepEqual([weekly.cycles, weekly.open_cycles, weekly.ended_early_cycles], [2, 1, 1]);
@@ -176,7 +179,8 @@ test('plan value keeps only cycles whose window overlaps the range, and marks op
   assert.equal(replaced.ended, 'superseded');
   assert.equal(replaced.ended_at, new Date(now - 2 * 86_400_000).toISOString());
   assert.ok(Date.parse(replaced.resets_at) > now, 'its nominal reset is still ahead');
-  assert.equal(current.history.rows_read, 6, 'only the history near the range is read');
+  assert.equal(replaced.movement_points, 10, 'the stale readings add nothing to it');
+  assert.equal(current.history.rows_read, 8, 'only the history near the range is read');
   assert.equal(current.history.usage_rows_read, 3);
 });
 

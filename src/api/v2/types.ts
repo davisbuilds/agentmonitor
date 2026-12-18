@@ -1676,6 +1676,7 @@ export interface UsagePlanValueCycle {
     tokens: { input: number; output: number; cache_read: number; cache_write: number };
     models: UsagePlanValueModelShare[];
   };
+  used_elsewhere: boolean;
   unpriced_usage: boolean;
   api_usd_per_100_percent: number | null;
   api_usd_per_100_percent_floor: number | null;
@@ -1697,6 +1698,7 @@ export interface UsagePlanValueSummary {
   open_cycles: number;
   ended_early_cycles: number;
   used_elsewhere_cycles: number;
+  unpriced_cycles: number;
   excluded: Partial<Record<UsagePlanValueExcludedReason, number>>;
   first_reset: string;
   last_reset: string;

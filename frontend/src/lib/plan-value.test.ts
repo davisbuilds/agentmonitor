@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { UsagePlanValue, UsagePlanValueCycle, UsagePlanValueSummary } from './api/client';
-import { cycleDays, cycleEnding, cycleFigures, cycleNote, planLabel, planValueCost, summaryDays, planValueEmptyState, planValueGroups, planValueStat, topModel, windowLabel } from './plan-value';
+import { cycleDays, cycleEnding, cycleFigures, cycleNotes, planLabel, planValueCost, summaryDays, planValueEmptyState, planValueGroups, planValueStat, topModel, windowLabel } from './plan-value';
 
 function cycle(overrides: Partial<UsagePlanValueCycle> = {}): UsagePlanValueCycle {
   return {
@@ -12,7 +12,7 @@ function cycle(overrides: Partial<UsagePlanValueCycle> = {}): UsagePlanValueCycl
     decreases: { count: 0, largest_points: 0 },
     usage: { events: 2, unpriced_events: 0, unpriced_tokens: 0, unpriced_event_share: 0, unpriced_token_share: 0, api_usd: 75, tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 },
       models: [{ model: 'claude-opus-4-1', events: 2, api_usd: 75, tokens: 2, cost_share: 1 }] },
-    unpriced_usage: false, api_usd_per_100_percent: 150, api_usd_per_100_percent_floor: 150, excluded_reason: null, price: null, in_summary: true,
+    used_elsewhere: false, unpriced_usage: false, api_usd_per_100_percent: 150, api_usd_per_100_percent_floor: 150, excluded_reason: null, price: null, in_summary: true,
     ...overrides,
   };
 }
@@ -20,7 +20,7 @@ function cycle(overrides: Partial<UsagePlanValueCycle> = {}): UsagePlanValueCycl
 function summary(overrides: Partial<UsagePlanValueSummary> = {}): UsagePlanValueSummary {
   return {
     provider: 'claude', bucket_id: 'secondary', window_minutes: 10080, account: null, plan: 'Fixture Max', plan_sources: ['declared'],
-    plan_state: 'single', cycles: 1, included_cycles: 1, open_cycles: 0, ended_early_cycles: 0, used_elsewhere_cycles: 0, excluded: {},
+    plan_state: 'single', cycles: 1, included_cycles: 1, open_cycles: 0, ended_early_cycles: 0, used_elsewhere_cycles: 0, unpriced_cycles: 0, excluded: {},
     first_reset: '2026-06-22T00:00:00.000Z', last_reset: '2026-06-22T00:00:00.000Z',
     api_usd_per_100_percent: { n: 1, median: 150, min: 150, max: 150 }, api_usd_per_100_percent_floor: null,
     price_multiple: null, price_multiple_floor: null,
@@ -61,18 +61,21 @@ describe('plan value view helpers', () => {
     expect(planLabel(summary({ plan: 'Fixture Pro', plan_state: 'partially_declared' }))).toBe('Fixture Pro (partly declared)');
   });
 
-  it('says why a cycle is left out of its summary', () => {
-    expect(cycleNote(cycle(), 5)).toBeNull();
-    expect(cycleNote(cycle({ in_summary: false, excluded_reason: 'straddles_plan_change' }), 5)).toBe('Plan changed during this window');
-    expect(cycleNote(cycle({ in_summary: false, excluded_reason: 'movement_below_minimum', movement_points: 3 }), 5)).toBe('Quota moved under 5 points');
-    expect(cycleNote(cycle({ in_summary: false, excluded_reason: 'movement_below_minimum', movement_points: 8, unexplained_points: 4 }), 5))
-      .toBe('Usage here explains under 5 points');
-    expect(cycleNote(cycle({ in_summary: false, excluded_reason: 'used_elsewhere', unexplained_share: 0.9333 }), 5))
-      .toBe('Used elsewhere: 93% of movement had no usage here');
-    expect(cycleNote(cycle({ in_summary: false, excluded_reason: 'unpriced_usage', usage: { ...cycle().usage, unpriced_token_share: 0.08, unpriced_event_share: 0.02 } }), 5))
-      .toBe('Dollars incomplete: 8% of tokens have no price');
-    expect(cycleNote(cycle({ in_summary: false, excluded_reason: 'unpriced_usage', usage: { ...cycle().usage, unpriced_token_share: 0, unpriced_event_share: 0.3 } }), 5))
-      .toBe('Dollars incomplete: 30% of calls have no price');
+  it('says why a cycle is left out of its summary, and flags used elsewhere or unpriced behind another reason', () => {
+    expect(cycleNotes(cycle(), 5)).toEqual([]);
+    expect(cycleNotes(cycle({ in_summary: false, excluded_reason: 'straddles_plan_change' }), 5)).toEqual(['Plan changed during this window']);
+    expect(cycleNotes(cycle({ in_summary: false, excluded_reason: 'movement_below_minimum', movement_points: 3 }), 5)).toEqual(['Quota moved under 5 points']);
+    expect(cycleNotes(cycle({ in_summary: false, excluded_reason: 'movement_below_minimum', movement_points: 8, unexplained_points: 4 }), 5))
+      .toEqual(['Usage here explains under 5 points']);
+    expect(cycleNotes(cycle({ in_summary: false, excluded_reason: 'used_elsewhere', used_elsewhere: true, unexplained_share: 0.9333 }), 5))
+      .toEqual(['Used elsewhere: 93% of movement had no usage here']);
+    expect(cycleNotes(cycle({ in_summary: false, excluded_reason: 'unpriced_usage', unpriced_usage: true, usage: { ...cycle().usage, unpriced_token_share: 0.08, unpriced_event_share: 0.02 } }), 5))
+      .toEqual(['Dollars incomplete: 8% of tokens have no price']);
+    expect(cycleNotes(cycle({ in_summary: false, excluded_reason: 'unpriced_usage', unpriced_usage: true, usage: { ...cycle().usage, unpriced_token_share: 0, unpriced_event_share: 0.3 } }), 5))
+      .toEqual(['Dollars incomplete: 30% of calls have no price']);
+    expect(cycleNotes(cycle({ in_summary: false, excluded_reason: 'straddles_plan_change', used_elsewhere: true, unexplained_share: 1,
+      unpriced_usage: true, usage: { ...cycle().usage, unpriced_token_share: 0.5, unpriced_event_share: 0.5 } }), 5))
+      .toEqual(['Plan changed during this window', 'Used elsewhere: 100% of movement had no usage here', 'Dollars incomplete: 50% of tokens have no price']);
   });
 
   it('says how a window that ended before its reset ended', () => {

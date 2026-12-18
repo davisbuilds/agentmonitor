@@ -93,13 +93,16 @@ error. Summaries give count, median and range across the cycles included,
 never a single number.
 
 **End of a window.** A window is open only while it is its pool's current
-window: its reset is in the future and no later reading of the pool, taken
-before that reset, carries a later reset (the provider started a new window:
-`superseded`) or a different plan or window length (`plan_changed`). A window
-that ended early is closed and dated to the first reading that showed the new
-window or plan (`ended_at`), not to its nominal reset, which never happened. A
-later reading with an earlier reset does not end a window: a status line from
-an idle session repeats the reset of the window it last saw.
+window: its reset is in the future and no reading of the pool taken after the
+window's first reading and before that reset carries a later reset (the
+provider started a new window: `superseded`) or a different plan or window
+length (`plan_changed`). A window that ended early is closed and dated to the
+first such reading (`ended_at`), not to its nominal reset, which never
+happened. A reading with an earlier reset does not end a window. A status line
+from an idle session keeps repeating the reset of the window it last saw, so
+readings of a window can arrive after its replacement's first reading; those
+are stale and ignored for the window: they add no movement, usage, observed
+span or plan evidence, and cannot reopen it.
 
 **Observed fraction.** Time covered by runs inside the window over the span
 the window lasted: start to reset, to `ended_at` for a window that ended
@@ -185,13 +188,27 @@ the same plan, one well below it, and moving the threshold to one quarter
 barely changed any median. One half is kept as the plain reading of "mostly";
 the range beside each median shows a partly explained outlier.
 
+Being used elsewhere and having unpriced usage are properties of a window,
+counted in `used_elsewhere_cycles` and `unpriced_cycles` whatever its
+`excluded_reason`; a window that straddles a plan change and was used
+elsewhere is excluded for the plan change and still counted as used
+elsewhere. `excluded` counts each left-out window once, by its first reason.
+
 **Partly explained windows.** A window at most half unexplained supports a
 yield when its explained movement alone meets the 5-point minimum, the same
 reading-error bound as for all movement. Otherwise it is left out as
 `movement_below_minimum`.
 
 **Unpriced usage.** An event with tokens and no stored cost counts as $0 but
-still explains movement, so it lowers the yield silently. A window is flagged
+still explains movement, so it lowers the yield silently. "Unpriced" means the
+cost is missing (`cost_usd` is null), never that it is zero. `cost_source` is
+`reported`, `estimated` or null: a reported or estimated cost of $0 is a price
+(Claude's OTEL token metric stores `reported` $0 because its dollars arrive on
+a separate cost metric, and a model priced at zero estimates $0), and a null
+`cost_source` beside a stored cost is a legacy row whose cost is still a
+price. Both read paths select `cost_usd IS NULL` beside the coalesced cost;
+the column is in the usage covering index, while `cost_source` is not. A
+window is flagged
 `unpriced_usage`, its yield shown but left out of the summary, when unpriced
 events carry at least 5% of its tokens or make up at least a quarter of its
 token-bearing calls. The token share bounds the dollar shortfall when unpriced

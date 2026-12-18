@@ -44,8 +44,11 @@ function insertPool(db: Database.Database, pool: {
  * with local usage, one moved with none (used elsewhere) and one cycle open at
  * `now`. Codex reports two accounts and is blocked. Antigravity reports one
  * account on some readings and none on others; its five-hour pool has a third
- * June cycle whose usage is half unpriced, and its weekly pool a window that a
- * new window replaced two days before `now`, beside the open one. Its 3p-weekly
+ * June cycle whose usage is half unpriced (no stored cost), and its weekly pool
+ * a window that a new window replaced two days before `now`, beside the open
+ * one, with a stale reading of the replaced window after that. Claude's last
+ * weekly window also holds a token event whose cost was reported as zero, which
+ * is priced. Its 3p-weekly
  * pool records fixture-plan until the declared change to Fixture Ultra on
  * June 12, mid-window, then a new window under Fixture Ultra.
  */
@@ -85,6 +88,7 @@ export function seedPlanValueFixture(db: Database.Database, now: number): void {
     cycles: [
       { reset: now + 3 * DAY, readings: [{ at: replacedAt - 3 * HOUR, used: 0 }, { at: replacedAt - 2 * HOUR, used: 10 }] },
       { reset: replacedAt + 7 * DAY, readings: [{ at: replacedAt, used: 0 }, { at: replacedAt + HOUR, used: 8 }] },
+      { reset: now + 3 * DAY, readings: [{ at: replacedAt + 2 * HOUR, used: 10 }, { at: replacedAt + 3 * HOUR, used: 30 }] },
     ],
   });
   for (const [plan, reset, readings] of [
@@ -108,7 +112,10 @@ export function seedPlanValueFixture(db: Database.Database, now: number): void {
   usage.run('fixture-codex', 'codex', 'gpt-5.4', 12, iso(at(2, 1, 30)));
   for (const day of [3, 4]) usage.run('fixture-antigravity', 'antigravity', 'gemini-3-pro', 5, iso(at(day, 1, 30)));
   usage.run('fixture-antigravity', 'antigravity', 'gemini-3-pro', 1, iso(at(5, 1, 30)));
-  usage.run('fixture-antigravity', 'antigravity', 'gemini-fixture-unpriced', 0, iso(at(5, 1, 40)));
+  usage.run('fixture-antigravity', 'antigravity', 'gemini-fixture-unpriced', null, iso(at(5, 1, 40)));
+  db.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, project, tokens_in, tokens_out, cost_usd, cost_source, client_timestamp, source)
+    VALUES ('fixture-claude', 'claude_code', 'llm_response', 'claude-sonnet-4-5', 'fixture-project', 5000, 500, 0, 'reported', ?, 'import')`)
+    .run(iso(at(22, 1, 40)));
   for (const when of [replacedAt - 2.5 * HOUR, replacedAt + 0.5 * HOUR]) usage.run('fixture-antigravity', 'antigravity', 'gemini-3-pro', 4, iso(when));
   for (const when of [at(11, 21, 30), at(11, 22, 30), at(12, 1, 30)]) usage.run('fixture-antigravity', 'antigravity', 'claude-sonnet-4-5', 6, iso(when));
 }

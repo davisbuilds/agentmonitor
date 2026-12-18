@@ -6,7 +6,7 @@
     cycleDays,
     cycleEnding,
     cycleFigures,
-    cycleNote,
+    cycleNotes,
     formatPlanValue,
     planValueCost,
     planLabel,
@@ -79,14 +79,15 @@
 {#snippet counted(summary: UsagePlanValueSummary)}
   <span class="tabular font-mono text-text">{summary.included_cycles} of {summary.cycles}</span>
   <span class="block text-text-faint">{[span(summaryDays(summary)), summary.open_cycles > 0 ? `${summary.open_cycles} open` : '',
-    summary.ended_early_cycles > 0 ? `${summary.ended_early_cycles} ended early` : ''].filter(Boolean).join(' · ')}</span>
+    summary.ended_early_cycles > 0 ? `${summary.ended_early_cycles} ended early` : '',
+    summary.unpriced_cycles > 0 ? `${summary.unpriced_cycles} unpriced` : ''].filter(Boolean).join(' · ')}</span>
 {/snippet}
 
 {#snippet cycleLabel(cycle: UsagePlanValueCycle)}
   <span class="whitespace-nowrap text-text">{span(cycleDays(cycle))}</span>
   {#if cycle.open}<span class="ml-1.5 inline-flex items-center gap-1 text-accent"><span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>open</span>{/if}
   {#if cycleEnding(cycle)}<span class="block">{cycleEnding(cycle)}</span>{/if}
-  {#if cycleNote(cycle, minimum)}<span class="block {cycle.excluded_reason === 'used_elsewhere' || cycle.excluded_reason === 'unpriced_usage' ? 'text-warn' : ''}">{cycleNote(cycle, minimum)}</span>{/if}
+  {#each cycleNotes(cycle, minimum) as note, index (note)}<span class="block {index > 0 || cycle.excluded_reason === 'used_elsewhere' || cycle.excluded_reason === 'unpriced_usage' ? 'text-warn' : ''}">{note}</span>{/each}
   {#if cycle.plan_conflict}<span class="block text-warn">Recorded {cycle.plan_conflict.observed_plan}, declared {cycle.plan_conflict.declared_plan}</span>{/if}
 {/snippet}
 

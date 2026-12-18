@@ -601,8 +601,9 @@ unexplained share of all movement, a floor that divides by all movement, and
 the observed fraction. Each row opens its windows. A window is open only while
 it is its pool's current window; one that a new window or a plan change
 replaced before its reset says so and is dated to when that was seen. A window
-that straddles a plan change, or whose usage is materially unpriced, is listed
-but not counted. With a [plan price file](plan-prices.md) it adds the multiple
+that straddles a plan change, or whose usage is materially unpriced (its
+stored cost is missing; a cost reported as zero is a price), is listed but
+not counted. With a [plan price file](plan-prices.md) it adds the multiple
 of the weekly plan price for 7-day windows; without one, the section says how
 to add it. It reads only
 the date range, never the project, agent or model filters, because quota is

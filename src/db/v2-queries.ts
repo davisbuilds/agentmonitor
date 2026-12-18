@@ -5112,12 +5112,17 @@ function usageRowsToSummaryValues(rows: UsageRow[]): {
 }
 
 /** The usage-bearing rows every Usage rollup is computed from. */
-/** `extraConditions` narrow the rows further, over alias `e`, binding `extraValues` in order. */
+/**
+ * `extraConditions` narrow the rows further, over alias `e`, binding `extraValues` in order.
+ * `extraColumns` add selected expressions over `e`; keep them to columns of
+ * idx_events_usage_covering so the read stays inside the index.
+ */
 export function usageRowsStatement(
   params: UsageParams = {},
   extraConditions: string[] = [],
   extraValues: unknown[] = [],
   db: Database = getDb(),
+  extraColumns: string[] = [],
 ): { sql: string; values: unknown[] } {
   const filter = buildUsageFilterState(params, 'e', { windowLeads: true });
   const usageWhere = [
@@ -5141,7 +5146,8 @@ export function usageRowsStatement(
       COALESCE(e.cache_write_tokens, 0) as cache_write_tokens,
       COALESCE(e.cache_write_1h_tokens, 0) as cache_write_1h_tokens,
       ${eventSpeedExpr(db, 'e')} as speed,
-      CASE WHEN e.source = 'import' THEN e.client_timestamp ELSE ${timestampExpr} END as timestamp
+      CASE WHEN e.source = 'import' THEN e.client_timestamp ELSE ${timestampExpr} END as timestamp${extraColumns.map(column => `,
+      ${column}`).join('')}
     FROM events e
     WHERE ${usageWhere}
     ORDER BY ${timestampExpr} ASC, e.id ASC

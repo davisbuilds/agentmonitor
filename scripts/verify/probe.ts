@@ -46,7 +46,7 @@ export const probes = [
       'Used percent is read in whole points from most collectors: a cycle with less than 5 points of movement, or of explained movement, has no headline yield, and smaller movements carry up to a point of error',
       'A cycle is open only while it is its pool\'s current window: a later reading with a later reset or a different plan or window length before its reset closes it as superseded or plan_changed, dated to that reading',
       'A plan comes from the history\'s plan_type, else from a declared period in the plan price file; a cycle that straddles a plan change or is only partly declared is listed but not summarized. Declared periods are matched against the nominal window, or for a window that ended early against the span its readings cover. Prices are declared, never observed; only 7-day windows are priced, at monthly x 12 / 52',
-      'API-rate dollars are the stored event costs: an unpriced model counts as $0. A cycle where unpriced events carry 5% of its tokens or make up a quarter of its token-bearing calls is flagged (unpriced_usage) and left out of its summary',
+      'API-rate dollars are the stored event costs: an unpriced model counts as $0. An event is unpriced when its stored cost is missing (a cost reported as zero is a price); a cycle where unpriced events carry 5% of its tokens or make up a quarter of its token-bearing calls is flagged (unpriced_usage) and left out of its summary',
       'Status line readings can repeat a stale value from an idle session; stale lower values add no movement, but they split history into more segments and count as decreases',
     ],
     deadline_ms: 120_000,

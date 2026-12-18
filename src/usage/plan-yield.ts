@@ -7,9 +7,12 @@ import {
 } from './quota-segments.js';
 
 export interface UsageEvent {
-  timestamp: string; agent_type: string; model: string; cost_usd: number;
+  timestamp: string; agent_type: string; model: string; cost_usd: number; cost_missing: number | boolean;
   tokens_in: number; tokens_out: number; cache_read_tokens: number; cache_write_tokens: number;
 }
+
+/** Columns to add to usageRowsStatement for plan yield's usage rows: whether the stored cost is missing. */
+export const PLAN_YIELD_USAGE_COLUMNS = ['e.cost_usd IS NULL AS cost_missing'];
 
 export interface PlanYieldOptions {
   assumeSingleAccount?: ProviderName[];
@@ -169,7 +172,7 @@ function usageSummary(events: UsageEvent[]) {
     tokens.cache_write += event.cache_write_tokens;
     const total = event.tokens_in + event.tokens_out + event.cache_read_tokens + event.cache_write_tokens;
     if (total > 0) tokenEvents++;
-    if (event.cost_usd <= 0 && total > 0) {
+    if (event.cost_missing && total > 0) {
       unpriced++;
       unpricedTokens += total;
     }
@@ -225,7 +228,16 @@ function readSpan(runs: Run[]) {
   return Number.isFinite(from) ? { from, to } : null;
 }
 
-function analyzeCycle(runs: Run[], ending: Ending, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
+function before(runs: Run[], cut: number): Run[] {
+  return runs.map(run => ({
+    segments: run.segments.map(segment => ({ ...segment, rows: segment.rows.filter(row => time(row.sampled_at) < cut) }))
+      .filter(segment => segment.rows.length > 0),
+    points: run.points.filter(point => point.at < cut),
+  })).filter(run => run.segments.length > 0);
+}
+
+function analyzeCycle(allRuns: Run[], ending: Ending, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
+  const runs = ending ? before(allRuns, ending.at) : allRuns;
   const first = runs[0].segments[0];
   const provider = first.rows[0].provider;
   const harness = HARNESS_BY_PROVIDER[provider];
@@ -294,6 +306,7 @@ function analyzeCycle(runs: Run[], ending: Ending, usage: UsageIndex, periods: P
     unexplained_share: moved > 0 ? round(unexplained / moved, 4) : null,
     decreases: { count: decreases, largest_points: largest },
     usage: spent,
+    used_elsewhere: usedElsewhere,
     unpriced_usage: unpricedUsage,
     api_usd_per_100_percent: yieldLocal, api_usd_per_100_percent_floor: yieldFloor,
     excluded_reason: excludedReason,
@@ -306,7 +319,7 @@ type Cycle = ReturnType<typeof analyzeCycle>;
 type CycleRuns = { account: string | null; window: number | null; reset: number; runs: Run[] };
 
 function endingOf(entry: CycleRuns, pool: BucketRow[]): Ending {
-  const seen = entry.runs.reduce((latest, run) => Math.max(latest, run.points.at(-1)?.at ?? -Infinity), -Infinity);
+  const seen = entry.runs.reduce((earliest, run) => Math.min(earliest, run.points[0]?.at ?? Infinity), Infinity);
   if (!Number.isFinite(seen)) return null;
   const plans = new Set(entry.runs.flatMap(run => rowsOf(run.segments)).filter(row => present(row.plan_type)).map(row => planKey(row.plan_type!)));
   let ending: Ending = null;
@@ -354,7 +367,8 @@ function summarize(cycles: Cycle[]) {
       plan_state: first.plan_state,
       cycles: group.length, included_cycles: included.length, open_cycles: group.filter(cycle => cycle.open).length,
       ended_early_cycles: group.filter(cycle => cycle.ended === 'superseded' || cycle.ended === 'plan_changed').length,
-      used_elsewhere_cycles: group.filter(cycle => cycle.excluded_reason === 'used_elsewhere').length, excluded,
+      used_elsewhere_cycles: group.filter(cycle => cycle.used_elsewhere).length,
+      unpriced_cycles: group.filter(cycle => cycle.unpriced_usage).length, excluded,
       first_reset: group[0].resets_at, last_reset: group.at(-1)!.resets_at,
       api_usd_per_100_percent: stat(values(cycle => cycle.api_usd_per_100_percent)),
       api_usd_per_100_percent_floor: stat(values(cycle => cycle.api_usd_per_100_percent_floor)),
@@ -449,18 +463,18 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
         cycle: 'One quota window of a pool: readings of one provider, bucket, account and window length whose reset times agree within the tolerance. A zero-usage reading whose reset slides forward joins the cycle its reset anchors into.',
         run: 'A chain of readings within a cycle joined only by value changes, collector handoffs (source or version) or reset jitter, each starting within the handoff gap of the previous reading. Collection gaps, failures, unavailability, missing buckets, account, plan or window changes and invalid readings end a run; movement is never inferred between runs.',
         movement_points: 'Sum of rises in the cycle\'s high-water mark of used percent between consecutive readings of a run, in percentage points of the window. A run\'s first reading only sets the level, so nothing is counted across a break, and a reading below the level an earlier run reached counts nothing. A decrease is a reset or correction, counted under decreases and never subtracted.',
-        ended: 'How the window ended: reset (its nominal reset passed), superseded (a later reading of the pool, before that reset, carries a reset later by more than the tolerance: the provider started a new window), plan_changed (a later reading of the pool, before that reset, records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of the first reading that showed the new window or plan.',
+        ended: 'How the window ended: reset (its nominal reset passed), superseded (a reading of the pool taken after the window\'s first reading and before its reset carries a reset later by more than the tolerance: the provider started a new window), plan_changed (such a reading records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of the first reading that showed the new window or plan. Readings that repeat the old reset after that are stale (an idle status line) and are ignored for the window: they add no movement, usage, observed span or plan evidence and cannot reopen it.',
         open: 'The window is the pool\'s current one: its reset is in the future and no later reading superseded it or changed the plan.',
         observed_fraction: 'Time covered by runs inside the window divided by the span the window lasted: from its start to its reset, to ended_at when it ended early, or to the analysis time while open.',
         usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run and inside the window, limited to the models the pool meters (usage_models): Antigravity gemini-* pools take Gemini models, 3p-* pools take every other model, and an unrecognized Antigravity pool takes none and gets no yield. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
         unexplained_points: 'Increase in the running high-water mark between two consecutive readings when this store holds no usage for the harness from the lag before the earlier reading to the later reading. It is a lower bound on movement from usage this store did not record (another machine, cloud tasks, chat apps): a step with any local usage counts as explained even if another source also contributed.',
-        used_elsewhere: 'A window with at least the minimum movement of which more than max_unexplained_share is unexplained: mostly used by another machine, cloud task or chat app. It has no headline yield and is counted under used_elsewhere_cycles, not as a low-yield window.',
+        used_elsewhere: 'A window with at least the minimum movement of which more than max_unexplained_share is unexplained: mostly used by another machine, cloud task or chat app. It has no headline yield and is counted under used_elsewhere_cycles, not as a low-yield window, even when an earlier excluded_reason (such as a plan change) applies.',
         api_usd_per_100_percent: 'The headline yield: usage.api_usd x 100 / (movement_points - unexplained_points), the movement this store\'s usage explains, when that is >= the minimum and the window was not used elsewhere. Still a lower estimate if other sources used the account during steps that also had local usage.',
         api_usd_per_100_percent_floor: 'usage.api_usd x 100 / movement_points, when movement_points >= the minimum: all movement, including movement from usage this store did not record. A floor under the headline yield, never above it.',
-        unpriced_usage: 'True when events with tokens but no stored cost carry at least max_unpriced_token_share of the window\'s tokens (usage.unpriced_token_share) or make up at least max_unpriced_event_share of its token-bearing events (usage.unpriced_event_share). Its dollars are incomplete, so it is listed but left out of the summary.',
+        unpriced_usage: 'An event is unpriced when it carries tokens and its stored cost is missing (no price was found); a cost reported or estimated as zero is a price. True when unpriced events carry at least max_unpriced_token_share of the window\'s tokens (usage.unpriced_token_share) or make up at least max_unpriced_event_share of its token-bearing events (usage.unpriced_event_share). Its dollars are incomplete, so it is listed but left out of the summary.',
         excluded_reason: 'Why a cycle is left out of its summary, first that applies: straddles_plan_change, partially_declared, pool_models_unknown, movement_below_minimum (all movement, or explained movement, under the minimum), used_elsewhere, unpriced_usage; null when included.',
         price_multiple: 'price.multiple is the headline yield / the weekly price; price.multiple_floor uses the floor.',
-        summary: 'Cycles of one provider, pool, window length, account and plan. Each yield, multiple and observed fraction is a count, median and range (n, median, min, max) over the included cycles only, never one number. movement_points, unexplained_points and unexplained_share add up every cycle of the group, including those left out; used_elsewhere_cycles and ended_early_cycles count windows used elsewhere and windows that ended before their reset.',
+        summary: 'Cycles of one provider, pool, window length, account and plan. Each yield, multiple and observed fraction is a count, median and range (n, median, min, max) over the included cycles only, never one number. movement_points, unexplained_points and unexplained_share add up every cycle of the group, including those left out; used_elsewhere_cycles, unpriced_cycles and ended_early_cycles count windows used elsewhere, with unpriced usage, or that ended before their reset, whatever their excluded_reason; excluded counts each left-out window once, by its excluded_reason.',
         plan: 'An observed plan_type wins; a declared period from the plan price file fills a cycle whose readings have none. Declared periods are matched against the nominal window of a cycle that reset or is open, and against the span its readings cover for one that ended early, so a plan change after its last reading neither conflicts with it nor makes it straddle. A cycle with two observed or declared plans, or a declared period covering only part of that span, is reported but not summarized.',
       },
     },

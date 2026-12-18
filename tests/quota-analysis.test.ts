@@ -298,7 +298,7 @@ const yieldRow = (h0: number, h1: number, used: number, fields: Partial<Reading>
     max_gap_ms: 0, start_reason: 'changed', end_reason: 'changed', ...fields, ...(fields.reset_raw ? {} : { reset_raw: JSON.stringify(resets) }) };
 };
 const spend = (h: number, cost: number, model = 'fixture-model-a', agent = 'claude_code', base = cycleStart): UsageEvent => ({
-  timestamp: iso(base + h * hour), agent_type: agent, model, cost_usd: cost, tokens_in: 100, tokens_out: 10, cache_read_tokens: 1000, cache_write_tokens: 50,
+  timestamp: iso(base + h * hour), agent_type: agent, model, cost_usd: cost, cost_missing: 0, tokens_in: 100, tokens_out: 10, cache_read_tokens: 1000, cache_write_tokens: 50,
 });
 function planYield(rows: Reading[], usage: UsageEvent[], options: PlanYieldOptions = {}, at = cycleStart + 30 * 24 * hour) {
   const db = fixture();
@@ -551,11 +551,12 @@ test('plan yield flags a window whose usage is materially unpriced and keeps it 
   const rows = [0, 1, 2, 3, 4, 5].flatMap(index => weeklyCycle(index, [0, index === 2 ? 25 : 20]));
   const at = (index: number, step = 0) => index * 168 + 1.1 + step * 0.01;
   const priced = (index: number, count: number, cost: number) => Array.from({ length: count }, (_, step) => spend(at(index, step), cost));
-  const unpriced = (index: number, tokens: Partial<UsageEvent> = {}) => ({ ...spend(at(index, 50), 0, 'fixture-unpriced'), ...tokens });
+  const unpriced = (index: number, tokens: Partial<UsageEvent> = {}) => ({ ...spend(at(index, 50), 0, 'fixture-unpriced'), cost_missing: 1, ...tokens });
+  const reportedZero = (index: number) => ({ ...spend(at(index, 60), 0), tokens_in: 1_000_000 });
   const tiny = { tokens_in: 2, tokens_out: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
   const usage = [
     ...priced(0, 1, 20), unpriced(0),
-    ...priced(1, 1, 40),
+    ...priced(1, 1, 40), reportedZero(1),
     ...priced(2, 25, 1), unpriced(2),
     ...priced(3, 20, 1.5), unpriced(3, { tokens_in: 1_000_000 }),
     ...priced(4, 3, 10), unpriced(4, tiny),
@@ -564,8 +565,9 @@ test('plan yield flags a window whose usage is materially unpriced and keeps it 
   const report = planYield(rows, usage, {}, cycleStart + 50 * 24 * hour);
   const [summary] = report.measurements.summaries;
   assert.deepEqual(summary.api_usd_per_100_percent, { n: 3, median: 150, min: 100, max: 200 },
-    'a window whose dollars are incomplete does not feed the median');
+    'a window whose dollars are incomplete does not feed the median, and a reported zero cost is not missing');
   const cycles = cyclesOf(report);
+  assert.equal(cycles[1].usage.unpriced_events, 0, 'a token event whose cost was reported as zero is priced');
   assert.deepEqual(cycles.map(cycle => cycle.unpriced_usage), [true, false, false, true, true, false],
     'flagged at 5% of tokens or a quarter of calls; a few small unpriced calls are not material');
   assert.deepEqual([cycles[0].usage.unpriced_event_share, cycles[0].usage.unpriced_token_share], [0.5, 0.5]);
@@ -574,6 +576,7 @@ test('plan yield flags a window whose usage is materially unpriced and keeps it 
   assert.ok(cycles[5].usage.unpriced_token_share! < 0.001);
   assert.deepEqual(cycles.map(cycle => cycle.excluded_reason), ['unpriced_usage', null, null, 'unpriced_usage', 'unpriced_usage', null]);
   assert.deepEqual(summary.excluded, { unpriced_usage: 3 });
+  assert.equal(summary.unpriced_cycles, 3);
   assert.deepEqual([report.observations.max_unpriced_token_share, report.observations.max_unpriced_event_share], [0.05, 0.25]);
 });
 
@@ -593,4 +596,37 @@ test('plan yield judges the declared plan of a window that ended early over the 
   assert.deepEqual([current.ended, current.plan, current.plan_state], ['reset', 'Fixture High', 'single']);
   const straddling = cyclesOf(planYield(rows.slice(0, 2), [spend(1.5, 6)], { prices }));
   assert.equal(straddling[0].plan_state, 'straddles_plan_change', 'a window that ran to its reset is judged over its nominal span');
+});
+
+test('plan yield ends a window at its replacement even when a stale reading repeats the old reset afterwards', () => {
+  const later = iso(cycleStart + 48 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10),
+    yieldRow(48, 48, 0, { resets_at: later }), yieldRow(49, 49, 5, { resets_at: later }),
+    yieldRow(50, 50, 10, { source: 'fixture-stale' }), yieldRow(50.1, 50.1, 25, { source: 'fixture-stale', end_reason: null })];
+  const usage = [spend(1.5, 5), spend(48.5, 5), spend(50.05, 5)];
+  const [replaced, current] = cyclesOf(planYield(rows, usage, {}, cycleStart + 72 * hour));
+  assert.deepEqual([replaced.open, replaced.ended, replaced.ended_at], [false, 'superseded', iso(cycleStart + 48 * hour)],
+    'a stale repeat of the old reset does not reopen the window');
+  assert.equal(replaced.movement_points, 10, 'readings after the end add no movement');
+  assert.equal(replaced.usage.api_usd, 5, 'nor usage');
+  assert.deepEqual(replaced.sources, ['fixture-a']);
+  assert.equal(current.open, true);
+});
+
+test('plan yield counts a window used elsewhere or unpriced even when an earlier reason excludes it', () => {
+  const second = iso(cycleStart + 2 * week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 20),
+    yieldRow(169, 169, 0, { resets_at: second, start_reason: 'gap' }), yieldRow(170, 170, 20, { resets_at: second, end_reason: null })];
+  const prices: PlanPriceConfig = { path: null, present: true, valid: true, errors: [], periods: [
+    { provider: 'claude', plan: 'Fixture Low', monthly_usd: 52, effective_from: '2026-11-01T00:00:00.000Z', effective_to: iso(cycleStart + 100 * hour) },
+    { provider: 'claude', plan: 'Fixture High', monthly_usd: 104, effective_from: iso(cycleStart + 100 * hour), effective_to: null },
+  ] };
+  const usage = [{ ...spend(169.5, 0, 'fixture-unpriced'), cost_missing: 1 }];
+  const report = planYield(rows, usage, { prices });
+  const straddle = report.measurements.summaries.find(summary => summary.plan_state === 'straddles_plan_change')!;
+  assert.equal(straddle.used_elsewhere_cycles, 1, 'a straddling window used elsewhere is still counted as used elsewhere');
+  assert.deepEqual(straddle.excluded, { straddles_plan_change: 1 });
+  const [straddling, unpriced] = cyclesOf(report);
+  assert.deepEqual([straddling.excluded_reason, straddling.used_elsewhere], ['straddles_plan_change', true]);
+  assert.deepEqual([unpriced.excluded_reason, unpriced.unpriced_usage], ['unpriced_usage', true]);
 });

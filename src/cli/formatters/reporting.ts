@@ -141,7 +141,8 @@ export function formatUsagePlanValue(report: UsagePlanValueResponse): string {
     lines.push(formatTable([
       ['PROVIDER', 'POOL', 'WINDOW', 'PLAN', 'CYCLES', 'USD/100%', 'PRICE MULTIPLE', 'USED ELSEWHERE', 'UNEXPLAINED', 'FLOOR USD/100%', 'OBSERVED'],
       ...report.summaries.map(summary => {
-        const states = [summary.open_cycles ? `${summary.open_cycles} open` : '', summary.ended_early_cycles ? `${summary.ended_early_cycles} ended early` : ''].filter(Boolean);
+        const states = [summary.open_cycles ? `${summary.open_cycles} open` : '', summary.ended_early_cycles ? `${summary.ended_early_cycles} ended early` : '',
+          summary.unpriced_cycles ? `${summary.unpriced_cycles} unpriced` : ''].filter(Boolean);
         return [
           sanitizeTerminal(summary.provider),
           sanitizeTerminal(summary.bucket_id),
