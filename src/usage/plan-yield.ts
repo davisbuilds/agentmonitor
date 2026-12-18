@@ -282,7 +282,7 @@ function readSpan(runs: Run[]) {
       to = Math.max(to, point.at);
     }
   }
-  return Number.isFinite(from) ? { from, to } : null;
+  return Number.isFinite(from) ? { from, to: to + 1 } : null;
 }
 
 function analyzeCycle(runs: Run[], window: Window, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {

@@ -617,6 +617,20 @@ test('plan yield judges the declared plan of a window that ended early over the 
   assert.equal(straddling[0].plan_state, 'straddles_plan_change', 'a window that ran to its reset is judged over its nominal span');
 });
 
+test('plan yield counts a declared plan change at the final reading of a window that ended early', () => {
+  const later = iso(cycleStart + 60 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10),
+    yieldRow(60, 60, 0, { resets_at: later }), yieldRow(61, 61, 10, { resets_at: later, end_reason: null })];
+  const prices: PlanPriceConfig = { path: null, present: true, valid: true, errors: [], periods: [
+    { provider: 'claude', plan: 'Fixture Low', monthly_usd: 52, effective_from: '2026-11-01T00:00:00.000Z', effective_to: iso(cycleStart + 2 * hour) },
+    { provider: 'claude', plan: 'Fixture High', monthly_usd: 104, effective_from: iso(cycleStart + 2 * hour), effective_to: null },
+  ] };
+  const [replaced] = cyclesOf(planYield(rows, [spend(1.5, 6), spend(60.5, 12)], { prices }));
+  assert.equal(replaced.ended, 'superseded');
+  assert.deepEqual([replaced.plan_state, replaced.price], ['straddles_plan_change', null],
+    'the span its readings cover includes the last reading');
+});
+
 test('plan yield ends a window at its replacement even when a stale reading repeats the old reset afterwards', () => {
   const later = iso(cycleStart + 48 * hour + week);
   const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10),
