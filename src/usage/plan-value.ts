@@ -29,20 +29,21 @@ const UNIDENTIFIED_REASON = 'Its readings record no account, so they are all tre
 
 const LIMITS = [
   'Read-only: quota history and this store\'s usage events inside the range plus an eight-day lead on each side, and the optional plan price file. No provider requests.',
-  'Quota is account-wide and this store is one machine\'s: movement from other machines, cloud tasks or chat apps is unattributed. The unexplained share is a lower bound on it, and both yields are lower estimates of local yield when other sources used the account.',
+  'Quota is account-wide and this store is one machine\'s: movement from other machines, cloud tasks or chat apps is unattributed. The unexplained share is a lower bound on it. The headline yield divides by movement this store\'s usage explains, over windows not mostly used elsewhere; it is still a lower estimate when other sources used the account during steps with local usage. The floor divides by all movement.',
   'Each provider is treated as one account unless two identities are observed for it in the history read: readings that record no account join the one observed, and a provider with two is blocked rather than split. An account switch the history does not record cannot be detected.',
   'Quota is not denominated in API dollars: model mix and cache reads move the ratio. Per-model yield is not estimated; each cycle reports its model mix only.',
   'Usage joins only the pool that meters its model: Antigravity gemini-* pools take Gemini models and 3p-* pools the rest; an unrecognized Antigravity pool gets no usage or yield.',
-  'A cycle with less than 5 points of movement has no yield: most collectors report whole percents.',
-  'A cycle that straddles a plan change or is only partly declared is listed but not summarized. Prices are declared, never observed; only 7-day windows are priced, at monthly x 12 / 52.',
-  'An open cycle has not reset yet: its figures cover the part of the window observed so far.',
-  'API-rate dollars are the stored event costs: an unpriced model counts as $0 (unpriced_events).',
+  'A cycle with less than 5 points of movement, or of explained movement, has no headline yield: most collectors report whole percents. A cycle more than half of whose movement is unexplained counts as used elsewhere, not as a low yield.',
+  'A cycle that straddles a plan change or is only partly declared is listed but not summarized; a window that ended early is judged over the span its readings cover, not its nominal window. Prices are declared, never observed; only 7-day windows are priced, at monthly x 12 / 52.',
+  'An open cycle is its pool\'s current window: its figures cover the part observed so far. A window a new window or plan replaced before its reset is closed and dated to when that was seen.',
+  'API-rate dollars are the stored event costs: an unpriced model counts as $0. A cycle where unpriced events carry 5% of its tokens or make up a quarter of its calls is flagged and left out of the summary.',
+  'Readings from a status line can repeat a stale value from an idle session; movement counts only rises in the high-water mark, so stale lower values add nothing, but they split history into more segments and count as decreases.',
 ];
 
 const PRODUCT_DEFINITIONS = {
   range: 'Cycles whose quota window overlaps the requested local days. Without dates, the last 30 days ending today.',
   account: 'A label for an observed account (account-1, account-2) or null when readings record none; account keys are never returned.',
-  summary: 'Included cycles of one provider, pool, window length, account and plan: count, median and range (n, median, min, max) of each figure, never a single number. cycle_rows lists every cycle behind it, including those left out.',
+  cycle_rows: 'Every cycle behind a summary, including those left out, with excluded_reason saying why.',
 };
 
 export type PlanValueRange = { date_from: string; date_to: string; defaulted: boolean };
@@ -170,6 +171,9 @@ export function getUsagePlanValue(range: PlanValueRange, db = getDb(), now = Dat
       handoff_max_gap_minutes: observations.handoff_max_gap_minutes,
       usage_lag_minutes: observations.usage_lag_minutes,
       minimum_movement_points: observations.minimum_movement_points,
+      max_unexplained_share: observations.max_unexplained_share,
+      max_unpriced_token_share: observations.max_unpriced_token_share,
+      max_unpriced_event_share: observations.max_unpriced_event_share,
       price_convention: observations.price_convention,
     },
     definitions: { ...PRODUCT_DEFINITIONS, ...observations.definitions },

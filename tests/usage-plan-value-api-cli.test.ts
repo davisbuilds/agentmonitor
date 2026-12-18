@@ -85,8 +85,8 @@ test('plan value summarizes each pool and plan as a count, median and range with
   assert.ok(max.cycle_rows.every(cycle => cycle.open === false));
 
   const pro = find(report, 'secondary', 'Fixture Pro')!;
-  assert.deepEqual(pro.api_usd_per_100_percent, { n: 1, median: 25, min: 25, max: 25 });
-  assert.deepEqual(pro.api_usd_per_100_percent_explained, { n: 1, median: 33.33, min: 33.33, max: 33.33 });
+  assert.deepEqual(pro.api_usd_per_100_percent, { n: 1, median: 33.33, min: 33.33, max: 33.33 }, 'the headline divides by explained movement');
+  assert.deepEqual(pro.api_usd_per_100_percent_floor, { n: 1, median: 25, min: 25, max: 25 });
   assert.equal(pro.unexplained_share, 0.25);
 
   const straddle = find(report, 'secondary', null, 'straddles_plan_change')!;
@@ -96,15 +96,25 @@ test('plan value summarizes each pool and plan as a count, median and range with
   assert.equal(straddle.cycle_rows.length, 1);
 
   const fiveHour = find(report, 'primary', 'Fixture Max')!;
-  assert.deepEqual(fiveHour.api_usd_per_100_percent, { n: 1, median: 125, min: 125, max: 125 });
+  assert.deepEqual(fiveHour.api_usd_per_100_percent, { n: 1, median: 125, min: 125, max: 125 },
+    'a window moved with no usage here is not a zero-yield window');
+  assert.equal(fiveHour.cycles, 2);
+  assert.equal(fiveHour.used_elsewhere_cycles, 1);
+  assert.deepEqual(fiveHour.excluded, { used_elsewhere: 1 });
+  assert.equal(fiveHour.unexplained_share, 0.4);
   assert.equal(fiveHour.price_multiple, null, 'only 7-day windows are priced');
 
   assert.equal(report.summaries.reduce((sum, summary) => sum + summary.cycle_rows.length, 0),
     report.summaries.reduce((sum, summary) => sum + summary.cycles, 0));
-  assert.ok(report.definitions.api_usd_per_100_percent && report.definitions.unexplained_points && report.definitions.range);
+  for (const key of ['api_usd_per_100_percent_floor', 'unexplained_points', 'used_elsewhere', 'ended', 'unpriced_usage', 'range', 'summary', 'api_usd_per_100_percent']) {
+    assert.ok(report.definitions[key], key);
+  }
+  assert.equal(report.parameters.max_unexplained_share, 0.5);
+  assert.equal(report.parameters.max_unpriced_token_share, 0.05);
+  assert.equal(report.parameters.max_unpriced_event_share, 0.25);
   assert.ok(report.limits.some(limit => /treated as one account/.test(limit)));
   assert.equal(report.plan_prices.present, true);
-  assert.equal(report.plan_prices.periods, 2);
+  assert.equal(report.plan_prices.periods, 4);
 });
 
 test('plan value treats a provider as one account unless two are observed, and says which providers rest on it', async () => {
@@ -123,10 +133,29 @@ test('plan value treats a provider as one account unless two are observed, and s
   const antigravity = report.accounts.find(account => account.provider === 'antigravity')!;
   assert.equal(antigravity.status, 'assumed_single_account');
   assert.equal(antigravity.observed_identity_count, 1);
-  const pools = report.summaries.filter(summary => summary.provider === 'antigravity');
+  const pools = report.summaries.filter(summary => summary.provider === 'antigravity' && summary.bucket_id === 'gemini-5h');
   assert.equal(pools.length, 1, 'readings with no account join the one observed account');
-  assert.equal(pools[0].cycles, 2);
-  assert.deepEqual(pools[0].api_usd_per_100_percent, { n: 2, median: 25, min: 25, max: 25 });
+  assert.equal(pools[0].cycles, 3);
+  assert.deepEqual(pools[0].api_usd_per_100_percent, { n: 2, median: 25, min: 25, max: 25 },
+    'a window whose usage is half unpriced does not feed the median');
+  assert.deepEqual(pools[0].excluded, { unpriced_usage: 1 });
+  const unpriced = pools[0].cycle_rows.find(cycle => cycle.unpriced_usage)!;
+  assert.equal(unpriced.excluded_reason, 'unpriced_usage');
+  assert.deepEqual([unpriced.usage.unpriced_event_share, unpriced.usage.unpriced_token_share], [0.5, 0.5]);
+});
+
+test('plan value prices a window that ended at a plan change by the plan its readings record', async () => {
+  const report = await planValue(june);
+  const third = report.summaries.filter(summary => summary.provider === 'antigravity' && summary.bucket_id === '3p-weekly');
+  const before = third.find(summary => summary.plan === 'fixture-plan')!;
+  assert.ok(before, JSON.stringify(third.map(summary => [summary.plan, summary.plan_state])));
+  const [ended] = before.cycle_rows;
+  assert.deepEqual([ended.ended, ended.plan_state, ended.plan_conflict], ['plan_changed', 'single', null],
+    'the declared plan after the change does not conflict with readings taken before it');
+  assert.deepEqual(ended.price, { monthly_usd: 52, weekly_usd: 12, multiple: 5, multiple_floor: 5 });
+  assert.equal(report.plan_conflicts.length, 0);
+  const after = third.find(summary => summary.plan === 'Fixture Ultra')!;
+  assert.deepEqual(after.price_multiple, { n: 1, median: 2.5, min: 2.5, max: 2.5 });
 });
 
 test('plan value keeps only cycles whose window overlaps the range, and marks open cycles', async () => {
@@ -139,11 +168,16 @@ test('plan value keeps only cycles whose window overlaps the range, and marks op
   assert.equal(current.range.date_to, today);
   assert.equal(Date.parse(current.range.date_to) - Date.parse(current.range.date_from), 29 * 86_400_000);
   const open = current.summaries.flatMap(summary => summary.cycle_rows).filter(cycle => cycle.open);
-  assert.equal(open.length, 1);
-  assert.equal(open[0].bucket_id, 'primary');
+  assert.deepEqual(open.map(cycle => cycle.bucket_id).sort(), ['gemini-weekly', 'primary'], 'a replaced window is not open');
   assert.equal(current.summaries.find(summary => summary.bucket_id === 'primary')!.open_cycles, 1);
-  assert.equal(current.history.rows_read, 2, 'only the history near the range is read');
-  assert.equal(current.history.usage_rows_read, 1);
+  const weekly = current.summaries.find(summary => summary.bucket_id === 'gemini-weekly')!;
+  assert.deepEqual([weekly.cycles, weekly.open_cycles, weekly.ended_early_cycles], [2, 1, 1]);
+  const [replaced] = weekly.cycle_rows;
+  assert.equal(replaced.ended, 'superseded');
+  assert.equal(replaced.ended_at, new Date(now - 2 * 86_400_000).toISOString());
+  assert.ok(Date.parse(replaced.resets_at) > now, 'its nominal reset is still ahead');
+  assert.equal(current.history.rows_read, 6, 'only the history near the range is read');
+  assert.equal(current.history.usage_rows_read, 3);
 });
 
 test('plan value reads an empty range and a missing price file honestly', async () => {
@@ -186,6 +220,8 @@ test('amon usage plan-value matches the HTTP JSON and validates its flags', asyn
   assert.equal(human.exitCode, 0, human.stderr);
   assert.match(human.stdout, /Fixture Max/);
   assert.match(human.stdout, /\$125\.00 \(\$100\.00-\$150\.00, n=2\)/);
+  assert.match(human.stdout, /USED ELSEWHERE/);
+  assert.match(human.stdout, /FLOOR USD\/100%/);
   assert.match(human.stdout, /codex: More than one account/);
 
   for (const args of [['--date-from', '2026-06-30', '--date-to', '2026-06-01'], ['--date-from', 'nope'], ['--project', 'x']]) {

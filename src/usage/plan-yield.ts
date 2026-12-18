@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { ProviderName } from '../db/queries.js';
 import { periodsOverlapping, planKey, weeklyPriceUsd, type PlanPriceConfig, type PlanPricePeriod } from './plan-prices.js';
 import {
-  accountLabels, accountScope, freshness, points, poolRows, readBucketHistory, segmentBlockers, segmentRows, time,
+  accountLabels, accountScope, freshness, points, poolRows, present, readBucketHistory, segmentBlockers, segmentRows, time,
   type BucketRow, type Point, type Segment,
 } from './quota-segments.js';
 
@@ -22,6 +22,9 @@ export const HARNESS_BY_PROVIDER: Record<string, string> = { claude: 'claude_cod
 const RESET_TOLERANCE_MS = 60_000;
 const USAGE_LAG_MS = 5 * 60_000;
 const MINIMUM_MOVEMENT_POINTS = 5;
+const MAX_UNEXPLAINED_SHARE = 0.5;
+const MAX_UNPRICED_TOKEN_SHARE = 0.05;
+const MAX_UNPRICED_EVENT_SHARE = 0.25;
 const WEEK_MINUTES = 7 * 24 * 60;
 const HANDOFF_REASONS = new Set(['source_changed', 'source_version_changed', 'resets_at_changed', 'reset_raw_changed', 'context_changed']);
 const SUMMARIZED_STATES = new Set(['single', 'unknown']);
@@ -42,6 +45,8 @@ function drawsFrom(scope: PoolModels) {
 }
 
 type PlanState = 'single' | 'unknown' | 'straddles_plan_change' | 'partially_declared';
+type ExcludedReason = Exclude<PlanState, 'single' | 'unknown'> | 'pool_models_unknown' | 'movement_below_minimum' | 'used_elsewhere' | 'unpriced_usage';
+type Ending = { ended: 'superseded' | 'plan_changed'; at: number } | null;
 interface Run { segments: Segment[]; points: Point[] }
 interface Step { from: number; to: number; increase: number }
 
@@ -154,6 +159,8 @@ function usageSummary(events: UsageEvent[]) {
   const tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   let cost = 0;
   let unpriced = 0;
+  let unpricedTokens = 0;
+  let tokenEvents = 0;
   for (const event of events) {
     cost += event.cost_usd;
     tokens.input += event.tokens_in;
@@ -161,15 +168,23 @@ function usageSummary(events: UsageEvent[]) {
     tokens.cache_read += event.cache_read_tokens;
     tokens.cache_write += event.cache_write_tokens;
     const total = event.tokens_in + event.tokens_out + event.cache_read_tokens + event.cache_write_tokens;
-    if (event.cost_usd <= 0 && total > 0) unpriced++;
+    if (total > 0) tokenEvents++;
+    if (event.cost_usd <= 0 && total > 0) {
+      unpriced++;
+      unpricedTokens += total;
+    }
     const model = models.get(event.model) ?? { events: 0, api_usd: 0, tokens: 0 };
     model.events++;
     model.api_usd += event.cost_usd;
     model.tokens += total;
     models.set(event.model, model);
   }
+  const allTokens = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
   return {
-    events: events.length, unpriced_events: unpriced, api_usd: round(cost), tokens,
+    events: events.length, unpriced_events: unpriced, unpriced_tokens: unpricedTokens,
+    unpriced_event_share: tokenEvents > 0 ? round(unpriced / tokenEvents, 4) : null,
+    unpriced_token_share: allTokens > 0 ? round(unpricedTokens / allTokens, 4) : null,
+    api_usd: round(cost), tokens,
     models: [...models].map(([model, entry]) => ({ model, events: entry.events, api_usd: round(entry.api_usd), tokens: entry.tokens,
       cost_share: cost > 0 ? round(entry.api_usd / cost, 4) : null }))
       .sort((a, b) => b.api_usd - a.api_usd || b.tokens - a.tokens || a.model.localeCompare(b.model)),
@@ -198,7 +213,19 @@ function resolvePlan(rows: BucketRow[], declaredPeriods: PlanPricePeriod[]) {
   return { plan: declaredPeriods[0].plan, source: 'declared' as const, state: 'partially_declared' as PlanState, conflict: null, period: declaredPeriods[0] };
 }
 
-function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
+function readSpan(runs: Run[]) {
+  let from = Infinity;
+  let to = -Infinity;
+  for (const run of runs) {
+    for (const point of run.points) {
+      from = Math.min(from, point.at);
+      to = Math.max(to, point.at);
+    }
+  }
+  return Number.isFinite(from) ? { from, to } : null;
+}
+
+function analyzeCycle(runs: Run[], ending: Ending, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
   const first = runs[0].segments[0];
   const provider = first.rows[0].provider;
   const harness = HARNESS_BY_PROVIDER[provider];
@@ -208,11 +235,12 @@ function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[]
   const duration = windowMs(first);
   const start = reset - duration;
   const rows = runs.flatMap(run => rowsOf(run.segments));
-  const declared = periodsOverlapping(periods, provider as ProviderName, start, reset);
+  const judged = ending ? readSpan(runs) ?? { from: start, to: reset } : { from: start, to: reset };
+  const declared = periodsOverlapping(periods, provider as ProviderName, judged.from, judged.to);
   const resolved = resolvePlan(rows, declared);
-  const fullyDeclared = resolved.source === 'declared' && resolved.period && covers(resolved.period, start, reset);
+  const fullyDeclared = resolved.source === 'declared' && resolved.period && covers(resolved.period, judged.from, judged.to);
   const state: PlanState = fullyDeclared ? 'single' : resolved.state;
-  const pricePeriod = resolved.period && covers(resolved.period, start, reset) ? resolved.period : null;
+  const pricePeriod = resolved.period && covers(resolved.period, judged.from, judged.to) ? resolved.period : null;
   const events: UsageEvent[] = [];
   let observed = 0;
   let moved = 0;
@@ -237,31 +265,63 @@ function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[]
   }
   const spent = usageSummary(events);
   const explained = moved - unexplained;
+  const usedElsewhere = moved >= MINIMUM_MOVEMENT_POINTS && unexplained / moved > MAX_UNEXPLAINED_SHARE;
+  const unpricedUsage = (spent.unpriced_token_share ?? 0) >= MAX_UNPRICED_TOKEN_SHARE || (spent.unpriced_event_share ?? 0) >= MAX_UNPRICED_EVENT_SHARE;
   const perWindow = (points: number) => scope !== 'unknown' && points >= MINIMUM_MOVEMENT_POINTS ? round(spent.api_usd * 100 / points) : null;
-  const yieldAll = perWindow(moved);
-  const yieldExplained = perWindow(explained);
+  const yieldFloor = perWindow(moved);
+  const yieldLocal = usedElsewhere ? null : perWindow(explained);
+  const excludedReason: ExcludedReason | null = !SUMMARIZED_STATES.has(state) ? state as ExcludedReason
+    : scope === 'unknown' ? 'pool_models_unknown'
+      : moved < MINIMUM_MOVEMENT_POINTS ? 'movement_below_minimum'
+        : usedElsewhere ? 'used_elsewhere'
+          : yieldLocal === null ? 'movement_below_minimum'
+            : unpricedUsage ? 'unpriced_usage' : null;
   const weekly = pricePeriod && first.rows[0].window_minutes === WEEK_MINUTES ? weeklyPriceUsd(pricePeriod.monthly_usd) : null;
   const multiple = (value: number | null) => value !== null && weekly ? round(value / weekly) : null;
   const firstPoint = runs.find(run => run.points.length > 0)?.points[0];
+  const end = ending ? ending.at : Math.min(reset, now);
+  const span = end - start;
   return {
     provider, bucket_id: first.rows[0].bucket_id, window_minutes: first.rows[0].window_minutes, account,
-    window_start: iso(start), resets_at: iso(reset), open: reset > now,
+    window_start: iso(start), resets_at: iso(reset), open: !ending && reset > now,
+    ended: ending ? ending.ended : reset <= now ? 'reset' as const : null,
+    ended_at: ending ? iso(ending.at) : reset <= now ? iso(reset) : null,
     plan: state === 'straddles_plan_change' ? null : resolved.plan, plan_source: resolved.source, plan_state: state, plan_conflict: resolved.conflict,
     sources: [...new Set(rows.map(row => row.source!))].sort(), runs: runs.length,
-    observed_fraction: round(observed / duration, 4),
+    observed_fraction: span > 0 ? round(Math.min(1, observed / span), 4) : 0,
     first_used_percent: firstPoint?.used ?? null, peak_used_percent: Number.isFinite(peak) ? peak : null,
     movement_points: round(moved), unexplained_points: round(unexplained),
     unexplained_share: moved > 0 ? round(unexplained / moved, 4) : null,
     decreases: { count: decreases, largest_points: largest },
     usage: spent,
-    api_usd_per_100_percent: yieldAll, api_usd_per_100_percent_explained: yieldExplained,
-    yield_blocker: scope === 'unknown' ? 'pool_models_unknown' as const : yieldAll === null ? 'movement_below_minimum' as const : null,
-    price: pricePeriod && weekly !== null ? { monthly_usd: pricePeriod.monthly_usd, weekly_usd: round(weekly), multiple: multiple(yieldAll), multiple_explained: multiple(yieldExplained) } : null,
-    in_summary: SUMMARIZED_STATES.has(state) && yieldAll !== null,
+    unpriced_usage: unpricedUsage,
+    api_usd_per_100_percent: yieldLocal, api_usd_per_100_percent_floor: yieldFloor,
+    excluded_reason: excludedReason,
+    price: pricePeriod && weekly !== null ? { monthly_usd: pricePeriod.monthly_usd, weekly_usd: round(weekly), multiple: multiple(yieldLocal), multiple_floor: multiple(yieldFloor) } : null,
+    in_summary: excludedReason === null,
   };
 }
 
 type Cycle = ReturnType<typeof analyzeCycle>;
+type CycleRuns = { account: string | null; window: number | null; reset: number; runs: Run[] };
+
+function endingOf(entry: CycleRuns, pool: BucketRow[]): Ending {
+  const seen = entry.runs.reduce((latest, run) => Math.max(latest, run.points.at(-1)?.at ?? -Infinity), -Infinity);
+  if (!Number.isFinite(seen)) return null;
+  const plans = new Set(entry.runs.flatMap(run => rowsOf(run.segments)).filter(row => present(row.plan_type)).map(row => planKey(row.plan_type!)));
+  let ending: Ending = null;
+  for (const row of pool) {
+    const at = time(row.sampled_at);
+    const reset = time(row.resets_at);
+    if (row.account_key !== entry.account || row.disabled !== 0 || !Number.isFinite(reset) || !(row.window_minutes! > 0)) continue;
+    if (!(at > seen && at < entry.reset)) continue;
+    if (ending && at >= ending.at) continue;
+    const planChanged = row.window_minutes !== entry.window || (present(row.plan_type) && plans.size > 0 && !plans.has(planKey(row.plan_type!)));
+    if (planChanged) ending = { ended: 'plan_changed', at };
+    else if (reset - entry.reset > RESET_TOLERANCE_MS) ending = { ended: 'superseded', at };
+  }
+  return ending;
+}
 
 /** The summary a cycle belongs to: provider, pool, window, account and plan. */
 export function summaryKey(cycle: Pick<Cycle, 'provider' | 'bucket_id' | 'window_minutes' | 'account' | 'plan' | 'plan_state'>): string {
@@ -282,27 +342,27 @@ function summarize(cycles: Cycle[]) {
     const included = group.filter(cycle => cycle.in_summary);
     const excluded: Record<string, number> = {};
     for (const cycle of group) {
-      if (cycle.in_summary) continue;
-      const reason = summarized ? cycle.yield_blocker ?? 'excluded' : cycle.plan_state;
-      excluded[reason] = (excluded[reason] ?? 0) + 1;
+      if (cycle.excluded_reason) excluded[cycle.excluded_reason] = (excluded[cycle.excluded_reason] ?? 0) + 1;
     }
-    const moved = included.reduce((sum, cycle) => sum + cycle.movement_points, 0);
-    const unexplained = included.reduce((sum, cycle) => sum + cycle.unexplained_points, 0);
+    const moved = group.reduce((sum, cycle) => sum + cycle.movement_points, 0);
+    const unexplained = group.reduce((sum, cycle) => sum + cycle.unexplained_points, 0);
     const values = (pick: (cycle: Cycle) => number | null | undefined) => included.map(pick).filter((value): value is number => typeof value === 'number');
     return {
       provider: first.provider, bucket_id: first.bucket_id, window_minutes: first.window_minutes, account: first.account,
       plan: summarized ? first.plan_state === 'single' ? first.plan : null : null,
       plan_sources: [...new Set(group.map(cycle => cycle.plan_source))],
       plan_state: first.plan_state,
-      cycles: group.length, included_cycles: included.length, open_cycles: group.filter(cycle => cycle.open).length, excluded,
+      cycles: group.length, included_cycles: included.length, open_cycles: group.filter(cycle => cycle.open).length,
+      ended_early_cycles: group.filter(cycle => cycle.ended === 'superseded' || cycle.ended === 'plan_changed').length,
+      used_elsewhere_cycles: group.filter(cycle => cycle.excluded_reason === 'used_elsewhere').length, excluded,
       first_reset: group[0].resets_at, last_reset: group.at(-1)!.resets_at,
       api_usd_per_100_percent: stat(values(cycle => cycle.api_usd_per_100_percent)),
-      api_usd_per_100_percent_explained: stat(values(cycle => cycle.api_usd_per_100_percent_explained)),
+      api_usd_per_100_percent_floor: stat(values(cycle => cycle.api_usd_per_100_percent_floor)),
+      price_multiple: stat(values(cycle => cycle.price?.multiple)),
+      price_multiple_floor: stat(values(cycle => cycle.price?.multiple_floor)),
       observed_fraction: stat(values(cycle => cycle.observed_fraction), 4),
       movement_points: round(moved), unexplained_points: round(unexplained), unexplained_share: moved > 0 ? round(unexplained / moved, 4) : null,
       api_usd: round(included.reduce((sum, cycle) => sum + cycle.usage.api_usd, 0)),
-      price_multiple: stat(values(cycle => cycle.price?.multiple)),
-      price_multiple_explained: stat(values(cycle => cycle.price?.multiple_explained)),
     };
   });
 }
@@ -336,7 +396,7 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
   const pools = [...poolRows(snapshot.rows).values()].map(pool => {
     const segments = segmentRows(pool, accountAssumptions.get(pool[0].provider) ?? 'not_requested');
     const { runs, excluded } = buildRuns(segments);
-    const grouped: Array<{ account: string | null; window: number | null; reset: number; runs: Run[] }> = [];
+    const grouped: CycleRuns[] = [];
     for (const run of runs) {
       const last = run.segments.at(-1)!;
       const account = last.rows[0].account_key;
@@ -347,9 +407,10 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
       else grouped.push({ account, window, reset, runs: [run] });
     }
     const range = options.range;
-    const inRange = range ? grouped.filter(entry => entry.reset > range.from && entry.reset - (entry.window ?? 0) * 60_000 < range.to) : grouped;
-    const active = inRange.filter(entry => entry.runs.some(run => run.points.some(point => point.used > 0)));
-    const cycles = active.map(entry => analyzeCycle(entry.runs, index, periods, labels.get(entry.account ?? '') ?? null, now))
+    const ended = grouped.map(entry => ({ entry, ending: endingOf(entry, pool) }));
+    const inRange = range ? ended.filter(({ entry, ending }) => (ending?.at ?? entry.reset) > range.from && entry.reset - (entry.window ?? 0) * 60_000 < range.to) : ended;
+    const active = inRange.filter(({ entry }) => entry.runs.some(run => run.points.some(point => point.used > 0)));
+    const cycles = active.map(({ entry, ending }) => analyzeCycle(entry.runs, ending, index, periods, labels.get(entry.account ?? '') ?? null, now))
       .sort((a, b) => a.resets_at.localeCompare(b.resets_at));
     return {
       provider: pool[0].provider, bucket_id: pool[0].bucket_id, usage_models: poolModels(pool[0].provider, pool[0].bucket_id), segments: segments.length,
@@ -380,17 +441,27 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
       handoff_max_gap_minutes: freshness / 60_000,
       usage_lag_minutes: USAGE_LAG_MS / 60_000,
       minimum_movement_points: MINIMUM_MOVEMENT_POINTS,
+      max_unexplained_share: MAX_UNEXPLAINED_SHARE,
+      max_unpriced_token_share: MAX_UNPRICED_TOKEN_SHARE,
+      max_unpriced_event_share: MAX_UNPRICED_EVENT_SHARE,
       price_convention: 'Weekly price = monthly price x 12 / 52 (52 weeks in 12 months); multiple = API-rate dollars per 100% of a 7-day window / weekly price. Only 7-day windows are priced.',
       definitions: {
         cycle: 'One quota window of a pool: readings of one provider, bucket, account and window length whose reset times agree within the tolerance. A zero-usage reading whose reset slides forward joins the cycle its reset anchors into.',
         run: 'A chain of readings within a cycle joined only by value changes, collector handoffs (source or version) or reset jitter, each starting within the handoff gap of the previous reading. Collection gaps, failures, unavailability, missing buckets, account, plan or window changes and invalid readings end a run; movement is never inferred between runs.',
         movement_points: 'Sum of rises in the cycle\'s high-water mark of used percent between consecutive readings of a run, in percentage points of the window. A run\'s first reading only sets the level, so nothing is counted across a break, and a reading below the level an earlier run reached counts nothing. A decrease is a reset or correction, counted under decreases and never subtracted.',
-        observed_fraction: 'Time covered by runs inside the window divided by the window length.',
+        ended: 'How the window ended: reset (its nominal reset passed), superseded (a later reading of the pool, before that reset, carries a reset later by more than the tolerance: the provider started a new window), plan_changed (a later reading of the pool, before that reset, records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of the first reading that showed the new window or plan.',
+        open: 'The window is the pool\'s current one: its reset is in the future and no later reading superseded it or changed the plan.',
+        observed_fraction: 'Time covered by runs inside the window divided by the span the window lasted: from its start to its reset, to ended_at when it ended early, or to the analysis time while open.',
         usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run and inside the window, limited to the models the pool meters (usage_models): Antigravity gemini-* pools take Gemini models, 3p-* pools take every other model, and an unrecognized Antigravity pool takes none and gets no yield. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
-        api_usd_per_100_percent: 'usage.api_usd x 100 / movement_points, when movement_points >= the minimum. Counts all movement, including movement from usage this store did not record, so it is a lower estimate when other sources used the account.',
         unexplained_points: 'Increase in the running high-water mark between two consecutive readings when this store holds no usage for the harness from the lag before the earlier reading to the later reading. It is a lower bound on movement from usage this store did not record (another machine, cloud tasks, chat apps): a step with any local usage counts as explained even if another source also contributed.',
-        api_usd_per_100_percent_explained: 'usage.api_usd x 100 / (movement_points - unexplained_points), when that movement is >= the minimum. Closer to the local yield than the all-movement figure, and still a lower estimate if other sources used the account during steps that also had local usage.',
-        plan: 'An observed plan_type wins; a declared period from the plan price file fills a cycle whose readings have none. A cycle with two observed or declared plans, or a declared period covering only part of the window, is reported but not summarized.',
+        used_elsewhere: 'A window with at least the minimum movement of which more than max_unexplained_share is unexplained: mostly used by another machine, cloud task or chat app. It has no headline yield and is counted under used_elsewhere_cycles, not as a low-yield window.',
+        api_usd_per_100_percent: 'The headline yield: usage.api_usd x 100 / (movement_points - unexplained_points), the movement this store\'s usage explains, when that is >= the minimum and the window was not used elsewhere. Still a lower estimate if other sources used the account during steps that also had local usage.',
+        api_usd_per_100_percent_floor: 'usage.api_usd x 100 / movement_points, when movement_points >= the minimum: all movement, including movement from usage this store did not record. A floor under the headline yield, never above it.',
+        unpriced_usage: 'True when events with tokens but no stored cost carry at least max_unpriced_token_share of the window\'s tokens (usage.unpriced_token_share) or make up at least max_unpriced_event_share of its token-bearing events (usage.unpriced_event_share). Its dollars are incomplete, so it is listed but left out of the summary.',
+        excluded_reason: 'Why a cycle is left out of its summary, first that applies: straddles_plan_change, partially_declared, pool_models_unknown, movement_below_minimum (all movement, or explained movement, under the minimum), used_elsewhere, unpriced_usage; null when included.',
+        price_multiple: 'price.multiple is the headline yield / the weekly price; price.multiple_floor uses the floor.',
+        summary: 'Cycles of one provider, pool, window length, account and plan. Each yield, multiple and observed fraction is a count, median and range (n, median, min, max) over the included cycles only, never one number. movement_points, unexplained_points and unexplained_share add up every cycle of the group, including those left out; used_elsewhere_cycles and ended_early_cycles count windows used elsewhere and windows that ended before their reset.',
+        plan: 'An observed plan_type wins; a declared period from the plan price file fills a cycle whose readings have none. Declared periods are matched against the nominal window of a cycle that reset or is open, and against the span its readings cover for one that ended early, so a plan change after its last reading neither conflicts with it nor makes it straddle. A cycle with two observed or declared plans, or a declared period covering only part of that span, is reported but not summarized.',
       },
     },
   };
