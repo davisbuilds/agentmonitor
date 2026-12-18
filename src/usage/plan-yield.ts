@@ -49,13 +49,16 @@ function drawsFrom(scope: PoolModels) {
 type PlanState = 'single' | 'unknown' | 'straddles_plan_change' | 'partially_declared';
 type ExcludedReason = Exclude<PlanState, 'single' | 'unknown'> | 'pool_models_unknown' | 'movement_below_minimum' | 'used_elsewhere' | 'unpriced_usage';
 type Ending = { ended: 'superseded' | 'plan_changed'; at: number } | null;
-interface Window { account: string | null; minutes: number; firstReset: number; reset: number; plans: Set<string>; ending: Ending; idle: boolean; seen: number }
-interface Run { segments: Segment[]; points: Point[]; window: Window | undefined }
+interface Window { account: string | null; minutes: number; firstReset: number; reset: number; plans: Set<string>; ending: Ending; idle: boolean; seen: number; current: boolean }
+type Reading = { row: BucketRow; segment: Segment; boundary: string[]; window: Window | null; status: 'fresh' | 'stale' | 'outside_window' | 'blocked' };
+interface Run { window: Window; readings: Reading[]; points: Point[] }
 interface Step { from: number; to: number; increase: number }
 
 const round = (value: number, places = 2) => Math.round(value * 10 ** places) / 10 ** places;
 const iso = (value: number) => new Date(value).toISOString();
-const rowsOf = (segments: Segment[]) => segments.flatMap(segment => segment.rows);
+const CONTEXT_FIELDS = ['source', 'source_version', 'account_key', 'plan_type', 'resets_at', 'reset_raw', 'window_minutes', 'disabled'] as const;
+const CONTEXT_CHANGES = new Set(CONTEXT_FIELDS.map(field => `${field}_changed`));
+const HANDOFF_FIELDS = ['account_key', 'plan_type', 'window_minutes', 'disabled'] as const;
 
 function eventTime(value: string): number {
   const text = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value.replace(' ', 'T')}Z` : value;
@@ -104,92 +107,91 @@ class UsageIndex {
   }
 }
 
-function linkable(previous: Segment, next: Segment, windowOf: (segment: Segment) => Window | undefined) {
-  if (!next.start_reasons.every(reason => HANDOFF_REASONS.has(reason))) return false;
-  const gap = time(next.rows[0].sampled_at) - time(previous.rows.at(-1)!.observed_until);
-  if (!(gap >= 0 && gap <= freshness)) return false;
-  const window = windowOf(previous);
-  return window !== undefined && window === windowOf(next);
-}
-
-function succession(segments: Segment[]) {
-  const windowOf = new Map<BucketRow, Window>();
-  const stale = new Set<BucketRow>();
-  const accounts = new Map<string | null, { current: Window | null; ended: Window[]; others: Window[] }>();
+function classify(segments: Segment[]): Reading[] {
+  const readings: Reading[] = [];
+  const accounts = new Map<string | null, { current: Window | null; ended: Window[] }>();
   const same = (window: Window, minutes: number, reset: number) => window.minutes === minutes
     && reset >= window.firstReset - RESET_TOLERANCE_MS && reset <= window.reset + RESET_TOLERANCE_MS;
   for (const segment of segments) {
-    if (segmentBlockers(segment).length > 0) continue;
-    for (const row of segment.rows) {
+    const blocked = segmentBlockers(segment).length > 0;
+    for (const [index, row] of segment.rows.entries()) {
+      const reading: Reading = { row, segment, boundary: index === 0 ? segment.start_reasons : [], window: null, status: 'blocked' };
+      readings.push(reading);
+      if (blocked) continue;
       const minutes = row.window_minutes!;
       const reset = time(row.resets_at);
+      const sampled = time(row.sampled_at);
       const plan = present(row.plan_type) ? planKey(row.plan_type!) : null;
-      if (!accounts.has(row.account_key)) accounts.set(row.account_key, { current: null, ended: [], others: [] });
+      if (!accounts.has(row.account_key)) accounts.set(row.account_key, { current: null, ended: [] });
       const account = accounts.get(row.account_key)!;
       const current = account.current;
       const ofCurrent = current !== null && same(current, minutes, reset);
-      if (ofCurrent ? time(row.sampled_at) >= current.reset : account.ended.some(ended => same(ended, minutes, reset))) {
-        stale.add(row);
+      const earlier = current !== null && !ofCurrent && minutes === current.minutes && reset < current.firstReset;
+      if (ofCurrent ? sampled >= Math.max(reset, current.reset) : earlier || account.ended.some(ended => same(ended, minutes, reset))) {
+        reading.status = 'stale';
         continue;
       }
-      const sampled = time(row.sampled_at);
-      const first = points({ ...segment, rows: [row] })[0]
-        ?? (sampled >= reset - minutes * 60_000 - RESET_TOLERANCE_MS && sampled < reset ? { at: sampled, used: row.used_percent! } : undefined);
-      const planDiffers = (window: Window) => plan !== null && window.plans.size > 0 && !window.plans.has(plan);
+      const at = points({ ...segment, rows: [row] })[0]?.at
+        ?? (sampled >= reset - minutes * 60_000 - RESET_TOLERANCE_MS && sampled < reset ? sampled : null);
+      if (at === null) {
+        reading.status = 'outside_window';
+        continue;
+      }
       let window: Window;
       if (current && ofCurrent) window = current;
-      else if (first && (!current || minutes !== current.minutes || reset > current.reset)) {
-        const slides = current && current.idle && minutes === current.minutes && first.at < current.reset && first.at - current.seen <= freshness
-          && reset - current.reset < minutes * 60_000 && !planDiffers(current);
-        if (current && slides) {
-          current.reset = reset;
-          window = current;
-        } else {
-          const other = account.others.find(candidate => same(candidate, minutes, reset));
-          if (other) account.others.splice(account.others.indexOf(other), 1);
-          window = other ?? { account: row.account_key, minutes, firstReset: reset, reset, plans: new Set(), ending: null, idle: true, seen: -Infinity };
-          if (current) {
-            const planChanged = minutes !== current.minutes || planDiffers(current);
-            if (first.at < current.reset) current.ending = { ended: planChanged ? 'plan_changed' : 'superseded', at: first.at };
-            account.ended.push(current);
-          }
-          account.current = window;
-        }
+      else if (current && current.idle && minutes === current.minutes && at < current.reset && at - current.seen <= freshness
+        && reset - current.reset < minutes * 60_000 && !(plan !== null && current.plans.size > 0 && !current.plans.has(plan))) {
+        current.reset = reset;
+        window = current;
       } else {
-        window = account.others.find(candidate => same(candidate, minutes, reset))
-          ?? { account: row.account_key, minutes, firstReset: reset, reset, plans: new Set(), ending: null, idle: true, seen: -Infinity };
-        if (!account.others.includes(window)) account.others.push(window);
+        window = { account: row.account_key, minutes, firstReset: reset, reset, plans: new Set(), ending: null, idle: true, seen: -Infinity, current: true };
+        if (current) {
+          const planChanged = minutes !== current.minutes || (plan !== null && current.plans.size > 0 && !current.plans.has(plan));
+          if (at < current.reset) current.ending = { ended: planChanged ? 'plan_changed' : 'superseded', at };
+          current.current = false;
+          account.ended.push(current);
+        }
+        account.current = window;
       }
       if (plan) window.plans.add(plan);
-      if (first && row.used_percent! > 0) window.idle = false;
-      if (first) window.seen = Math.max(window.seen, time(row.observed_until));
-      windowOf.set(row, window);
+      if (row.used_percent! > 0) window.idle = false;
+      window.seen = Math.max(window.seen, time(row.observed_until));
+      reading.window = window;
+      reading.status = 'fresh';
     }
   }
-  const windowOfSegment = (segment: Segment) => segment.rows.map(row => windowOf.get(row)).find(window => window !== undefined);
-  return { stale, windowOfSegment };
+  return readings;
 }
 
-function buildRuns(segments: Segment[], windowOf: (segment: Segment) => Window | undefined) {
+function buildRuns(readings: Reading[]) {
   const runs: Run[] = [];
   const excluded: Record<string, number> = {};
-  let current: Run | null = null;
-  for (const segment of segments) {
-    const blockers = segmentBlockers(segment);
-    if (blockers.length > 0) {
-      for (const reason of new Set(blockers)) excluded[reason] = (excluded[reason] ?? 0) + 1;
-      current = null;
+  let run: Run | null = null;
+  let broken = false;
+  for (const reading of readings) {
+    if (reading.status === 'blocked') {
+      if (reading.boundary.length > 0) for (const reason of new Set(segmentBlockers(reading.segment))) excluded[reason] = (excluded[reason] ?? 0) + 1;
+      run = null;
       continue;
     }
-    if (current && linkable(current.segments.at(-1)!, segment, windowOf)) current.segments.push(segment);
-    else {
-      current = { segments: [segment], points: [], window: windowOf(segment) };
-      runs.push(current);
+    if (reading.boundary.some(reason => !HANDOFF_REASONS.has(reason) && !CONTEXT_CHANGES.has(reason))) broken = true;
+    if (reading.status !== 'fresh') continue;
+    const last = run?.readings.at(-1)?.row;
+    const continuous = last !== undefined && CONTEXT_FIELDS.every(field => last[field] === reading.row[field])
+      && (last.end_reason ?? 'changed') === 'changed' && reading.row.start_reason === 'changed';
+    const gap = last === undefined ? NaN : time(reading.row.sampled_at) - time(last.observed_until);
+    const linked = run !== null && last !== undefined && run.window === reading.window && !broken
+      && HANDOFF_FIELDS.every(field => last[field] === reading.row[field]) && (continuous || (gap >= 0 && gap <= freshness));
+    if (!linked) {
+      run = { window: reading.window!, readings: [], points: [] };
+      runs.push(run);
     }
+    run!.readings.push(reading);
+    broken = false;
   }
-  for (const run of runs) {
-    const end = run.window?.ending?.at ?? Infinity;
-    run.points = run.segments.flatMap(points).filter(point => point.at < end);
+  for (const entry of runs) {
+    const end = entry.window.ending?.at ?? Infinity;
+    entry.points = entry.readings.flatMap(reading => points({ ...reading.segment, rows: [reading.row] })).filter(point => point.at < end);
   }
   return { runs, excluded };
 }
@@ -286,15 +288,15 @@ function readSpan(runs: Run[]) {
 }
 
 function analyzeCycle(runs: Run[], window: Window, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
-  const first = runs[0].segments[0];
-  const provider = first.rows[0].provider;
+  const first = runs[0].readings[0].row;
+  const provider = first.provider;
   const harness = HARNESS_BY_PROVIDER[provider];
-  const scope = poolModels(provider, first.rows[0].bucket_id);
+  const scope = poolModels(provider, first.bucket_id);
   const inPool = drawsFrom(scope);
   const { reset, ending } = window;
   const duration = window.minutes * 60_000;
   const start = reset - duration;
-  const rows = runs.flatMap(run => rowsOf(run.segments));
+  const rows = runs.flatMap(run => run.readings.map(reading => reading.row));
   const judged = ending ? readSpan(runs) ?? { from: start, to: reset } : { from: start, to: reset };
   const declared = periodsOverlapping(periods, provider as ProviderName, judged.from, judged.to);
   const resolved = resolvePlan(rows, declared);
@@ -343,8 +345,8 @@ function analyzeCycle(runs: Run[], window: Window, usage: UsageIndex, periods: P
   const end = ending ? ending.at : Math.min(reset, now);
   const span = end - start;
   return {
-    provider, bucket_id: first.rows[0].bucket_id, window_minutes: window.minutes, account,
-    window_start: iso(start), resets_at: iso(reset), open: !ending && reset > now,
+    provider, bucket_id: first.bucket_id, window_minutes: window.minutes, account,
+    window_start: iso(start), resets_at: iso(reset), open: window.current && !ending && reset > now,
     ended: ending ? ending.ended : reset <= now ? 'reset' as const : null,
     ended_at: ending ? iso(ending.at) : reset <= now ? iso(reset) : null,
     plan: state === 'straddles_plan_change' ? null : resolved.plan, plan_source: resolved.source, plan_state: state, plan_conflict: resolved.conflict,
@@ -442,12 +444,11 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
   const index = new UsageIndex(usage);
   const pools = [...poolRows(snapshot.rows).values()].map(pool => {
     const assumption = accountAssumptions.get(pool[0].provider) ?? 'not_requested';
-    const { stale, windowOfSegment } = succession(segmentRows(pool, assumption));
-    const segments = segmentRows(pool.filter(row => !stale.has(row)), assumption);
-    const { runs, excluded } = buildRuns(segments, windowOfSegment);
+    const segments = segmentRows(pool, assumption);
+    const readings = classify(segments);
+    const { runs, excluded } = buildRuns(readings);
     const grouped = new Map<Window, Run[]>();
     for (const run of runs) {
-      if (!run.window) continue;
       if (!grouped.has(run.window)) grouped.set(run.window, []);
       grouped.get(run.window)!.push(run);
     }
@@ -459,7 +460,9 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
       .sort((a, b) => a.resets_at.localeCompare(b.resets_at));
     return {
       provider: pool[0].provider, bucket_id: pool[0].bucket_id, usage_models: poolModels(pool[0].provider, pool[0].bucket_id), segments: segments.length,
-      eligible_segments: runs.reduce((sum, run) => sum + run.segments.length, 0), excluded_segments: excluded,
+      eligible_segments: new Set(runs.flatMap(run => run.readings.map(reading => reading.segment))).size, excluded_segments: excluded,
+      stale_readings: readings.filter(reading => reading.status === 'stale').length,
+      outside_window_readings: readings.filter(reading => reading.status === 'outside_window').length,
       runs: runs.length, idle_cycles: inRange.length - active.length, cycles,
     };
   });
@@ -491,11 +494,11 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
       max_unpriced_event_share: MAX_UNPRICED_EVENT_SHARE,
       price_convention: 'Weekly price = monthly price x 12 / 52 (52 weeks in 12 months); multiple = API-rate dollars per 100% of a 7-day window / weekly price. Only 7-day windows are priced.',
       definitions: {
-        cycle: 'One window of the pool\'s succession, read once per account before runs are built: readings of one provider, bucket, account and window length whose reset agrees within the tolerance with the reset the window was first seen with. While a window has no usage, a reading within the handoff gap of its last one whose reset slides forward by less than the window moves its reset instead of starting another window, and a later reading of any reset it slid through still belongs to it. Runs, cycles, their reset and ending, and the date range all take window membership from the succession.',
-        run: 'A chain of readings of one window of the succession joined only by value changes or collector handoffs (source, version or reset jitter), each starting within the handoff gap of the previous reading. Collection gaps, failures, unavailability, missing buckets, account, plan or window changes and invalid readings end a run; movement is never inferred between runs.',
+        cycle: 'One window of the pool, with its runs. Each reading is classified once per account, in insertion order, before runs are built: blocked; stale (it reports a window that already ended, the current window at or after its reset, or a reset of the same length earlier than the current window\'s first reset by more than the tolerance; counted in stale_readings); outside its window (taken before its window started, beyond the tolerance; counted in outside_window_readings); or fresh, assigned to exactly one window: the current one when its reset agrees with it within the tolerance, the current one again when that window is idle and its reset slides forward (a reading within the handoff gap of the window\'s last one, before its reset, moving the reset by less than the window, with no different plan), or a new window that becomes current. While idle, any reset from a window\'s first to its latest belongs to it. A cycle\'s reset is the one its window was first seen with.',
+        run: 'A chain of fresh readings of one window, with the same account, plan, window length and disabled state, each recorded by the writer as continuous with the previous one (same context, a value change) or starting within the handoff gap of its last observation. Collector handoffs (source or version) and reset jitter do not end a run. A collection gap, failure, unavailability, missing bucket or invalid reading ends it, also when carried by a stale or outside reading in between, so dropping a reading never joins what the history kept apart; movement is never inferred between runs.',
         movement_points: 'Sum of rises in the cycle\'s high-water mark of used percent between consecutive readings of a run, in percentage points of the window. A run\'s first reading only sets the level, so nothing is counted across a break, and a reading below the level an earlier run reached counts nothing. A decrease is a reset or correction, counted under decreases and never subtracted.',
-        ended: 'How the window ended: reset (its nominal reset passed), superseded (a later window started before that reset: an eligible reading of the pool, inside its own window, carries a reset later by more than the tolerance), plan_changed (that reading also records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of the first reading of its successor. Only readings inside their own window start or end windows. A reading that reports an ended window, or the current window after its reset, is stale (an idle status line) and is dropped for every purpose, whether or not it falls inside that window: it adds no movement, usage, observed span or plan evidence, cannot reopen a window or end another, and does not make an idle window active. A reading of an earlier reset than the current window that matches no ended window, or of a window that has not started, forms its own window outside the succession: it ends nothing and its plan reaches only that window.',
-        open: 'The window is the pool\'s current one: its reset is in the future and no later reading superseded it or changed the plan.',
+        ended: 'How the window ended: reset (another window started at or after its nominal reset, or that reset passed), superseded (a fresh reading of another window arrived before that reset), plan_changed (that reading also records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of that reading; points after it are cut. Stale and outside readings add no movement, usage, observed span or plan evidence, start or end no window, and do not make an idle window active.',
+        open: 'The window is its account\'s current one in the pool, nothing ended it, and its reset is in the future. At most one window per pool and account is open.',
         observed_fraction: 'Time covered by runs inside the window divided by the span the window lasted: from its start to its reset, to ended_at when it ended early, or to the analysis time while open.',
         usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run and inside the window, limited to the models the pool meters (usage_models): Antigravity gemini-* pools take Gemini models, 3p-* pools take every other model, and an unrecognized Antigravity pool takes none and gets no yield. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
         unexplained_points: 'Increase in the running high-water mark between two consecutive readings when this store holds no usage for the harness from the lag before the earlier reading to the later reading. Null for a pool whose models are unknown (pool_models_unknown), where no usage can be attributed, so it is never counted as used elsewhere. It is a lower bound on movement from usage this store did not record (another machine, cloud tasks, chat apps): a step with any local usage counts as explained even if another source also contributed.',

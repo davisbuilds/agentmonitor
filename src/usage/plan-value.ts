@@ -35,7 +35,7 @@ const LIMITS = [
   'Usage joins only the pool that meters its model: Antigravity gemini-* pools take Gemini models and 3p-* pools the rest; an unrecognized Antigravity pool gets no usage, yield or unexplained movement, and is never counted as used elsewhere.',
   'A cycle with less than 5 points of movement, or of explained movement, has no headline yield: most collectors report whole percents. A cycle more than half of whose movement is unexplained counts as used elsewhere, not as a low yield.',
   'A cycle that straddles a plan change or is only partly declared is listed but not summarized; a window that ended early is judged over the span its readings cover, not its nominal window. Prices are declared, never observed; only 7-day windows are priced, at monthly x 12 / 52.',
-  'An open cycle is its pool\'s current window: its figures cover the part observed so far. A window a new window or plan replaced before its reset is closed and dated to the first reading of its successor. Readings that report a window already replaced are stale and dropped: they cannot reopen it, end its successor or add to either.',
+  'An open cycle is its pool\'s current window: its figures cover the part observed so far. A window a new window or plan replaced before its reset is closed and dated to the first reading of its successor. Readings that report a window already replaced, or an earlier reset than the current window, are stale and dropped: they cannot reopen it, end its successor or add to either.',
   'API-rate dollars are the stored event costs: an unpriced model counts as $0. A cycle where unpriced events carry 5% of its tokens or make up a quarter of its calls is flagged and left out of the summary.',
   'Readings from a status line can repeat a stale value from an idle session; movement counts only rises in the high-water mark, so stale lower values add nothing, but they split history into more segments and count as decreases.',
 ];
@@ -162,7 +162,7 @@ export function getUsagePlanValue(range: PlanValueRange, db = getDb(), now = Dat
     pools: measurements.pools.map(pool => ({
       provider: pool.provider, bucket_id: pool.bucket_id, usage_models: pool.usage_models, blocked: blocked.has(pool.provider),
       segments: pool.segments, eligible_segments: pool.eligible_segments, excluded_segments: pool.excluded_segments,
-      runs: pool.runs, cycles: blocked.has(pool.provider) ? 0 : pool.cycles.length, idle_cycles: pool.idle_cycles,
+      stale_readings: pool.stale_readings, outside_window_readings: pool.outside_window_readings, runs: pool.runs, cycles: blocked.has(pool.provider) ? 0 : pool.cycles.length, idle_cycles: pool.idle_cycles,
     })),
     plan_conflicts: measurements.plan_conflicts.filter(conflict => !blocked.has(conflict.provider)),
     parameters: {

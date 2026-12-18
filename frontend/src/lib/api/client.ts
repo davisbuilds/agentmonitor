@@ -1652,7 +1652,8 @@ export interface UsagePlanValue {
   summaries: UsagePlanValueSummary[];
   pools: Array<{
     provider: string; bucket_id: string; usage_models: 'all' | 'gemini' | 'non_gemini' | 'unknown'; blocked: boolean;
-    segments: number; eligible_segments: number; excluded_segments: Record<string, number>; runs: number; cycles: number; idle_cycles: number;
+    segments: number; eligible_segments: number; excluded_segments: Record<string, number>; stale_readings: number; outside_window_readings: number;
+    runs: number; cycles: number; idle_cycles: number;
   }>;
   plan_conflicts: Array<{ provider: string; bucket_id: string; resets_at: string; observed_plan: string; declared_plan: string }>;
   parameters: {

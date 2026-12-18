@@ -1732,6 +1732,8 @@ export interface UsagePlanValuePool {
   segments: number;
   eligible_segments: number;
   excluded_segments: Record<string, number>;
+  stale_readings: number;
+  outside_window_readings: number;
   runs: number;
   cycles: number;
   idle_cycles: number;

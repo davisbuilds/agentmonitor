@@ -333,7 +333,8 @@ test('plan yield keeps one cycle across collectors whose reset timestamps differ
     [['fixture-model-a', 10, 0.5], ['fixture-model-b', 10, 0.5]]);
   assert.doesNotMatch(JSON.stringify(report), new RegExp(account));
   const far = planYield(handoff(-2 * hour), handoffSpend);
-  assert.equal(cyclesOf(far).length, 2, 'a reset far outside the tolerance is another cycle');
+  assert.equal(cyclesOf(far).length, 1, 'a reading of a reset earlier than the current window is stale, not another cycle');
+  assert.equal(far.measurements.pools[0].stale_readings, 1);
 });
 
 test('plan yield never infers movement across gaps, failures, identity changes or late handoffs', () => {
@@ -709,7 +710,7 @@ test('plan yield drops a stale reading of an ended window even after that window
   assert.deepEqual(replaced.sources, ['fixture-a']);
 });
 
-test('plan yield builds cycles from the windows its succession assigned, not from a second reset comparison', () => {
+test('plan yield builds cycles from the windows its classification assigned, not from a second reset comparison', () => {
   const reset = cycleStart + week;
   const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }),
     yieldRow(1.1, 1.1, 10, { plan_type: 'Fixture Low', resets_at: iso(reset + 50_000) }),
