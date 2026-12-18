@@ -456,6 +456,60 @@ credential fields.
 - **Revisit when**: a release raises a parser version less than a day after
   another one did, or an operator reports a rollback copy older than expected.
 
+#### Warn on stale `data/backups/rollback.db` after startup upgrades settle
+- **What**: add a non-destructive `amon doctor` check (and optional `/api/health`
+  notice) when `data/backups/rollback.db` remains on disk after
+  `startup.ready === true` and `watcher_synced === true`, reporting its size and
+  age and pointing to `docs/system/OPERATIONS.md#manual-backup-retention`
+  without auto-deleting it.
+- **Why or evidence**: observed 2026-12-17 across multi-GB parser-upgrade
+  rollouts. Each schema or parser upgrade copies the full SQLite store (hundreds
+  of MB to multiple GB) to `data/backups/rollback.db`; because removal is
+  manual, copies from earlier upgrades can linger unnoticed for days.
+- **Next**: surface `rollback.db` presence, size, and mtime in `amon doctor`
+  once no upgrade or backfill is pending, keeping deletion explicit so operators
+  verify service health and upgraded data first.
+
+#### Move `verify:skill-context-built` Playwright output out of the checkout
+- **What**: write `pnpm verify:skill-context-built` browser artifacts to
+  `os.tmpdir()` (and clean them up on exit) instead of leaving files under
+  `output/playwright/` inside the repository or worktree root.
+- **Why or evidence**: observed 2026-12-17 while verifying PR #447. Running
+  `pnpm verify:skill-context-built` (`scripts/verify-skill-context-built.mjs`)
+  left 3 disposable files (~185 KB) under `output/playwright/`, outside the
+  standard `test-results/` and `playwright-report/` paths, which blocked clean
+  worktree teardown until removed manually.
+- **Next**: update `scripts/verify-skill-context-built.mjs` to create a temp
+  directory under `os.tmpdir()` and remove it in a `finally` block, matching the
+  temp-dir cleanup invariant enforced by `pnpm test`.
+
+#### Test hygiene and fixture alignment from Antigravity Parity V2
+- **What**: address four recurring test-maintenance traps observed across the
+  Antigravity Parity V2 PRs:
+  1. **Read-path assertions:** test projected browsing/live columns through v2
+     readers (`getLiveSession`, `listLiveSessions`, `getSessionSkillContext`)
+     rather than only raw `browsing_sessions` SQL, so read-time normalization
+     (such as `effectiveLiveStatus`) cannot silently negate write-time values.
+  2. **Single parser-version pin:** keep exact `importParserVersion` and
+     `watcherParserVersion` equality checks in `tests/harness-registry.test.ts`
+     only; use `>= N` or dynamic `adapter.*ParserVersion` in feature tests so
+     stacked parser-bumping PRs do not break unrelated tests.
+  3. **Shared E2E seed helper:** extract a small fixture helper for synthetic
+     `events` and `browsing_sessions` inserts across `e2e/*.spec.ts` so
+     invariants (such as `client_timestamp` on `source = 'import'` events)
+     update in one place instead of multiple specs.
+  4. **Linear delimiter / exact-line checks:** prefer index-based delimiters and
+     exact-line equality over permissive regexes or `.includes('https://...')`
+     URL checks in parsers and tests to avoid dropping parenthesized workspace
+     paths and triggering CodeQL `js/incomplete-url-substring-sanitization`
+     alerts.
+- **Why or evidence**: each trap caused a CI or review round-trip during
+  2026-12-16–2026-12-17 (PRs #431, #444, #445, and #447).
+- **Next**: add a shared `e2e/` insert helper, convert remaining hardcoded
+  exact parser-version assertions outside `tests/harness-registry.test.ts` to
+  `>= N` or dynamic adapter references, and enforce v2 read-path assertions on
+  new browsing/live projection tests.
+
 #### `CODEX_HOME` resolution and the doctor's Codex OTEL check
 - **What**: the Codex importer, watcher, and tool-timing reader use `CODEX_HOME`
   as given, while `amon doctor` expands a leading `~` and resolves it against the
