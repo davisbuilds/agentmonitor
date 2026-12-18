@@ -10,6 +10,9 @@ interface ClaudeQuotaTestOptions {
 
 const readSecurity = promisify(execFile);
 const CLAUDE_PLANS = new Set(['pro', 'max', 'team', 'enterprise']);
+const ORGANIZATION_PLANS = new Map([
+  ['claude_pro', 'pro'], ['claude_max', 'max'], ['claude_team', 'team'], ['claude_enterprise', 'enterprise'],
+]);
 
 const RATE_LIMIT_TIER = /^[a-z0-9]{1,12}(?:_[a-z0-9]{1,12}){0,5}$/;
 
@@ -51,6 +54,36 @@ function quotaWindow(window: unknown, minutes: number): ProviderQuotaSnapshotInp
   };
 }
 
+function oauthRequest(token: string, timeoutMs: number): RequestInit {
+  return {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'anthropic-beta': 'oauth-2025-04-20',
+      'Content-Type': 'application/json',
+      'User-Agent': 'claude-code/2.1.330',
+    },
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  };
+}
+
+async function fetchLivePlan(baseUrl: string, token: string, timeoutMs: number): Promise<string | null> {
+  try {
+    const response = await fetch(new URL('/api/oauth/profile', baseUrl), oauthRequest(token, timeoutMs));
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    const organization = (await response.json() as { organization?: unknown } | null)?.organization;
+    if (!organization || typeof organization !== 'object') return null;
+    const { organization_type, rate_limit_tier } = organization as { organization_type?: unknown; rate_limit_tier?: unknown };
+    const subscriptionType = typeof organization_type === 'string' ? ORGANIZATION_PLANS.get(organization_type) : undefined;
+    return subscriptionType ? claudePlan(subscriptionType, rate_limit_tier) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promise<ProviderQuotaSnapshotInput> {
   const base: ProviderQuotaSnapshotInput = {
     provider: 'claude', agent_type: 'claude_code', source: 'claude-oauth-usage', updated_at: new Date().toISOString(),
@@ -59,17 +92,9 @@ async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promi
     const signIn = await readSignIn(options?.securityPath ?? '/usr/bin/security', options?.timeoutMs ?? 5_000);
     if (!signIn) return { ...base, status: 'error', error_message: 'Claude subscription credentials are unavailable or expired.' };
 
-    const endpoint = new URL('/api/oauth/usage', options?.baseUrl ?? 'https://api.anthropic.com');
-    const response = await fetch(endpoint, {
-      headers: {
-        Authorization: `Bearer ${signIn.token}`,
-        'anthropic-beta': 'oauth-2025-04-20',
-        'Content-Type': 'application/json',
-        'User-Agent': 'claude-code/2.1.330',
-      },
-      redirect: 'error',
-      signal: AbortSignal.timeout(options?.timeoutMs ?? 10_000),
-    });
+    const baseUrl = options?.baseUrl ?? 'https://api.anthropic.com';
+    const timeoutMs = options?.timeoutMs ?? 10_000;
+    const response = await fetch(new URL('/api/oauth/usage', baseUrl), oauthRequest(signIn.token, timeoutMs));
     if (!response.ok) {
       await response.body?.cancel();
       return { ...base, status: 'error', error_message: 'Claude quota request failed.' };
@@ -83,7 +108,8 @@ async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promi
     return {
       ...base,
       status: 'available',
-      plan_type: signIn.plan,
+      plan_type: await fetchLivePlan(baseUrl, signIn.token, timeoutMs),
+      fallback_plan_type: signIn.plan,
       primary,
       secondary,
     };
