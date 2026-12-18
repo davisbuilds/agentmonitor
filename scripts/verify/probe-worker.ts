@@ -42,6 +42,8 @@ import { once } from 'node:events';
 import Database from 'better-sqlite3';
 import { openReadOnly } from './readonly.js';
 import { analyzeQuotaDatabase } from './quota-analysis.js';
+import { analyzePlanYield, HARNESS_BY_PROVIDER, type UsageEvent } from './plan-yield.js';
+import { loadPlanPrices } from '../../src/usage/plan-prices.js';
 import { createCandidateIndex } from './candidate-index.js';
 import { planFlags } from './plan-flags.js';
 import { columnBalance, EVEN_COLUMNS_MIN_RATIO, LAYOUT_ROUTES, LAYOUT_WIDTHS } from './layout-balance.js';
@@ -1590,6 +1592,25 @@ async function quotaForecast(options: ProbeOptions) {
   finally { db.close(); }
 }
 
+async function planYield(options: ProbeOptions) {
+  const db = openReadOnly(request.target!.path);
+  try {
+    const { usageRowsStatement } = await import(built('db/v2-queries.js')) as typeof V2Queries;
+    const exists = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+    const earliest = exists('provider_quota_bucket_history') && exists('events') ? db.prepare('SELECT MIN(sampled_at) FROM provider_quota_bucket_history').pluck().get() as string | null : null;
+    const harnesses = Object.values(HARNESS_BY_PROVIDER);
+    let usage: UsageEvent[] = [];
+    if (earliest && Number.isFinite(Date.parse(earliest))) {
+      // WHY: A cycle can open up to seven days before its first reading; one more day absorbs the reporting time zone.
+      const from = new Date(Date.parse(earliest) - 8 * 24 * 3_600_000).toISOString().slice(0, 10);
+      const statement = usageRowsStatement({ date_from: from }, [`e.agent_type IN (${harnesses.map(() => '?').join(', ')})`], harnesses, db);
+      usage = db.prepare(statement.sql).all(...statement.values) as UsageEvent[];
+    }
+    const report = analyzePlanYield(db, usage, Date.now(), { assumeSingleAccount: options.assumeSingleAccount, prices: loadPlanPrices(options.planPrices ?? null) });
+    return { measurements: report.measurements, observations: { ...report.observations, plan_prices_source: options.planPricesSource ?? 'none', usage_rows_read: usage.length } };
+  } finally { db.close(); }
+}
+
 async function pipelines(options: ProbeOptions) {
   const corpusDir = options.corpus?.[0];
   if (!corpusDir) throw new Error('pipelines needs --corpus DIR');
@@ -1651,7 +1672,7 @@ async function pipelines(options: ProbeOptions) {
 }
 
 const handlers: Record<ProbeId, (options: ProbeOptions) => Promise<{ measurements: unknown; observations: unknown; limits?: string[] }>> = {
-  'quota-forecast': quotaForecast, health, ingestion, 'monitor-stats': monitorStats, 'outcome-comparison': outcomeComparison, snapshot, resync, plans, hotspots, layout, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
+  'quota-forecast': quotaForecast, 'plan-yield': planYield, health, ingestion, 'monitor-stats': monitorStats, 'outcome-comparison': outcomeComparison, snapshot, resync, plans, hotspots, layout, readers, pipelines, 'item-integrity': itemIntegrity, reclaim, 'index-audit': indexAudit, 'subagent-links': subagentLinks,
 };
 const output = await handlers[request.probe](request.options);
 writeJson(path.join(request.evidence, 'worker.json'), output);

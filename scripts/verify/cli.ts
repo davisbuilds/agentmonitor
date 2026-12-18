@@ -19,10 +19,11 @@ const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify inspect <session-or-evidence-DIR> [--json]
   pnpm --silent verify advance <session-DIR> [--json]
   pnpm --silent verify stop <session-DIR> [--json]
-  pnpm --silent verify probe <health|ingestion|monitor-stats|outcome-comparison|quota-forecast|snapshot|reclaim|subagent-links> [--db PATH] [--json]
+  pnpm --silent verify probe <health|ingestion|monitor-stats|outcome-comparison|quota-forecast|plan-yield|snapshot|reclaim|subagent-links> [--db PATH] [--json]
        [--agent A] [--since ISO] [--runs N] [--url URL] [--timeout-ms N]
        [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--project NAME] [--min-cell-prs N] [--pair A,B] (outcome-comparison only)
-       [--assume-single-account claude|codex|antigravity ...] (quota-forecast only; repeatable)
+       [--assume-single-account claude|codex|antigravity ...] (quota-forecast and plan-yield; repeatable)
+       [--plan-prices PATH] (plan-yield only; default AGENTMONITOR_PLAN_PRICES_PATH, else the installed checkout's config/plan-prices.json)
   Ingestion scope: [--claude-dir DIR] [--codex-home DIR] [--antigravity-dir DIR] [--exclude PATTERN ...]
   pnpm --silent verify probe resync <transcript.jsonl|conversation.db> [--db SNAPSHOT] [--append-lines N] [--retain-transcripts] [--json]
   pnpm --silent verify probe plans --db SNAPSHOT (--index NAME | --index-sql 'CREATE INDEX ...') [--json]
@@ -85,7 +86,7 @@ try {
   const { values, positionals } = parseArgs({ options: {
     json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     session: { type: 'string' }, 'max-api-ms': { type: 'string' }, 'max-ui-ms': { type: 'string' },
-    'retain-transcripts': { type: 'boolean' }, 'assume-single-account': { type: 'string', multiple: true },
+    'retain-transcripts': { type: 'boolean' }, 'assume-single-account': { type: 'string', multiple: true }, 'plan-prices': { type: 'string' },
     'claude-dir': { type: 'string' }, 'codex-home': { type: 'string' }, 'antigravity-dir': { type: 'string' },
     exclude: { type: 'string', multiple: true },
     db: { type: 'string' }, url: { type: 'string' }, agent: { type: 'string' }, since: { type: 'string' },
@@ -104,7 +105,7 @@ try {
     if (positionals.length !== expected) throw new Error(`Invalid arguments for ${command}; use --help`);
     if (command !== 'run' && (values.session || values['max-api-ms'] || values['max-ui-ms'])) throw new Error('Run options require run');
     const discoveryOptions = ['claude-dir', 'codex-home', 'antigravity-dir', 'exclude'] as const;
-    const probeOptions = ['assume-single-account', 'retain-transcripts', ...discoveryOptions, 'db', 'url', 'agent', 'since', 'from', 'to', 'project', 'min-cell-prs', 'pair', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
+    const probeOptions = ['assume-single-account', 'plan-prices', 'retain-transcripts', ...discoveryOptions, 'db', 'url', 'agent', 'since', 'from', 'to', 'project', 'min-cell-prs', 'pair', 'runs', 'append-lines', 'timeout-ms', 'index', 'index-sql', 'corpus', 'table', 'convert-copy'] as const;
     if (command !== 'probe' && probeOptions.some(name => values[name] !== undefined)) throw new Error('Probe options require probe');
     if ((values.from !== undefined || values.to !== undefined) && (command !== 'probe' || (target !== 'outcome-comparison' && target !== 'layout'))) {
       throw new Error('--from and --to require probe outcome-comparison or probe layout');
@@ -113,7 +114,8 @@ try {
       && (command !== 'probe' || target !== 'outcome-comparison')) {
       throw new Error('--project, --min-cell-prs, and --pair require probe outcome-comparison');
     }
-    if (values['assume-single-account'] !== undefined && (command !== 'probe' || target !== 'quota-forecast')) throw new Error('--assume-single-account requires probe quota-forecast');
+    if (values['assume-single-account'] !== undefined && (command !== 'probe' || (target !== 'quota-forecast' && target !== 'plan-yield'))) throw new Error('--assume-single-account requires probe quota-forecast or probe plan-yield');
+    if (values['plan-prices'] !== undefined && (command !== 'probe' || target !== 'plan-yield')) throw new Error('--plan-prices requires probe plan-yield');
     if (values['assume-single-account']?.some(provider => !['claude', 'codex', 'antigravity'].includes(provider))) throw new Error('--assume-single-account requires claude, codex, or antigravity');
     if (values['retain-transcripts'] && (command !== 'probe' || target !== 'resync')) throw new Error('--retain-transcripts requires probe resync');
     if (discoveryOptions.some(name => values[name] !== undefined)
@@ -177,7 +179,7 @@ try {
       case 'list': output = { schema_version: 1, prerequisites: ['pnpm install', 'pnpm build', 'patched Google Chrome (>= 159.0.8154.58)'], scenarios, probes }; break;
       case 'probe': {
         const result = await runProbe(target, {
-          assumeSingleAccount: values['assume-single-account'] as ProviderName[] | undefined, retainTranscripts: values['retain-transcripts'],
+          assumeSingleAccount: values['assume-single-account'] as ProviderName[] | undefined, planPrices: values['plan-prices'], retainTranscripts: values['retain-transcripts'],
           claudeDir: values['claude-dir'], codexHome: values['codex-home'], antigravityDir: values['antigravity-dir'], excludePatterns: values.exclude,
           db: values.db, url: values.url, agent: values.agent, since: values.since,
           from: fromDay, to: toDay, project: values.project,

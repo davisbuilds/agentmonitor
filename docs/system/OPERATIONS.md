@@ -346,6 +346,7 @@ instead. Common controls include:
 | Git activity | `AGENTMONITOR_GIT_POLL_INTERVAL_MS` (default 10 minutes; `0` turns it off), `AGENTMONITOR_GITHUB_LOOKUPS` (default off; `1` asks GitHub, through `gh`, whether sessions' pull requests merged, and for the size and commits of the pull requests you merged), `AGENTMONITOR_GIT_AUTHOR_EMAILS` (comma-separated author emails for My work), `AGENTMONITOR_GIT_EXCLUDE_DIRS` (path list of local Git repository exclusions) |
 | Skill catalogs | `AGENTMONITOR_SKILL_CATALOG_DIRS` |
 | Usage budgets | `AGENTMONITOR_USAGE_BUDGETS_PATH` |
+| Plan prices | `AGENTMONITOR_PLAN_PRICES_PATH` ([plan-prices.md](plan-prices.md)) |
 | Reporting zone | `AGENTMONITOR_TIMEZONE` |
 | Aggregate warehouse | `AGENTMONITOR_WAREHOUSE_DSN`, `AGENTMONITOR_WAREHOUSE_ACCOUNT`, `AGENTMONITOR_WAREHOUSE_SCHEMA`, `AGENTMONITOR_WAREHOUSE_BI_ROLE` |
 
@@ -1511,6 +1512,7 @@ pnpm --silent verify probe ingestion --json                  # import/watcher st
 pnpm --silent verify probe monitor-stats --agent codex --json # per-statement timing and query plan
 pnpm --silent verify probe outcome-comparison --json          # controlled (project, size) cost-per-outcome comparison
 pnpm --silent verify probe quota-forecast --json             # quota coverage and conditional pace backtests
+pnpm --silent verify probe plan-yield --json                 # API-rate dollars per quota window, per plan, and unexplained quota movement
 pnpm --silent verify probe snapshot --json                   # disposable copy for probes that write
 pnpm --silent verify probe resync <transcript.jsonl|conversation.db> [--db <snapshot>] --json
 pnpm --silent verify probe plans --db <snapshot> --index-sql 'CREATE INDEX ...' --json  # index impact
@@ -1576,6 +1578,18 @@ source-specific dashboard freshness limit. An older eligible segment is
 never substituted after a failure, disabled pool, or other ineligible latest
 reading. A missing rate stays null. Values above 100 mean projected demand would
 exceed the allowance, not that more allowance is available.
+
+`plan-yield` reads the same history with the same segments and account rules
+(including `--assume-single-account`) and joins each quota cycle with the store's
+usage events inside the observed span. Per provider, pool and plan it reports
+each cycle's movement, API-rate dollars, tokens and model mix, dollars per 100% of
+the window, the observed fraction, and movement no local usage explains; then a
+count, median and range across cycles. `--plan-prices PATH` names the
+[plan price file](plan-prices.md); without it the probe uses the caller's
+`AGENTMONITOR_PLAN_PRICES_PATH`, else the installed checkout's
+`config/plan-prices.json`, and `observations.plan_prices_source` says which.
+`observations.definitions` defines every measure, and the
+[plan value design](../design/2026-12-18-plan-value-design.md) records why.
 
 Backtests use only actual endpoints at or before each cutoff and keep cutoff
 and outcome in the same segment. They compare all three methods on identical

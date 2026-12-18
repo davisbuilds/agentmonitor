@@ -1,15 +1,15 @@
 import type Database from 'better-sqlite3';
 import type { ProviderName } from '../../src/db/queries.js';
 
-interface BucketRow {
+export interface BucketRow {
   id: number; provider: string; bucket_id: string; source: string | null; source_version: string | null;
   account_key: string | null; plan_type: string | null; used_percent: number | null; remaining_amount: number | null;
   resets_at: string | null; reset_raw: string; window_minutes: number | null; disabled: number; sampled_at: string; observed_until: string;
   observation_count: number; max_gap_ms: number; start_reason: string; end_reason: string | null;
 }
-interface Point { at: number; used: number }
-interface Segment { id: number; rows: BucketRow[]; start_reasons: string[]; blockers: string[]; accountAssumption: AccountAssumption }
-type AccountAssumption = 'not_requested' | 'applied' | 'conflicting_observed_accounts';
+export interface Point { at: number; used: number }
+export interface Segment { id: number; rows: BucketRow[]; start_reasons: string[]; blockers: string[]; accountAssumption: AccountAssumption }
+export type AccountAssumption = 'not_requested' | 'applied' | 'conflicting_observed_accounts';
 interface AnalysisOptions { assumeSingleAccount?: ProviderName[] }
 export interface QuotaProjection {
   rate_per_hour: number; reset_used_percent: number; exhausts_at: string | null;
@@ -18,10 +18,10 @@ type Method = 'persistence' | 'recent_hour' | 'whole_window';
 type Models = Record<Method, QuotaProjection | null>;
 const methods: Method[] = ['persistence', 'recent_hour', 'whole_window'];
 const hour = 3_600_000;
-const freshness = hour / 4;
+export const freshness = hour / 4;
 const iso = (time: number) => Number.isFinite(time) ? new Date(time).toISOString() : null;
-const present = (value: string | null) => typeof value === 'string' && value.trim().length > 0;
-const time = (value: string | null) => Date.parse(value ?? '');
+export const present = (value: string | null) => typeof value === 'string' && value.trim().length > 0;
+export const time = (value: string | null) => Date.parse(value ?? '');
 const percentage = (row: BucketRow) => typeof row.used_percent === 'number' && Number.isFinite(row.used_percent) && row.used_percent >= 0 && row.used_percent <= 100;
 const measurement = (row: BucketRow) => percentage(row) ? 'percentage' : row.used_percent !== null ? 'invalid_percentage' : row.remaining_amount !== null ? 'amount' : 'unavailable';
 const validInterval = (row: BucketRow) => Number.isFinite(time(row.sampled_at)) && Number.isFinite(time(row.observed_until))
@@ -47,7 +47,7 @@ function warnings(row: BucketRow, assumption: AccountAssumption) {
     .filter((value): value is string => value !== null);
 }
 
-function segmentRows(rows: BucketRow[], accountAssumption: AccountAssumption): Segment[] {
+export function segmentRows(rows: BucketRow[], accountAssumption: AccountAssumption): Segment[] {
   const segments: Segment[] = [];
   let latestObservation = -Infinity;
   for (const row of rows) {
@@ -68,14 +68,14 @@ function segmentRows(rows: BucketRow[], accountAssumption: AccountAssumption): S
   return segments;
 }
 
-function segmentBlockers(segment: Segment) {
+export function segmentBlockers(segment: Segment) {
   const reasons = [...metadataBlockers(segment.rows[0]), ...segment.blockers];
   if (!reasons.includes('unknown_account') || segment.accountAssumption === 'not_requested') return reasons;
   return segment.accountAssumption === 'applied' ? reasons.filter(reason => reason !== 'unknown_account')
     : [...reasons, 'single_account_assumption_conflicts_with_observed_accounts'];
 }
 
-function points(segment: Segment): Point[] {
+export function points(segment: Segment): Point[] {
   const row = segment.rows[0];
   const reset = time(row.resets_at);
   const start = reset - (row.window_minutes ?? 0) * 60_000;
@@ -217,16 +217,27 @@ function current(segment: Segment, now: number) {
     used_percent: last.used_percent, remaining_amount: last.remaining_amount, models };
 }
 
-function analyzeRows(rows: BucketRow[], now: number, accountAssumptions: Map<string, AccountAssumption>) {
+export function poolRows(rows: BucketRow[]) {
   const pools = new Map<string, BucketRow[]>();
-  const accounts = new Map<string, string>();
   for (const row of rows) {
     const key = JSON.stringify([row.provider, row.bucket_id]);
     if (!pools.has(key)) pools.set(key, []);
     pools.get(key)!.push(row);
+  }
+  return pools;
+}
+
+export function accountLabels(rows: BucketRow[]) {
+  const accounts = new Map<string, string>();
+  for (const row of rows) {
     if (present(row.account_key) && !accounts.has(row.account_key!)) accounts.set(row.account_key!, `account-${accounts.size + 1}`);
   }
-  return [...pools.values()].map(pool => {
+  return accounts;
+}
+
+function analyzeRows(rows: BucketRow[], now: number, accountAssumptions: Map<string, AccountAssumption>) {
+  const accounts = accountLabels(rows);
+  return [...poolRows(rows).values()].map(pool => {
     const segments = segmentRows(pool, accountAssumptions.get(pool[0].provider) ?? 'not_requested');
     return { provider: pool[0].provider, bucket_id: pool[0].bucket_id,
       coverage: { ...coverage(pool), max_gap_ms: segments.reduce((max, segment) => Math.max(max, segmentCoverage(segment).max_gap_ms), 0),
@@ -244,6 +255,24 @@ function analyzeRows(rows: BucketRow[], now: number, accountAssumptions: Map<str
   });
 }
 
+export function readBucketHistory(db: Database.Database): BucketRow[] {
+  return db.prepare(`SELECT id, provider, bucket_id, source, source_version, account_key,
+    plan_type, used_percent, remaining_amount, resets_at, reset_raw, window_minutes, disabled, sampled_at, observed_until,
+    observation_count, max_gap_ms, start_reason, end_reason FROM provider_quota_bucket_history ORDER BY id`).all() as BucketRow[];
+}
+
+export function accountScope(rows: BucketRow[], assumeSingleAccount: ProviderName[] = []) {
+  const identities = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!identities.has(row.provider)) identities.set(row.provider, new Set());
+    if (present(row.account_key)) identities.get(row.provider)!.add(row.account_key!);
+  }
+  const assumedProviders = new Set<string>(assumeSingleAccount);
+  const accountAssumptions = new Map<string, AccountAssumption>([...identities].map(([provider, accounts]) =>
+    [provider, !assumedProviders.has(provider) ? 'not_requested' : accounts.size > 1 ? 'conflicting_observed_accounts' : 'applied']));
+  return { identities, accountAssumptions };
+}
+
 export function analyzeQuotaDatabase(db: Database.Database, now = Date.now(), options: AnalysisOptions = {}) {
   const snapshot = db.transaction(() => {
     const exists = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
@@ -252,19 +281,10 @@ export function analyzeQuotaDatabase(db: Database.Database, now = Date.now(), op
     const legacy = legacyPresent ? db.prepare(`SELECT COUNT(*) AS rows, MIN(sampled_at) AS first_sampled_at,
       MAX(observed_until) AS last_observed_at FROM provider_quota_samples`).get() as { rows: number; first_sampled_at: string | null; last_observed_at: string | null }
       : { rows: 0, first_sampled_at: null, last_observed_at: null };
-    const rows = bucketPresent ? db.prepare(`SELECT id, provider, bucket_id, source, source_version, account_key,
-      plan_type, used_percent, remaining_amount, resets_at, reset_raw, window_minutes, disabled, sampled_at, observed_until,
-      observation_count, max_gap_ms, start_reason, end_reason FROM provider_quota_bucket_history ORDER BY id`).all() as BucketRow[] : [];
+    const rows = bucketPresent ? readBucketHistory(db) : [];
     return { legacy: { table_present: legacyPresent, ...legacy, role: 'coverage_only' }, bucketPresent, rows };
   }).deferred();
-  const identities = new Map<string, Set<string>>();
-  for (const row of snapshot.rows) {
-    if (!identities.has(row.provider)) identities.set(row.provider, new Set());
-    if (present(row.account_key)) identities.get(row.provider)!.add(row.account_key!);
-  }
-  const assumedProviders = new Set<string>(options.assumeSingleAccount ?? []);
-  const accountAssumptions = new Map<string, AccountAssumption>([...identities].map(([provider, accounts]) =>
-    [provider, !assumedProviders.has(provider) ? 'not_requested' : accounts.size > 1 ? 'conflicting_observed_accounts' : 'applied']));
+  const { identities, accountAssumptions } = accountScope(snapshot.rows, options.assumeSingleAccount);
   const series = analyzeRows(snapshot.rows, now, accountAssumptions);
   return {
     measurements: { legacy: snapshot.legacy,

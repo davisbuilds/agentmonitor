@@ -9,6 +9,7 @@ import { READERS_COPY, READERS_COPY_DIR } from './reader-differential.js';
 import { PIPELINES_COPY, PIPELINES_COPY_DIR } from './pipeline-differential.js';
 import { defaultDbPath } from '../../src/db-path.js';
 import { resolveAntigravityDirs, resolveClaudeDir } from '../../src/history-roots.js';
+import { DEFAULT_PLAN_PRICES_PATH, PLAN_PRICES_PATH_ENV } from '../../src/usage/plan-prices.js';
 
 export const snapshotPrefix = 'agentmonitor-snapshot-';
 /** The reclaim probe's working copy, inside its evidence directory. */
@@ -31,6 +32,21 @@ export const probes = [
       'Constant-pace scenarios are not calibrated predictions; usage may change, and exhaustion times are unvalidated',
     ],
     deadline_ms: 60_000,
+  },
+  {
+    id: 'plan-yield',
+    target: 'installed',
+    description: 'What a subscription plan yields, per provider, quota pool and plan: for each quota cycle, the observed used-percent movement joined with this store\'s usage inside the observed span (API-rate dollars, tokens by bucket, model mix), API-rate dollars per 100% of the window and the fraction of the window observed; a count, median and range across cycles; a multiple of the plan price for 7-day windows when a plan price file is configured; and how much movement no local usage explains',
+    limits: [
+      'Read-only: quota history and usage events through a read-only connection, plus the optional plan price file; no credentials, provider requests or database changes',
+      'Uses quota-forecast\'s segments, blockers and account assumptions (--assume-single-account). A run joins only collector handoffs, version changes and reset jitter within 60 seconds that start within 15 minutes of the previous reading; movement is never inferred across gaps, failures, unavailability, or account, plan or window changes',
+      'Quota is account-wide and the store is one machine\'s: movement from other machines, cloud tasks or chat apps is unattributed. Unexplained movement is a lower bound on it, and both yields are lower estimates of local yield when other sources used the account',
+      'Quota is not denominated in API dollars: model mix and cache reads move the ratio. Per-model yield is not estimated; each cycle reports its model mix only',
+      'Used percent is read in whole points from most collectors: a cycle with less than 5 points of movement has no yield, and smaller movements carry up to a point of error',
+      'A plan comes from the history\'s plan_type, else from a declared period in the plan price file; a cycle that straddles a plan change or is only partly declared is listed but not summarized. Prices are declared, never observed; only 7-day windows are priced, at monthly x 12 / 52',
+      'API-rate dollars are the stored event costs: an unpriced model counts as $0 (unpriced_events)',
+    ],
+    deadline_ms: 120_000,
   },
   {
     id: 'health',
@@ -206,6 +222,8 @@ export function probeById(id: string) {
 
 export interface ProbeOptions {
   assumeSingleAccount?: ProviderName[];
+  planPrices?: string | null;
+  planPricesSource?: 'flag' | 'env' | 'installed_default' | 'none';
   db?: string;
   url?: string;
   agent?: string;
@@ -245,6 +263,13 @@ export interface DatabaseTarget {
  * as in the fixture host; pass --db to probe another file.
  */
 export function installedDatabase(): DatabaseTarget {
+  const { root, cli } = installedCheckout();
+  const file = defaultDbPath(root);
+  if (!fs.existsSync(file)) throw new Error(`Installed amon at ${root} has no database at ${file}`);
+  return { kind: 'installed', path: fs.realpathSync(file), resolved_by: `which amon -> ${cli}` };
+}
+
+function installedCheckout(): { root: string; cli: string } {
   let binary: string;
   try {
     binary = execFileSync('/usr/bin/which', ['amon'], { encoding: 'utf8' }).trim();
@@ -261,10 +286,20 @@ export function installedDatabase(): DatabaseTarget {
     if (!absolute && !relative) throw new Error(`Cannot tell which checkout ${binary} runs; pass --db <path>`);
     cli = fs.realpathSync(absolute ?? path.join(path.dirname(binary), relative!));
   }
-  const root = path.dirname(path.dirname(cli));
-  const file = defaultDbPath(root);
-  if (!fs.existsSync(file)) throw new Error(`Installed amon at ${root} has no database at ${file}`);
-  return { kind: 'installed', path: fs.realpathSync(file), resolved_by: `which amon -> ${cli}` };
+  return { root: path.dirname(path.dirname(cli)), cli };
+}
+
+/**
+ * The plan price file plan-yield reads: --plan-prices, else the caller's
+ * AGENTMONITOR_PLAN_PRICES_PATH, else the installed checkout's default path when
+ * probing the installed database, else none.
+ */
+export function planPricesFor(target: DatabaseTarget | null, options: ProbeOptions, absolute: (value: string) => string): Pick<ProbeOptions, 'planPrices' | 'planPricesSource'> {
+  if (options.planPrices) return { planPrices: absolute(options.planPrices), planPricesSource: 'flag' };
+  const fromEnv = process.env[PLAN_PRICES_PATH_ENV]?.trim();
+  if (fromEnv) return { planPrices: absolute(fromEnv), planPricesSource: 'env' };
+  if (target?.kind === 'installed') return { planPrices: path.resolve(installedCheckout().root, DEFAULT_PLAN_PRICES_PATH), planPricesSource: 'installed_default' };
+  return { planPrices: null, planPricesSource: 'none' };
 }
 
 function isSnapshot(file: string): boolean {
@@ -393,6 +428,10 @@ export async function runProbe(id: string, options: ProbeOptions = {}) {
     result.runtime = provenance();
     const target = resolveTarget(probe, options, directory);
     if (target) result.target = { ...target, ...(target.kind === 'scratch' ? {} : fileSizes(target.path)) };
+    if (probe.id === 'plan-yield') {
+      options = { ...options, ...planPricesFor(target, options, absolute) };
+      Object.assign(result.request, { planPrices: options.planPrices, planPricesSource: options.planPricesSource });
+    }
     persist();
     if (probe.id === 'snapshot') {
       snapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), snapshotPrefix));
