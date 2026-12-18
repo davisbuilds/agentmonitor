@@ -35,6 +35,7 @@
   const span = (days: { from: string; to: string } | null) => days ? formatDateRange(days.from, days.to) : '–';
   const share = (value: number | null) => value === null ? '–' : formatPlanValue(value, 'percent');
   const usd = (value: number | null) => value === null ? '–' : formatPlanValue(value, 'usd');
+  const points = (value: number | null) => value === null ? '–' : `${Math.round(value)} pts`;
   const changed = (summary: UsagePlanValueSummary) =>
     summary.plan_state === 'straddles_plan_change' || summary.plan_state === 'partially_declared';
   const toggle = (summary: UsagePlanValueSummary) => {
@@ -56,7 +57,7 @@
   <span class="tabular font-mono {summary.used_elsewhere_cycles > 0 ? 'text-warn' : 'text-text-muted'}">
     {summary.used_elsewhere_cycles === 0 ? 'none' : `${summary.used_elsewhere_cycles} window${summary.used_elsewhere_cycles === 1 ? '' : 's'}`}
   </span>
-  <span class="block tabular font-mono text-text-faint">{share(summary.unexplained_share)} unexplained</span>
+  {#if summary.unexplained_share !== null}<span class="block tabular font-mono text-text-faint">{share(summary.unexplained_share)} unexplained</span>{/if}
 {/snippet}
 
 {#snippet heading(summary: UsagePlanValueSummary)}
@@ -215,7 +216,7 @@
                               <td class="py-1.5 pr-3">{@render cycleLabel(cycle)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{share(cycle.observed_fraction)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{Math.round(cycle.movement_points)} pts</td>
-                              <td class="py-1.5 px-2 text-right tabular font-mono">{Math.round(cycle.unexplained_points)} pts</td>
+                              <td class="py-1.5 px-2 text-right tabular font-mono">{points(cycle.unexplained_points)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{planValueCost(cycle.usage.api_usd)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{usd(cycle.api_usd_per_100_percent)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{cycle.price?.multiple == null ? '–' : formatPlanValue(cycle.price.multiple, 'multiple')}</td>
@@ -259,7 +260,7 @@
                       <li class={cycle.in_summary ? 'text-text-muted' : 'text-text-faint'}>
                         {@render cycleLabel(cycle)}
                         <span class="block tabular font-mono">
-                          {share(cycle.observed_fraction)} observed · {Math.round(cycle.movement_points)} pts moved, {Math.round(cycle.unexplained_points)} unexplained
+                          {share(cycle.observed_fraction)} observed · {Math.round(cycle.movement_points)} pts moved, {points(cycle.unexplained_points)} unexplained
                         </span>
                         <span class="block tabular font-mono">
                           {cycleFigures(cycle)}

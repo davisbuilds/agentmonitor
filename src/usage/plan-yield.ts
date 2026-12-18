@@ -11,7 +11,6 @@ export interface UsageEvent {
   tokens_in: number; tokens_out: number; cache_read_tokens: number; cache_write_tokens: number;
 }
 
-/** Columns to add to usageRowsStatement for plan yield's usage rows: whether the stored cost is missing. */
 export const PLAN_YIELD_USAGE_COLUMNS = ['e.cost_usd IS NULL AS cost_missing'];
 
 export interface PlanYieldOptions {
@@ -50,6 +49,7 @@ function drawsFrom(scope: PoolModels) {
 type PlanState = 'single' | 'unknown' | 'straddles_plan_change' | 'partially_declared';
 type ExcludedReason = Exclude<PlanState, 'single' | 'unknown'> | 'pool_models_unknown' | 'movement_below_minimum' | 'used_elsewhere' | 'unpriced_usage';
 type Ending = { ended: 'superseded' | 'plan_changed'; at: number } | null;
+interface Window { minutes: number; reset: number; plans: Set<string>; ending: Ending }
 interface Run { segments: Segment[]; points: Point[] }
 interface Step { from: number; to: number; increase: number }
 
@@ -116,7 +116,45 @@ function linkable(previous: Segment, next: Segment, run: Run) {
   return idle && shift > 0 && shift < windowMs(previous);
 }
 
-function buildRuns(segments: Segment[]) {
+function succession(segments: Segment[]) {
+  const windowOf = new Map<BucketRow, Window>();
+  const stale = new Set<BucketRow>();
+  const accounts = new Map<string | null, { current: Window; ended: Window[] }>();
+  const same = (window: Window, minutes: number, reset: number) => window.minutes === minutes && Math.abs(window.reset - reset) <= RESET_TOLERANCE_MS;
+  for (const segment of segments) {
+    if (segmentBlockers(segment).length > 0) continue;
+    for (const row of segment.rows) {
+      const first = points({ ...segment, rows: [row] })[0];
+      if (!first) continue;
+      const minutes = row.window_minutes!;
+      const reset = time(row.resets_at);
+      const plan = present(row.plan_type) ? planKey(row.plan_type!) : null;
+      const account = accounts.get(row.account_key);
+      let window: Window;
+      if (account && same(account.current, minutes, reset)) window = account.current;
+      else if (account?.ended.some(ended => same(ended, minutes, reset))) {
+        stale.add(row);
+        continue;
+      } else if (account && minutes === account.current.minutes && reset < account.current.reset) continue;
+      else {
+        window = { minutes, reset, plans: new Set(), ending: null };
+        if (account) {
+          const previous = account.current;
+          const planChanged = minutes !== previous.minutes || (plan !== null && previous.plans.size > 0 && !previous.plans.has(plan));
+          if (first.at < previous.reset) previous.ending = { ended: planChanged ? 'plan_changed' : 'superseded', at: first.at };
+          account.ended.push(previous);
+          account.current = window;
+        } else accounts.set(row.account_key, { current: window, ended: [] });
+      }
+      if (plan) window.plans.add(plan);
+      windowOf.set(row, window);
+    }
+  }
+  const windowOfSegment = (segment: Segment) => segment.rows.map(row => windowOf.get(row)).find(window => window !== undefined);
+  return { stale, windowOfSegment };
+}
+
+function buildRuns(segments: Segment[], windowOf: (segment: Segment) => Window | undefined) {
   const runs: Run[] = [];
   const excluded: Record<string, number> = {};
   let current: Run | null = null;
@@ -133,7 +171,12 @@ function buildRuns(segments: Segment[]) {
       runs.push(current);
     }
   }
-  for (const run of runs) run.points = run.segments.flatMap(points);
+  for (const run of runs) {
+    run.points = run.segments.flatMap(segment => {
+      const end = windowOf(segment)?.ending?.at ?? Infinity;
+      return points(segment).filter(point => point.at < end);
+    });
+  }
   return { runs, excluded };
 }
 
@@ -228,16 +271,7 @@ function readSpan(runs: Run[]) {
   return Number.isFinite(from) ? { from, to } : null;
 }
 
-function before(runs: Run[], cut: number): Run[] {
-  return runs.map(run => ({
-    segments: run.segments.map(segment => ({ ...segment, rows: segment.rows.filter(row => time(row.sampled_at) < cut) }))
-      .filter(segment => segment.rows.length > 0),
-    points: run.points.filter(point => point.at < cut),
-  })).filter(run => run.segments.length > 0);
-}
-
-function analyzeCycle(allRuns: Run[], ending: Ending, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
-  const runs = ending ? before(allRuns, ending.at) : allRuns;
+function analyzeCycle(runs: Run[], ending: Ending, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
   const first = runs[0].segments[0];
   const provider = first.rows[0].provider;
   const harness = HARNESS_BY_PROVIDER[provider];
@@ -277,9 +311,10 @@ function analyzeCycle(allRuns: Run[], ending: Ending, usage: UsageIndex, periods
   }
   const spent = usageSummary(events);
   const explained = moved - unexplained;
-  const usedElsewhere = moved >= MINIMUM_MOVEMENT_POINTS && unexplained / moved > MAX_UNEXPLAINED_SHARE;
+  const attributable = scope !== 'unknown';
+  const usedElsewhere = attributable && moved >= MINIMUM_MOVEMENT_POINTS && unexplained / moved > MAX_UNEXPLAINED_SHARE;
   const unpricedUsage = (spent.unpriced_token_share ?? 0) >= MAX_UNPRICED_TOKEN_SHARE || (spent.unpriced_event_share ?? 0) >= MAX_UNPRICED_EVENT_SHARE;
-  const perWindow = (points: number) => scope !== 'unknown' && points >= MINIMUM_MOVEMENT_POINTS ? round(spent.api_usd * 100 / points) : null;
+  const perWindow = (points: number) => attributable && points >= MINIMUM_MOVEMENT_POINTS ? round(spent.api_usd * 100 / points) : null;
   const yieldFloor = perWindow(moved);
   const yieldLocal = usedElsewhere ? null : perWindow(explained);
   const excludedReason: ExcludedReason | null = !SUMMARIZED_STATES.has(state) ? state as ExcludedReason
@@ -302,8 +337,8 @@ function analyzeCycle(allRuns: Run[], ending: Ending, usage: UsageIndex, periods
     sources: [...new Set(rows.map(row => row.source!))].sort(), runs: runs.length,
     observed_fraction: span > 0 ? round(Math.min(1, observed / span), 4) : 0,
     first_used_percent: firstPoint?.used ?? null, peak_used_percent: Number.isFinite(peak) ? peak : null,
-    movement_points: round(moved), unexplained_points: round(unexplained),
-    unexplained_share: moved > 0 ? round(unexplained / moved, 4) : null,
+    movement_points: round(moved), unexplained_points: attributable ? round(unexplained) : null,
+    unexplained_share: attributable && moved > 0 ? round(unexplained / moved, 4) : null,
     decreases: { count: decreases, largest_points: largest },
     usage: spent,
     used_elsewhere: usedElsewhere,
@@ -316,25 +351,7 @@ function analyzeCycle(allRuns: Run[], ending: Ending, usage: UsageIndex, periods
 }
 
 type Cycle = ReturnType<typeof analyzeCycle>;
-type CycleRuns = { account: string | null; window: number | null; reset: number; runs: Run[] };
-
-function endingOf(entry: CycleRuns, pool: BucketRow[]): Ending {
-  const seen = entry.runs.reduce((earliest, run) => Math.min(earliest, run.points[0]?.at ?? Infinity), Infinity);
-  if (!Number.isFinite(seen)) return null;
-  const plans = new Set(entry.runs.flatMap(run => rowsOf(run.segments)).filter(row => present(row.plan_type)).map(row => planKey(row.plan_type!)));
-  let ending: Ending = null;
-  for (const row of pool) {
-    const at = time(row.sampled_at);
-    const reset = time(row.resets_at);
-    if (row.account_key !== entry.account || row.disabled !== 0 || !Number.isFinite(reset) || !(row.window_minutes! > 0)) continue;
-    if (!(at > seen && at < entry.reset)) continue;
-    if (ending && at >= ending.at) continue;
-    const planChanged = row.window_minutes !== entry.window || (present(row.plan_type) && plans.size > 0 && !plans.has(planKey(row.plan_type!)));
-    if (planChanged) ending = { ended: 'plan_changed', at };
-    else if (reset - entry.reset > RESET_TOLERANCE_MS) ending = { ended: 'superseded', at };
-  }
-  return ending;
-}
+type CycleRuns = { account: string | null; window: number | null; reset: number; runs: Run[]; ending: Ending };
 
 /** The summary a cycle belongs to: provider, pool, window, account and plan. */
 export function summaryKey(cycle: Pick<Cycle, 'provider' | 'bucket_id' | 'window_minutes' | 'account' | 'plan' | 'plan_state'>): string {
@@ -358,7 +375,9 @@ function summarize(cycles: Cycle[]) {
       if (cycle.excluded_reason) excluded[cycle.excluded_reason] = (excluded[cycle.excluded_reason] ?? 0) + 1;
     }
     const moved = group.reduce((sum, cycle) => sum + cycle.movement_points, 0);
-    const unexplained = group.reduce((sum, cycle) => sum + cycle.unexplained_points, 0);
+    const attributed = group.filter(cycle => cycle.unexplained_points !== null);
+    const attributedMoved = attributed.reduce((sum, cycle) => sum + cycle.movement_points, 0);
+    const unexplained = attributed.reduce((sum, cycle) => sum + cycle.unexplained_points!, 0);
     const values = (pick: (cycle: Cycle) => number | null | undefined) => included.map(pick).filter((value): value is number => typeof value === 'number');
     return {
       provider: first.provider, bucket_id: first.bucket_id, window_minutes: first.window_minutes, account: first.account,
@@ -375,7 +394,8 @@ function summarize(cycles: Cycle[]) {
       price_multiple: stat(values(cycle => cycle.price?.multiple)),
       price_multiple_floor: stat(values(cycle => cycle.price?.multiple_floor)),
       observed_fraction: stat(values(cycle => cycle.observed_fraction), 4),
-      movement_points: round(moved), unexplained_points: round(unexplained), unexplained_share: moved > 0 ? round(unexplained / moved, 4) : null,
+      movement_points: round(moved), unexplained_points: attributed.length > 0 ? round(unexplained) : null,
+      unexplained_share: attributedMoved > 0 ? round(unexplained / attributedMoved, 4) : null,
       api_usd: round(included.reduce((sum, cycle) => sum + cycle.usage.api_usd, 0)),
     };
   });
@@ -408,8 +428,10 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
   const labels = accountLabels(snapshot.rows);
   const index = new UsageIndex(usage);
   const pools = [...poolRows(snapshot.rows).values()].map(pool => {
-    const segments = segmentRows(pool, accountAssumptions.get(pool[0].provider) ?? 'not_requested');
-    const { runs, excluded } = buildRuns(segments);
+    const assumption = accountAssumptions.get(pool[0].provider) ?? 'not_requested';
+    const { stale, windowOfSegment } = succession(segmentRows(pool, assumption));
+    const segments = segmentRows(pool.filter(row => !stale.has(row)), assumption);
+    const { runs, excluded } = buildRuns(segments, windowOfSegment);
     const grouped: CycleRuns[] = [];
     for (const run of runs) {
       const last = run.segments.at(-1)!;
@@ -417,14 +439,16 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
       const window = last.rows[0].window_minutes;
       const reset = resetOf(last);
       const cycle = grouped.find(entry => entry.account === account && entry.window === window && Math.abs(entry.reset - reset) <= RESET_TOLERANCE_MS);
-      if (cycle) cycle.runs.push(run);
-      else grouped.push({ account, window, reset, runs: [run] });
+      const ending = windowOfSegment(last)?.ending ?? null;
+      if (cycle) {
+        cycle.runs.push(run);
+        cycle.ending ??= ending;
+      } else grouped.push({ account, window, reset, runs: [run], ending });
     }
     const range = options.range;
-    const ended = grouped.map(entry => ({ entry, ending: endingOf(entry, pool) }));
-    const inRange = range ? ended.filter(({ entry, ending }) => (ending?.at ?? entry.reset) > range.from && entry.reset - (entry.window ?? 0) * 60_000 < range.to) : ended;
-    const active = inRange.filter(({ entry }) => entry.runs.some(run => run.points.some(point => point.used > 0)));
-    const cycles = active.map(({ entry, ending }) => analyzeCycle(entry.runs, ending, index, periods, labels.get(entry.account ?? '') ?? null, now))
+    const inRange = range ? grouped.filter(entry => (entry.ending?.at ?? entry.reset) > range.from && entry.reset - (entry.window ?? 0) * 60_000 < range.to) : grouped;
+    const active = inRange.filter(entry => entry.runs.some(run => run.points.some(point => point.used > 0)));
+    const cycles = active.map(entry => analyzeCycle(entry.runs, entry.ending, index, periods, labels.get(entry.account ?? '') ?? null, now))
       .sort((a, b) => a.resets_at.localeCompare(b.resets_at));
     return {
       provider: pool[0].provider, bucket_id: pool[0].bucket_id, usage_models: poolModels(pool[0].provider, pool[0].bucket_id), segments: segments.length,
@@ -463,11 +487,11 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
         cycle: 'One quota window of a pool: readings of one provider, bucket, account and window length whose reset times agree within the tolerance. A zero-usage reading whose reset slides forward joins the cycle its reset anchors into.',
         run: 'A chain of readings within a cycle joined only by value changes, collector handoffs (source or version) or reset jitter, each starting within the handoff gap of the previous reading. Collection gaps, failures, unavailability, missing buckets, account, plan or window changes and invalid readings end a run; movement is never inferred between runs.',
         movement_points: 'Sum of rises in the cycle\'s high-water mark of used percent between consecutive readings of a run, in percentage points of the window. A run\'s first reading only sets the level, so nothing is counted across a break, and a reading below the level an earlier run reached counts nothing. A decrease is a reset or correction, counted under decreases and never subtracted.',
-        ended: 'How the window ended: reset (its nominal reset passed), superseded (a reading of the pool taken after the window\'s first reading and before its reset carries a reset later by more than the tolerance: the provider started a new window), plan_changed (such a reading records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of the first reading that showed the new window or plan. Readings that repeat the old reset after that are stale (an idle status line) and are ignored for the window: they add no movement, usage, observed span or plan evidence and cannot reopen it.',
+        ended: 'How the window ended: reset (its nominal reset passed), superseded (a later window started before that reset: an eligible reading of the pool, inside its own window, carries a reset later by more than the tolerance), plan_changed (that reading also records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of the first reading of its successor. The pool\'s succession of windows is read once from eligible readings: a reading that reports an ended window is stale (an idle status line) and is dropped for every purpose: it adds no movement, usage, observed span or plan evidence, cannot reopen a window or end another, and does not make an idle window active.',
         open: 'The window is the pool\'s current one: its reset is in the future and no later reading superseded it or changed the plan.',
         observed_fraction: 'Time covered by runs inside the window divided by the span the window lasted: from its start to its reset, to ended_at when it ended early, or to the analysis time while open.',
         usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run and inside the window, limited to the models the pool meters (usage_models): Antigravity gemini-* pools take Gemini models, 3p-* pools take every other model, and an unrecognized Antigravity pool takes none and gets no yield. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
-        unexplained_points: 'Increase in the running high-water mark between two consecutive readings when this store holds no usage for the harness from the lag before the earlier reading to the later reading. It is a lower bound on movement from usage this store did not record (another machine, cloud tasks, chat apps): a step with any local usage counts as explained even if another source also contributed.',
+        unexplained_points: 'Increase in the running high-water mark between two consecutive readings when this store holds no usage for the harness from the lag before the earlier reading to the later reading. Null for a pool whose models are unknown (pool_models_unknown), where no usage can be attributed, so it is never counted as used elsewhere. It is a lower bound on movement from usage this store did not record (another machine, cloud tasks, chat apps): a step with any local usage counts as explained even if another source also contributed.',
         used_elsewhere: 'A window with at least the minimum movement of which more than max_unexplained_share is unexplained: mostly used by another machine, cloud task or chat app. It has no headline yield and is counted under used_elsewhere_cycles, not as a low-yield window, even when an earlier excluded_reason (such as a plan change) applies.',
         api_usd_per_100_percent: 'The headline yield: usage.api_usd x 100 / (movement_points - unexplained_points), the movement this store\'s usage explains, when that is >= the minimum and the window was not used elsewhere. Still a lower estimate if other sources used the account during steps that also had local usage.',
         api_usd_per_100_percent_floor: 'usage.api_usd x 100 / movement_points, when movement_points >= the minimum: all movement, including movement from usage this store did not record. A floor under the headline yield, never above it.',

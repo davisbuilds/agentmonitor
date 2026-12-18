@@ -1583,7 +1583,7 @@ export interface UsagePlanValueCycle {
   first_used_percent: number | null;
   peak_used_percent: number | null;
   movement_points: number;
-  unexplained_points: number;
+  unexplained_points: number | null;
   unexplained_share: number | null;
   decreases: { count: number; largest_points: number };
   usage: {
@@ -1628,7 +1628,7 @@ export interface UsagePlanValueSummary {
   price_multiple_floor: UsagePlanValueStat | null;
   observed_fraction: UsagePlanValueStat | null;
   movement_points: number;
-  unexplained_points: number;
+  unexplained_points: number | null;
   unexplained_share: number | null;
   api_usd: number;
   cycle_rows: UsagePlanValueCycle[];

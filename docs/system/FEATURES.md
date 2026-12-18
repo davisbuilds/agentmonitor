@@ -600,7 +600,8 @@ chat apps used them; they are counted apart, not as low yields) with the
 unexplained share of all movement, a floor that divides by all movement, and
 the observed fraction. Each row opens its windows. A window is open only while
 it is its pool's current window; one that a new window or a plan change
-replaced before its reset says so and is dated to when that was seen. A window
+replaced before its reset says so and is dated to when that was seen; later
+readings that still report it (an idle status line) are dropped. A window
 that straddles a plan change, or whose usage is materially unpriced (its
 stored cost is missing; a cost reported as zero is a price), is listed but
 not counted. With a [plan price file](plan-prices.md) it adds the multiple

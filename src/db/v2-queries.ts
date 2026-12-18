@@ -5112,11 +5112,7 @@ function usageRowsToSummaryValues(rows: UsageRow[]): {
 }
 
 /** The usage-bearing rows every Usage rollup is computed from. */
-/**
- * `extraConditions` narrow the rows further, over alias `e`, binding `extraValues` in order.
- * `extraColumns` add selected expressions over `e`; keep them to columns of
- * idx_events_usage_covering so the read stays inside the index.
- */
+/** `extraConditions` narrow the rows further, over alias `e`, binding `extraValues` in order. */
 export function usageRowsStatement(
   params: UsageParams = {},
   extraConditions: string[] = [],

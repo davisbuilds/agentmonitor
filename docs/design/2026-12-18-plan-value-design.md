@@ -93,16 +93,23 @@ error. Summaries give count, median and range across the cycles included,
 never a single number.
 
 **End of a window.** A window is open only while it is its pool's current
-window: its reset is in the future and no reading of the pool taken after the
-window's first reading and before that reset carries a later reset (the
-provider started a new window: `superseded`) or a different plan or window
-length (`plan_changed`). A window that ended early is closed and dated to the
-first such reading (`ended_at`), not to its nominal reset, which never
-happened. A reading with an earlier reset does not end a window. A status line
-from an idle session keeps repeating the reset of the window it last saw, so
-readings of a window can arrive after its replacement's first reading; those
-are stale and ignored for the window: they add no movement, usage, observed
-span or plan evidence, and cannot reopen it.
+window. Each pool's succession of windows is read once, per account, before
+cycles are built, from eligible readings: those that pass the blockers the
+runs use and fall inside their own window (a reading of a window that has not
+started is no evidence). A window ends at the first eligible reading that
+starts a later window, before its reset: a reset later by more than the
+tolerance (`superseded`), or that and a different plan, or a different window
+length (`plan_changed`). It is dated to that reading (`ended_at`), not to its
+nominal reset, which never happened. A reading with an earlier reset does not
+end a window. A status line from an idle session keeps repeating the reset of
+the window it last saw, so readings of a window can arrive after its
+successor's first reading. Any reading that reports an ended window is stale
+and dropped for every purpose before runs are built: it adds no movement,
+usage, observed span or plan evidence, does not make an idle window active,
+cannot reopen its window, and is no evidence about any other window, so a
+stale reading of an old plan cannot close the window that replaced it. A
+reading with an earlier reset that matches no ended window is not stale; it
+forms its own cycle, as before, and does not change the succession.
 
 **Observed fraction.** Time covered by runs inside the window over the span
 the window lasted: start to reset, to `ended_at` for a window that ended
@@ -187,6 +194,11 @@ a half unexplained mostly fell inside the range of fully explained windows of
 the same plan, one well below it, and moving the threshold to one quarter
 barely changed any median. One half is kept as the plain reading of "mostly";
 the range beside each median shows a partly explained outlier.
+
+A pool whose models are unknown (`pool_models_unknown`) has no attributable
+usage, so its movement is not unexplained but unattributable:
+`unexplained_points` and `unexplained_share` are null and it is never used
+elsewhere.
 
 Being used elsewhere and having unpriced usage are properties of a window,
 counted in `used_elsewhere_cycles` and `unpriced_cycles` whatever its
