@@ -6,6 +6,7 @@
   import UsageBreakdown from './UsageBreakdown.svelte';
   import UsageTopModels from './UsageTopModels.svelte';
   import UsageTopSessions from './UsageTopSessions.svelte';
+  import UsagePlanValue from './UsagePlanValue.svelte';
 
   const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -13,6 +14,7 @@
     void usage.initialize();
     const timer = window.setInterval(() => {
       void usage.fetchAll();
+      void usage.fetchPlanValue(true);
     }, REFRESH_INTERVAL_MS);
 
     return () => {
@@ -36,6 +38,10 @@
 
     <div class="xl:col-span-12">
       <UsageBreakdown />
+    </div>
+
+    <div class="xl:col-span-12">
+      <UsagePlanValue />
     </div>
   </div>
 </main>
