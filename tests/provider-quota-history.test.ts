@@ -534,3 +534,60 @@ test('Antigravity identity carry-forward expiry persists across database close a
   assert.equal(afterRestart.account_key, null);
   assert.equal(afterRestart.identity_observed_at, null);
 });
+
+test('Claude statusline readings carry the OAuth plan for at most 24 hours after the poll last observed it', () => {
+  const startMs = Date.parse('2026-12-12T00:00:00.000Z');
+  const atHour = (hours: number) => new Date(startMs + hours * 60 * 60_000).toISOString();
+  const bucket = (used: number) => [{ id: 'five_hour', used_percent: used, resets_at: '2026-12-14T00:00:00.000Z', window_minutes: 300 }];
+  const oauth = (hours: number, fields: Partial<ProviderQuotaSnapshotInput> = {}) => upsertProviderQuotaSnapshot({
+    provider: 'claude', agent_type: 'claude_code', status: 'available', source: 'claude-oauth-usage',
+    plan_type: 'max_5x', updated_at: atHour(hours), buckets: bucket(10), ...fields,
+  });
+  const statusline = (hours: number, used = 10) => upsertProviderQuotaSnapshot({
+    provider: 'claude', agent_type: 'claude_code', status: 'available', source: 'claude-statusline',
+    updated_at: atHour(hours), buckets: bucket(used),
+  });
+  const claudePlan = () => getProviderQuotas().find(row => row.provider === 'claude')!.plan_type;
+  const plans = () => history().map(row => [row.source, (row as unknown as { plan_type: string | null }).plan_type, row.start_reason]);
+
+  statusline(0);
+  assert.equal(claudePlan(), null);
+  oauth(1);
+  oauth(2, { status: 'error', buckets: undefined, plan_type: undefined, error_message: 'poll failed' });
+  statusline(3);
+  assert.equal(claudePlan(), 'max_5x');
+  statusline(24.5, 11);
+  assert.equal(claudePlan(), 'max_5x');
+  statusline(25.5, 12);
+  assert.equal(claudePlan(), null);
+  oauth(26);
+  upsertProviderQuotaSnapshot({ provider: 'claude', status: 'available', source: 'claude-custom-push',
+    plan_type: 'max_5x', updated_at: atHour(27), buckets: bucket(10) });
+  statusline(27.5);
+  assert.equal(claudePlan(), null);
+
+  assert.deepEqual(plans(), [
+    ['claude-statusline', null, 'initial'],
+    ['claude-oauth-usage', 'max_5x', 'context_changed'],
+    ['claude-statusline', 'max_5x', 'context_changed'],
+    ['claude-statusline', 'max_5x', 'gap'],
+    ['claude-statusline', null, 'context_changed'],
+    ['claude-oauth-usage', 'max_5x', 'context_changed'],
+    ['claude-custom-push', 'max_5x', 'context_changed'],
+    ['claude-statusline', null, 'context_changed'],
+  ]);
+});
+
+test('carried Claude plans reach the forecast probe without unknown-plan warnings', () => {
+  const bucket = [{ id: 'five_hour', used_percent: 10, resets_at: '2026-12-09T04:00:00.000Z', window_minutes: 300 }];
+  upsertProviderQuotaSnapshot({ provider: 'claude', status: 'available', source: 'claude-oauth-usage',
+    plan_type: 'max_5x', updated_at: at(0), buckets: bucket });
+  upsertProviderQuotaSnapshot({ provider: 'claude', status: 'available', source: 'claude-statusline',
+    updated_at: at(1), buckets: bucket });
+  const series = analyzeQuotaDatabase(getDb(), Date.parse(at(1))).measurements.series.find(s => s.provider === 'claude')!;
+  assert.deepEqual(series.segments.map(segment => [segment.source, segment.plan_type, segment.warnings.includes('unknown_plan')]), [
+    ['claude-oauth-usage', 'max_5x', false],
+    ['claude-statusline', 'max_5x', false],
+  ]);
+  assert.equal(series.current.warnings.includes('unknown_plan'), false);
+});
