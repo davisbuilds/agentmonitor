@@ -107,10 +107,9 @@ possibilities.
 
 ## Next
 
-- Harness, model and plan cost comparison: the quota-to-usage join is designed
-  and probed (`verify probe plan-yield`); next, a Plan value section in
-  Analytics → Usage reporting API-equivalent cost and tokens per plan window and
-  how that yield changes over time, then quota per merged pull request
+- Harness, model and plan cost comparison: the quota-to-usage join is built
+  (`verify probe plan-yield`) and Analytics → Usage → Plan value reports
+  API-equivalent cost per plan window; next, quota per merged pull request
   (Backlog: Harness, model and plan cost comparison).
 - Quota burn rate: use `verify probe quota-forecast` to establish comparable
   coverage and evaluate pace estimates. Show a provider's projected exhaustion

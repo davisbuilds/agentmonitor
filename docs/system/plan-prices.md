@@ -52,9 +52,16 @@ are an error.
   declared period only fills cycles whose readings record none. When both exist
   and differ, the observed plan is used, the cycle gets no price, and the
   conflict is reported rather than resolved.
-- **Plan changes.** A quota window that overlaps two declared plans, or that a
-  declared period covers only in part, is reported on its own and left out of
-  per-plan summaries.
+- **Plan changes.** A quota window is judged over its nominal window when it
+  ran to its reset or is still open, and over the span its readings cover when
+  it ended early (a plan change or a new window replaced it before its reset).
+  A window whose readings all record one plan, taken while that plan's declared
+  period was in effect, takes that plan's price even if its nominal reset falls
+  after a declared change; a conflict is reported only when the declared plan
+  for the time the readings were taken differs from the recorded one. A window
+  whose judged span overlaps two declared plans, or that a declared period
+  covers only in part, is reported on its own and left out of per-plan
+  summaries.
 - **Weekly comparison.** A weekly figure is compared with a monthly price at
   monthly × 12 / 52 (52 weeks in 12 months). Only 7-day windows are priced.
 - **Errors.** An absent file means no prices. A file that is not valid JSON or

@@ -86,14 +86,27 @@ between fresh ones, which a sum of positive steps would re-count as usage.
 overlapping OTEL rows excluded, imported rows by source time) for the
 provider's harness, inside each run's observed span and inside the window.
 
-**Yield.** API-rate dollars × 100 / movement, per cycle, when movement is at
-least 5 points: most collectors report whole percents, so smaller movements
-carry up to a point of error. Summaries give count, median and range across
-cycles, never a single number.
+**Yield.** API-rate dollars × 100 / the movement this store's usage explains
+(see below), per cycle, when that movement is at least 5 points: most
+collectors report whole percents, so smaller movements carry up to a point of
+error. Summaries give count, median and range across the cycles included,
+never a single number.
 
-**Observed fraction.** Time covered by runs inside the window over the window
-length. Usage outside runs is excluded together with the movement it caused,
-so both sides of the ratio cover the same span.
+**End of a window.** A window is open only while it is its pool's current
+window: its reset is in the future and no later reading of the pool, taken
+before that reset, carries a later reset (the provider started a new window:
+`superseded`) or a different plan or window length (`plan_changed`). A window
+that ended early is closed and dated to the first reading that showed the new
+window or plan (`ended_at`), not to its nominal reset, which never happened. A
+later reading with an earlier reset does not end a window: a status line from
+an idle session repeats the reset of the window it last saw.
+
+**Observed fraction.** Time covered by runs inside the window over the span
+the window lasted: start to reset, to `ended_at` for a window that ended
+early, or to now while open. Dividing a window that was cut short by its full
+nominal length would read as poor coverage when the window was simply shorter.
+Usage outside runs is excluded together with the movement it caused, so both
+sides of the ratio cover the same span.
 
 ## Conditions the join needs
 
@@ -116,6 +129,12 @@ so both sides of the ratio cover the same span.
   plan. A cycle with two plans, observed or declared, or only partly covered by
   a declaration, is listed but left out of summaries. A conflict between an
   observed and a declared plan is reported, and the cycle gets no price.
+  Declared periods are matched against the nominal window of a window that
+  reset or is open, and against the span its readings cover for one that ended
+  early. A plan change ends the old plan's window early, but its nominal reset
+  falls after the change: matched against the nominal window, a window whose
+  readings all record the old plan would conflict with the new plan's
+  declaration, or straddle it, and lose its price.
 - **Price.** Declared only. A 7-day window's yield is compared with the
   weekly price, monthly × 12 / 52.
 
@@ -138,14 +157,53 @@ to the later reading (the lag absorbs reporting delay). Unexplained points are
 a lower bound on movement from elsewhere: a step that had any local usage counts
 as explained even if another source also contributed.
 
-The probe reports two yields. The all-movement yield divides local dollars by
-all movement, and is a lower estimate of local yield whenever another source
-used the account. The explained yield divides by movement in explained steps
-only; it is closer to the local yield and still a lower estimate when others
-used the account during steps with local usage. When the two diverge, the
-account is shared and neither is the plan's yield. Measuring the other
-machines' usage over the same days, through their own AgentMonitor read API,
-tells whether they account for the gap.
+Two yields are reported. The headline yield divides local dollars by
+explained movement; it is a lower estimate when others used the account during
+steps with local usage. The floor divides by all movement and is lower still
+whenever another source used the account. Measuring the other machines' usage
+over the same days, through their own AgentMonitor read API, tells whether
+they account for the gap.
+
+The first version led with the floor and took its median over every window
+with movement. On a real store that dragged a plan's median toward zero: an
+account used from several machines has windows this store barely touched, and
+each such window contributed a yield near $0 to the median. Those windows say
+nothing about what the plan yields; they say the account was used elsewhere.
+
+**Used elsewhere.** A window with at least the minimum movement of which more
+than half is unexplained is used elsewhere: it has no headline yield and is
+counted apart, never as a low-yield window. The rule is one half because
+"explained" is generous: a step counts as explained when any local usage fell
+in it, so once unexplained movement is the majority, other sources were
+active through the window and likely contributed to the explained steps too,
+and the explained yield can fall arbitrarily low (a few cents of local usage
+"explaining" ten points). Below one half the explained steps are mostly local.
+On a real multi-machine store most used-elsewhere windows were wholly or
+almost wholly unexplained, with little or no local spend. Windows a quarter to
+a half unexplained mostly fell inside the range of fully explained windows of
+the same plan, one well below it, and moving the threshold to one quarter
+barely changed any median. One half is kept as the plain reading of "mostly";
+the range beside each median shows a partly explained outlier.
+
+**Partly explained windows.** A window at most half unexplained supports a
+yield when its explained movement alone meets the 5-point minimum, the same
+reading-error bound as for all movement. Otherwise it is left out as
+`movement_below_minimum`.
+
+**Unpriced usage.** An event with tokens and no stored cost counts as $0 but
+still explains movement, so it lowers the yield silently. A window is flagged
+`unpriced_usage`, its yield shown but left out of the summary, when unpriced
+events carry at least 5% of its tokens or make up at least a quarter of its
+token-bearing calls. The token share bounds the dollar shortfall when unpriced
+models cost about as much per token as priced ones, and 5% keeps it within the
+error already accepted from whole-percent readings (one point in a typical
+window of 20 or more points). The call share guards that assumption: when a
+quarter of the calls have no price, the priced calls no longer represent what
+the window used, and a low token share proves little. A lower call threshold
+was tried and rejected: on a real store a frequent unpriced helper model (a
+review pass with small calls) reached 5% of calls at about 1% of tokens in
+otherwise ordinary windows, and flagging those removed sound windows from the
+median.
 
 ## Proposed product surface
 
@@ -165,8 +223,25 @@ Before either ships: the Claude collector records no plan, so Claude cycles
 need declared periods until it does, and multi-machine accounts need either
 per-machine stores combined or the unexplained share shown beside every figure.
 
-As built, step 1 shows the unexplained share beside every figure, and the
-product treats each provider as one account unless two identities are
-observed in the history it reads: readings with no account join the one
+As built, step 1 leads with the headline yield and its price multiple, then
+the windows used elsewhere with the unexplained share of all movement, then the
+floor. The product treats each provider as one account unless two identities
+are observed in the history it reads: readings with no account join the one
 observed, and a provider with two is left out with the reason shown. The read
 is bounded to the requested days plus an eight-day lead on each side.
+
+## Limits
+
+- One store sees one machine. Windows used elsewhere are counted, not
+  attributed; the headline yield is a lower estimate whenever another source
+  used the account during steps with local usage.
+- A window that ended early is dated to the first reading of its successor, so
+  a collection gap before that reading lengthens it and lowers its observed
+  fraction rather than hiding the gap.
+- Status line readings can be stale: an idle session keeps reporting the value
+  of its last response, so a status line source can alternate between stale
+  values while the provider poll climbs. Movement counts only rises in the
+  high-water mark, so stale lower values add nothing and current figures hold,
+  but stale readings split history into many short segments and inflate
+  `decreases`. The backlog entry "Stale status line readings fragment quota
+  history" tracks preferring the poll's readings within a window.
