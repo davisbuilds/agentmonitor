@@ -128,12 +128,17 @@ and records an error snapshot when the Codex CLI is absent.
 On macOS, `amon serve` also polls Claude plan quota every five minutes. Each
 poll uses `/usr/bin/security` to read the existing `Claude Code-credentials`
 Keychain item. It sends a valid Claude plan access token as bearer
-authentication to `GET https://api.anthropic.com/api/oauth/usage`. The request
-consumes no inference quota. AgentMonitor reads the credential without modifying
-the Keychain, refreshing the token, or storing or logging credential fields;
-it stores only the plan derived from them ([Quota history](#quota-history)).
-It records a sanitized failure if the credential is missing, expired, or lacks a
-supported plan (Pro, Max, Team, or Enterprise).
+authentication to `GET https://api.anthropic.com/api/oauth/usage` and, when that
+succeeds, to `GET https://api.anthropic.com/api/oauth/profile` for the account's
+current plan. Neither request consumes inference quota; each refuses redirects
+and times out after ten seconds. From the profile response AgentMonitor
+reads only the organization type and rate-limit tier and discards the rest,
+including the account's name and email. AgentMonitor reads the credential
+without modifying the Keychain, refreshing the token, or storing or logging
+credential fields; it stores only the plan derived from the responses and the
+credential ([Quota history](#quota-history)). It records a sanitized failure if
+the credential is missing, expired, or lacks a supported plan (Pro, Max, Team,
+or Enterprise). A failed or malformed profile response does not fail the poll.
 
 Set `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` to opt out, or set
 `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` to change the interval. Polling is
@@ -174,10 +179,19 @@ or plan identity, so alternating `antigravity-cli-usage` polls and
 `antigravity-statusline` pushes share canonical bucket labels and carry recent
 statusline account/plan identity across bounded intervals to preserve
 continuity; when no statusline identity was observed, account changes remain
-unknown. The Claude OAuth poll records the plan from Claude Code's sign-in:
-the subscription type, narrowed to the stored rate-limit tier when that tier
-names it (`max_5x`, `max_20x`); a missing or malformed tier records the
-subscription type alone. `claude-statusline` pushes carry the plan the poll
+unknown. The Claude OAuth poll records the plan Anthropic's profile endpoint
+reports for the sign-in: the organization's plan type, narrowed to its
+rate-limit tier when that tier names it (`max_5x`, `max_20x`); a missing or
+malformed tier records the plan type alone. The plan stored in Claude Code's
+sign-in is a snapshot from when it was written and can name a plan from before
+an upgrade, so it is only a fallback. When the profile check fails or returns
+no recognized plan, the poll carries the plan last recorded for Claude for up
+to 24 hours after it was observed, and uses the stored sign-in's plan (narrowed
+the same way) only when no plan was recorded in that time. A live check that
+fails therefore never alternates a reading between the live plan and a stale
+stored one. Once the profile check has failed for more than 24 hours the stored
+plan takes over, and while it keeps failing, changes to the stored plan reach
+history up to 24 hours late. `claude-statusline` pushes carry the plan the poll
 last observed for up to 24 hours, so Claude history no longer alternates
 between a plan and none; a change of Claude source still starts a separate
 interval. Claude history written before plan recording has no plan and is not
