@@ -1617,6 +1617,139 @@ export interface UsageBudgetsResponse {
   config: UsageBudgetConfigStatus;
 }
 
+export interface UsagePlanValueParams {
+  date_from?: string;
+  date_to?: string;
+}
+
+export interface UsagePlanValueStat {
+  n: number;
+  median: number;
+  min: number;
+  max: number;
+}
+
+export type UsagePlanValuePlanState = 'single' | 'unknown' | 'straddles_plan_change' | 'partially_declared';
+export type UsagePlanValuePlanSource = 'observed' | 'declared' | null;
+
+export interface UsagePlanValueModelShare {
+  model: string;
+  events: number;
+  api_usd: number;
+  tokens: number;
+  cost_share: number | null;
+}
+
+export interface UsagePlanValueCycle {
+  provider: string;
+  bucket_id: string;
+  window_minutes: number | null;
+  account: string | null;
+  window_start: string;
+  resets_at: string;
+  open: boolean;
+  plan: string | null;
+  plan_source: UsagePlanValuePlanSource;
+  plan_state: UsagePlanValuePlanState;
+  plan_conflict: { observed_plan: string; declared_plan: string } | null;
+  sources: string[];
+  runs: number;
+  observed_fraction: number;
+  first_used_percent: number | null;
+  peak_used_percent: number | null;
+  movement_points: number;
+  unexplained_points: number;
+  unexplained_share: number | null;
+  decreases: { count: number; largest_points: number };
+  usage: {
+    events: number;
+    unpriced_events: number;
+    api_usd: number;
+    tokens: { input: number; output: number; cache_read: number; cache_write: number };
+    models: UsagePlanValueModelShare[];
+  };
+  api_usd_per_100_percent: number | null;
+  api_usd_per_100_percent_explained: number | null;
+  yield_blocker: 'pool_models_unknown' | 'movement_below_minimum' | null;
+  price: { monthly_usd: number; weekly_usd: number; multiple: number | null; multiple_explained: number | null } | null;
+  in_summary: boolean;
+}
+
+export interface UsagePlanValueSummary {
+  provider: string;
+  bucket_id: string;
+  window_minutes: number | null;
+  account: string | null;
+  plan: string | null;
+  plan_sources: UsagePlanValuePlanSource[];
+  plan_state: UsagePlanValuePlanState;
+  cycles: number;
+  included_cycles: number;
+  open_cycles: number;
+  excluded: Record<string, number>;
+  first_reset: string;
+  last_reset: string;
+  api_usd_per_100_percent: UsagePlanValueStat | null;
+  api_usd_per_100_percent_explained: UsagePlanValueStat | null;
+  observed_fraction: UsagePlanValueStat | null;
+  movement_points: number;
+  unexplained_points: number;
+  unexplained_share: number | null;
+  api_usd: number;
+  price_multiple: UsagePlanValueStat | null;
+  price_multiple_explained: UsagePlanValueStat | null;
+  cycle_rows: UsagePlanValueCycle[];
+}
+
+export type UsagePlanValueAccountStatus = 'observed' | 'assumed_single_account' | 'blocked';
+
+export interface UsagePlanValueAccount {
+  provider: string;
+  observed_identity_count: number;
+  status: UsagePlanValueAccountStatus;
+  rests_on_assumption: boolean;
+  reason: string | null;
+}
+
+export interface UsagePlanValuePool {
+  provider: string;
+  bucket_id: string;
+  usage_models: 'all' | 'gemini' | 'non_gemini' | 'unknown';
+  blocked: boolean;
+  segments: number;
+  eligible_segments: number;
+  excluded_segments: Record<string, number>;
+  runs: number;
+  cycles: number;
+  idle_cycles: number;
+}
+
+export interface UsagePlanValueResponse {
+  range: { date_from: string; date_to: string; defaulted: boolean; from: string; to_exclusive: string };
+  analyzed_at: string;
+  history: {
+    rows_read: number;
+    usage_rows_read: number;
+    first_sampled_at: string | null;
+    last_observed_at: string | null;
+  };
+  plan_prices: { path: string; present: boolean; valid: boolean; errors: string[]; periods: number };
+  accounts: UsagePlanValueAccount[];
+  summaries: UsagePlanValueSummary[];
+  pools: UsagePlanValuePool[];
+  plan_conflicts: Array<{ provider: string; bucket_id: string; resets_at: string; observed_plan: string; declared_plan: string }>;
+  parameters: {
+    harness_by_provider: Record<string, string>;
+    reset_tolerance_seconds: number;
+    handoff_max_gap_minutes: number;
+    usage_lag_minutes: number;
+    minimum_movement_points: number;
+    price_convention: string;
+  };
+  definitions: Record<string, string>;
+  limits: string[];
+}
+
 export type UsageTierFeedbackConfidence = 'low' | 'medium' | 'high';
 
 export interface UsageTierFeedbackWindow {

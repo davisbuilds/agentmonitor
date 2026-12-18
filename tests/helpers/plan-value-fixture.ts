@@ -1,0 +1,76 @@
+import type Database from 'better-sqlite3';
+
+const HOUR = 3_600_000;
+const iso = (at: number) => new Date(at).toISOString();
+const at = (day: number, hour: number, minute = 0) => Date.UTC(2026, 5, day, hour, minute);
+
+interface Reading { at: number; used: number }
+interface Cycle { reset: number; readings: Reading[] }
+
+export const PLAN_VALUE_FIXTURE_PRICES = {
+  plans: [
+    { provider: 'claude', plan: 'Fixture Pro', monthly_usd: 26, effective_from: '2026-05-01', effective_to: '2026-06-10' },
+    { provider: 'claude', plan: 'Fixture Max', monthly_usd: 104, effective_from: '2026-06-10' },
+  ],
+};
+
+function insertPool(db: Database.Database, pool: {
+  provider: string; bucket_id: string; window_minutes: number; account_key: string | null; plan_type: string | null; cycles: Cycle[];
+}) {
+  const insert = db.prepare(`INSERT INTO provider_quota_bucket_history
+    (provider, bucket_id, source, source_version, account_key, plan_type, used_percent, resets_at, reset_raw, window_minutes,
+     disabled, sampled_at, observed_until, start_reason, end_reason)
+    VALUES (?, ?, 'fixture-collector', '1', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`);
+  pool.cycles.forEach((cycle, cycleIndex) => {
+    cycle.readings.forEach((reading, index) => {
+      const lastOfCycle = index === cycle.readings.length - 1;
+      const lastOfPool = lastOfCycle && cycleIndex === pool.cycles.length - 1;
+      const start = index > 0 ? 'changed' : cycleIndex === 0 ? 'initial' : 'gap';
+      const end = lastOfPool ? null : lastOfCycle ? 'gap' : 'changed';
+      insert.run(pool.provider, pool.bucket_id, pool.account_key, pool.plan_type, reading.used, iso(cycle.reset),
+        JSON.stringify(iso(cycle.reset)), pool.window_minutes, iso(reading.at), iso(reading.at), start, end);
+    });
+  });
+}
+
+/**
+ * Seed synthetic quota history and usage for plan value. Claude's weekly pool
+ * has four June cycles (one under Fixture Pro, one straddling the declared
+ * change to Fixture Max, two under Fixture Max) and records no account, so it
+ * rests on the single-account assumption. Its five-hour pool has one June cycle
+ * and one cycle open at `now`. Codex reports two accounts and is blocked.
+ */
+export function seedPlanValueFixture(db: Database.Database, now: number): void {
+  insertPool(db, {
+    provider: 'claude', bucket_id: 'secondary', window_minutes: 10080, account_key: null, plan_type: null,
+    cycles: [
+      { reset: at(8, 0), readings: [{ at: at(1, 1), used: 0 }, { at: at(1, 2), used: 10 }, { at: at(1, 3), used: 30 }, { at: at(1, 4), used: 40 }] },
+      { reset: at(15, 0), readings: [{ at: at(8, 1), used: 0 }, { at: at(8, 2), used: 20 }] },
+      { reset: at(22, 0), readings: [{ at: at(15, 1), used: 0 }, { at: at(15, 2), used: 25 }, { at: at(15, 3), used: 50 }] },
+      { reset: at(29, 0), readings: [{ at: at(22, 1), used: 0 }, { at: at(22, 2), used: 20 }] },
+    ],
+  });
+  insertPool(db, {
+    provider: 'claude', bucket_id: 'primary', window_minutes: 300, account_key: null, plan_type: null,
+    cycles: [
+      { reset: at(15, 5), readings: [{ at: at(15, 1), used: 0 }, { at: at(15, 2), used: 30 }, { at: at(15, 3), used: 60 }] },
+      { reset: now + 3 * HOUR, readings: [{ at: now - 90 * 60_000, used: 0 }, { at: now - 30 * 60_000, used: 15 }] },
+    ],
+  });
+  for (const [account, day] of [['fixture-account-a', 2], ['fixture-account-b', 9]] as const) {
+    insertPool(db, {
+      provider: 'codex', bucket_id: 'primary', window_minutes: 300, account_key: account, plan_type: 'fixture-plan',
+      cycles: [{ reset: at(day, 5), readings: [{ at: at(day, 1), used: 0 }, { at: at(day, 2), used: 40 }] }],
+    });
+  }
+  const usage = db.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, project, tokens_in, tokens_out, cost_usd, client_timestamp, source)
+    VALUES (?, ?, 'llm_response', ?, 'fixture-project', 1000, 100, ?, ?, 'import')`);
+  for (const [when, cost, model] of [
+    [at(1, 1, 30), 4, 'claude-opus-4-1'], [at(1, 2, 30), 6, 'claude-sonnet-4-5'],
+    [at(8, 1, 30), 8, 'claude-opus-4-1'],
+    [at(15, 1, 30), 30, 'claude-opus-4-1'], [at(15, 2, 30), 45, 'claude-opus-4-1'],
+    [at(22, 1, 30), 20, 'claude-sonnet-4-5'],
+    [now - 60 * 60_000, 9, 'claude-opus-4-1'],
+  ] as const) usage.run('fixture-claude', 'claude_code', model, cost, iso(when));
+  usage.run('fixture-codex', 'codex', 'gpt-5.4', 12, iso(at(2, 1, 30)));
+}

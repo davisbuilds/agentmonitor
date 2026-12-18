@@ -1,7 +1,10 @@
 import { parseDateOption, parseIntegerOption, parseOptionSet } from '../args.js';
 import { registerCommand } from '../commands.js';
 import { invalidUsage } from '../errors.js';
-import { formatAnalyticsContext, formatAnalyticsOverview, formatCurrency, formatOutcomeComparison, formatRows, formatUsageFacets, formatUsageOverview, formatUsageSummary } from '../formatters/reporting.js';
+import {
+  formatAnalyticsContext, formatAnalyticsOverview, formatCurrency, formatOutcomeComparison, formatRows, formatUsageFacets, formatUsageOverview,
+  formatUsagePlanValue, formatUsageSummary,
+} from '../formatters/reporting.js';
 import { writeJson, writeStdout } from '../output.js';
 import type { CliContext } from '../output.js';
 import { initReadDb } from '../db.js';
@@ -11,6 +14,7 @@ const USAGE_FLAGS = new Set([
   '--date-from', '--date-to', '--project', '--agent', '--model', '--provider', '--tier',
 ]);
 const ANALYTICS_FLAGS = new Set(['--date-from', '--date-to', '--project', '--agent']);
+const PLAN_VALUE_FLAGS = new Set(['--date-from', '--date-to']);
 const OUTCOME_COMPARISON_FLAGS = new Set(['--date-from', '--date-to', '--project', '--pair', '--min-cell-prs']);
 const QUALITY_TRACE_FLAGS = new Set([
   '--date-from', '--date-to', '--project', '--agent', '--session-id', '--limit', '--offset',
@@ -208,6 +212,30 @@ export function registerReportingCommands(): void {
         const { getUsageBudgets } = await import('../../usage/budgets.js');
         const budgets = getUsageBudgets();
         writeReport(ctx, budgets, formatRows(budgets.data as unknown as Array<Record<string, unknown>>, ['name', 'spent_usd', 'limit_usd', 'state']));
+      } finally {
+        closeDb();
+      }
+    },
+  });
+
+  registerCommand({
+    name: 'usage plan-value',
+    group: 'Usage Commands',
+    summary: 'Show what each subscription quota window yielded in API-rate dollars, per provider, pool and plan',
+    usage: 'usage plan-value [--date-from <date>] [--date-to <date>] [--json]',
+    examples: ['usage plan-value', 'usage plan-value --date-from 2026-11-01 --date-to 2026-11-30 --json'],
+    async handler(ctx, args) {
+      const values = parseValues(args, PLAN_VALUE_FLAGS);
+      const { resolvePlanValueRange, getUsagePlanValue } = await import('../../usage/plan-value.js');
+      const resolved = resolvePlanValueRange({
+        date_from: parseDateOption(values.get('--date-from'), '--date-from'),
+        date_to: parseDateOption(values.get('--date-to'), '--date-to'),
+      });
+      if ('error' in resolved) throw invalidUsage(resolved.error.replace('date_from', '--date-from').replace('date_to', '--date-to'));
+      const { closeDb } = await initReadDb();
+      try {
+        const report = getUsagePlanValue(resolved.range);
+        writeReport(ctx, report, formatUsagePlanValue(report));
       } finally {
         closeDb();
       }

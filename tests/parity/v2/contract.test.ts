@@ -364,6 +364,40 @@ test('usage routes aggregate ingested event usage with coverage metadata', async
   assert.ok(topSessionsBody.data.every(row => typeof row.browsing_session_available === 'boolean'));
 });
 
+test('usage plan-value route returns a bounded, qualified report and rejects malformed ranges', async () => {
+  const res = await getJson('/api/v2/usage/plan-value?date_from=2026-06-01&date_to=2026-06-30');
+  assert.equal(res.status, 200);
+  const body = await res.json() as {
+    range: { date_from: string; date_to: string; defaulted: boolean; from: string; to_exclusive: string };
+    history: { rows_read: number; usage_rows_read: number };
+    plan_prices: { present: boolean; valid: boolean; errors: string[] };
+    accounts: unknown[];
+    summaries: unknown[];
+    pools: unknown[];
+    plan_conflicts: unknown[];
+    parameters: { minimum_movement_points: number; price_convention: string };
+    definitions: Record<string, string>;
+    limits: string[];
+  };
+  assert.equal(body.range.date_from, '2026-06-01');
+  assert.equal(body.range.date_to, '2026-06-30');
+  assert.equal(body.range.defaulted, false);
+  assert.ok(Date.parse(body.range.to_exclusive) > Date.parse(body.range.from));
+  assert.equal(typeof body.history.rows_read, 'number');
+  assert.equal(body.plan_prices.present, false);
+  for (const list of [body.accounts, body.summaries, body.pools, body.plan_conflicts, body.limits]) assert.ok(Array.isArray(list));
+  assert.equal(body.parameters.minimum_movement_points, 5);
+  assert.ok(body.definitions.api_usd_per_100_percent);
+
+  const defaulted = await getJson('/api/v2/usage/plan-value');
+  assert.equal(defaulted.status, 200);
+  assert.equal((await defaulted.json() as { range: { defaulted: boolean } }).range.defaulted, true);
+
+  const bad = await getJson('/api/v2/usage/plan-value?date_from=2026-06-30&date_to=2026-06-01');
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json() as { code: string }).code, 'invalid_query');
+});
+
 test('insights list route exposes generation metadata on a fresh parity fixture', async () => {
   const res = await getJson('/api/v2/insights');
   assert.equal(res.status, 200);

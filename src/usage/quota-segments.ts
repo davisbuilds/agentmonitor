@@ -101,6 +101,12 @@ export function readBucketHistory(db: Database.Database): BucketRow[] {
   return db.prepare(`SELECT ${BUCKET_COLUMNS} FROM provider_quota_bucket_history ORDER BY id`).all() as BucketRow[];
 }
 
+/** Rows whose observed interval reaches into [from, to), both ISO instants, in insertion order. */
+export function readBucketHistoryBetween(db: Database.Database, from: string, to: string): BucketRow[] {
+  return db.prepare(`SELECT ${BUCKET_COLUMNS} FROM provider_quota_bucket_history
+    WHERE observed_until >= ? AND sampled_at < ? ORDER BY id`).all(from, to) as BucketRow[];
+}
+
 export function accountScope(rows: BucketRow[], assumeSingleAccount: ProviderName[] = []) {
   const identities = new Map<string, Set<string>>();
   for (const row of rows) {

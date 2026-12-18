@@ -47,6 +47,7 @@ import { browserAgentName } from '../../util/agent-identity.js';
 import { generateInsight } from '../../insights/service.js';
 import { getInsightsListResponse } from '../../insights/responses.js';
 import { runRead } from '../../analytics/read-pool.js';
+import { resolvePlanValueRange } from '../../usage/plan-value.js';
 import { getDb } from '../../db/connection.js';
 import {
   associateExpectedRealization,
@@ -1154,6 +1155,29 @@ v2Router.get('/usage/budgets', async (_req: Request, res: Response) => {
   } catch (err) {
     console.error('[v2/usage/budgets] Error:', err);
     res.status(500).json({ error: 'Failed to get usage budgets' });
+  }
+});
+
+v2Router.get('/usage/plan-value', async (req: Request, res: Response) => {
+  const params: Record<'date_from' | 'date_to', string | undefined> = { date_from: undefined, date_to: undefined };
+  for (const key of ['date_from', 'date_to'] as const) {
+    const value = req.query[key];
+    if (value !== undefined && typeof value !== 'string') {
+      res.status(400).json({ error: `${key} must be a date as YYYY-MM-DD`, code: 'invalid_query' });
+      return;
+    }
+    params[key] = value?.trim() || undefined;
+  }
+  const resolved = resolvePlanValueRange(params);
+  if ('error' in resolved) {
+    res.status(400).json({ error: resolved.error, code: 'invalid_query' });
+    return;
+  }
+  try {
+    res.json(await runRead('usage.planValue', resolved.range));
+  } catch (err) {
+    console.error('[v2/usage/plan-value] Error:', err);
+    res.status(500).json({ error: 'Failed to get plan value' });
   }
 });
 
