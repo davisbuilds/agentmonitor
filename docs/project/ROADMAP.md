@@ -107,11 +107,10 @@ possibilities.
 
 ## Next
 
-- Harness, model and plan cost comparison: survey existing usage-measurement
-  projects for logic to port, then design how quota readings join the usage
-  that consumed them, so AgentMonitor can report tokens and API-equivalent cost
-  per plan window and model, how that yield changes over time, and cost per
-  task between models, including Gemini once Antigravity usage is captured
+- Harness, model and plan cost comparison: the quota-to-usage join is designed
+  and probed (`verify probe plan-yield`); next, a Plan value section in
+  Analytics → Usage reporting API-equivalent cost and tokens per plan window and
+  how that yield changes over time, then quota per merged pull request
   (Backlog: Harness, model and plan cost comparison).
 - Quota burn rate: use `verify probe quota-forecast` to establish comparable
   coverage and evaluate pace estimates. Show a provider's projected exhaustion
