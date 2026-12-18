@@ -102,7 +102,10 @@ so both sides of the ratio cover the same span.
   unknown one blocks the pool unless `--assume-single-account` names the
   provider and no other identity was observed, as in quota-forecast. Account
   keys are never emitted.
-- **Pool.** Each bucket is analyzed separately. Models sharing a pool share
+- **Pool.** Each bucket is analyzed separately, and usage joins only the pool
+  that meters its model. Antigravity meters Gemini models in its `gemini-*`
+  pools and Claude and GPT models in its `3p-*` pools; an Antigravity pool the
+  probe does not recognize gets no usage and no yield. Models sharing a pool share
   one movement, so the probe reports each cycle's model mix and does not
   estimate per-model yield: the mix changes the ratio, and with one movement
   per cycle there is no observation that separates models.

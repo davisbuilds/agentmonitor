@@ -42,6 +42,7 @@ export const probes = [
       'Uses quota-forecast\'s segments, blockers and account assumptions (--assume-single-account). A run joins only collector handoffs, version changes and reset jitter within 60 seconds that start within 15 minutes of the previous reading; movement is never inferred across gaps, failures, unavailability, or account, plan or window changes',
       'Quota is account-wide and the store is one machine\'s: movement from other machines, cloud tasks or chat apps is unattributed. Unexplained movement is a lower bound on it, and both yields are lower estimates of local yield when other sources used the account',
       'Quota is not denominated in API dollars: model mix and cache reads move the ratio. Per-model yield is not estimated; each cycle reports its model mix only',
+      'Usage joins only the pool that meters its model: Antigravity gemini-* pools take Gemini models and 3p-* pools the rest; an unrecognized Antigravity pool gets no usage or yield',
       'Used percent is read in whole points from most collectors: a cycle with less than 5 points of movement has no yield, and smaller movements carry up to a point of error',
       'A plan comes from the history\'s plan_type, else from a declared period in the plan price file; a cycle that straddles a plan change or is only partly declared is listed but not summarized. Prices are declared, never observed; only 7-day windows are priced, at monthly x 12 / 52',
       'API-rate dollars are the stored event costs: an unpriced model counts as $0 (unpriced_events)',

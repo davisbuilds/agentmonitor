@@ -452,6 +452,24 @@ test('plan yield resolves declared plans, reports straddles and conflicts, and p
   assert.match(String(report.observations.price_convention), /52 weeks/);
 });
 
+test('plan yield attributes usage only to the pool its model draws from', () => {
+  const pool = (bucket: string, used: number[]): Reading[] => used.map((value, index) => ({
+    ...yieldRow(index * 1.1, index * 1.1 + 1, value, index === 0 ? { start_reason: 'initial' } : {}), provider: 'antigravity', bucket_id: bucket,
+  }));
+  const usage = [spend(1.05, 10, 'gemini-fixture-pro', 'antigravity'), spend(2.15, 4, 'claude-fixture', 'antigravity')];
+  const report = planYield([...pool('gemini-weekly', [0, 10, 10]), ...pool('3p-weekly', [0, 10, 20]), ...pool('other-weekly', [0, 10, 20])], usage);
+  const byBucket = Object.fromEntries(cyclesOf(report).map(cycle => [cycle.bucket_id, cycle]));
+  assert.equal(byBucket['gemini-weekly'].usage.api_usd, 10);
+  assert.deepEqual(byBucket['gemini-weekly'].usage.models.map(model => model.model), ['gemini-fixture-pro']);
+  assert.equal(byBucket['3p-weekly'].usage.api_usd, 4);
+  assert.equal(byBucket['3p-weekly'].unexplained_points, 10, 'a Gemini event does not explain third-party pool movement');
+  assert.equal(byBucket['other-weekly'].usage.api_usd, 0);
+  assert.equal(byBucket['other-weekly'].yield_blocker, 'pool_models_unknown');
+  assert.equal(byBucket['other-weekly'].in_summary, false);
+  assert.deepEqual(Object.fromEntries(report.measurements.pools.map(entry => [entry.bucket_id, entry.usage_models])),
+    { 'gemini-weekly': 'gemini', '3p-weekly': 'non_gemini', 'other-weekly': 'unknown' });
+});
+
 test('plan yield applies the quota identity rules: unknown accounts need an explicit assumption', () => {
   const rows = handoff(0).map(row => ({ ...row, account_key: null }));
   const strict = planYield(rows, handoffSpend);

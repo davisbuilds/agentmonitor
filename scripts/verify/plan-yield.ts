@@ -21,6 +21,21 @@ const WEEK_MINUTES = 7 * 24 * 60;
 const HANDOFF_REASONS = new Set(['source_changed', 'source_version_changed', 'resets_at_changed', 'reset_raw_changed', 'context_changed']);
 const SUMMARIZED_STATES = new Set(['single', 'unknown']);
 
+type PoolModels = 'all' | 'gemini' | 'non_gemini' | 'unknown';
+const GEMINI_MODEL = /gemini/i;
+
+export function poolModels(provider: string, bucketId: string): PoolModels {
+  if (provider !== 'antigravity') return 'all';
+  if (bucketId.startsWith('gemini-')) return 'gemini';
+  if (bucketId.startsWith('3p-')) return 'non_gemini';
+  return 'unknown';
+}
+
+function drawsFrom(scope: PoolModels) {
+  return (event: UsageEvent) => scope === 'all' || (scope === 'gemini' ? GEMINI_MODEL.test(event.model)
+    : scope === 'non_gemini' && !GEMINI_MODEL.test(event.model));
+}
+
 type PlanState = 'single' | 'unknown' | 'straddles_plan_change' | 'partially_declared';
 interface Run { segments: Segment[]; points: Point[] }
 interface Step { from: number; to: number; increase: number }
@@ -182,6 +197,8 @@ function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[]
   const first = runs[0].segments[0];
   const provider = first.rows[0].provider;
   const harness = HARNESS_BY_PROVIDER[provider];
+  const scope = poolModels(provider, first.rows[0].bucket_id);
+  const inPool = drawsFrom(scope);
   const reset = resetOf(runs[0].segments.at(-1)!);
   const duration = windowMs(first);
   const start = reset - duration;
@@ -203,19 +220,19 @@ function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[]
     const from = Math.max(start, run.points[0].at);
     const to = Math.min(reset, run.points.at(-1)!.at);
     if (to > from) observed += to - from;
-    events.push(...usage.between(harness, from, to));
+    events.push(...usage.between(harness, from, to).filter(inPool));
     const result = movement(run, peak);
     moved += result.moved;
     decreases += result.decreases;
     largest = Math.max(largest, result.largest);
     peak = Math.max(peak, result.peak);
     for (const step of result.steps) {
-      if (usage.between(harness, step.from - USAGE_LAG_MS, step.to).length === 0) unexplained += step.increase;
+      if (!usage.between(harness, step.from - USAGE_LAG_MS, step.to).some(inPool)) unexplained += step.increase;
     }
   }
   const spent = usageSummary(events);
   const explained = moved - unexplained;
-  const perWindow = (points: number) => points >= MINIMUM_MOVEMENT_POINTS ? round(spent.api_usd * 100 / points) : null;
+  const perWindow = (points: number) => scope !== 'unknown' && points >= MINIMUM_MOVEMENT_POINTS ? round(spent.api_usd * 100 / points) : null;
   const yieldAll = perWindow(moved);
   const yieldExplained = perWindow(explained);
   const weekly = pricePeriod && first.rows[0].window_minutes === WEEK_MINUTES ? weeklyPriceUsd(pricePeriod.monthly_usd) : null;
@@ -233,7 +250,7 @@ function analyzeCycle(runs: Run[], usage: UsageIndex, periods: PlanPricePeriod[]
     decreases: { count: decreases, largest_points: largest },
     usage: spent,
     api_usd_per_100_percent: yieldAll, api_usd_per_100_percent_explained: yieldExplained,
-    yield_blocker: yieldAll === null ? 'movement_below_minimum' : null,
+    yield_blocker: scope === 'unknown' ? 'pool_models_unknown' : yieldAll === null ? 'movement_below_minimum' : null,
     price: pricePeriod && weekly !== null ? { monthly_usd: pricePeriod.monthly_usd, weekly_usd: round(weekly), multiple: multiple(yieldAll), multiple_explained: multiple(yieldExplained) } : null,
     in_summary: SUMMARIZED_STATES.has(state) && yieldAll !== null,
   };
@@ -312,7 +329,7 @@ export function analyzePlanYield(db: Database.Database, usage: UsageEvent[], now
     const cycles = active.map(entry => analyzeCycle(entry.runs, index, periods, labels.get(entry.account ?? '') ?? null, now))
       .sort((a, b) => a.resets_at.localeCompare(b.resets_at));
     return {
-      provider: pool[0].provider, bucket_id: pool[0].bucket_id, segments: segments.length,
+      provider: pool[0].provider, bucket_id: pool[0].bucket_id, usage_models: poolModels(pool[0].provider, pool[0].bucket_id), segments: segments.length,
       eligible_segments: runs.reduce((sum, run) => sum + run.segments.length, 0), excluded_segments: excluded,
       runs: runs.length, idle_cycles: grouped.length - active.length, cycles,
     };
@@ -346,7 +363,7 @@ export function analyzePlanYield(db: Database.Database, usage: UsageEvent[], now
         run: 'A chain of readings within a cycle joined only by value changes, collector handoffs (source or version) or reset jitter, each starting within the handoff gap of the previous reading. Collection gaps, failures, unavailability, missing buckets, account, plan or window changes and invalid readings end a run; movement is never inferred between runs.',
         movement_points: 'Sum of rises in the cycle\'s high-water mark of used percent between consecutive readings of a run, in percentage points of the window. A run\'s first reading only sets the level, so nothing is counted across a break, and a reading below the level an earlier run reached counts nothing. A decrease is a reset or correction, counted under decreases and never subtracted.',
         observed_fraction: 'Time covered by runs inside the window divided by the window length.',
-        usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run and inside the window. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
+        usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run and inside the window, limited to the models the pool meters (usage_models): Antigravity gemini-* pools take Gemini models, 3p-* pools take every other model, and an unrecognized Antigravity pool takes none and gets no yield. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
         api_usd_per_100_percent: 'usage.api_usd x 100 / movement_points, when movement_points >= the minimum. Counts all movement, including movement from usage this store did not record, so it is a lower estimate when other sources used the account.',
         unexplained_points: 'Increase in the running high-water mark between two consecutive readings when this store holds no usage for the harness from the lag before the earlier reading to the later reading. It is a lower bound on movement from usage this store did not record (another machine, cloud tasks, chat apps): a step with any local usage counts as explained even if another source also contributed.',
         api_usd_per_100_percent_explained: 'usage.api_usd x 100 / (movement_points - unexplained_points), when that movement is >= the minimum. Closer to the local yield than the all-movement figure, and still a lower estimate if other sources used the account during steps that also had local usage.',
