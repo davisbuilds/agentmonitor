@@ -97,6 +97,13 @@ function accountsOf(rows: ReturnType<typeof readBucketHistoryBetween>): UsagePla
   });
 }
 
+/** The usage read behind plan value: the plan-value harnesses' usage rows in [from, to), ISO instants. */
+export function planValueUsageStatement(from: string, to: string, db = getDb()): { sql: string; values: unknown[] } {
+  const harnesses = Object.values(HARNESS_BY_PROVIDER);
+  return usageRowsStatement({ date_from: from, date_to: to },
+    [`+e.agent_type IN (${harnesses.map(() => '?').join(', ')})`], harnesses, db);
+}
+
 /**
  * What each subscription window yielded inside a range of local days: quota
  * cycles joined with this store's usage, per provider, pool and plan. Callers
@@ -112,9 +119,7 @@ export function getUsagePlanValue(range: PlanValueRange, db = getDb(), now = Dat
     .get() as { first: string | null; last: string | null };
   let usage: UsageEvent[] = [];
   if (rows.length > 0) {
-    const harnesses = Object.values(HARNESS_BY_PROVIDER);
-    const statement = usageRowsStatement({ date_from: readFrom, date_to: readTo },
-      [`e.agent_type IN (${harnesses.map(() => '?').join(', ')})`], harnesses, db);
+    const statement = planValueUsageStatement(readFrom, readTo, db);
     usage = db.prepare(statement.sql).all(...statement.values) as UsageEvent[];
   }
   const prices = loadPlanPrices(planPricesPath());
