@@ -168,10 +168,12 @@ function resolveIdentityCarry(
   }
   if (input.provider === 'claude') {
     if (explicitPlan !== null) return { account: explicitAccount, plan: explicitPlan, identityObservedAt: observedAt };
-    const anchor = input.source === 'claude-statusline' && previous?.plan_type
+    const fallbackPlan = boundedText(input.fallback_plan_type, 128);
+    const anchor = (input.source === 'claude-statusline' || fallbackPlan !== null) && previous?.plan_type
       && CLAUDE_COMPANION_SOURCES.has(previous.source ?? '') ? carryAnchor(previous, observedAt) : null;
-    return anchor && previous
-      ? { account: explicitAccount, plan: previous.plan_type, identityObservedAt: anchor }
+    if (anchor && previous) return { account: explicitAccount, plan: previous.plan_type, identityObservedAt: anchor };
+    return fallbackPlan !== null
+      ? { account: explicitAccount, plan: fallbackPlan, identityObservedAt: observedAt }
       : { account: explicitAccount, plan: null, identityObservedAt: explicitAccount !== null ? observedAt : null };
   }
   if (input.provider !== 'antigravity') {
