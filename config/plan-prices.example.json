@@ -1,0 +1,7 @@
+{
+  "plans": [
+    { "provider": "claude", "plan": "Example Pro", "monthly_usd": 20, "effective_from": "2026-01-01", "effective_to": "2026-06-01" },
+    { "provider": "claude", "plan": "Example Max", "monthly_usd": 100, "effective_from": "2026-06-01" },
+    { "provider": "codex", "plan": "plus", "monthly_usd": 20, "effective_from": "2026-01-01" }
+  ]
+}

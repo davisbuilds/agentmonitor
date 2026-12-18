@@ -19,6 +19,9 @@ data/
 !.env.example
 .local.json
 
+# local plan prices (docs/system/plan-prices.md)
+/config/plan-prices.json
+
 # logs
 *.log
 npm-debug.log*
