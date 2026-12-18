@@ -55,8 +55,11 @@ same provider fails (the Claude OAuth poll beside a statusline reading, or the
 Antigravity CLI poll beside its statusline), the reading stays current and the
 popover notes that another refresh source failed, with its error.
 Codex reads local `codex app-server`. On macOS, Claude plan quota is polled by
-default using Claude Code's existing sign-in. The statusline bridge supplies
-quota readings as a fallback on every platform. Antigravity polls native `agy usage --json` on CLI 1.5.22 or later and also
+default using Claude Code's existing sign-in, and the popover shows the
+subscription plan that sign-in names (for example `max_5x`). The statusline
+bridge supplies quota readings as a fallback on every platform; it reports no
+plan, so its readings show the plan the poll last read, for up to 24 hours.
+Antigravity polls native `agy usage --json` on CLI 1.5.22 or later and also
 accepts its statusline bridge. Its Gemini and Claude/GPT pools remain separate
 in the popover. Count quotas show their remaining amount; disabled pools do not
 affect the header percentage or staleness. Alternating `antigravity-cli-usage`

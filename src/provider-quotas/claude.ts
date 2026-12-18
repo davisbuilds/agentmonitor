@@ -11,7 +11,15 @@ interface ClaudeQuotaTestOptions {
 const readSecurity = promisify(execFile);
 const CLAUDE_PLANS = new Set(['pro', 'max', 'team', 'enterprise']);
 
-async function readAccessToken(securityPath: string, timeout: number): Promise<string | null> {
+const RATE_LIMIT_TIER = /^[a-z0-9]{1,12}(?:_[a-z0-9]{1,12}){0,5}$/;
+
+function claudePlan(subscriptionType: string, rateLimitTier: unknown): string {
+  if (typeof rateLimitTier !== 'string' || rateLimitTier.length > 48 || !RATE_LIMIT_TIER.test(rateLimitTier)) return subscriptionType;
+  const tier = rateLimitTier.replace(/^(?:default_)?(?:claude_)?/, '');
+  return tier === subscriptionType || tier.startsWith(`${subscriptionType}_`) ? tier : subscriptionType;
+}
+
+async function readSignIn(securityPath: string, timeout: number): Promise<{ token: string; plan: string } | null> {
   const { stdout } = await readSecurity(securityPath, [
     'find-generic-password', '-s', 'Claude Code-credentials', '-w',
   ], { timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
@@ -19,6 +27,7 @@ async function readAccessToken(securityPath: string, timeout: number): Promise<s
     accessToken?: unknown;
     expiresAt?: unknown;
     subscriptionType?: unknown;
+    rateLimitTier?: unknown;
   } | undefined;
   if (!credentials
       || typeof credentials.accessToken !== 'string' || !credentials.accessToken.trim()
@@ -27,7 +36,7 @@ async function readAccessToken(securityPath: string, timeout: number): Promise<s
       || typeof credentials.subscriptionType !== 'string' || !CLAUDE_PLANS.has(credentials.subscriptionType)) {
     return null;
   }
-  return credentials.accessToken;
+  return { token: credentials.accessToken, plan: claudePlan(credentials.subscriptionType, credentials.rateLimitTier) };
 }
 
 function quotaWindow(window: unknown, minutes: number): ProviderQuotaSnapshotInput['primary'] {
@@ -47,13 +56,13 @@ async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promi
     provider: 'claude', agent_type: 'claude_code', source: 'claude-oauth-usage', updated_at: new Date().toISOString(),
   };
   try {
-    const token = await readAccessToken(options?.securityPath ?? '/usr/bin/security', options?.timeoutMs ?? 5_000);
-    if (!token) return { ...base, status: 'error', error_message: 'Claude subscription credentials are unavailable or expired.' };
+    const signIn = await readSignIn(options?.securityPath ?? '/usr/bin/security', options?.timeoutMs ?? 5_000);
+    if (!signIn) return { ...base, status: 'error', error_message: 'Claude subscription credentials are unavailable or expired.' };
 
     const endpoint = new URL('/api/oauth/usage', options?.baseUrl ?? 'https://api.anthropic.com');
     const response = await fetch(endpoint, {
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${signIn.token}`,
         'anthropic-beta': 'oauth-2025-04-20',
         'Content-Type': 'application/json',
         'User-Agent': 'claude-code/2.1.330',
@@ -74,6 +83,7 @@ async function fetchClaudeQuotaSnapshot(options?: ClaudeQuotaTestOptions): Promi
     return {
       ...base,
       status: 'available',
+      plan_type: signIn.plan,
       primary,
       secondary,
     };
