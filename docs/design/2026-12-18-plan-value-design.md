@@ -117,6 +117,15 @@ so both sides of the ratio cover the same span.
 - **Price.** Declared only. A 7-day window's yield is compared with the
   weekly price, monthly × 12 / 52.
 
+The plan stored with Claude Code's sign-in is a snapshot taken when the
+sign-in was written: after an upgrade, one machine's sign-in can still name the
+old plan while another names the new one. The Claude collector therefore
+records the plan Anthropic's profile endpoint reports for the sign-in, carries
+the last recorded plan for up to 24 hours when that check fails, and falls
+back to the stored plan only after that. Claude history recorded before the
+profile check can carry a stale plan; a declared period over such a cycle
+shows up as a conflict.
+
 ## Movement no local usage explains
 
 Quota is account-wide and the store is one machine's. Other machines with their

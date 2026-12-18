@@ -1082,6 +1082,7 @@ export interface ProviderQuotaSnapshotInput {
   updated_at?: string | null;
   account_label?: string | null;
   plan_type?: string | null;
+  fallback_plan_type?: string | null;
   limit_id?: string | null;
   limit_name?: string | null;
   error_message?: string | null;

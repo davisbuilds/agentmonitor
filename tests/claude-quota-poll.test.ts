@@ -42,6 +42,12 @@ const samplePlans = () => getDb().prepare('SELECT plan_type FROM provider_quota_
 
 let requests: Array<{ url?: string; method?: string; beta?: string | string[]; contentType?: string; userAgent?: string; authenticated: boolean }>;
 let respond: (req: IncomingMessage, res: ServerResponse) => void;
+let respondProfile: (req: IncomingMessage, res: ServerResponse) => void;
+const usageRequests = () => requests.filter(request => request.url === '/api/oauth/usage');
+
+function profile(organization: unknown, extra: Record<string, unknown> = {}) {
+  respondProfile = (_, res) => res.end(JSON.stringify({ ...extra, organization }));
+}
 
 const usageServer = createServer((req, res) => {
   requests.push({
@@ -52,7 +58,8 @@ const usageServer = createServer((req, res) => {
     userAgent: req.headers['user-agent'],
     authenticated: req.headers.authorization === `Bearer ${marker}`,
   });
-  respond(req, res);
+  if (req.url === '/api/oauth/profile') respondProfile(req, res);
+  else respond(req, res);
 });
 let app: Server;
 
@@ -106,6 +113,7 @@ beforeEach(() => {
   credentials(Date.now() + 60_000);
   requests = [];
   respond = (_, res) => res.end(JSON.stringify(usage));
+  respondProfile = (_, res) => res.writeHead(404).end();
 });
 
 after(async () => {
@@ -133,17 +141,85 @@ test('Claude OAuth usage writes both plan windows and a history sample', async (
     used_percent: 33, remaining_percent: 67, resets_at: sevenDayReset, window_minutes: 10080,
   });
   assert.deepEqual(sampleCount(), { count: 1 });
-  assert.deepEqual(requests, [{
-    url: '/api/oauth/usage', method: 'GET', beta: 'oauth-2025-04-20',
-    contentType: 'application/json', userAgent: requests[0]?.userAgent, authenticated: true,
-  }]);
+  const sent = { method: 'GET', beta: 'oauth-2025-04-20', contentType: 'application/json', userAgent: requests[0]?.userAgent, authenticated: true };
+  assert.deepEqual(requests, [{ url: '/api/oauth/usage', ...sent }, { url: '/api/oauth/profile', ...sent }]);
   assert.match(requests[0]?.userAgent ?? '', /^claude-code\//);
 
   await postStatusline();
   assert.equal(claude().source, 'claude-statusline');
 });
 
-test('Claude OAuth usage records the subscription plan, narrowed by a rate-limit tier that names it', async () => {
+function forgetRecordedPlan() {
+  getDb().exec('DELETE FROM provider_quota_collection_state');
+}
+
+test('the live account plan is recorded, narrowed by a rate-limit tier that names it', async () => {
+  credentials(Date.now() + 60_000, 'pro', marker, 'default_claude_ai');
+  for (const [organizationType, tier, expected] of [
+    ['claude_max', 'default_claude_max_5x', 'max_5x'],
+    ['claude_max', 'default_claude_max_20x', 'max_20x'],
+    ['claude_max', null, 'max'],
+    ['claude_pro', 'default_claude_ai', 'pro'],
+    ['claude_team', 'default_claude_max_5x', 'team'],
+    ['claude_enterprise', undefined, 'enterprise'],
+  ] as const) {
+    profile({ organization_type: organizationType, rate_limit_tier: tier });
+    await poll();
+    assert.equal(claude().status, 'available', lastPoll);
+    assert.equal(claude().plan_type, expected, `${organizationType} ${tier}`);
+    assert.equal(historyPlans().at(-1)?.plan_type, expected);
+    assert.equal(samplePlans().at(-1), expected);
+  }
+});
+
+test('the live plan beats a stale plan in the stored sign-in', async () => {
+  credentials(Date.now() + 60_000, 'max', marker, 'default_claude_max_5x');
+  profile({ organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' });
+  await poll();
+  await postStatusline();
+  assert.equal(claude().plan_type, 'max_20x');
+  assert.deepEqual(new Set(historyPlans().map(row => row.plan_type)), new Set(['max_20x']));
+  assert.deepEqual(new Set(samplePlans()), new Set(['max_20x']));
+});
+
+test('a failed live check keeps the poll available and carries the last live plan without flapping', async () => {
+  credentials(Date.now() + 60_000, 'max', marker, 'default_claude_max_5x');
+  profile({ organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' });
+  await poll();
+  const failures: Array<[string, (req: IncomingMessage, res: ServerResponse) => void]> = [
+    ['HTTP 500', (_, res) => res.writeHead(500).end()],
+    ['HTTP 429', (_, res) => res.writeHead(429).end()],
+    ['invalid JSON', (_, res) => res.end('{')],
+    ['null body', (_, res) => res.end('null')],
+    ['no organization', (_, res) => res.end(JSON.stringify({ account: {} }))],
+    ['unknown organization type', (_, res) => res.end(JSON.stringify({ organization: { organization_type: 'api' } }))],
+    ['redirect', (_, res) => res.writeHead(302, { Location: `${url(usageServer)}/redirected` }).end()],
+    ['hung body', (_, res) => res.writeHead(200).flushHeaders()],
+  ];
+  for (const [label, failure] of failures) {
+    respondProfile = failure;
+    await poll(1_000);
+    assert.equal(claude().status, 'available', `${label}: ${lastPoll}`);
+    assert.equal(claude().error_message, null, label);
+    assert.equal(claude().plan_type, 'max_20x', label);
+  }
+  assert.equal(requests.some(request => request.url === '/redirected'), false);
+  assert.deepEqual(historyPlans().map(row => [row.plan_type, row.observation_count, row.end_reason]),
+    [['max_20x', failures.length + 1, null]]);
+
+  const dayAgo = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
+  getDb().prepare("UPDATE provider_quota_collection_state SET identity_observed_at = ? WHERE provider = 'claude'").run(dayAgo);
+  respondProfile = (_, res) => res.writeHead(500).end();
+  await poll();
+  await poll();
+  assert.equal(claude().plan_type, 'max_5x');
+  profile({ organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' });
+  await poll();
+  assert.deepEqual(historyPlans().map(row => row.plan_type), ['max_20x', 'max_5x', 'max_20x']);
+  assert.deepEqual(samplePlans(), ['max_20x', 'max_5x', 'max_20x']);
+});
+
+test('without a live plan the stored sign-in names the plan, narrowed by a rate-limit tier that names it', async () => {
   for (const [subscriptionType, tier, expected] of [
     ['max', 'default_claude_max_5x', 'max_5x'],
     ['max', 'default_claude_max_20x', 'max_20x'],
@@ -152,6 +228,7 @@ test('Claude OAuth usage records the subscription plan, narrowed by a rate-limit
     ['pro', 'default_claude_pro', 'pro'],
     ['team', 'team_premium', 'team_premium'],
   ] as const) {
+    forgetRecordedPlan();
     credentials(Date.now() + 60_000, subscriptionType, marker, tier);
     await poll();
     assert.equal(claude().status, 'available', lastPoll);
@@ -161,31 +238,58 @@ test('Claude OAuth usage records the subscription plan, narrowed by a rate-limit
   }
 });
 
-test('a token-like, oversized or malformed rate-limit tier records the subscription type alone', async () => {
-  for (const tier of [
-    `sk-ant-oat01-${marker}`,
-    `default_claude_max_${'a'.repeat(400)}`,
-    `max_${'0123456789abcdef'.repeat(2)}`,
-    'default_claude_MAX_5x',
-    'default_claude_max_5x\n',
-    'max__5x',
-    42,
-    { tier: 'max_5x' },
-  ]) {
+const malformedTiers = [
+  `sk-ant-oat01-${marker}`,
+  `default_claude_max_${'a'.repeat(400)}`,
+  `max_${'0123456789abcdef'.repeat(2)}`,
+  'default_claude_MAX_5x',
+  'default_claude_max_5x\n',
+  'max__5x',
+  42,
+  { tier: 'max_5x' },
+];
+
+function assertNoMarkerInDatabaseFiles() {
+  const files = fs.readdirSync(tempDir).filter(name => name.startsWith(path.basename(dbPath)));
+  assert.ok(files.includes(path.basename(dbPath)));
+  for (const file of files) {
+    assert.equal(fs.readFileSync(path.join(tempDir, file)).includes(marker), false, `credential field in ${file}`);
+  }
+}
+
+test('a token-like, oversized or malformed live value is rejected', async () => {
+  credentials(Date.now() + 60_000, 'pro');
+  for (const tier of malformedTiers) {
+    profile({ organization_type: 'claude_max', rate_limit_tier: tier });
+    await poll();
+    assert.equal(claude().status, 'available', lastPoll);
+    assert.equal(claude().plan_type, 'max', JSON.stringify(tier));
+  }
+  for (const organizationType of [`claude_max_${marker}`, `sk-ant-oat01-${marker}`, 'CLAUDE_MAX', 'claude_max\n', `claude_${'max'.repeat(200)}`, 42, null]) {
+    forgetRecordedPlan();
+    profile({ organization_type: organizationType, rate_limit_tier: 'default_claude_max_20x' });
+    await poll();
+    assert.equal(claude().status, 'available', lastPoll);
+    assert.equal(claude().plan_type, 'pro', JSON.stringify(organizationType));
+  }
+  assert.deepEqual(new Set(historyPlans().map(row => row.plan_type)), new Set(['max', 'pro']));
+  assertNoMarkerInDatabaseFiles();
+});
+
+test('a token-like, oversized or malformed stored rate-limit tier records the subscription type alone', async () => {
+  for (const tier of malformedTiers) {
+    forgetRecordedPlan();
     credentials(Date.now() + 60_000, 'max', marker, tier);
     await poll();
     assert.equal(claude().status, 'available', lastPoll);
     assert.equal(claude().plan_type, 'max', JSON.stringify(tier));
   }
   assert.deepEqual(new Set(historyPlans().map(row => row.plan_type)), new Set(['max']));
-  const files = fs.readdirSync(tempDir).filter(name => name.startsWith(path.basename(dbPath)));
-  for (const file of files) {
-    assert.equal(fs.readFileSync(path.join(tempDir, file)).includes(marker), false, `credential field in ${file}`);
-  }
+  assertNoMarkerInDatabaseFiles();
 });
 
 test('statusline readings carry the plan the OAuth poll last observed, and only a plan change starts a new interval', async () => {
-  credentials(Date.now() + 60_000, 'max', marker, 'default_claude_max_5x');
+  profile({ organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_5x' });
   await poll();
   await poll();
   await postStatusline();
@@ -195,7 +299,7 @@ test('statusline readings carry the plan the OAuth poll last observed, and only 
   await tick();
   await poll();
 
-  credentials(Date.now() + 60_000, 'max', marker, 'default_claude_max_20x');
+  profile({ organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' });
   await poll();
   await postStatusline();
   assert.equal(claude().plan_type, 'max_20x');
@@ -294,7 +398,7 @@ for (const status of [200, 401, 500]) {
 
     await poll();
     await push;
-    assert.equal(requests.length, 1);
+    assert.equal(usageRequests().length, 1);
     assert.equal(reading?.source, 'claude-statusline');
     assert.deepEqual(claude(), reading);
     assert.deepEqual(sampleCount(), { count: 1 });
@@ -307,7 +411,7 @@ test('an HTTP body timeout marks a gap while preserving the previous successful 
   const reading = claude();
   respond = (_, res) => res.writeHead(200).flushHeaders();
   await poll(2_000);
-  assert.equal(requests.length, 2, lastPoll);
+  assert.equal(usageRequests().length, 2, lastPoll);
   assert.equal(claude().status, 'error', lastPoll);
   assert.equal(claude().stale, true);
   assert.deepEqual(claude().primary, reading.primary);
@@ -327,6 +431,10 @@ test('the bearer token is absent from process output and every SQLite file', asy
   const containsMarker = (bytes: Buffer) => bytes.includes(marker);
   assert.equal(containsMarker(Buffer.from(`Authorization: Bearer ${marker}`)), true);
 
+  respondProfile = (_, res) => res.end(marker);
+  await poll();
+  profile({ organization_type: 'claude_max', rate_limit_tier: `default_claude_max_${marker}`, name: marker },
+    { account: { email: `${marker}@example.com`, uuid: marker } });
   await poll();
   const reading = claude();
   respond = (_, res) => res.end(marker);
@@ -338,12 +446,9 @@ test('the bearer token is absent from process output and every SQLite file', asy
   assert.equal(claude().status, 'error', lastPoll);
   assert.deepEqual(claude().primary, reading.primary);
   assert.equal(claude().windows_observed_at, reading.windows_observed_at);
-  assert.equal(requests.length, 2);
-  const files = fs.readdirSync(tempDir).filter(name => name.startsWith(path.basename(dbPath)));
-  assert.ok(files.includes(path.basename(dbPath)));
-  for (const file of files) {
-    assert.equal(containsMarker(fs.readFileSync(path.join(tempDir, file))), false, `credential in ${file}`);
-  }
+  assert.equal(reading.plan_type, 'max');
+  assert.equal(usageRequests().length, 3);
+  assertNoMarkerInDatabaseFiles();
   assert.equal(containsMarker(Buffer.from(JSON.stringify(getProviderQuotas()))), false, 'credential in snapshot');
   assert.equal(containsMarker(Buffer.from(output.join(''))), false, 'credential in stdout or stderr');
 });
