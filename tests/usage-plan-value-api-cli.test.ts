@@ -20,6 +20,7 @@ const { getDb, closeDb } = await import('../src/db/connection.js');
 const { createApp } = await import('../src/app.js');
 const { main } = await import('../src/cli.js');
 const { resolvePlanValueRange } = await import('../src/usage/plan-value.js');
+const { formatUsagePlanValue } = await import('../src/cli/formatters/reporting.js');
 
 class CaptureStream extends Writable {
   output = '';
@@ -188,4 +189,11 @@ test('amon usage plan-value matches the HTTP JSON and validates its flags', asyn
     const bad = await runCli(['usage', 'plan-value', ...args]);
     assert.equal(bad.exitCode, 2, args.join(' '));
   }
+});
+
+test('the plan value text groups thousands in dollar figures', async () => {
+  const report = await planValue(june);
+  const [first] = report.summaries;
+  const wide = { ...report, summaries: [{ ...first, api_usd_per_100_percent: { n: 2, median: 1177, min: 580.6, max: 1774.4 } }] };
+  assert.match(formatUsagePlanValue(wide), /\$1,177\.00 \(\$580\.60-\$1,774\.40, n=2\)/);
 });

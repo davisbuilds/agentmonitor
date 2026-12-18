@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { UsagePlanValue, UsagePlanValueCycle, UsagePlanValueSummary } from './api/client';
-import { cycleDays, cycleNote, planLabel, summaryDays, planValueEmptyState, planValueGroups, planValueStat, topModel, windowLabel } from './plan-value';
+import { cycleDays, cycleNote, planLabel, planValueCost, summaryDays, planValueEmptyState, planValueGroups, planValueStat, topModel, windowLabel } from './plan-value';
 
 function cycle(overrides: Partial<UsagePlanValueCycle> = {}): UsagePlanValueCycle {
   return {
@@ -48,6 +48,8 @@ describe('plan value view helpers', () => {
     expect(planValueStat({ n: 2, median: 5.21, min: 4.17, max: 6.25 }, 'multiple')).toEqual({ median: '5.2×', range: '4.2×–6.3×', n: 2 });
     expect(planValueStat({ n: 2, median: 0.0131, min: 0.0119, max: 0.0143 }, 'percent')).toEqual({ median: '1%', range: null, n: 2 });
     expect(planValueStat(null, 'usd')).toBeNull();
+    expect(planValueStat({ n: 2, median: 1177, min: 580.6, max: 1774.4 }, 'usd')).toEqual({ median: '$1,177', range: '$581–$1,774', n: 2 });
+    expect(planValueStat({ n: 1, median: 12345.6, min: 12345.6, max: 12345.6 }, 'usd')).toEqual({ median: '$12,346', range: null, n: 1 });
   });
 
   it('names plan states so a plan change reads as one', () => {
@@ -96,5 +98,12 @@ describe('plan value view helpers', () => {
     expect(summaryDays(summary({ cycle_rows: [cycle({ window_start: '2026-06-08T00:00:00.000Z', resets_at: '2026-06-15T00:00:00.000Z' }), cycle()] })))
       .toEqual({ from: '2026-06-08', to: '2026-06-21' });
     expect(summaryDays(summary({ cycle_rows: [] }))).toBeNull();
+  });
+
+  it('groups the thousands of a window\'s API dollars the way the figures beside it do', () => {
+    expect(planValueCost(1177.5)).toBe('$1,177.50');
+    expect(planValueCost(75)).toBe('$75.00');
+    expect(planValueCost(0)).toBe('$0.00');
+    expect(planValueCost(0.004)).toBe('<$0.01');
   });
 });

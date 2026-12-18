@@ -125,7 +125,7 @@ function formatWindow(minutes: number | null): string {
 }
 
 export function formatUsagePlanValue(report: UsagePlanValueResponse): string {
-  const dollars = (value: number) => `$${value.toFixed(2)}`;
+  const dollars = (value: number) => `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const lines = [`Plan value: quota cycles overlapping ${report.range.date_from} to ${report.range.date_to}`];
   if (report.history.first_sampled_at === null) {
     lines.push('No quota history recorded yet. It is collected while AgentMonitor runs with provider quota collection on.');

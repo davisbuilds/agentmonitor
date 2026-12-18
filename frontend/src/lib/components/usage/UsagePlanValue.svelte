@@ -1,11 +1,12 @@
 <script lang="ts">
   import { DisclosureGlyph, InfoTip } from '../ui';
   import { usage } from '../../stores/usage.svelte';
-  import { formatCost, formatDateRange } from '../../format';
+  import { formatDateRange } from '../../format';
   import {
     cycleDays,
     cycleNote,
     formatPlanValue,
+    planValueCost,
     planLabel,
     planValueEmptyState,
     planValueGroups,
@@ -212,7 +213,7 @@
                               <td class="py-1.5 px-2 text-right tabular font-mono">{share(cycle.observed_fraction)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{Math.round(cycle.movement_points)} pts</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{Math.round(cycle.unexplained_points)} pts</td>
-                              <td class="py-1.5 px-2 text-right tabular font-mono">{formatCost(cycle.usage.api_usd)}</td>
+                              <td class="py-1.5 px-2 text-right tabular font-mono">{planValueCost(cycle.usage.api_usd)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{usd(cycle.api_usd_per_100_percent)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{usd(cycle.api_usd_per_100_percent_explained)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{cycle.price?.multiple == null ? '–' : formatPlanValue(cycle.price.multiple, 'multiple')}</td>
@@ -258,7 +259,7 @@
                           {share(cycle.observed_fraction)} observed · {Math.round(cycle.movement_points)} pts moved, {Math.round(cycle.unexplained_points)} unexplained
                         </span>
                         <span class="block tabular font-mono">
-                          {formatCost(cycle.usage.api_usd)} API{#if cycle.api_usd_per_100_percent !== null} → {usd(cycle.api_usd_per_100_percent)} per 100% · local {usd(cycle.api_usd_per_100_percent_explained)}{/if}{#if cycle.price?.multiple != null} · {formatPlanValue(cycle.price.multiple, 'multiple')}{/if}
+                          {planValueCost(cycle.usage.api_usd)} API{#if cycle.api_usd_per_100_percent !== null} → {usd(cycle.api_usd_per_100_percent)} per 100% · local {usd(cycle.api_usd_per_100_percent_explained)}{/if}{#if cycle.price?.multiple != null} · {formatPlanValue(cycle.price.multiple, 'multiple')}{/if}
                         </span>
                         {#if topModel(cycle)}<span class="block truncate font-mono">{topModel(cycle)}</span>{/if}
                       </li>

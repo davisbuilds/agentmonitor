@@ -19,8 +19,18 @@ export function windowLabel(minutes: number | null): string {
   return `${minutes}-minute`;
 }
 
+function grouped(value: number, digits: number): string {
+  return value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+export function planValueCost(value: number): string {
+  if (value === 0) return '$0.00';
+  if (value < 0.01) return '<$0.01';
+  return `$${grouped(value, 2)}`;
+}
+
 export function formatPlanValue(value: number, kind: StatKind): string {
-  if (kind === 'usd') return value >= 100 ? `$${Math.round(value)}` : `$${value.toFixed(2)}`;
+  if (kind === 'usd') return value >= 100 ? `$${grouped(value, 0)}` : `$${value.toFixed(2)}`;
   if (kind === 'multiple') return `${value.toFixed(1)}×`;
   return `${Math.round(value * 100)}%`;
 }
