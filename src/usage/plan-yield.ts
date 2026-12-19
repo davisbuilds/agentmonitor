@@ -2,8 +2,8 @@ import type Database from 'better-sqlite3';
 import type { ProviderName } from '../db/queries.js';
 import { periodsOverlapping, planKey, weeklyPriceUsd, type PlanPriceConfig, type PlanPricePeriod } from './plan-prices.js';
 import {
-  accountLabels, accountScope, freshness, points, poolRows, present, readBucketHistory, segmentBlockers, segmentRows, time,
-  type BucketRow, type Point, type Segment,
+  accountLabels, accountScope, freshness, percentage, poolRows, present, readBucketHistory, segmentBlockers, segmentRows, time,
+  validInterval, type BucketRow, type Point, type Segment,
 } from './quota-segments.js';
 
 export interface UsageEvent {
@@ -107,6 +107,19 @@ class UsageIndex {
   }
 }
 
+const windowStart = (reset: number, minutes: number) => reset - minutes * 60_000 - RESET_TOLERANCE_MS;
+const windowEnd = (window: Window) => window.ending?.at ?? window.reset;
+
+function readingPoints(row: BucketRow, end = Infinity): Point[] {
+  if (!validInterval(row) || !percentage(row)) return [];
+  const reset = time(row.resets_at);
+  const start = windowStart(reset, row.window_minutes ?? 0);
+  const sampled = time(row.sampled_at);
+  const until = time(row.observed_until);
+  return (until > sampled ? [sampled, until] : [sampled])
+    .filter(at => at >= start && at < reset && at < end).map(at => ({ at, used: row.used_percent! }));
+}
+
 function classify(segments: Segment[]): Reading[] {
   const readings: Reading[] = [];
   const accounts = new Map<string | null, { current: Window | null; ended: Window[] }>();
@@ -125,25 +138,26 @@ function classify(segments: Segment[]): Reading[] {
       if (!accounts.has(row.account_key)) accounts.set(row.account_key, { current: null, ended: [] });
       const account = accounts.get(row.account_key)!;
       const current = account.current;
+      const at = readingPoints(row)[0]?.at ?? null;
       const ofCurrent = current !== null && same(current, minutes, reset);
       const earlier = current !== null && !ofCurrent && minutes === current.minutes && reset < current.firstReset;
-      if (ofCurrent ? sampled >= Math.max(reset, current.reset) : earlier || account.ended.some(ended => same(ended, minutes, reset))) {
+      const slides = current !== null && at !== null && current.idle && minutes === current.minutes && reset > current.reset
+        && at < current.reset && (ofCurrent || (reset - current.reset < minutes * 60_000 && at - current.seen <= freshness
+          && !(plan !== null && current.plans.size > 0 && !current.plans.has(plan))));
+      if (!slides && (ofCurrent ? sampled >= windowEnd(current) : earlier || account.ended.some(ended => same(ended, minutes, reset)))) {
         reading.status = 'stale';
         continue;
       }
-      const at = points({ ...segment, rows: [row] })[0]?.at
-        ?? (sampled >= reset - minutes * 60_000 - RESET_TOLERANCE_MS && sampled < reset ? sampled : null);
       if (at === null) {
         reading.status = 'outside_window';
         continue;
       }
       let window: Window;
-      if (current && ofCurrent) window = current;
-      else if (current && current.idle && minutes === current.minutes && at < current.reset && at - current.seen <= freshness
-        && reset - current.reset < minutes * 60_000 && !(plan !== null && current.plans.size > 0 && !current.plans.has(plan))) {
+      if (current && slides) {
         current.reset = reset;
         window = current;
-      } else {
+      } else if (current && ofCurrent) window = current;
+      else {
         window = { account: row.account_key, minutes, firstReset: reset, reset, plans: new Set(), ending: null, idle: true, seen: -Infinity, current: true };
         if (current) {
           const planChanged = minutes !== current.minutes || (plan !== null && current.plans.size > 0 && !current.plans.has(plan));
@@ -176,12 +190,11 @@ function buildRuns(readings: Reading[]) {
     }
     if (reading.boundary.some(reason => !HANDOFF_REASONS.has(reason) && !CONTEXT_CHANGES.has(reason))) broken = true;
     if (reading.status !== 'fresh') continue;
-    const last = run?.readings.at(-1)?.row;
-    const continuous = last !== undefined && CONTEXT_FIELDS.every(field => last[field] === reading.row[field])
-      && (last.end_reason ?? 'changed') === 'changed' && reading.row.start_reason === 'changed';
+    const previous = run?.readings.at(-1);
+    const last = previous?.row;
     const gap = last === undefined ? NaN : time(reading.row.sampled_at) - time(last.observed_until);
     const linked = run !== null && last !== undefined && run.window === reading.window && !broken
-      && HANDOFF_FIELDS.every(field => last[field] === reading.row[field]) && (continuous || (gap >= 0 && gap <= freshness));
+      && HANDOFF_FIELDS.every(field => last[field] === reading.row[field]) && (previous!.segment === reading.segment || (gap >= 0 && gap <= freshness));
     if (!linked) {
       run = { window: reading.window!, readings: [], points: [] };
       runs.push(run);
@@ -189,10 +202,7 @@ function buildRuns(readings: Reading[]) {
     run!.readings.push(reading);
     broken = false;
   }
-  for (const entry of runs) {
-    const end = entry.window.ending?.at ?? Infinity;
-    entry.points = entry.readings.flatMap(reading => points({ ...reading.segment, rows: [reading.row] })).filter(point => point.at < end);
-  }
+  for (const entry of runs) entry.points = entry.readings.flatMap(reading => readingPoints(reading.row, windowEnd(entry.window)));
   return { runs, excluded };
 }
 
@@ -312,8 +322,8 @@ function analyzeCycle(runs: Run[], window: Window, usage: UsageIndex, periods: P
   let peak = -Infinity;
   for (const run of runs) {
     if (run.points.length === 0) continue;
-    const from = Math.max(start, run.points[0].at);
-    const to = Math.min(reset, run.points.at(-1)!.at);
+    const from = Math.max(windowStart(reset, window.minutes), run.points[0].at);
+    const to = Math.min(windowEnd(window), run.points.at(-1)!.at);
     if (to > from) observed += to - from;
     events.push(...usage.between(harness, from, to).filter(inPool));
     const result = movement(run, peak);
@@ -494,13 +504,13 @@ export function analyzePlanYieldRows(snapshot: { present: boolean; rows: BucketR
       max_unpriced_event_share: MAX_UNPRICED_EVENT_SHARE,
       price_convention: 'Weekly price = monthly price x 12 / 52 (52 weeks in 12 months); multiple = API-rate dollars per 100% of a 7-day window / weekly price. Only 7-day windows are priced.',
       definitions: {
-        cycle: 'One window of the pool, with its runs. Each reading is classified once per account, in insertion order, before runs are built: blocked; stale (it reports a window that already ended, the current window at or after its reset, or a reset of the same length earlier than the current window\'s first reset by more than the tolerance; counted in stale_readings); outside its window (taken before its window started, beyond the tolerance; counted in outside_window_readings); or fresh, assigned to exactly one window: the current one when its reset agrees with it within the tolerance, the current one again when that window is idle and its reset slides forward (a reading within the handoff gap of the window\'s last one, before its reset, moving the reset by less than the window, with no different plan), or a new window that becomes current. While idle, any reset from a window\'s first to its latest belongs to it. A cycle\'s reset is the one its window was first seen with.',
-        run: 'A chain of fresh readings of one window, with the same account, plan, window length and disabled state, each recorded by the writer as continuous with the previous one (same context, a value change) or starting within the handoff gap of its last observation. Collector handoffs (source or version) and reset jitter do not end a run. A collection gap, failure, unavailability, missing bucket or invalid reading ends it, also when carried by a stale or outside reading in between, so dropping a reading never joins what the history kept apart; movement is never inferred between runs.',
+        cycle: 'One window of the pool, with its runs. Each reading is classified once per account, in insertion order, before runs are built: blocked; stale (it reports a window that already ended, the current window at or after its reset, or a reset of the same length earlier than the current window\'s first reset by more than the tolerance; counted in stale_readings); outside its window (no observation from the tolerance before its window\'s start up to its reset; counted in outside_window_readings); or fresh, assigned to exactly one window: the current one when its reset agrees with it within the tolerance, or a new window that becomes current. While a window is idle, a reading taken before its reset that reports a later reset moves the reset: within the tolerance always, and beyond it when the reading is within the handoff gap of the window\'s last one, moves the reset by less than the window and records no different plan. Any reset from a window\'s first to its latest belongs to it. A cycle\'s reset is the one its window was first seen with, or the latest an idle window moved to.',
+        run: 'A chain of fresh readings of one window, with the same account, plan, window length and disabled state, each in the same history segment as the previous one (consecutive rows with no context change or boundary between them) or starting within the handoff gap of its last observation; a stretch of dropped readings never lets two fresh readings link across more than the handoff gap. Collector handoffs (source or version) and reset jitter do not end a run. A collection gap, failure, unavailability, missing bucket or invalid reading ends it, also when carried by a stale or outside reading in between. A run holds observations from the tolerance before its window\'s start up to the window\'s end (ended_at, or its reset), and movement is never inferred between runs.',
         movement_points: 'Sum of rises in the cycle\'s high-water mark of used percent between consecutive readings of a run, in percentage points of the window. A run\'s first reading only sets the level, so nothing is counted across a break, and a reading below the level an earlier run reached counts nothing. A decrease is a reset or correction, counted under decreases and never subtracted.',
-        ended: 'How the window ended: reset (another window started at or after its nominal reset, or that reset passed), superseded (a fresh reading of another window arrived before that reset), plan_changed (that reading also records a different plan or window length), or null while open. ended_at is the nominal reset, or for a window that ended early the time of that reading; points after it are cut. Stale and outside readings add no movement, usage, observed span or plan evidence, start or end no window, and do not make an idle window active.',
+        ended: 'How the window ended: reset (another window started at or after its nominal reset, or that reset passed), superseded (a fresh reading of another window arrived before that reset), plan_changed (that reading also records a different plan or window length), or null while open. ended_at is the window\'s reset, or for a window that ended early the time of that reading; movement and usage after it are cut, even from a reading that reports the reset a little later. Stale and outside readings add no movement, usage, observed span or plan evidence, start or end no window, and do not make an idle window active.',
         open: 'The window is its account\'s current one in the pool, nothing ended it, and its reset is in the future. At most one window per pool and account is open.',
         observed_fraction: 'Time covered by runs inside the window divided by the span the window lasted: from its start to its reset, to ended_at when it ended early, or to the analysis time while open.',
-        usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run and inside the window, limited to the models the pool meters (usage_models): Antigravity gemini-* pools take Gemini models, 3p-* pools take every other model, and an unrecognized Antigravity pool takes none and gets no yield. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
+        usage: 'Usage events of the provider\'s harness in this store, by event time, inside the observed span of each run, from the tolerance before the window\'s start up to its ended_at or reset, limited to the models the pool meters (usage_models): Antigravity gemini-* pools take Gemini models, 3p-* pools take every other model, and an unrecognized Antigravity pool takes none and gets no yield. API-rate dollars are the stored cost_usd; unpriced events count as $0.',
         unexplained_points: 'Increase in the running high-water mark between two consecutive readings when this store holds no usage for the harness from the lag before the earlier reading to the later reading. Null for a pool whose models are unknown (pool_models_unknown), where no usage can be attributed, so it is never counted as used elsewhere. It is a lower bound on movement from usage this store did not record (another machine, cloud tasks, chat apps): a step with any local usage counts as explained even if another source also contributed.',
         used_elsewhere: 'A window with at least the minimum movement of which more than max_unexplained_share is unexplained: mostly used by another machine, cloud task or chat app. It has no headline yield and is counted under used_elsewhere_cycles, not as a low-yield window, even when an earlier excluded_reason (such as a plan change) applies.',
         api_usd_per_100_percent: 'The headline yield: usage.api_usd x 100 / (movement_points - unexplained_points), the movement this store\'s usage explains, when that is >= the minimum and the window was not used elsewhere. Still a lower estimate if other sources used the account during steps that also had local usage.',

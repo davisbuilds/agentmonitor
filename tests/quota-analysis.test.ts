@@ -669,9 +669,9 @@ test('plan yield drops a stale reading of an ended window instead of letting it 
   const later = iso(cycleStart + 48 * hour + week);
   const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }), yieldRow(2, 2, 10, { plan_type: 'Fixture Low' }),
     yieldRow(48, 48, 0, { plan_type: 'Fixture High', resets_at: later }), yieldRow(49, 49, 5, { plan_type: 'Fixture High', resets_at: later }),
-    yieldRow(50, 50, 10, { plan_type: 'Fixture Low', source: 'fixture-stale' }),
-    yieldRow(51, 51, 20, { plan_type: 'Fixture High', resets_at: later, end_reason: null })];
-  const usage = [spend(1.5, 5), spend(48.5, 5), spend(50.5, 5)];
+    yieldRow(49.1, 49.1, 10, { plan_type: 'Fixture Low', source: 'fixture-stale' }),
+    yieldRow(49.2, 49.2, 20, { plan_type: 'Fixture High', resets_at: later, end_reason: null })];
+  const usage = [spend(1.5, 5), spend(48.5, 5), spend(49.15, 5)];
   const [replaced, current] = cyclesOf(planYield(rows, usage, {}, cycleStart + 72 * hour));
   assert.deepEqual([replaced.ended, replaced.plan], ['plan_changed', 'Fixture Low']);
   assert.deepEqual([current.open, current.ended, current.plan], [true, null, 'Fixture High'],
@@ -712,8 +712,8 @@ test('plan yield drops a stale reading of an ended window even after that window
 
 test('plan yield builds cycles from the windows its classification assigned, not from a second reset comparison', () => {
   const reset = cycleStart + week;
-  const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }),
-    yieldRow(1.1, 1.1, 10, { plan_type: 'Fixture Low', resets_at: iso(reset + 50_000) }),
+  const rows = [yieldRow(1, 1, 5, { plan_type: 'Fixture Low', start_reason: 'initial' }),
+    yieldRow(1.1, 1.1, 15, { plan_type: 'Fixture Low', resets_at: iso(reset + 50_000) }),
     yieldRow(3, 3, 0, { plan_type: 'Fixture High', resets_at: iso(reset + 100_000), start_reason: 'gap' }),
     yieldRow(4, 4, 20, { plan_type: 'Fixture High', resets_at: iso(reset + 100_000), end_reason: null })];
   const usage = [spend(1.05, 5), spend(3.5, 5)];
@@ -727,4 +727,41 @@ test('plan yield drops a reading taken after its window reset, before any succes
     yieldRow(170, 170, 10, { plan_type: 'Fixture High', source: 'fixture-stale', end_reason: null })];
   const [ended] = cyclesOf(planYield(rows, [spend(1.5, 5)], {}, cycleStart + 200 * hour));
   assert.deepEqual([ended.ended, ended.plan_state, ended.plan, ended.sources], ['reset', 'single', 'Fixture Low', ['fixture-a']]);
+});
+
+test('plan yield never links two readings across a stale stretch longer than the handoff gap', () => {
+  const minute = hour / 60;
+  const stale = iso(cycleStart + week - 2 * hour);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(1 + 5 / 60, 1 + 5 / 60, 10),
+    yieldRow(1 + 10 / 60, 1 + 10 / 60, 10, { resets_at: stale }), yieldRow(1 + 20 / 60, 1 + 20 / 60, 10, { resets_at: stale }),
+    yieldRow(1 + 30 / 60, 1 + 30 / 60, 10, { resets_at: stale }), yieldRow(1 + 40 / 60, 1 + 40 / 60, 30, { end_reason: null })];
+  const usage = [spend(1 + 2 / 60, 5), spend(1 + 20 / 60, 7)];
+  const [cycle] = cyclesOf(planYield(rows, usage, {}, cycleStart + 2 * hour + 30 * minute));
+  assert.equal(cycle.movement_points, 10, 'the rise across the 35-minute stretch of stale readings is not movement');
+  assert.equal(cycle.usage.api_usd, 5, 'nor is the usage inside it');
+  assert.equal(cycle.runs, 2);
+});
+
+test('plan yield keeps a reading taken within the tolerance before its window starts in the run', () => {
+  const minute = hour / 60;
+  const rows = [yieldRow(-0.5 / 60, -0.5 / 60, 0, { start_reason: 'initial' }), yieldRow(5 / 60, 5 / 60, 10),
+    yieldRow(10 / 60, 10 / 60, 15, { end_reason: null })];
+  const usage = [spend(2 / 60, 5), spend(7 / 60, 5)];
+  const [cycle] = cyclesOf(planYield(rows, usage, {}, cycleStart + 20 * minute));
+  assert.equal(cycle.movement_points, 15);
+  assert.equal(cycle.usage.api_usd, 10, 'usage before the second reading is inside the run');
+  assert.equal(cycle.unexplained_points, 0);
+});
+
+test('plan yield cuts movement at a window\'s reset even when a reading reports that reset a little later', () => {
+  const reset = cycleStart + week;
+  const minute = hour / 60;
+  const rows = [yieldRow(week / hour - 20 / 60, week / hour - 20 / 60, 40, { start_reason: 'initial' }),
+    yieldRow(week / hour - 10 / 60, week / hour - 10 / 60, 50),
+    yieldRow(week / hour + 20 / 3600, week / hour + 20 / 3600, 60, { source: 'fixture-b', resets_at: iso(reset + 40_000), end_reason: null })];
+  const usage = [spend(week / hour - 15 / 60, 5)];
+  const cycles = cyclesOf(planYield(rows, usage, {}, reset + 30 * minute));
+  assert.equal(cycles.length, 1);
+  assert.deepEqual([cycles[0].ended, cycles[0].ended_at, cycles[0].movement_points], ['reset', iso(reset), 10],
+    'a rise reported after the reset the usage join stops at is not movement');
 });

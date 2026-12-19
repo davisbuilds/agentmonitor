@@ -64,21 +64,29 @@ membership again. A reading is one of:
 - *blocked*: its segment fails a blocker the forecast uses (counted under
   `excluded_segments`);
 - *stale*: it reports a window that already ended, the current window when it
-  was taken at or after its reset (the later of the reset it reports and the
-  window's), or a reset of the same length earlier than the current window's
+  was taken at or after that window's end, or a reset of the same length
+  earlier than the current window's
   first reset by more than the tolerance (counted under
   `stale_readings`). A status line from an idle session keeps repeating the
   reset of the window it last saw, so readings of a window can arrive after
   its successor's first reading. Staleness is decided before the in-window
   check;
-- *outside its window*: taken before its own window started, beyond the
-  tolerance (counted under `outside_window_readings`). A reading of a window
-  that has not started is no evidence;
+- *outside its window*: no observation falls in its window's span (counted
+  under `outside_window_readings`). A reading of a window that has not started
+  is no evidence;
 - *fresh*: assigned to exactly one window. That is the current window when its
-  reset agrees with that window's within the tolerance; the current window
-  again when that window is idle and the reading is an idle slide (see "Idle
-  anchoring"); otherwise a new window, which becomes current and ends the
-  previous one.
+  reset agrees with that window's within the tolerance, or when that window is
+  idle and the reading is an idle slide (see "Idle anchoring"); otherwise a new
+  window, which becomes current and ends the previous one.
+
+**Window span.** One rule, shared by the classifier, run building, movement
+and the usage join, says which instants belong to a window: from 60 seconds
+(the tolerance) before its start, reset minus its length, up to its end,
+`ended_at` for a window that ended early and its reset otherwise. A reading's
+own observations count only inside the span of the reset it reports, and a
+run's observations and usage only inside its window's span, so a reading
+that reports the reset a little later than the window's cannot add movement
+after the window's end, where the usage join already stopped.
 
 A stale or outside reading adds no movement, usage, observed span or plan
 evidence, does not make an idle window active, starts or ends no window, and
@@ -96,32 +104,37 @@ Only the last current window of an account can be open.
 
 **Idle anchoring.** Some providers report a reset that slides forward while the
 window is unused (zero used percent) and anchors when usage starts. While the
-current window has no usage, a reading within 15 minutes of its last one,
-before its reset, whose reset moved forward by less than the window and whose
-plan does not differ, moves the window's reset instead of starting another, so
-the cycle's movement starts from zero. A slower collector can still report a
-reset the window slid through: any reset from the window's first reset to its
-latest, within the tolerance, belongs to the window, and is neither stale nor
-another window. A sliding reset is about now plus the window, so such a reading
-may be taken a second before its own window starts; a reading within the
-tolerance of its window's start counts as inside it.
+current window has no usage, a reading taken before its reset that reports a
+later reset moves the window's reset instead of starting another, so the
+cycle's movement starts from zero: always when the later reset is within the
+tolerance, and beyond it when the reading is within 15 minutes of the window's
+last one, the reset moved forward by less than the window and the plan does not
+differ. A slower collector can still report a reset the window slid through:
+any reset from the window's first reset to its latest, within the tolerance,
+belongs to the window, and is neither stale nor another window. A sliding
+reset is about now plus the window, often rounded up to the minute, so such a
+reading may be taken up to a minute before its own window starts; the window
+span's tolerance keeps it, its movement and the usage after it in the run.
 
 **Run.** Fresh readings of the same window are joined into a run when nothing
 between them broke the run, they agree on account, plan, window length and
-disabled state, and either the writer recorded them as continuous (same
-context, a value change) or the later one starts within 15 minutes of the
-previous one's last observation. So a run crosses collector handoffs (source or
+disabled state, and either they are consecutive rows of one history segment
+(the writer saw no context change or boundary between them) or the later one
+starts within 15 minutes of the previous one's last observation. Dropped
+readings in between never stretch that limit: two fresh readings separated by
+stale readings are not consecutive rows, so more than 15 minutes apart they
+start a new run, and the movement and usage between them are not counted. So a run crosses collector handoffs (source or
 source version changed) and reset jitter: two collectors can report the same
 reset with timestamps that differ by under a second, and a collector can report
 sub-second jitter on every poll. A reset shift of up to 60 seconds is jitter;
 real cycles are hours apart. A collection gap, failure, unavailability, missing
 bucket or invalid reading on any reading in between, fresh or not, ends the
 run, as does an account, plan or window change. Movement is never inferred
-between runs. Points after a window's `ended_at` are cut.
+between runs.
 
 **Cycle.** A cycle is one window with the runs of that window; it takes its
-reset (the reset the window was first seen with), length and ending from the
-window. A cycle with no reading above zero is idle and only counted.
+reset (the reset the window was first seen with, or the latest an idle window
+moved to), length and ending from the window. A cycle with no reading above zero is idle and only counted.
 
 **Movement.** Within a cycle, a high-water mark of used percent rises between
 consecutive readings of a run, and each rise is movement. A run's first reading
@@ -133,7 +146,8 @@ between fresh ones, which a sum of positive steps would re-count as usage.
 
 **Usage.** The store's usage events (`usageRowsStatement`: benchmark and
 overlapping OTEL rows excluded, imported rows by source time) for the
-provider's harness, inside each run's observed span and inside the window.
+provider's harness, inside each run's observed span and inside the window
+span.
 
 **Yield.** API-rate dollars × 100 / the movement this store's usage explains
 (see below), per cycle, when that movement is at least 5 points: most
@@ -150,25 +164,36 @@ sides of the ratio cover the same span.
 
 ## Invariants
 
-The generative test (`tests/plan-yield-invariants.test.ts`) simulates a pool
-over a few hundred seeds: a poll and a status-line collector, idle sliding and
-anchoring, natural rollover, early replacement, plan changes, failures and
-gaps, with stale repeats of ended windows, readings of windows that have not
-started and readings of earlier resets mixed in. It checks:
+`tests/plan-yield-invariants.test.ts` generates seeded timelines of raw
+observations and usage events: a poll and a status-line collector, idle
+sliding and anchoring on minute-rounded resets, natural rollover, early
+replacement, plan changes, poll failures and collection gaps, mixed with
+stale repeats of ended windows (including long stale stretches), status
+readings that lag a reset and report it a little later, readings of windows
+that have not started, and readings of earlier resets. It writes them through
+the product's quota writer (`upsertProviderQuotaSnapshot` and
+`recordQuotaObservation`) into a temporary store, so the analysis reads the
+rows and boundary reasons the product would have written. An oracle computes
+each window's expected figures from the generator's own ground truth (its
+windows, which observations are fresh, its failures and gaps), never from the
+history rows, and the analysis must match it for every window: whether it has
+a cycle and its reset, movement, unexplained movement, usage events and
+dollars, ending kind and time, and which window is open. The test runs 150
+seeds in about five seconds.
+
+The oracle encodes these invariants:
 
 1. Every eligible reading belongs to exactly one window or is stale (or is
    outside its window); a segment never spans two windows, because membership
    is assigned per reading by one rule everywhere.
 2. At most one window is open, and it is the account's current one.
 3. No two cycles share provider, pool, account, length and reset within the
-   tolerance.
-4. Movement and usage are never counted across a boundary the unfiltered
-   history has: a failure, a gap beyond 15 minutes, unavailability, or a
-   disabled bucket. Each window's movement equals an oracle's, computed from
-   the generator's own windows and boundaries.
-5. Removing stale and outside readings never changes which fresh readings are
-   linkable, and the result does not depend on whether such a reading is
-   present, except through that reading's own window.
+   tolerance; each cycle's reset is its true window's.
+4. Movement and usage are never counted across a boundary of the unfiltered
+   history: a failure, more than 15 minutes between fresh observations, or
+   unavailability; and never outside the window span.
+5. The result does not depend on stale or outside readings, except through
+   the boundaries they carried: the oracle never looks at them.
 
 ## Conditions the join needs
 
