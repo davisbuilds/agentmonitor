@@ -765,3 +765,41 @@ test('plan yield cuts movement at a window\'s reset even when a reading reports 
   assert.deepEqual([cycles[0].ended, cycles[0].ended_at, cycles[0].movement_points], ['reset', iso(reset), 10],
     'a rise reported after the reset the usage join stops at is not movement');
 });
+
+const fiveHourBase = Date.parse('2026-11-23T10:00:00Z');
+const fiveHour = (from: number, until: number, used: number, reset: number, fields: Partial<Reading> = {}): Reading => ({
+  ...yieldRow(0, 0, used), provider: 'codex', bucket_id: 'primary', window_minutes: 300,
+  sampled_at: iso(fiveHourBase + from * 60_000), observed_until: iso(fiveHourBase + until * 60_000),
+  resets_at: iso(fiveHourBase + reset * 60_000), reset_raw: JSON.stringify(iso(fiveHourBase + reset * 60_000)), ...fields,
+});
+const fiveHourSpend = (minutes: number, cost: number) => spend(minutes / 60, cost, 'fixture-model-a', 'codex', fiveHourBase);
+
+test('plan yield never lets an idle window slide onto the reset of a window that already ended', () => {
+  const rows = [fiveHour(3, 3, 0, 303, { start_reason: 'initial' }), fiveHour(5, 5, 10, 303),
+    fiveHour(7, 7, 0, 367, { window_minutes: 360 }), fiveHour(9, 9, 0, 300),
+    fiveHour(12, 12, 10, 303, { source: 'fixture-stale' }),
+    fiveHour(20, 20, 5, 320), fiveHour(25, 25, 8, 320, { end_reason: null })];
+  const report = planYield(rows, [fiveHourSpend(4, 5), fiveHourSpend(18, 5)], {}, fiveHourBase + 60 * 60_000);
+  assert.deepEqual(cyclesOf(report).map(cycle => [cycle.resets_at, cycle.ended, cycle.movement_points]),
+    [[iso(fiveHourBase + 303 * 60_000), 'plan_changed', 10], [iso(fiveHourBase + 320 * 60_000), null, 8]],
+    'a stale repeat of the ended window is stale, so the idle window keeps its own identity');
+});
+
+test('plan yield counts a reading held across its window\'s reset as observed up to the reset', () => {
+  const rows = [fiveHour(270, 270, 0, 300, { start_reason: 'initial' }), fiveHour(280, 280, 10, 300), fiveHour(290, 302, 20, 300),
+    fiveHour(305, 305, 0, 605, { end_reason: null })];
+  const [cycle] = cyclesOf(planYield(rows, [fiveHourSpend(275, 5), fiveHourSpend(285, 5), fiveHourSpend(295, 5)], {}, fiveHourBase + 400 * 60_000));
+  assert.deepEqual([cycle.ended, cycle.movement_points], ['reset', 20]);
+  assert.equal(cycle.usage.api_usd, 15, 'usage while the held reading still showed the window counts');
+});
+
+test('plan yield never explains movement with usage from before the window started', () => {
+  const rows = [fiveHour(0, 0, 0, 300, { start_reason: 'initial' }), fiveHour(10, 10, 0, 310), fiveHour(15, 15, 20, 314),
+    fiveHour(20, 20, 20, 314, { end_reason: null })];
+  const report = planYield(rows, [fiveHourSpend(11, 5)], {}, fiveHourBase + 30 * 60_000);
+  const [cycle] = cyclesOf(report);
+  assert.deepEqual([cycle.resets_at, cycle.movement_points, cycle.unexplained_points, cycle.usage.api_usd],
+    [iso(fiveHourBase + 314 * 60_000), 20, 20, 0], 'usage the join leaves out cannot explain the rise');
+  assert.equal(cycle.excluded_reason, 'used_elsewhere');
+  assert.equal(cycle.api_usd_per_100_percent, null, 'so no zero yield enters the median');
+});

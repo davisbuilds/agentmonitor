@@ -114,10 +114,11 @@ function readingPoints(row: BucketRow, end = Infinity): Point[] {
   if (!validInterval(row) || !percentage(row)) return [];
   const reset = time(row.resets_at);
   const start = windowStart(reset, row.window_minutes ?? 0);
+  const stop = Math.min(reset, end);
   const sampled = time(row.sampled_at);
-  const until = time(row.observed_until);
-  return (until > sampled ? [sampled, until] : [sampled])
-    .filter(at => at >= start && at < reset && at < end).map(at => ({ at, used: row.used_percent! }));
+  const until = Math.min(time(row.observed_until), stop);
+  return [...(sampled < stop ? [sampled] : []), ...(until > sampled ? [until] : [])]
+    .filter(at => at >= start).map(at => ({ at, used: row.used_percent! }));
 }
 
 function classify(segments: Segment[]): Reading[] {
@@ -144,7 +145,7 @@ function classify(segments: Segment[]): Reading[] {
       const slides = current !== null && at !== null && current.idle && minutes === current.minutes && reset > current.reset
         && at < current.reset && (ofCurrent || (reset - current.reset < minutes * 60_000 && at - current.seen <= freshness
           && !(plan !== null && current.plans.size > 0 && !current.plans.has(plan))));
-      if (!slides && (ofCurrent ? sampled >= windowEnd(current) : earlier || account.ended.some(ended => same(ended, minutes, reset)))) {
+      if (account.ended.some(ended => same(ended, minutes, reset)) || (!slides && (ofCurrent ? sampled >= windowEnd(current) : earlier))) {
         reading.status = 'stale';
         continue;
       }
@@ -285,7 +286,7 @@ function resolvePlan(rows: BucketRow[], declaredPeriods: PlanPricePeriod[]) {
   return { plan: declaredPeriods[0].plan, source: 'declared' as const, state: 'partially_declared' as PlanState, conflict: null, period: declaredPeriods[0] };
 }
 
-function readSpan(runs: Run[]) {
+function readSpan(runs: Run[], end: number) {
   let from = Infinity;
   let to = -Infinity;
   for (const run of runs) {
@@ -294,7 +295,7 @@ function readSpan(runs: Run[]) {
       to = Math.max(to, point.at);
     }
   }
-  return Number.isFinite(from) ? { from, to: to + 1 } : null;
+  return Number.isFinite(from) ? { from, to: Math.min(to + 1, end) } : null;
 }
 
 function analyzeCycle(runs: Run[], window: Window, usage: UsageIndex, periods: PlanPricePeriod[], account: string | null, now: number) {
@@ -307,7 +308,7 @@ function analyzeCycle(runs: Run[], window: Window, usage: UsageIndex, periods: P
   const duration = window.minutes * 60_000;
   const start = reset - duration;
   const rows = runs.flatMap(run => run.readings.map(reading => reading.row));
-  const judged = ending ? readSpan(runs) ?? { from: start, to: reset } : { from: start, to: reset };
+  const judged = ending ? readSpan(runs, ending.at) ?? { from: start, to: reset } : { from: start, to: reset };
   const declared = periodsOverlapping(periods, provider as ProviderName, judged.from, judged.to);
   const resolved = resolvePlan(rows, declared);
   const fullyDeclared = resolved.source === 'declared' && resolved.period && covers(resolved.period, judged.from, judged.to);
@@ -320,19 +321,20 @@ function analyzeCycle(runs: Run[], window: Window, usage: UsageIndex, periods: P
   let decreases = 0;
   let largest = 0;
   let peak = -Infinity;
+  const within = (from: number, to: number) => usage.between(harness, Math.max(from, windowStart(reset, window.minutes)), Math.min(to, windowEnd(window))).filter(inPool);
   for (const run of runs) {
     if (run.points.length === 0) continue;
     const from = Math.max(windowStart(reset, window.minutes), run.points[0].at);
     const to = Math.min(windowEnd(window), run.points.at(-1)!.at);
     if (to > from) observed += to - from;
-    events.push(...usage.between(harness, from, to).filter(inPool));
+    events.push(...within(from, to));
     const result = movement(run, peak);
     moved += result.moved;
     decreases += result.decreases;
     largest = Math.max(largest, result.largest);
     peak = Math.max(peak, result.peak);
     for (const step of result.steps) {
-      if (!usage.between(harness, step.from - USAGE_LAG_MS, step.to).some(inPool)) unexplained += step.increase;
+      if (within(step.from - USAGE_LAG_MS, step.to).length === 0) unexplained += step.increase;
     }
   }
   const spent = usageSummary(events);
