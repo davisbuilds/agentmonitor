@@ -139,21 +139,26 @@ export function formatUsagePlanValue(report: UsagePlanValueResponse): string {
   }
   if (report.summaries.length > 0) {
     lines.push(formatTable([
-      ['PROVIDER', 'POOL', 'WINDOW', 'PLAN', 'CYCLES', 'USD/100%', 'EXPLAINED USD/100%', 'UNEXPLAINED', 'OBSERVED', 'PRICE MULTIPLE'],
-      ...report.summaries.map(summary => [
-        sanitizeTerminal(summary.provider),
-        sanitizeTerminal(summary.bucket_id),
-        formatWindow(summary.window_minutes),
-        sanitizeTerminal(summary.plan ?? summary.plan_state.replaceAll('_', ' ')),
-        `${summary.included_cycles}/${summary.cycles}${summary.open_cycles ? ` (${summary.open_cycles} open)` : ''}`,
-        formatStat(summary.api_usd_per_100_percent, dollars),
-        formatStat(summary.api_usd_per_100_percent_explained, dollars),
-        formatShare(summary.unexplained_share),
-        formatStat(summary.observed_fraction, value => `${Math.round(value * 100)}%`),
-        formatStat(summary.price_multiple, value => `${value.toFixed(2)}x`),
-      ]),
+      ['PROVIDER', 'POOL', 'WINDOW', 'PLAN', 'CYCLES', 'USD/100%', 'PRICE MULTIPLE', 'USED ELSEWHERE', 'UNEXPLAINED', 'FLOOR USD/100%', 'OBSERVED'],
+      ...report.summaries.map(summary => {
+        const states = [summary.open_cycles ? `${summary.open_cycles} open` : '', summary.ended_early_cycles ? `${summary.ended_early_cycles} ended early` : '',
+          summary.unpriced_cycles ? `${summary.unpriced_cycles} unpriced` : ''].filter(Boolean);
+        return [
+          sanitizeTerminal(summary.provider),
+          sanitizeTerminal(summary.bucket_id),
+          formatWindow(summary.window_minutes),
+          sanitizeTerminal(summary.plan ?? summary.plan_state.replaceAll('_', ' ')),
+          `${summary.included_cycles}/${summary.cycles}${states.length ? ` (${states.join(', ')})` : ''}`,
+          formatStat(summary.api_usd_per_100_percent, dollars),
+          formatStat(summary.price_multiple, value => `${value.toFixed(2)}x`),
+          String(summary.used_elsewhere_cycles),
+          formatShare(summary.unexplained_share),
+          formatStat(summary.api_usd_per_100_percent_floor, dollars),
+          formatStat(summary.observed_fraction, value => `${Math.round(value * 100)}%`),
+        ];
+      }),
     ]));
-    lines.push('Medians with (min-max, n) across included cycles. API-rate dollars per 100% of a window are lower estimates when other machines or apps used the account; see --json for definitions, limits and per-cycle rows.');
+    lines.push('USD/100% is API-rate dollars per 100% of a window over the quota movement this machine\'s usage explains, median (min-max, n) across included cycles. Windows mostly used by other machines or apps count under USED ELSEWHERE, not as low yields; FLOOR divides by all movement. See --json for definitions, limits and per-cycle rows.');
   }
   return lines.join('\n');
 }
