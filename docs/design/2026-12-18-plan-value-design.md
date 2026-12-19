@@ -70,7 +70,9 @@ membership again. A reading is one of:
   `stale_readings`). A status line from an idle session keeps repeating the
   reset of the window it last saw, so readings of a window can arrive after
   its successor's first reading. Staleness is decided before the in-window
-  check;
+  check, and a reading of a window that already ended is stale before any
+  idle slide is considered, so no window ever takes an ended window's
+  identity;
 - *outside its window*: no observation falls in its window's span (counted
   under `outside_window_readings`). A reading of a window that has not started
   is no evidence;
@@ -86,7 +88,10 @@ and the usage join, says which instants belong to a window: from 60 seconds
 own observations count only inside the span of the reset it reports, and a
 run's observations and usage only inside its window's span, so a reading
 that reports the reset a little later than the window's cannot add movement
-after the window's end, where the usage join already stopped.
+after the window's end, where the usage join already stopped. A reading the
+writer held past the window's end (a repeat that extended its last
+observation) is cut at the end instead of dropped: the window was observed
+up to its end, and the usage before it is joined.
 
 A stale or outside reading adds no movement, usage, observed span or plan
 evidence, does not make an idle window active, starts or ends no window, and
@@ -167,10 +172,14 @@ sides of the ratio cover the same span.
 `tests/plan-yield-invariants.test.ts` generates seeded timelines of raw
 observations and usage events: a poll and a status-line collector, idle
 sliding and anchoring on minute-rounded resets, natural rollover, early
-replacement, plan changes, poll failures and collection gaps, mixed with
-stale repeats of ended windows (including long stale stretches), status
-readings that lag a reset and report it a little later, readings of windows
-that have not started, and readings of earlier resets. It writes them through
+replacement, plan changes, window-length changes (including a change and
+back, with the new idle window reporting a reset below the original's), poll
+failures and collection gaps, mixed with stale repeats of ended windows
+(including long stale stretches and repeats of the original window after a
+length change), repeats the writer holds past a window's end, status readings
+that lag a reset and report it a little later, readings of windows that have
+not started, readings of earlier resets, and usage that moves no quota just
+before a window anchored from elsewhere. It writes them through
 the product's quota writer (`upsertProviderQuotaSnapshot` and
 `recordQuotaObservation`) into a temporary store, so the analysis reads the
 rows and boundary reasons the product would have written. An oracle computes
@@ -178,8 +187,9 @@ each window's expected figures from the generator's own ground truth (its
 windows, which observations are fresh, its failures and gaps), never from the
 history rows, and the analysis must match it for every window: whether it has
 a cycle and its reset, movement, unexplained movement, usage events and
-dollars, ending kind and time, and which window is open. The test runs 150
-seeds in about five seconds.
+dollars, ending kind and time, and which window is open. Windows and cycles
+are matched one to one: a reset with two cycles fails as surely as a window
+with none. The test runs 150 seeds in about five seconds.
 
 The oracle encodes these invariants:
 
@@ -240,7 +250,10 @@ Quota is account-wide and the store is one machine's. Other machines with their
 own stores, cloud tasks and chat apps move the same quota. Each rise in the
 high-water mark is a step between two readings. A step is unexplained when the
 store holds no usage for the harness from 5 minutes before the earlier reading
-to the later reading (the lag absorbs reporting delay). Unexplained points are
+to the later reading (the lag absorbs reporting delay), inside the window span:
+usage the join leaves out explains nothing, so usage before an idle window's
+anchored start cannot make a rise explained with no dollars joined to it, which
+would put a zero yield in the median. Unexplained points are
 a lower bound on movement from elsewhere: a step that had any local usage counts
 as explained even if another source also contributed.
 
@@ -347,7 +360,11 @@ is bounded to the requested days plus an eight-day lead on each side.
 - Order decides which of two disagreeing resets is real. A reset earlier than
   the current window's is dropped as stale; a reset later by more than the
   tolerance is read as a successor and ends the current window. A collector
-  that reports a wrong later reset would therefore end a window early.
+  that reports a wrong later reset would therefore end a window early. A
+  window's identity is its range of resets, so a new window of the same length
+  whose reset falls within the tolerance of an ended window's range reads as
+  a stale repeat of it; that needs the two to anchor within about a minute of
+  each other.
 - Status line readings can be stale: an idle session keeps reporting the value
   of its last response, so a status line source can alternate between stale
   values while the provider poll climbs. Movement counts only rises in the
