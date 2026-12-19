@@ -4,7 +4,9 @@
   import { formatDateRange } from '../../format';
   import {
     cycleDays,
-    cycleNote,
+    cycleEnding,
+    cycleFigures,
+    cycleNotes,
     formatPlanValue,
     planValueCost,
     planLabel,
@@ -33,6 +35,7 @@
   const span = (days: { from: string; to: string } | null) => days ? formatDateRange(days.from, days.to) : '–';
   const share = (value: number | null) => value === null ? '–' : formatPlanValue(value, 'percent');
   const usd = (value: number | null) => value === null ? '–' : formatPlanValue(value, 'usd');
+  const points = (value: number | null) => value === null ? '–' : `${Math.round(value)} pts`;
   const changed = (summary: UsagePlanValueSummary) =>
     summary.plan_state === 'straddles_plan_change' || summary.plan_state === 'partially_declared';
   const toggle = (summary: UsagePlanValueSummary) => {
@@ -41,22 +44,20 @@
   };
 </script>
 
-{#snippet stat(value: ReturnType<typeof planValueStat>)}
+{#snippet stat(value: ReturnType<typeof planValueStat>, quiet = false)}
   {#if value}
-    <span class="tabular font-mono text-text">{value.median}</span>
+    <span class="tabular font-mono {quiet ? 'text-text-muted' : 'text-text'}">{value.median}</span>
     <span class="block tabular font-mono text-text-faint">{value.range ? `${value.range} · ` : ''}n={value.n}</span>
   {:else}
     <span class="text-text-faint">–</span>
   {/if}
 {/snippet}
 
-{#snippet unexplained(summary: UsagePlanValueSummary)}
-  {#if summary.included_cycles === 0}
-    <span class="text-text-faint">–</span>
-  {:else}
-    <span class="tabular font-mono {summary.unexplained_share !== null && summary.unexplained_share >= 0.25 ? 'text-warn' : 'text-text'}">{share(summary.unexplained_share)}</span>
-    <span class="block tabular font-mono text-text-faint">{Math.round(summary.unexplained_points)} of {Math.round(summary.movement_points)} pts</span>
-  {/if}
+{#snippet elsewhere(summary: UsagePlanValueSummary)}
+  <span class="tabular font-mono {summary.used_elsewhere_cycles > 0 ? 'text-warn' : 'text-text-muted'}">
+    {summary.used_elsewhere_cycles === 0 ? 'none' : `${summary.used_elsewhere_cycles} window${summary.used_elsewhere_cycles === 1 ? '' : 's'}`}
+  </span>
+  {#if summary.unexplained_share !== null}<span class="block tabular font-mono text-text-faint">{share(summary.unexplained_share)} unexplained</span>{/if}
 {/snippet}
 
 {#snippet heading(summary: UsagePlanValueSummary)}
@@ -78,13 +79,16 @@
 
 {#snippet counted(summary: UsagePlanValueSummary)}
   <span class="tabular font-mono text-text">{summary.included_cycles} of {summary.cycles}</span>
-  <span class="block text-text-faint">{span(summaryDays(summary))}{#if summary.open_cycles > 0} · {summary.open_cycles} open{/if}</span>
+  <span class="block text-text-faint">{[span(summaryDays(summary)), summary.open_cycles > 0 ? `${summary.open_cycles} open` : '',
+    summary.ended_early_cycles > 0 ? `${summary.ended_early_cycles} ended early` : '',
+    summary.unpriced_cycles > 0 ? `${summary.unpriced_cycles} unpriced` : ''].filter(Boolean).join(' · ')}</span>
 {/snippet}
 
 {#snippet cycleLabel(cycle: UsagePlanValueCycle)}
   <span class="whitespace-nowrap text-text">{span(cycleDays(cycle))}</span>
   {#if cycle.open}<span class="ml-1.5 inline-flex items-center gap-1 text-accent"><span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>open</span>{/if}
-  {#if cycleNote(cycle, minimum)}<span class="block">{cycleNote(cycle, minimum)}</span>{/if}
+  {#if cycleEnding(cycle)}<span class="block">{cycleEnding(cycle)}</span>{/if}
+  {#each cycleNotes(cycle, minimum) as note, index (note)}<span class="block {index > 0 || cycle.excluded_reason === 'used_elsewhere' || cycle.excluded_reason === 'unpriced_usage' ? 'text-warn' : ''}">{note}</span>{/each}
   {#if cycle.plan_conflict}<span class="block text-warn">Recorded {cycle.plan_conflict.observed_plan}, declared {cycle.plan_conflict.declared_plan}</span>{/if}
 {/snippet}
 
@@ -93,9 +97,9 @@
     <div class="flex items-center gap-1.5">
       <h3 id="usage-plan-value-heading" class="text-h3">Plan value</h3>
       <InfoTip label="Plan value" width="w-96">
-        <p>What a full quota window bought at API rates: this machine's usage in each window, priced as API calls, divided by how far the provider's quota meter moved, per 100% of the window.</p>
-        <p>Quota is shared by every machine, cloud task and chat app on the account, but these figures see only this machine. "Unexplained" is meter movement with no usage here at the time; when it is high, the figures understate what this machine got. "Local only" divides by explained movement instead.</p>
-        <p>Each figure is the median over the windows counted, with its range and count. Quota is not counted in dollars: model mix and cache reads move the ratio.</p>
+        <p>What a full quota window bought at API rates: this machine's usage in each window, priced as API calls, divided by how far the provider's quota meter moved while this machine was using it, per 100% of the window.</p>
+        <p>Quota is shared by every machine, cloud task and chat app on the account, but these figures see only this machine. Meter movement with no usage here at the time is unexplained. A window where more than half the movement is unexplained was used elsewhere: it is counted apart, not as a low yield. "Floor" divides by all movement instead, so it is never higher.</p>
+        <p>Each figure is the median over the windows counted, with its range and count. A window whose usage is partly unpriced is listed but not counted. Quota is not counted in dollars: model mix and cache reads move the ratio.</p>
       </InfoTip>
     </div>
     {#if report}
@@ -164,10 +168,10 @@
               <th class="py-2 pr-3 font-medium">Window · plan</th>
               <th class="py-2 px-2 text-right font-medium">Windows counted</th>
               <th class="py-2 px-2 text-right font-medium">API $ per 100%</th>
-              <th class="py-2 px-2 text-right font-medium">Local only</th>
-              <th class="py-2 px-2 text-right font-medium">Unexplained</th>
-              <th class="py-2 px-2 text-right font-medium">Observed</th>
-              <th class="py-2 pl-2 text-right font-medium">× plan price</th>
+              <th class="py-2 px-2 text-right font-medium">× plan price</th>
+              <th class="py-2 px-2 text-right font-medium">Used elsewhere</th>
+              <th class="py-2 px-2 text-right font-medium text-text-faint">Floor</th>
+              <th class="py-2 pl-2 text-right font-medium">Observed</th>
             </tr>
           </thead>
           {#each groups as group (group.provider)}
@@ -184,10 +188,10 @@
                   <td class="py-2.5 pr-3">{@render heading(summary)}</td>
                   <td class="py-2.5 px-2 text-right">{@render counted(summary)}</td>
                   <td class="py-2.5 px-2 text-right">{@render stat(planValueStat(summary.api_usd_per_100_percent, 'usd'))}</td>
-                  <td class="py-2.5 px-2 text-right">{@render stat(planValueStat(summary.api_usd_per_100_percent_explained, 'usd'))}</td>
-                  <td class="py-2.5 px-2 text-right">{@render unexplained(summary)}</td>
-                  <td class="py-2.5 px-2 text-right">{@render stat(planValueStat(summary.observed_fraction, 'percent'))}</td>
-                  <td class="py-2.5 pl-2 text-right">{@render stat(planValueStat(summary.price_multiple, 'multiple'))}</td>
+                  <td class="py-2.5 px-2 text-right">{@render stat(planValueStat(summary.price_multiple, 'multiple'))}</td>
+                  <td class="py-2.5 px-2 text-right">{@render elsewhere(summary)}</td>
+                  <td class="py-2.5 px-2 text-right">{@render stat(planValueStat(summary.api_usd_per_100_percent_floor, 'usd'), true)}</td>
+                  <td class="py-2.5 pl-2 text-right">{@render stat(planValueStat(summary.observed_fraction, 'percent'))}</td>
                 </tr>
                 {#if expanded[keyOf(summary)]}
                   <tr>
@@ -201,8 +205,8 @@
                             <th class="py-1.5 px-2 text-right font-normal">Unexplained</th>
                             <th class="py-1.5 px-2 text-right font-normal">API $</th>
                             <th class="py-1.5 px-2 text-right font-normal">Per 100%</th>
-                            <th class="py-1.5 px-2 text-right font-normal">Local only</th>
                             <th class="py-1.5 px-2 text-right font-normal">× price</th>
+                            <th class="py-1.5 px-2 text-right font-normal">Floor</th>
                             <th class="w-[18%] py-1.5 pl-3 font-normal">Top model</th>
                           </tr>
                         </thead>
@@ -212,11 +216,11 @@
                               <td class="py-1.5 pr-3">{@render cycleLabel(cycle)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{share(cycle.observed_fraction)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{Math.round(cycle.movement_points)} pts</td>
-                              <td class="py-1.5 px-2 text-right tabular font-mono">{Math.round(cycle.unexplained_points)} pts</td>
+                              <td class="py-1.5 px-2 text-right tabular font-mono">{points(cycle.unexplained_points)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{planValueCost(cycle.usage.api_usd)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{usd(cycle.api_usd_per_100_percent)}</td>
-                              <td class="py-1.5 px-2 text-right tabular font-mono">{usd(cycle.api_usd_per_100_percent_explained)}</td>
                               <td class="py-1.5 px-2 text-right tabular font-mono">{cycle.price?.multiple == null ? '–' : formatPlanValue(cycle.price.multiple, 'multiple')}</td>
+                              <td class="py-1.5 px-2 text-right tabular font-mono text-text-faint">{usd(cycle.api_usd_per_100_percent_floor)}</td>
                               <td class="max-w-[14rem] truncate py-1.5 pl-3 font-mono" title={cycle.usage.models.map(model => model.model).join(', ')}>{topModel(cycle) ?? '–'}</td>
                             </tr>
                           {/each}
@@ -245,10 +249,10 @@
                 </div>
                 <dl class="mt-2 grid grid-cols-2 gap-x-4 gap-y-2">
                   <div><dt class="text-text-faint">API $ per 100%</dt><dd>{@render stat(planValueStat(summary.api_usd_per_100_percent, 'usd'))}</dd></div>
-                  <div><dt class="text-text-faint">Local only</dt><dd>{@render stat(planValueStat(summary.api_usd_per_100_percent_explained, 'usd'))}</dd></div>
-                  <div><dt class="text-text-faint">Unexplained</dt><dd>{@render unexplained(summary)}</dd></div>
-                  <div><dt class="text-text-faint">Observed</dt><dd>{@render stat(planValueStat(summary.observed_fraction, 'percent'))}</dd></div>
                   <div><dt class="text-text-faint">× plan price</dt><dd>{@render stat(planValueStat(summary.price_multiple, 'multiple'))}</dd></div>
+                  <div><dt class="text-text-faint">Used elsewhere</dt><dd>{@render elsewhere(summary)}</dd></div>
+                  <div><dt class="text-text-faint">Floor</dt><dd>{@render stat(planValueStat(summary.api_usd_per_100_percent_floor, 'usd'), true)}</dd></div>
+                  <div><dt class="text-text-faint">Observed</dt><dd>{@render stat(planValueStat(summary.observed_fraction, 'percent'))}</dd></div>
                 </dl>
                 {#if expanded[keyOf(summary)]}
                   <ul class="mt-2 space-y-2 border-l border-line pl-3">
@@ -256,10 +260,10 @@
                       <li class={cycle.in_summary ? 'text-text-muted' : 'text-text-faint'}>
                         {@render cycleLabel(cycle)}
                         <span class="block tabular font-mono">
-                          {share(cycle.observed_fraction)} observed · {Math.round(cycle.movement_points)} pts moved, {Math.round(cycle.unexplained_points)} unexplained
+                          {share(cycle.observed_fraction)} observed · {Math.round(cycle.movement_points)} pts moved, {points(cycle.unexplained_points)} unexplained
                         </span>
                         <span class="block tabular font-mono">
-                          {planValueCost(cycle.usage.api_usd)} API{#if cycle.api_usd_per_100_percent !== null} → {usd(cycle.api_usd_per_100_percent)} per 100% · local {usd(cycle.api_usd_per_100_percent_explained)}{/if}{#if cycle.price?.multiple != null} · {formatPlanValue(cycle.price.multiple, 'multiple')}{/if}
+                          {cycleFigures(cycle)}
                         </span>
                         {#if topModel(cycle)}<span class="block truncate font-mono">{topModel(cycle)}</span>{/if}
                       </li>
@@ -273,7 +277,7 @@
       </div>
 
       <p class="mt-3 max-w-[90ch] text-meta text-text-faint">
-        Medians with range and window count. Windows marked open have not reset; their figures cover what has been observed so far.
+        Medians with range and window count, over windows this machine's usage explains. Floor divides by all movement. A window marked open is the current one and covers what has been observed so far; a window replaced before its reset is dated to when that was seen.
       </p>
     {/if}
   {/if}

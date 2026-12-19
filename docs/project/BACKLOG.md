@@ -243,6 +243,48 @@ credential fields.
   eligible coverage, and withhold estimates across unknown gaps or identities.
   Elapsed time alone is not evidence of usable training history.
 
+### Stale status line readings fragment quota history
+
+- **What**: the `claude-statusline` source interleaves stale readings with the
+  `claude-oauth-usage` poll. A long-idle session keeps pushing the reading from
+  its last response, so the same old values can alternate for days while the
+  poll climbs.
+- **Why or evidence**: observed on a real store, 2026-12-18. Plan value and
+  quota forecasts count only rises in the high-water mark, so stale lower
+  values add no movement and current figures hold, but the readings split
+  history into thousands of short segments and inflate `decreases`.
+- **Next**: within a window where both sources report, prefer the poll's
+  readings and treat the status line as a fallback for spans the poll does not
+  cover, either when segmenting history for analysis or when recording it.
+
+### Plan value: remaining window-classification edge cases
+
+- **What**: four defects left by the 2026-12-18 review of the plan value
+  window classification in `src/usage/plan-yield.ts`, each reproduced on a
+  synthetic history written through the quota-history writer:
+  1. The idle-slide rule runs before the ended-window check. After a pool
+     changes window length and changes back, a stale repeat of the original
+     reset can slide the new idle window backwards onto the ended window's
+     identity, giving two cycles one reset and false movement.
+  2. The writer extends a held reading's `observed_until` when a reading
+     repeats. A stale repeat taken just after the window's end extends the
+     row, and the endpoint filter then drops the row's last valid in-window
+     observation, losing usage that had been joined.
+  3. Run building cuts at the assigned window's end but not its start. Usage
+     before an idle window's anchored start, outside the lag allowance, can
+     mark later movement as explained with no joined dollars, so a $0 yield
+     enters the median instead of the window counting as used elsewhere.
+  4. `tests/plan-yield-invariants.test.ts` matches expected windows to cycles
+     with `some` and `find`, so an extra cycle with the same reset passes.
+- **Why or evidence**: local review of the change that introduced the
+  classification, 2026-12-18. None changed a figure on a real store at the
+  time; all three calculation defects break invariants 3 or 5 of
+  `docs/design/2026-12-18-plan-value-design.md`.
+- **Next**: make the oracle match cycles one to one first and extend the
+  generator with a window-length change and back, repeats that extend a held
+  row past the window's end, and usage before an anchored start; then fix
+  until it is green.
+
 ### Ingestion
 
 #### Extend native Codex tool-outcome coverage
@@ -638,12 +680,14 @@ and the Git sub-view panel) is implemented.
   survey (nothing ported), the quota-to-usage join, its window, identity, pool
   and plan conditions, and the unexplained-movement measure. The first stage is
   built: Analytics → Usage → Plan value, `GET /api/v2/usage/plan-value` and
-  `amon usage plan-value` serve per-plan yield with its range, observed
-  fraction and unexplained share from the analysis in `src/usage/plan-yield.ts`,
+  `amon usage plan-value` serve per-plan yield over the movement local usage
+  explains, with its range, windows used elsewhere, a floor over all movement,
+  and the observed fraction, from the analysis in `src/usage/plan-yield.ts`,
   which `pnpm --silent verify probe plan-yield` also runs. Per-model yield is
   not estimable from one movement per cycle; only the model mix is reported.
-  Quota is account-wide while a store is one machine's, so accounts used on
-  several machines show unexplained movement.
+  Quota is account-wide while a store is one machine's, so windows of accounts
+  used on several machines are counted as used elsewhere rather than given a
+  yield.
 - **Next**: add quota per merged pull request in the Git sub-view beside cost
   per pull request, allocated the way cost per outcome allocates dollars, from
   the movement per run the analysis already computes.

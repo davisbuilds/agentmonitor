@@ -1604,9 +1604,11 @@ exceed the allowance, not that more allowance is available.
 `plan-yield` reads the same history with the same segments and account rules
 (including `--assume-single-account`) and joins each quota cycle with the store's
 usage events inside the observed span. Per provider, pool and plan it reports
-each cycle's movement, API-rate dollars, tokens and model mix, dollars per 100% of
-the window, the observed fraction, and movement no local usage explains; then a
-count, median and range across cycles. `--plan-prices PATH` names the
+each cycle's movement, movement no local usage explains, API-rate dollars, tokens
+and model mix, dollars per 100% of explained movement (the headline) and of all
+movement (the floor), how the window ended and the observed fraction; then a
+count, median and range across included cycles, with windows used elsewhere and
+windows with materially unpriced usage counted apart. `--plan-prices PATH` names the
 [plan price file](plan-prices.md); without it the probe uses the caller's
 `AGENTMONITOR_PLAN_PRICES_PATH`, else the installed checkout's
 `config/plan-prices.json`, and `observations.plan_prices_source` says which.

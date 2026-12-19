@@ -42,7 +42,7 @@ import { once } from 'node:events';
 import Database from 'better-sqlite3';
 import { openReadOnly } from './readonly.js';
 import { analyzeQuotaDatabase } from './quota-analysis.js';
-import { analyzePlanYield, HARNESS_BY_PROVIDER, type UsageEvent } from '../../src/usage/plan-yield.js';
+import { analyzePlanYield, HARNESS_BY_PROVIDER, PLAN_YIELD_USAGE_COLUMNS, type UsageEvent } from '../../src/usage/plan-yield.js';
 import { loadPlanPrices } from '../../src/usage/plan-prices.js';
 import { createCandidateIndex } from './candidate-index.js';
 import { planFlags } from './plan-flags.js';
@@ -1603,7 +1603,7 @@ async function planYield(options: ProbeOptions) {
     if (earliest && Number.isFinite(Date.parse(earliest))) {
       // WHY: A cycle can open up to seven days before its first reading; one more day absorbs the reporting time zone.
       const from = new Date(Date.parse(earliest) - 8 * 24 * 3_600_000).toISOString().slice(0, 10);
-      const statement = usageRowsStatement({ date_from: from }, [`e.agent_type IN (${harnesses.map(() => '?').join(', ')})`], harnesses, db);
+      const statement = usageRowsStatement({ date_from: from }, [`e.agent_type IN (${harnesses.map(() => '?').join(', ')})`], harnesses, db, PLAN_YIELD_USAGE_COLUMNS);
       usage = db.prepare(statement.sql).all(...statement.values) as UsageEvent[];
     }
     const report = analyzePlanYield(db, usage, Date.now(), { assumeSingleAccount: options.assumeSingleAccount, prices: loadPlanPrices(options.planPrices ?? null) });

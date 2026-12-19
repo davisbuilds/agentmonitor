@@ -298,7 +298,7 @@ const yieldRow = (h0: number, h1: number, used: number, fields: Partial<Reading>
     max_gap_ms: 0, start_reason: 'changed', end_reason: 'changed', ...fields, ...(fields.reset_raw ? {} : { reset_raw: JSON.stringify(resets) }) };
 };
 const spend = (h: number, cost: number, model = 'fixture-model-a', agent = 'claude_code', base = cycleStart): UsageEvent => ({
-  timestamp: iso(base + h * hour), agent_type: agent, model, cost_usd: cost, tokens_in: 100, tokens_out: 10, cache_read_tokens: 1000, cache_write_tokens: 50,
+  timestamp: iso(base + h * hour), agent_type: agent, model, cost_usd: cost, cost_missing: 0, tokens_in: 100, tokens_out: 10, cache_read_tokens: 1000, cache_write_tokens: 50,
 });
 function planYield(rows: Reading[], usage: UsageEvent[], options: PlanYieldOptions = {}, at = cycleStart + 30 * 24 * hour) {
   const db = fixture();
@@ -326,14 +326,15 @@ test('plan yield keeps one cycle across collectors whose reset timestamps differ
   assert.equal(cycle.movement_points, 20, 'a lagging lower reading from the second collector adds nothing');
   assert.equal(cycle.decreases.count, 1);
   assert.equal(cycle.usage.api_usd, 20);
-  assert.equal(cycle.api_usd_per_100_percent, 100);
+  assert.equal(cycle.api_usd_per_100_percent_floor, 100);
   assert.equal(cycle.observed_fraction, round4(3 / 168));
   assert.deepEqual(cycle.usage.tokens, { input: 300, output: 30, cache_read: 3000, cache_write: 150 });
   assert.deepEqual(cycle.usage.models.map(model => [model.model, model.api_usd, model.cost_share]),
     [['fixture-model-a', 10, 0.5], ['fixture-model-b', 10, 0.5]]);
   assert.doesNotMatch(JSON.stringify(report), new RegExp(account));
   const far = planYield(handoff(-2 * hour), handoffSpend);
-  assert.equal(cyclesOf(far).length, 2, 'a reset far outside the tolerance is another cycle');
+  assert.equal(cyclesOf(far).length, 1, 'a reading of a reset earlier than the current window is stale, not another cycle');
+  assert.equal(far.measurements.pools[0].stale_readings, 1);
 });
 
 test('plan yield never infers movement across gaps, failures, identity changes or late handoffs', () => {
@@ -389,14 +390,29 @@ test('plan yield links an idle window whose reset slides into the cycle it ancho
   assert.equal(cycles[0].movement_points, 20);
 });
 
+test('plan yield keeps a lagging reading of a reset an idle window slid through in that window', () => {
+  const base = Date.parse('2026-11-23T10:00:00Z');
+  const at = (minutes: number) => iso(base + minutes * 60_000);
+  const idle = (minutes: number, used: number, reset: number, fields: Partial<Reading> = {}): Reading => ({
+    ...yieldRow(0, 0, used), provider: 'codex', bucket_id: 'primary', window_minutes: 300, sampled_at: at(minutes), observed_until: at(minutes + 1),
+    resets_at: iso(base + reset * 60_000), reset_raw: JSON.stringify(iso(base + reset * 60_000)), ...fields,
+  });
+  const rows = [idle(0, 0, 300, { start_reason: 'initial' }), idle(5, 0, 305, { source: 'fixture-b', plan_type: 'Fixture Plan' }),
+    idle(10, 0, 300, { plan_type: 'Fixture Plan' }), idle(15, 4, 312, { source: 'fixture-b', plan_type: 'Fixture Plan' }),
+    idle(20, 12, 312, { source: 'fixture-b', plan_type: 'Fixture Plan', end_reason: null })];
+  const report = planYield(rows, [spend(17 / 60, 10, 'fixture-model-a', 'codex', base)]);
+  assert.deepEqual(cyclesOf(report).map(cycle => [cycle.ended, cycle.open, cycle.sources]), [['reset', false, ['fixture-a', 'fixture-b']]]);
+  assert.equal(report.measurements.pools[0].idle_cycles, 0, 'the lagging reading is neither stale nor another window');
+});
+
 test('plan yield separates local and unexplained movement and defines both yields', () => {
-  const rows = [yieldRow(0, 1, 0, { start_reason: 'initial' }), yieldRow(1.1, 2, 10), yieldRow(2.1, 3, 25, { end_reason: null })];
+  const rows = [yieldRow(0, 1, 0, { start_reason: 'initial' }), yieldRow(1.1, 2, 15), yieldRow(2.1, 3, 25, { end_reason: null })];
   const report = planYield(rows, [spend(1.05, 10)]);
   const [cycle] = cyclesOf(report);
   assert.equal(cycle.movement_points, 25);
-  assert.equal(cycle.unexplained_points, 15);
-  assert.equal(cycle.api_usd_per_100_percent, 40);
-  assert.equal(cycle.api_usd_per_100_percent_explained, 100);
+  assert.equal(cycle.unexplained_points, 10);
+  assert.equal(cycle.api_usd_per_100_percent, 66.67);
+  assert.equal(cycle.api_usd_per_100_percent_floor, 40);
   const definitions = report.observations.definitions as Record<string, string>;
   assert.match(definitions.unexplained_points, /no usage/);
   assert.match(definitions.unexplained_points, /lower bound/);
@@ -436,7 +452,7 @@ test('plan yield resolves declared plans, reports straddles and conflicts, and p
   assert.equal(claude[1].plan, 'Fixture High');
   assert.equal(claude[1].plan_source, 'declared');
   assert.equal(claude[1].api_usd_per_100_percent, 120);
-  assert.deepEqual(claude[1].price, { monthly_usd: 104, weekly_usd: 24, multiple: 5, multiple_explained: 5 });
+  assert.deepEqual(claude[1].price, { monthly_usd: 104, weekly_usd: 24, multiple: 5, multiple_floor: 5 });
   const codex = cyclesOf(report).find(cycle => cycle.provider === 'codex')!;
   assert.equal(codex.plan, 'Fixture Observed');
   assert.equal(codex.plan_source, 'observed');
@@ -464,8 +480,12 @@ test('plan yield attributes usage only to the pool its model draws from', () => 
   assert.equal(byBucket['3p-weekly'].usage.api_usd, 4);
   assert.equal(byBucket['3p-weekly'].unexplained_points, 10, 'a Gemini event does not explain third-party pool movement');
   assert.equal(byBucket['other-weekly'].usage.api_usd, 0);
-  assert.equal(byBucket['other-weekly'].yield_blocker, 'pool_models_unknown');
+  assert.equal(byBucket['other-weekly'].excluded_reason, 'pool_models_unknown');
   assert.equal(byBucket['other-weekly'].in_summary, false);
+  assert.deepEqual([byBucket['other-weekly'].used_elsewhere, byBucket['other-weekly'].unexplained_points, byBucket['other-weekly'].unexplained_share],
+    [false, null, null], 'usage that cannot be attributed to a pool is not evidence of use elsewhere');
+  const other = report.measurements.summaries.find(summary => summary.bucket_id === 'other-weekly')!;
+  assert.deepEqual([other.used_elsewhere_cycles, other.unexplained_points, other.unexplained_share], [0, null, null]);
   assert.deepEqual(Object.fromEntries(report.measurements.pools.map(entry => [entry.bucket_id, entry.usage_models])),
     { 'gemini-weekly': 'gemini', '3p-weekly': 'non_gemini', 'other-weekly': 'unknown' });
 });
@@ -478,4 +498,270 @@ test('plan yield applies the quota identity rules: unknown accounts need an expl
   const assumed = planYield(rows, handoffSpend, { assumeSingleAccount: ['claude'] });
   assert.equal(cyclesOf(assumed)[0].movement_points, 20);
   assert.equal(cyclesOf(assumed)[0].account, null);
+});
+
+const weeklyCycle = (index: number, used: number[], fields: Partial<Reading> = {}): Reading[] => {
+  const resets = iso(cycleStart + (index + 1) * week);
+  return used.map((value, step) => yieldRow(index * 168 + 1 + step, index * 168 + 1 + step, value,
+    { resets_at: resets, start_reason: step > 0 ? 'changed' : index === 0 ? 'initial' : 'gap', ...fields }));
+};
+const fixturePrice: PlanPriceConfig = { path: null, present: true, valid: true, errors: [], periods: [
+  { provider: 'claude', plan: 'Fixture High', monthly_usd: 104, effective_from: '2026-11-01T00:00:00.000Z', effective_to: null },
+] };
+
+test('plan yield leads with the yield of movement this store explains and counts windows used elsewhere apart', () => {
+  const rows = [...weeklyCycle(0, [0, 20]), ...weeklyCycle(1, [0, 20]), ...weeklyCycle(2, [0, 30]),
+    ...weeklyCycle(3, [0, 10, 25]), ...weeklyCycle(4, [0, 30, 50])];
+  const usage = [spend(1.5, 20), spend(169.5, 40), spend(505.5, 1), spend(673.5, 60)];
+  const report = planYield(rows, usage, { prices: fixturePrice }, cycleStart + 40 * 24 * hour);
+  const [summary] = report.measurements.summaries;
+  assert.deepEqual(summary.api_usd_per_100_percent, { n: 3, median: 200, min: 100, max: 200 },
+    'a window with no local usage is not a zero-yield window');
+  assert.deepEqual(summary.api_usd_per_100_percent_floor, { n: 3, median: 120, min: 100, max: 200 });
+  assert.deepEqual(summary.price_multiple, { n: 3, median: 8.33, min: 4.17, max: 8.33 });
+  assert.deepEqual(summary.price_multiple_floor, { n: 3, median: 5, min: 4.17, max: 8.33 });
+  assert.equal(summary.used_elsewhere_cycles, 2);
+  assert.deepEqual(summary.excluded, { used_elsewhere: 2 });
+  assert.equal(summary.unexplained_share, round4((30 + 15 + 20) / (20 + 20 + 30 + 25 + 50)));
+  const cycles = cyclesOf(report);
+  assert.deepEqual(cycles.map(cycle => cycle.excluded_reason), [null, null, 'used_elsewhere', 'used_elsewhere', null]);
+  assert.equal(cycles[2].api_usd_per_100_percent, null);
+  assert.equal(cycles[3].api_usd_per_100_percent, null, 'a mostly unexplained window has no headline yield');
+  assert.equal(cycles[3].api_usd_per_100_percent_floor, 4);
+  assert.equal(cycles[4].api_usd_per_100_percent, 200);
+  assert.equal(cycles[4].api_usd_per_100_percent_floor, 120);
+  assert.deepEqual(cycles[4].price, { monthly_usd: 104, weekly_usd: 24, multiple: 8.33, multiple_floor: 5 });
+  assert.equal(report.observations.max_unexplained_share, 0.5);
+});
+
+test('plan yield closes a window a new window or plan replaced before its reset, dated to what was observed', () => {
+  const nowAt = cycleStart + 72 * hour;
+  const later = iso(cycleStart + 48 * hour + week);
+  const replaced = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10), yieldRow(3, 3, 20),
+    yieldRow(48, 48, 0, { resets_at: later }), yieldRow(49, 49, 5, { resets_at: later }), yieldRow(50, 50, 12, { resets_at: later })];
+  const stale = yieldRow(60, 60, 40, { resets_at: iso(cycleStart), end_reason: null });
+  const report = planYield([...replaced, stale], [spend(1.5, 5), spend(2.5, 5), spend(48.5, 5), spend(49.5, 5)], {}, nowAt);
+  const [first, second] = cyclesOf(report).filter(cycle => cycle.bucket_id === 'weekly');
+  assert.equal(first.open, false, 'a window a later reading replaced is not open');
+  assert.equal(first.ended, 'superseded');
+  assert.equal(first.ended_at, iso(cycleStart + 48 * hour));
+  assert.equal(first.observed_fraction, round4(2 / 48), 'observed over the span the window lasted, not its nominal length');
+  assert.equal(second.open, true);
+  assert.equal(second.ended, null);
+  assert.equal(second.ended_at, null);
+  assert.equal(second.observed_fraction, round4(2 / 24), 'an open window is observed over its elapsed span');
+  const [summary] = report.measurements.summaries.filter(entry => entry.bucket_id === 'weekly');
+  assert.equal(summary.open_cycles, 1);
+  assert.equal(summary.ended_early_cycles, 1);
+
+  const plan = (rows: Reading[], planType: string) => rows.map(row => ({ ...row, provider: 'codex', plan_type: planType }));
+  const fiveHour = iso(cycleStart + 7 * hour);
+  const changed = [...plan([yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10)], 'Fixture Lite'),
+    ...plan([yieldRow(3, 3, 0, { resets_at: fiveHour, window_minutes: 300 }), yieldRow(4, 4, 10, { resets_at: fiveHour, window_minutes: 300 }),
+      yieldRow(5, 5, 15, { resets_at: fiveHour, window_minutes: 300, end_reason: null })], 'Fixture Plus'),
+    { ...yieldRow(8, 8, 3, { resets_at: iso(cycleStart + 3 * hour), end_reason: null }), provider: 'codex', bucket_id: 'stale', plan_type: 'Fixture Plus' }];
+  const byPlan = cyclesOf(planYield(changed, [spend(1.5, 5, 'fixture-model-a', 'codex')], {}, nowAt)).filter(cycle => cycle.bucket_id === 'weekly');
+  const lite = byPlan.find(cycle => cycle.plan === 'Fixture Lite')!;
+  assert.deepEqual([lite.open, lite.ended, lite.ended_at], [false, 'plan_changed', iso(cycleStart + 3 * hour)]);
+  const plus = byPlan.find(cycle => cycle.plan === 'Fixture Plus')!;
+  assert.deepEqual([plus.open, plus.ended, plus.ended_at], [false, 'reset', fiveHour]);
+});
+
+test('plan yield flags a window whose usage is materially unpriced and keeps it out of the median', () => {
+  const rows = [0, 1, 2, 3, 4, 5].flatMap(index => weeklyCycle(index, [0, index === 2 ? 25 : 20]));
+  const at = (index: number, step = 0) => index * 168 + 1.1 + step * 0.01;
+  const priced = (index: number, count: number, cost: number) => Array.from({ length: count }, (_, step) => spend(at(index, step), cost));
+  const unpriced = (index: number, tokens: Partial<UsageEvent> = {}) => ({ ...spend(at(index, 50), 0, 'fixture-unpriced'), cost_missing: 1, ...tokens });
+  const reportedZero = (index: number) => ({ ...spend(at(index, 60), 0), tokens_in: 1_000_000 });
+  const tiny = { tokens_in: 2, tokens_out: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
+  const usage = [
+    ...priced(0, 1, 20), unpriced(0),
+    ...priced(1, 1, 40), reportedZero(1),
+    ...priced(2, 25, 1), unpriced(2),
+    ...priced(3, 20, 1.5), unpriced(3, { tokens_in: 1_000_000 }),
+    ...priced(4, 3, 10), unpriced(4, tiny),
+    ...priced(5, 10, 3), unpriced(5, tiny),
+  ];
+  const report = planYield(rows, usage, {}, cycleStart + 50 * 24 * hour);
+  const [summary] = report.measurements.summaries;
+  assert.deepEqual(summary.api_usd_per_100_percent, { n: 3, median: 150, min: 100, max: 200 },
+    'a window whose dollars are incomplete does not feed the median, and a reported zero cost is not missing');
+  const cycles = cyclesOf(report);
+  assert.equal(cycles[1].usage.unpriced_events, 0, 'a token event whose cost was reported as zero is priced');
+  assert.deepEqual(cycles.map(cycle => cycle.unpriced_usage), [true, false, false, true, true, false],
+    'flagged at 5% of tokens or a quarter of calls; a few small unpriced calls are not material');
+  assert.deepEqual([cycles[0].usage.unpriced_event_share, cycles[0].usage.unpriced_token_share], [0.5, 0.5]);
+  assert.equal(cycles[2].usage.unpriced_token_share, round4(1 / 26));
+  assert.equal(cycles[4].usage.unpriced_event_share, 0.25);
+  assert.ok(cycles[5].usage.unpriced_token_share! < 0.001);
+  assert.deepEqual(cycles.map(cycle => cycle.excluded_reason), ['unpriced_usage', null, null, 'unpriced_usage', 'unpriced_usage', null]);
+  assert.deepEqual(summary.excluded, { unpriced_usage: 3 });
+  assert.equal(summary.unpriced_cycles, 3);
+  assert.deepEqual([report.observations.max_unpriced_token_share, report.observations.max_unpriced_event_share], [0.05, 0.25]);
+});
+
+test('plan yield judges the declared plan of a window that ended early over the span its readings cover', () => {
+  const later = iso(cycleStart + 60 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10),
+    yieldRow(60, 60, 0, { resets_at: later }), yieldRow(61, 61, 10, { resets_at: later, end_reason: null })];
+  const prices: PlanPriceConfig = { path: null, present: true, valid: true, errors: [], periods: [
+    { provider: 'claude', plan: 'Fixture Low', monthly_usd: 52, effective_from: '2026-11-01T00:00:00.000Z', effective_to: iso(cycleStart + 50 * hour) },
+    { provider: 'claude', plan: 'Fixture High', monthly_usd: 104, effective_from: iso(cycleStart + 50 * hour), effective_to: null },
+  ] };
+  const [replaced, current] = cyclesOf(planYield(rows, [spend(1.5, 6), spend(60.5, 12)], { prices }));
+  assert.equal(replaced.ended, 'superseded');
+  assert.deepEqual([replaced.plan, replaced.plan_state], ['Fixture Low', 'single'],
+    'a declared change after its last reading does not make it straddle');
+  assert.deepEqual(replaced.price, { monthly_usd: 52, weekly_usd: 12, multiple: 5, multiple_floor: 5 });
+  assert.deepEqual([current.ended, current.plan, current.plan_state], ['reset', 'Fixture High', 'single']);
+  const straddling = cyclesOf(planYield(rows.slice(0, 2), [spend(1.5, 6)], { prices }));
+  assert.equal(straddling[0].plan_state, 'straddles_plan_change', 'a window that ran to its reset is judged over its nominal span');
+});
+
+test('plan yield counts a declared plan change at the final reading of a window that ended early', () => {
+  const later = iso(cycleStart + 60 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10),
+    yieldRow(60, 60, 0, { resets_at: later }), yieldRow(61, 61, 10, { resets_at: later, end_reason: null })];
+  const prices: PlanPriceConfig = { path: null, present: true, valid: true, errors: [], periods: [
+    { provider: 'claude', plan: 'Fixture Low', monthly_usd: 52, effective_from: '2026-11-01T00:00:00.000Z', effective_to: iso(cycleStart + 2 * hour) },
+    { provider: 'claude', plan: 'Fixture High', monthly_usd: 104, effective_from: iso(cycleStart + 2 * hour), effective_to: null },
+  ] };
+  const [replaced] = cyclesOf(planYield(rows, [spend(1.5, 6), spend(60.5, 12)], { prices }));
+  assert.equal(replaced.ended, 'superseded');
+  assert.deepEqual([replaced.plan_state, replaced.price], ['straddles_plan_change', null],
+    'the span its readings cover includes the last reading');
+});
+
+test('plan yield ends a window at its replacement even when a stale reading repeats the old reset afterwards', () => {
+  const later = iso(cycleStart + 48 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10),
+    yieldRow(48, 48, 0, { resets_at: later }), yieldRow(49, 49, 5, { resets_at: later }),
+    yieldRow(50, 50, 10, { source: 'fixture-stale' }), yieldRow(50.1, 50.1, 25, { source: 'fixture-stale', end_reason: null })];
+  const usage = [spend(1.5, 5), spend(48.5, 5), spend(50.05, 5)];
+  const [replaced, current] = cyclesOf(planYield(rows, usage, {}, cycleStart + 72 * hour));
+  assert.deepEqual([replaced.open, replaced.ended, replaced.ended_at], [false, 'superseded', iso(cycleStart + 48 * hour)],
+    'a stale repeat of the old reset does not reopen the window');
+  assert.equal(replaced.movement_points, 10, 'readings after the end add no movement');
+  assert.equal(replaced.usage.api_usd, 5, 'nor usage');
+  assert.deepEqual(replaced.sources, ['fixture-a']);
+  assert.equal(current.open, true);
+});
+
+test('plan yield counts a window used elsewhere or unpriced even when an earlier reason excludes it', () => {
+  const second = iso(cycleStart + 2 * week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 20),
+    yieldRow(169, 169, 0, { resets_at: second, start_reason: 'gap' }), yieldRow(170, 170, 20, { resets_at: second, end_reason: null })];
+  const prices: PlanPriceConfig = { path: null, present: true, valid: true, errors: [], periods: [
+    { provider: 'claude', plan: 'Fixture Low', monthly_usd: 52, effective_from: '2026-11-01T00:00:00.000Z', effective_to: iso(cycleStart + 100 * hour) },
+    { provider: 'claude', plan: 'Fixture High', monthly_usd: 104, effective_from: iso(cycleStart + 100 * hour), effective_to: null },
+  ] };
+  const usage = [{ ...spend(169.5, 0, 'fixture-unpriced'), cost_missing: 1 }];
+  const report = planYield(rows, usage, { prices });
+  const straddle = report.measurements.summaries.find(summary => summary.plan_state === 'straddles_plan_change')!;
+  assert.equal(straddle.used_elsewhere_cycles, 1, 'a straddling window used elsewhere is still counted as used elsewhere');
+  assert.deepEqual(straddle.excluded, { straddles_plan_change: 1 });
+  const [straddling, unpriced] = cyclesOf(report);
+  assert.deepEqual([straddling.excluded_reason, straddling.used_elsewhere], ['straddles_plan_change', true]);
+  assert.deepEqual([unpriced.excluded_reason, unpriced.unpriced_usage], ['unpriced_usage', true]);
+});
+
+test('plan yield drops a stale reading of an ended window instead of letting it close the window that replaced it', () => {
+  const later = iso(cycleStart + 48 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }), yieldRow(2, 2, 10, { plan_type: 'Fixture Low' }),
+    yieldRow(48, 48, 0, { plan_type: 'Fixture High', resets_at: later }), yieldRow(49, 49, 5, { plan_type: 'Fixture High', resets_at: later }),
+    yieldRow(49.1, 49.1, 10, { plan_type: 'Fixture Low', source: 'fixture-stale' }),
+    yieldRow(49.2, 49.2, 20, { plan_type: 'Fixture High', resets_at: later, end_reason: null })];
+  const usage = [spend(1.5, 5), spend(48.5, 5), spend(49.15, 5)];
+  const [replaced, current] = cyclesOf(planYield(rows, usage, {}, cycleStart + 72 * hour));
+  assert.deepEqual([replaced.ended, replaced.plan], ['plan_changed', 'Fixture Low']);
+  assert.deepEqual([current.open, current.ended, current.plan], [true, null, 'Fixture High'],
+    'a stale reading of the old plan does not close its successor');
+  assert.equal(current.movement_points, 20, 'nor cut its later movement');
+  assert.equal(current.usage.api_usd, 10, 'or usage');
+});
+
+test('plan yield does not let a reading of a window that has not started end the current one', () => {
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 10),
+    yieldRow(3, 3, 0, { resets_at: iso(cycleStart + 3 * week) }),
+    yieldRow(4, 4, 20, { end_reason: null })];
+  const usage = [spend(1.5, 5), spend(3.5, 5)];
+  const [current] = cyclesOf(planYield(rows, usage, {}, cycleStart + 72 * hour));
+  assert.deepEqual([current.open, current.ended, current.resets_at], [true, null, iso(cycleStart + week)]);
+});
+
+test('plan yield judges a replaced window idle when its only positive reading is a stale one after it ended', () => {
+  const later = iso(cycleStart + 48 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(2, 2, 0),
+    yieldRow(48, 48, 0, { resets_at: later }), yieldRow(49, 49, 5, { resets_at: later }),
+    yieldRow(50, 50, 10, { source: 'fixture-stale', end_reason: null })];
+  const report = planYield(rows, [spend(48.5, 5)], {}, cycleStart + 72 * hour);
+  assert.deepEqual(cyclesOf(report).map(cycle => cycle.resets_at), [later], 'the replaced window is idle, not an excluded active window');
+  assert.equal(report.measurements.pools[0].idle_cycles, 1);
+});
+
+test('plan yield drops a stale reading of an ended window even after that window\'s nominal reset', () => {
+  const later = iso(cycleStart + 48 * hour + week);
+  const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }), yieldRow(2, 2, 10, { plan_type: 'Fixture Low' }),
+    yieldRow(48, 48, 0, { plan_type: 'Fixture Low', resets_at: later }), yieldRow(49, 49, 5, { plan_type: 'Fixture Low', resets_at: later }),
+    yieldRow(170, 170, 10, { plan_type: 'Fixture High', source: 'fixture-stale', end_reason: null })];
+  const [replaced] = cyclesOf(planYield(rows, [spend(1.5, 5), spend(48.5, 5)], {}, cycleStart + 200 * hour));
+  assert.deepEqual([replaced.ended, replaced.plan_state, replaced.plan], ['superseded', 'single', 'Fixture Low'],
+    'the stale reading\'s plan is no evidence about the window it repeats');
+  assert.deepEqual(replaced.sources, ['fixture-a']);
+});
+
+test('plan yield builds cycles from the windows its classification assigned, not from a second reset comparison', () => {
+  const reset = cycleStart + week;
+  const rows = [yieldRow(1, 1, 5, { plan_type: 'Fixture Low', start_reason: 'initial' }),
+    yieldRow(1.1, 1.1, 15, { plan_type: 'Fixture Low', resets_at: iso(reset + 50_000) }),
+    yieldRow(3, 3, 0, { plan_type: 'Fixture High', resets_at: iso(reset + 100_000), start_reason: 'gap' }),
+    yieldRow(4, 4, 20, { plan_type: 'Fixture High', resets_at: iso(reset + 100_000), end_reason: null })];
+  const usage = [spend(1.05, 5), spend(3.5, 5)];
+  const cycles = cyclesOf(planYield(rows, usage, {}, cycleStart + 72 * hour));
+  assert.deepEqual(cycles.map(cycle => [cycle.plan, cycle.plan_state, cycle.ended, cycle.open, cycle.movement_points]),
+    [['Fixture Low', 'single', 'plan_changed', false, 10], ['Fixture High', 'single', null, true, 20]]);
+});
+
+test('plan yield drops a reading taken after its window reset, before any successor was seen', () => {
+  const rows = [yieldRow(1, 1, 0, { plan_type: 'Fixture Low', start_reason: 'initial' }), yieldRow(2, 2, 10, { plan_type: 'Fixture Low' }),
+    yieldRow(170, 170, 10, { plan_type: 'Fixture High', source: 'fixture-stale', end_reason: null })];
+  const [ended] = cyclesOf(planYield(rows, [spend(1.5, 5)], {}, cycleStart + 200 * hour));
+  assert.deepEqual([ended.ended, ended.plan_state, ended.plan, ended.sources], ['reset', 'single', 'Fixture Low', ['fixture-a']]);
+});
+
+test('plan yield never links two readings across a stale stretch longer than the handoff gap', () => {
+  const minute = hour / 60;
+  const stale = iso(cycleStart + week - 2 * hour);
+  const rows = [yieldRow(1, 1, 0, { start_reason: 'initial' }), yieldRow(1 + 5 / 60, 1 + 5 / 60, 10),
+    yieldRow(1 + 10 / 60, 1 + 10 / 60, 10, { resets_at: stale }), yieldRow(1 + 20 / 60, 1 + 20 / 60, 10, { resets_at: stale }),
+    yieldRow(1 + 30 / 60, 1 + 30 / 60, 10, { resets_at: stale }), yieldRow(1 + 40 / 60, 1 + 40 / 60, 30, { end_reason: null })];
+  const usage = [spend(1 + 2 / 60, 5), spend(1 + 20 / 60, 7)];
+  const [cycle] = cyclesOf(planYield(rows, usage, {}, cycleStart + 2 * hour + 30 * minute));
+  assert.equal(cycle.movement_points, 10, 'the rise across the 35-minute stretch of stale readings is not movement');
+  assert.equal(cycle.usage.api_usd, 5, 'nor is the usage inside it');
+  assert.equal(cycle.runs, 2);
+});
+
+test('plan yield keeps a reading taken within the tolerance before its window starts in the run', () => {
+  const minute = hour / 60;
+  const rows = [yieldRow(-0.5 / 60, -0.5 / 60, 0, { start_reason: 'initial' }), yieldRow(5 / 60, 5 / 60, 10),
+    yieldRow(10 / 60, 10 / 60, 15, { end_reason: null })];
+  const usage = [spend(2 / 60, 5), spend(7 / 60, 5)];
+  const [cycle] = cyclesOf(planYield(rows, usage, {}, cycleStart + 20 * minute));
+  assert.equal(cycle.movement_points, 15);
+  assert.equal(cycle.usage.api_usd, 10, 'usage before the second reading is inside the run');
+  assert.equal(cycle.unexplained_points, 0);
+});
+
+test('plan yield cuts movement at a window\'s reset even when a reading reports that reset a little later', () => {
+  const reset = cycleStart + week;
+  const minute = hour / 60;
+  const rows = [yieldRow(week / hour - 20 / 60, week / hour - 20 / 60, 40, { start_reason: 'initial' }),
+    yieldRow(week / hour - 10 / 60, week / hour - 10 / 60, 50),
+    yieldRow(week / hour + 20 / 3600, week / hour + 20 / 3600, 60, { source: 'fixture-b', resets_at: iso(reset + 40_000), end_reason: null })];
+  const usage = [spend(week / hour - 15 / 60, 5)];
+  const cycles = cyclesOf(planYield(rows, usage, {}, reset + 30 * minute));
+  assert.equal(cycles.length, 1);
+  assert.deepEqual([cycles[0].ended, cycles[0].ended_at, cycles[0].movement_points], ['reset', iso(reset), 10],
+    'a rise reported after the reset the usage join stops at is not movement');
 });

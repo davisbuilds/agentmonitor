@@ -348,7 +348,7 @@ test('probes report observations a wrong answer would contradict', { timeout: 24
       const event = writer.prepare(`INSERT INTO events (session_id, agent_type, event_type, model, cost_usd, tokens_in, tokens_out, client_timestamp, created_at, source)
         VALUES ('plan-yield-fixture', 'codex', 'llm_response', ?, ?, 100, 10, ?, ?, 'import')`);
       event.run('fixture-model-a', 6, '2026-11-24T00:30:00.000Z', '2026-11-24 00:30:00');
-      event.run('fixture-model-b', 18, '2026-11-24T01:30:00.000Z', '2026-11-24 01:30:00');
+      event.run('fixture-model-b', 18, '2026-11-24T01:08:00.000Z', '2026-11-24 01:08:00');
       event.run('fixture-model-b', 50, '2026-11-24T05:00:00.000Z', '2026-11-24 05:00:00');
       writer.close();
       const prices = path.join(dir, 'plan-prices.json');

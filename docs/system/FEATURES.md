@@ -591,15 +591,22 @@ Monitor's today and 30-day figures.
 
 Plan value, at the foot of the page, shows what each subscription quota window
 yielded: this machine's usage in the window at API rates, per 100% of the
-provider's own quota meter, per provider, pool and plan. Every median carries its
-range and the number of windows behind it, beside the windows counted of those
-seen, the observed fraction and the unexplained share: meter movement with no
-local usage at the time, from other machines, cloud tasks or chat apps, which
-makes the figures lower estimates. "Local only" divides by explained movement
-instead. Each row opens its windows; open windows and plan changes are marked,
-and a window that straddles a plan change is listed but not counted. With a
-[plan price file](plan-prices.md) it adds the multiple of the weekly plan price
-for 7-day windows; without one, the section says how to add it. It reads only
+provider's quota meter movement that this machine's usage explains, per
+provider, pool and plan. Every median carries its range and the number of
+windows behind it. Beside it: the windows counted of those seen, the multiple
+of the weekly plan price, the windows used elsewhere (more than half their
+movement had no local usage at the time, so other machines, cloud tasks or
+chat apps used them; they are counted apart, not as low yields) with the
+unexplained share of all movement, a floor that divides by all movement, and
+the observed fraction. Each row opens its windows. A window is open only while
+it is its pool's current window; one that a new window or a plan change
+replaced before its reset says so and is dated to when that was seen; later
+readings that still report it (an idle status line) are dropped. A window
+that straddles a plan change, or whose usage is materially unpriced (its
+stored cost is missing; a cost reported as zero is a price), is listed but
+not counted. With a [plan price file](plan-prices.md) it adds the multiple
+of the weekly plan price for 7-day windows; without one, the section says how
+to add it. It reads only
 the date range, never the project, agent or model filters, because quota is
 account-wide. Each provider is treated as one account unless two accounts are
 observed for it, and then it is left out with the reason shown; the section
