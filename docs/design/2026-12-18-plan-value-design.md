@@ -319,6 +319,10 @@ is bounded to the requested days plus an eight-day lead on each side.
 - A window that ended early is dated to the first reading of its successor, so
   a collection gap before that reading lengthens it and lowers its observed
   fraction rather than hiding the gap.
+- Order decides which of two disagreeing resets is real. A reset earlier than
+  the current window's is dropped as stale; a reset later by more than the
+  tolerance is read as a successor and ends the current window. A collector
+  that reports a wrong later reset would therefore end a window early.
 - Status line readings can be stale: an idle session keeps reporting the value
   of its last response, so a status line source can alternate between stale
   values while the provider poll climbs. Movement counts only rises in the
