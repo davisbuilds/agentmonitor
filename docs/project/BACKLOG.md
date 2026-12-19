@@ -489,7 +489,11 @@ credential fields.
      resuming and keeps its first copy, which predates the writes made since.
 - **Why or evidence**: traced while fixing the leftover-copy and
   schema-overwrite cases, 2026-12-14. Both need back-to-back upgrades or
-  non-default settings; neither was observed on a real store.
+  non-default settings; neither was observed on a real store. On 2026-12-17,
+  #445 and #447 raised the Antigravity watcher version (to 4, then 5) and merged
+  31 minutes apart, and a multi-GB store was upgraded for each in turn. Whether
+  the second upgrade started during the first sweep was not recorded.
+  OPERATIONS.md now says to upgrade once, after the last such change.
 - **Decision needed**: whether to record the copy's purpose (the schema or
   parser targets it protects, and the copy's size and mtime) in a sidecar file
   beside `rollback.db` or in a table, which needs a schema version. Either
