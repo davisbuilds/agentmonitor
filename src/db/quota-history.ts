@@ -104,9 +104,17 @@ export function normalizeQuotaBuckets(input: ProviderQuotaSnapshotInput, observe
   });
 }
 
+// WHY: The rate-limit headers are the Claude poll's fallback, not a second collector; when the
+// poll fails, the reading it produced last must go stale whichever method produced it.
+const CLAUDE_POLL_SOURCES = new Set(['claude-oauth-usage', 'claude-ratelimit-headers']);
+
+export function quotaCollector(source: string): string {
+  return CLAUDE_POLL_SOURCES.has(source) ? 'claude-poll' : source;
+}
+
 function continuityLimit(source: string | null): number {
   if (source === 'codex-app-server') return 3 * config.quotas.codexPollIntervalMs;
-  if (source === 'claude-oauth-usage') return 3 * config.quotas.claudePollIntervalMs;
+  if (CLAUDE_POLL_SOURCES.has(source ?? '')) return 3 * config.quotas.claudePollIntervalMs;
   if (source === 'antigravity-cli-usage') return 3 * config.quotas.antigravityPollIntervalMs;
   return 15 * 60_000;
 }
@@ -135,7 +143,8 @@ export function readProviderQuotaBuckets(db: Database.Database, provider: Provid
 }
 
 const ANTIGRAVITY_COMPANION_SOURCES = new Set(['antigravity-statusline', 'antigravity-cli-usage']);
-const CLAUDE_COMPANION_SOURCES = new Set(['claude-oauth-usage', 'claude-statusline']);
+const CLAUDE_COMPANION_SOURCES = new Set(['claude-oauth-usage', 'claude-ratelimit-headers', 'claude-statusline']);
+const CLAUDE_PLANLESS_SOURCES = new Set(['claude-ratelimit-headers', 'claude-statusline']);
 const COMPANION_IDENTITY_CARRY_MS = 24 * 60 * 60_000;
 
 function readCollectionState(db: Database.Database, provider: ProviderName): CollectionState | undefined {
@@ -169,7 +178,7 @@ function resolveIdentityCarry(
   if (input.provider === 'claude') {
     if (explicitPlan !== null) return { account: explicitAccount, plan: explicitPlan, identityObservedAt: observedAt };
     const fallbackPlan = boundedText(input.fallback_plan_type, 128);
-    const anchor = (input.source === 'claude-statusline' || fallbackPlan !== null) && previous?.plan_type
+    const anchor = (CLAUDE_PLANLESS_SOURCES.has(input.source ?? '') || fallbackPlan !== null) && previous?.plan_type
       && CLAUDE_COMPANION_SOURCES.has(previous.source ?? '') ? carryAnchor(previous, observedAt) : null;
     if (anchor && previous) return { account: explicitAccount, plan: previous.plan_type, identityObservedAt: anchor };
     return fallbackPlan !== null
@@ -227,7 +236,9 @@ export function recordQuotaObservation(
     && !!previous
     && ANTIGRAVITY_COMPANION_SOURCES.has(previous.source ?? '')
     && ANTIGRAVITY_COMPANION_SOURCES.has(inputSource ?? '');
-  const contextChanged = !!previous && ((!sameAntigravityCompanion && previous.source !== inputSource)
+  const sourceChanged = status === 'available' ? previous?.source !== inputSource
+    : quotaCollector(previous?.source ?? '') !== quotaCollector(inputSource ?? '');
+  const contextChanged = !!previous && ((!sameAntigravityCompanion && sourceChanged)
     || previous.source_version !== sourceVersion
     || previous.account_key !== account || previous.plan_type !== plan);
   const gap = previous ? Date.parse(observedAt) - Date.parse(previous.observed_at) : 0;

@@ -7,7 +7,7 @@ import type { LiveProjectionUpdate } from '../harnesses/types.js';
 import { eventSpeedExpr } from './event-speed.js';
 import { pricingRegistry, type UsageSpeed } from '../pricing/index.js';
 import {
-  canPreserveQuotaReading, normalizeQuotaBuckets, normalizeQuotaReset, readProviderQuotaBuckets, recordQuotaObservation,
+  canPreserveQuotaReading, normalizeQuotaBuckets, normalizeQuotaReset, quotaCollector, readProviderQuotaBuckets, recordQuotaObservation,
   resolveProviderQuotaPlanType, type ProviderQuotaBucket, type ProviderQuotaBucketInput,
 } from './quota-history.js';
 import { sanitizeProviderQuotaRawPayload } from '../provider-quotas/raw-payload.js';
@@ -1253,7 +1253,7 @@ function writeProviderQuotaSnapshot(
   // failure of one says nothing about a reading the other produced, so it must not stale that
   // reading or end its history.
   if (lastGood && previous?.status === 'available' && previous.source && input.source
-    && input.source !== previous.source) {
+    && quotaCollector(input.source) !== quotaCollector(previous.source)) {
     db.prepare('UPDATE provider_quotas SET updated_at = ?, error_message = ?, raw_payload = ? WHERE provider = ?')
       .run(updatedAt, input.error_message ?? defaults.error_message,
         sanitizeProviderQuotaRawPayload(input.provider, lastGood.raw_payload), input.provider);
@@ -1338,6 +1338,7 @@ const PUSH_QUOTA_FRESHNESS_MS = 60 * 60_000;
 const POLLED_QUOTA_FRESHNESS_MS = new Map([
   ['codex-app-server', 3 * config.quotas.codexPollIntervalMs],
   ['claude-oauth-usage', 3 * config.quotas.claudePollIntervalMs],
+  ['claude-ratelimit-headers', 3 * config.quotas.claudePollIntervalMs],
   ['antigravity-cli-usage', 3 * config.quotas.antigravityPollIntervalMs],
 ]);
 
