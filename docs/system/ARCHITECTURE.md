@@ -141,7 +141,8 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   the one that produced an available reading records only its error and
   attempt time, leaving that reading's status, source and history intact. On
   macOS, Claude reads its existing Keychain credential for Anthropic's usage
-  endpoint. Antigravity invokes the bounded native `agy usage --json` command,
+  endpoint and, when that yields no reading and a token file is configured,
+  the rate-limit headers of one minimal inference request. Antigravity invokes the bounded native `agy usage --json` command,
   preserving separate model pools without persisting the broad response wrapper.
   Polling and statusline bridges share timestamp ordering. Quota reads
   compute `stale` from refresh status, reported window resets and observation

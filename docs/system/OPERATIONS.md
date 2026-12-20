@@ -142,7 +142,41 @@ or Enterprise). A failed or malformed profile response does not fail the poll.
 
 Set `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` to opt out, or set
 `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` to change the interval. Polling is
-off on other platforms. The [Claude statusline bridge](../../hooks/claude-code/README.md#claude-statusline-quota-bridge)
+off on other platforms.
+
+#### Claude token file fallback
+
+The Keychain sign-in expires and must be renewed by signing in to Claude Code
+again. A long-lived token from `claude setup-token` does not expire that way, but
+Anthropic refuses it on the usage and profile endpoints. Set
+`AGENTMONITOR_CLAUDE_SIGNIN_FILE` to a file holding that token, and a poll whose
+Keychain path yields no reading reads quota from the rate-limit headers of one
+inference request instead. The fallback runs only when the Keychain credential
+is missing, expired, or unreadable, or when the usage endpoint answers with a
+non-success status. A healthy Keychain poll, a network failure, or a malformed
+usage response never triggers it. Without the setting, polling behaves as
+before.
+
+The file is read as data at each poll and never sourced, so replacing the token
+needs no restart. It may hold blank lines and `#` comment lines plus exactly one
+`CLAUDE_CODE_OAUTH_TOKEN=<token>` line: no `export`, quotes, or whitespace in the
+value, no other keys, and no duplicates. AgentMonitor refuses a file that is not
+a regular file or grants any group or other permission (use `chmod 600`). A
+refused file records a sanitized error and sends no request.
+
+The request is `POST https://api.anthropic.com/v1/messages` to
+`claude-haiku-5-5` with `max_tokens: 1`, so each fallback poll spends a small
+amount of real plan quota. It refuses redirects and times out after ten
+seconds. AgentMonitor discards the response body and reads only
+`anthropic-ratelimit-unified-5h-utilization` and `-7d-utilization` (fractions,
+stored as percentages) with their `-reset` times (Unix seconds). A `429` at the
+limit still carries them and counts as a reading. These headers are
+undocumented and can change without notice; a response without them records an
+error. The token-count endpoint returns no such headers. Readings record source
+`claude-ratelimit-headers` and no plan of their own, so they carry the plan the
+poll last observed, as statusline readings do ([Quota history](#quota-history)).
+`amon service install` records the path, not the token, in the service
+definition. The [Claude statusline bridge](../../hooks/claude-code/README.md#claude-statusline-quota-bridge)
 can supply readings on any platform. A failed poll retains the last good reading
 as stale and interrupts its history interval. A slow poll cannot replace a newer
 pushed reading.
@@ -194,7 +228,15 @@ plan takes over, and while it keeps failing, changes to the stored plan reach
 history up to 24 hours late. `claude-statusline` pushes carry the plan the poll
 last observed for up to 24 hours, so Claude history no longer alternates
 between a plan and none; a change of Claude source still starts a separate
-interval. Claude history written before plan recording has no plan and is not
+interval. `claude-ratelimit-headers` readings from the
+[token file fallback](#claude-token-file-fallback) carry the plan the same way,
+falling back to the stored sign-in's plan when the Keychain item was readable.
+Both poll methods are one collector: when a poll fails, the reading the poll
+produced last goes stale and its interval ends with `failure`, whichever method
+produced it, and an error snapshot's `source` names the method that failed
+last. Switching between the two methods starts a separate interval, because
+the header fractions are rounded differently from the usage endpoint's
+percentages. Claude history written before plan recording has no plan and is not
 backfilled. No credentials or broad native response envelopes are stored. Legacy
 `provider_quotas` windows and `provider_quota_samples` remain supported; future
 legacy samples also preserve all changes and collection gaps. Existing history
@@ -362,7 +404,7 @@ instead. Common controls include:
 | Event/SSE limits | `AGENTMONITOR_MAX_PAYLOAD_KB`, `AGENTMONITOR_SESSION_TIMEOUT`, `AGENTMONITOR_STATS_INTERVAL`, `AGENTMONITOR_MAX_SSE_CLIENTS`, `AGENTMONITOR_SSE_HEARTBEAT_MS` |
 | Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_ANTIGRAVITY_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
-| Provider quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS`, `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED` (default true on macOS) |
+| Provider quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS`, `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED` (default true on macOS), `AGENTMONITOR_CLAUDE_SIGNIN_FILE` (no default; [token file fallback](#claude-token-file-fallback)) |
 | Antigravity quotas | `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED` (default true), `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_ANTIGRAVITY_COMMAND` (default `agy`) |
 | Hook spool | `AGENTMONITOR_HOOK_SPOOL_DIR` (default `~/.local/state/agentmonitor/hook-spool`; set it for the hooks and the server alike) |
 | Git activity | `AGENTMONITOR_GIT_POLL_INTERVAL_MS` (default 10 minutes; `0` turns it off), `AGENTMONITOR_GITHUB_LOOKUPS` (default off; `1` asks GitHub, through `gh`, whether sessions' pull requests merged, and for the size and commits of the pull requests you merged), `AGENTMONITOR_GIT_AUTHOR_EMAILS` (comma-separated author emails for My work), `AGENTMONITOR_GIT_EXCLUDE_DIRS` (path list of local Git repository exclusions) |

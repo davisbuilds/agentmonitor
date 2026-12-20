@@ -46,7 +46,8 @@ amon hooks install claude --uninstall --force
 ## Claude Statusline Quota Bridge
 
 On macOS, AgentMonitor [polls Claude plan quota](../../docs/system/OPERATIONS.md#provider-quota-polling)
-using Claude Code's existing Keychain sign-in. The bridge is an optional fallback
+using Claude Code's existing Keychain sign-in, with an optional
+[token file fallback](../../docs/system/OPERATIONS.md#claude-token-file-fallback). The bridge is an optional fallback
 for the same 5-hour and 7-day windows when polling is disabled or unavailable.
 It also supplies session cost totals for `amon costs check-claude-sessions`.
 
