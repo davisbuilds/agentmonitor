@@ -43,6 +43,31 @@ const samplePlans = () => getDb().prepare('SELECT plan_type FROM provider_quota_
 let requests: Array<{ url?: string; method?: string; beta?: string | string[]; contentType?: string; userAgent?: string; authenticated: boolean }>;
 let respond: (req: IncomingMessage, res: ServerResponse) => void;
 let respondProfile: (req: IncomingMessage, res: ServerResponse) => void;
+let respondProbe: (req: IncomingMessage, res: ServerResponse) => void;
+let probes: Array<{ method?: string; authorization?: string; headers: Record<string, string | string[] | undefined>; body: string }>;
+
+const setupToken = `sk-ant-oat01-fake-${randomUUID()}`;
+const tokenPath = path.join(tempDir, 'claude-token.env');
+const fiveHourResetSeconds = String(Date.parse(fiveHourReset) / 1000);
+const sevenDayResetSeconds = String(Date.parse(sevenDayReset) / 1000);
+const rateLimitHeaders = (overrides: Record<string, string | null> = {}) => Object.fromEntries(Object.entries({
+  'anthropic-ratelimit-unified-status': 'allowed',
+  'anthropic-ratelimit-unified-5h-status': 'allowed',
+  'anthropic-ratelimit-unified-5h-utilization': '0.1',
+  'anthropic-ratelimit-unified-5h-reset': fiveHourResetSeconds,
+  'anthropic-ratelimit-unified-7d-status': 'allowed',
+  'anthropic-ratelimit-unified-7d-utilization': '0.71',
+  'anthropic-ratelimit-unified-7d-reset': sevenDayResetSeconds,
+  'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+  ...overrides,
+}).filter((entry): entry is [string, string] => entry[1] !== null));
+
+function writeTokenFile(content: string, mode = 0o600) {
+  fs.rmSync(tokenPath, { recursive: true, force: true });
+  fs.writeFileSync(tokenPath, content, { mode });
+  fs.chmodSync(tokenPath, mode);
+  return tokenPath;
+}
 const usageRequests = () => requests.filter(request => request.url === '/api/oauth/usage');
 
 function profile(organization: unknown, extra: Record<string, unknown> = {}) {
@@ -50,6 +75,16 @@ function profile(organization: unknown, extra: Record<string, unknown> = {}) {
 }
 
 const usageServer = createServer((req, res) => {
+  if (req.url === '/v1/messages') {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const { authorization, ...headers } = req.headers;
+      probes.push({ method: req.method, authorization, headers, body: Buffer.concat(chunks).toString('utf8') });
+      respondProbe(req, res);
+    });
+    return;
+  }
   requests.push({
     url: req.url,
     method: req.method,
@@ -71,12 +106,13 @@ function url(server: Server) {
 
 let lastPoll = '';
 
-async function poll(timeoutMs?: number) {
+async function poll(timeoutMs?: number, signInFile?: string) {
   const started = performance.now();
   const sent = requests.length;
-  await pollClaudeQuotaSnapshot({ securityPath, baseUrl: url(usageServer), timeoutMs });
-  lastPoll = `last poll took ${Math.round(performance.now() - started)} ms, sent ${requests.length - sent} usage request(s), `
-    + `error_message ${JSON.stringify(claude().error_message)}`;
+  const probed = probes.length;
+  await pollClaudeQuotaSnapshot({ securityPath, baseUrl: url(usageServer), timeoutMs, signInFile });
+  lastPoll = `last poll took ${Math.round(performance.now() - started)} ms, sent ${requests.length - sent} usage request(s) `
+    + `and ${probes.length - probed} probe(s), error_message ${JSON.stringify(claude().error_message)}`;
 }
 
 async function postStatusline() {
@@ -112,8 +148,11 @@ beforeEach(() => {
   delete process.env.TEST_CLAUDE_KEYCHAIN_FAILURE;
   credentials(Date.now() + 60_000);
   requests = [];
+  probes = [];
   respond = (_, res) => res.end(JSON.stringify(usage));
   respondProfile = (_, res) => res.writeHead(404).end();
+  respondProbe = (_, res) => res.writeHead(200, rateLimitHeaders()).end(JSON.stringify({ content: [{ text: setupToken }] }));
+  fs.rmSync(tokenPath, { recursive: true, force: true });
 });
 
 after(async () => {
@@ -451,4 +490,216 @@ test('the bearer token is absent from process output and every SQLite file', asy
   assertNoMarkerInDatabaseFiles();
   assert.equal(containsMarker(Buffer.from(JSON.stringify(getProviderQuotas()))), false, 'credential in snapshot');
   assert.equal(containsMarker(Buffer.from(output.join(''))), false, 'credential in stdout or stderr');
+});
+
+const headerPrimary = { used_percent: 10, remaining_percent: 90, resets_at: fiveHourReset, window_minutes: 300 };
+const headerSecondary = { used_percent: 71, remaining_percent: 29, resets_at: sevenDayReset, window_minutes: 10080 };
+
+test('without a Keychain sign-in, a configured token file reads quota from one minimal inference probe', async () => {
+  credentials(Date.now() - 1);
+  await poll(undefined, writeTokenFile(`# setup token\n\nCLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`));
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.equal(claude().source, 'claude-ratelimit-headers');
+  assert.equal(claude().error_message, null);
+  assert.equal(claude().stale, false);
+  assert.equal(claude().plan_type, null);
+  assert.deepEqual(claude().primary, headerPrimary);
+  assert.deepEqual(claude().secondary, headerSecondary);
+  assert.equal(requests.length, 0);
+  assert.equal(probes.length, 1, lastPoll);
+  const [probe] = probes;
+  assert.equal(probe.method, 'POST');
+  assert.equal(probe.authorization, `Bearer ${setupToken}`);
+  assert.equal(probe.headers['anthropic-beta'], 'oauth-2025-04-20');
+  assert.equal(probe.headers['anthropic-version'], '2023-06-01');
+  assert.equal(probe.headers['content-type'], 'application/json');
+  assert.match(String(probe.headers['user-agent']), /^claude-code\//);
+  assert.deepEqual(JSON.parse(probe.body), {
+    model: 'claude-haiku-5-5',
+    max_tokens: 1,
+    system: "You are Claude Code, Anthropic's official CLI for Claude.",
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+
+  process.env.TEST_CLAUDE_KEYCHAIN_FAILURE = '1';
+  respondProbe = (_, res) => res.writeHead(200, rateLimitHeaders({ 'anthropic-ratelimit-unified-5h-utilization': '0.25' })).end();
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.equal(claude().primary?.used_percent, 25);
+  assert.equal(probes.length, 2);
+});
+
+test('a working Keychain sign-in never spends the probe, even with a token file configured', async () => {
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`);
+  await poll(undefined, tokenPath);
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.equal(claude().source, 'claude-oauth-usage');
+  assert.equal(probes.length, 0);
+  assert.equal(usageRequests().length, 2);
+});
+
+test('without a token file a failed Keychain read records its error and sends nothing else', async () => {
+  credentials(Date.now() - 1);
+  await poll();
+  respond = (_, res) => res.writeHead(401).end();
+  credentials(Date.now() + 60_000);
+  await poll();
+  assert.equal(probes.length, 0);
+  assert.equal(claude().status, 'error');
+  assert.equal(claude().source, 'claude-oauth-usage');
+  assert.equal(claude().error_message, 'Claude quota request failed.');
+});
+
+test('a refused usage request falls back to the probe and keeps the plan the poll last observed', async () => {
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`);
+  profile({ organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' });
+  await poll(undefined, tokenPath);
+  assert.equal(claude().plan_type, 'max_20x');
+
+  respond = (_, res) => res.writeHead(401).end();
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.equal(claude().source, 'claude-ratelimit-headers');
+  assert.equal(claude().plan_type, 'max_20x');
+  assert.deepEqual(claude().primary, headerPrimary);
+  assert.equal(probes.length, 1);
+  await postStatusline();
+  assert.equal(claude().plan_type, 'max_20x');
+  assert.deepEqual(historyPlans().map(row => [row.source, row.plan_type, row.start_reason]), [
+    ['claude-oauth-usage', 'max_20x', 'initial'],
+    ['claude-ratelimit-headers', 'max_20x', 'context_changed'],
+    ['claude-statusline', 'max_20x', 'context_changed'],
+  ]);
+
+  await tick();
+  forgetRecordedPlan();
+  await poll(undefined, tokenPath);
+  assert.equal(claude().plan_type, 'max', 'the stored sign-in names the plan when none was recorded');
+  forgetRecordedPlan();
+  credentials(Date.now() - 1);
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.equal(claude().plan_type, null);
+});
+
+test('a token file that is not private, not a file or not exactly one token record is refused without a request', async () => {
+  credentials(Date.now() - 1);
+  const record = `CLAUDE_CODE_OAUTH_TOKEN=${setupToken}`;
+  const cases: Array<[string, () => string]> = [
+    ['mode 0644', () => writeTokenFile(`${record}\n`, 0o644)],
+    ['mode 0640', () => writeTokenFile(`${record}\n`, 0o640)],
+    ['mode 0602', () => writeTokenFile(`${record}\n`, 0o602)],
+    ['directory', () => { fs.rmSync(tokenPath, { force: true }); fs.mkdirSync(tokenPath, { mode: 0o700 }); return tokenPath; }],
+    ['missing', () => path.join(tempDir, 'absent.env')],
+    ['unknown key', () => writeTokenFile(`${record}\nOTHER=${setupToken}\n`)],
+    ['only an unknown key', () => writeTokenFile(`ANTHROPIC_API_KEY=${setupToken}\n`)],
+    ['duplicate', () => writeTokenFile(`${record}\n${record}\n`)],
+    ['empty value', () => writeTokenFile('CLAUDE_CODE_OAUTH_TOKEN=\n')],
+    ['double quotes', () => writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN="${setupToken}"\n`)],
+    ['single quotes', () => writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN='${setupToken}'\n`)],
+    ['inner whitespace', () => writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken} x\n`)],
+    ['trailing whitespace', () => writeTokenFile(`${record} \n`)],
+    ['export prefix', () => writeTokenFile(`export ${record}\n`)],
+    ['no record', () => writeTokenFile('# nothing here\n\n')],
+    ['shell expansion', () => writeTokenFile('CLAUDE_CODE_OAUTH_TOKEN=$(cat /etc/passwd)\n')],
+  ];
+  for (const [label, file] of cases) {
+    await poll(undefined, file());
+    assert.equal(claude().status, 'error', `${label}: ${lastPoll}`);
+    assert.equal(claude().source, 'claude-ratelimit-headers', label);
+    assert.match(claude().error_message ?? '', /token file/, label);
+    assert.equal((claude().error_message ?? '').includes(setupToken), false, label);
+    assert.equal(probes.length, 0, label);
+  }
+});
+
+test('an at-limit 429 still carries the reading, and a response without usable headers is an error', async () => {
+  credentials(Date.now() - 1);
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`);
+  respondProbe = (_, res) => res.writeHead(429, rateLimitHeaders({
+    'anthropic-ratelimit-unified-status': 'rejected', 'anthropic-ratelimit-unified-5h-utilization': '1.04',
+  })).end('{"type":"error"}');
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.deepEqual(claude().primary, { ...headerPrimary, used_percent: 100, remaining_percent: 0 });
+
+  respondProbe = (_, res) => res.writeHead(200, rateLimitHeaders({
+    'anthropic-ratelimit-unified-5h-utilization': '-0.1', 'anthropic-ratelimit-unified-7d-reset': 'soon',
+  })).end();
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.equal(claude().primary, null);
+  assert.deepEqual(claude().secondary, { ...headerSecondary, resets_at: null });
+
+  const failures: Array<[string, (req: IncomingMessage, res: ServerResponse) => void, string]> = [
+    ['no headers', (_, res) => res.writeHead(200).end(), 'returned no rate-limit headers'],
+    ['malformed headers', (_, res) => res.writeHead(200, rateLimitHeaders({
+      'anthropic-ratelimit-unified-5h-utilization': 'abc', 'anthropic-ratelimit-unified-7d-utilization': '',
+    })).end(), 'returned no rate-limit headers'],
+    ['429 without headers', (_, res) => res.writeHead(429).end(), 'returned no rate-limit headers'],
+    ['HTTP 403 with headers', (_, res) => res.writeHead(403, rateLimitHeaders()).end(), 'probe failed'],
+    ['HTTP 500 with headers', (_, res) => res.writeHead(500, rateLimitHeaders()).end(), 'probe failed'],
+    ['redirect', (_, res) => res.writeHead(302, { ...rateLimitHeaders(), Location: `${url(usageServer)}/redirected` }).end(), 'Could not read'],
+    ['reset connection', (req, res) => { req.socket.destroy(); res.destroy(); }, 'Could not read'],
+  ];
+  for (const [label, failure, message] of failures) {
+    respondProbe = failure;
+    await poll(1_000, tokenPath);
+    assert.equal(claude().status, 'error', `${label}: ${lastPoll}`);
+    assert.equal(claude().source, 'claude-ratelimit-headers', label);
+    assert.ok(claude().error_message?.includes(message), `${label}: ${claude().error_message}`);
+  }
+  assert.equal(requests.some(request => request.url === '/redirected'), false);
+});
+
+test('a failed probe stales the reading the Keychain poll made last', async () => {
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`);
+  await poll(undefined, tokenPath);
+  const reading = claude();
+  credentials(Date.now() - 1);
+  respondProbe = (_, res) => res.writeHead(500).end();
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'error', lastPoll);
+  assert.equal(claude().stale, true);
+  assert.deepEqual(claude().primary, reading.primary);
+  assert.equal(claude().error_message,
+    'Claude subscription credentials are unavailable or expired. The token-file fallback also failed: Claude rate-limit probe failed.');
+});
+
+test('the setup token is absent from errors, snapshots, process output and every SQLite file', async (t) => {
+  const output: string[] = [];
+  for (const stream of [process.stdout, process.stderr]) {
+    const write = stream.write;
+    t.mock.method(stream, 'write', (...args: unknown[]) => {
+      output.push(String(args[0]));
+      return Reflect.apply(write, stream, args);
+    });
+  }
+  const containsToken = (bytes: Buffer) => bytes.includes(setupToken);
+  assert.equal(containsToken(Buffer.from(`Authorization: Bearer ${setupToken}`)), true);
+
+  credentials(Date.now() - 1);
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`);
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  respondProbe = (_, res) => res.writeHead(200, rateLimitHeaders({
+    'anthropic-ratelimit-unified-5h-utilization': setupToken, 'anthropic-ratelimit-unified-5h-reset': setupToken,
+    'anthropic-ratelimit-unified-representative-claim': setupToken,
+  })).end(setupToken);
+  await poll(undefined, tokenPath);
+  respondProbe = (_, res) => res.writeHead(401, { 'www-authenticate': setupToken }).end(setupToken);
+  await poll(undefined, tokenPath);
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN="${setupToken}"\n`);
+  await poll(undefined, tokenPath);
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`, 0o644);
+  await poll(undefined, tokenPath);
+
+  assert.equal(probes.length, 3);
+  const files = fs.readdirSync(tempDir).filter(name => name.startsWith(path.basename(dbPath)));
+  for (const file of files) {
+    assert.equal(containsToken(fs.readFileSync(path.join(tempDir, file))), false, `token in ${file}`);
+  }
+  assert.equal(containsToken(Buffer.from(JSON.stringify(getProviderQuotas()))), false, 'token in snapshot');
+  assert.equal(containsToken(Buffer.from(output.join(''))), false, 'token in stdout or stderr');
 });

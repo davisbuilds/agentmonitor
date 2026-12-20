@@ -25,7 +25,7 @@ function refreshCodexQuotaSnapshot(): Promise<void> {
 
 function refreshClaudeQuotaSnapshot(): void {
   if (claudeQuotaRefreshInFlight) return;
-  claudeQuotaRefreshInFlight = pollClaudeQuotaSnapshot().catch(() => {
+  claudeQuotaRefreshInFlight = pollClaudeQuotaSnapshot({ signInFile: config.quotas.claudeSignInFile }).catch(() => {
     console.error('Could not store the Claude quota reading.');
   }).finally(() => {
     claudeQuotaRefreshInFlight = null;

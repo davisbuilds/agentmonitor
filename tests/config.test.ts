@@ -91,6 +91,15 @@ test('Antigravity quota polling is enabled with a bounded cadence and explicit e
   assert.equal(custom.antigravityCommand, '/example/agy');
 });
 
+test('the Claude token file has no default and resolves like other path settings', () => {
+  assert.equal(createConfig({}, repoRoot).quotas.claudeSignInFile, null);
+  assert.equal(createConfig({ AGENTMONITOR_CLAUDE_SIGNIN_FILE: '  ' }, repoRoot).quotas.claudeSignInFile, null);
+  assert.equal(createConfig({ AGENTMONITOR_CLAUDE_SIGNIN_FILE: ' private/token.env ' }, repoRoot).quotas.claudeSignInFile,
+    path.join(repoRoot, 'private', 'token.env'));
+  assert.equal(createConfig({ AGENTMONITOR_CLAUDE_SIGNIN_FILE: '~/token.env' }, repoRoot).quotas.claudeSignInFile,
+    path.join(os.homedir(), 'token.env'));
+});
+
 test('createConfig parses sync exclude patterns', () => {
   const config = createConfig({
     AGENTMONITOR_SYNC_EXCLUDE_PATTERNS: ' vercel-plugin, nested/sessions , vercel-plugin ,, ',
