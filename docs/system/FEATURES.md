@@ -59,7 +59,9 @@ default using Claude Code's existing sign-in, and the popover shows the
 subscription plan Anthropic currently reports for that sign-in (for example
 `max_5x`). When that check fails, the plan last observed stays for up to 24
 hours before the plan stored with the sign-in, which can predate an upgrade,
-is used. The statusline
+is used. When that sign-in has expired, an optional
+[token file](OPERATIONS.md#claude-token-file-fallback) from `claude setup-token`
+supplies quota from one minimal inference request per poll instead. The statusline
 bridge supplies quota readings as a fallback on every platform; it reports no
 plan, so its readings show the plan the poll last read, for up to 24 hours.
 Antigravity polls native `agy usage --json` on CLI 1.5.22 or later and also

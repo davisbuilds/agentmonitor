@@ -167,11 +167,23 @@ describe('amon service (launchd)', () => {
     assert.equal(built.environment.AGENTMONITOR_GIT_EXCLUDE_DIRS, [path.join(root, 'reference'), path.join(home, 'mirrors')].join(path.delimiter));
   });
 
+  test('records the Claude sign-in file path in the installed plist, pinned like other paths', { skip: !onMac }, async () => {
+    const { host, entryScript, root, env, home, plistJson } = fixture();
+    const built = buildServiceSpec({
+      host, nodePath: 'node', entryScript, cwd: root, env: { ...env, AGENTMONITOR_CLAUDE_SIGNIN_FILE: '~/private/claude-token.env' },
+    });
+    assert.equal(built.environment.AGENTMONITOR_CLAUDE_SIGNIN_FILE, path.join(home, 'private', 'claude-token.env'));
+    assert.deepEqual(built.skippedSecrets, ['AGENTMONITOR_OPENAI_API_KEY', 'AGENTMONITOR_WAREHOUSE_DSN']);
+    await installService(host, built);
+    assert.equal((plistJson(built.plistPath).EnvironmentVariables as Record<string, string>).AGENTMONITOR_CLAUDE_SIGNIN_FILE,
+      path.join(home, 'private', 'claude-token.env'));
+  });
+
   test('knows every path setting the server reads', () => {
     const configSource = ['config.ts', 'history-roots.ts']
       .map(file => fs.readFileSync(path.join(import.meta.dirname, '..', 'src', file), 'utf8')).join('\n');
     const names = new Set([...configSource.matchAll(/env\.((?:AGENTMONITOR_[A-Z0-9_]+)|CODEX_HOME)\b/g)].map(m => m[1]!));
-    const pathNames = [...names].filter(name => /(_DIRS?|_PATH)$/.test(name) || name === 'CODEX_HOME');
+    const pathNames = [...names].filter(name => /(_DIRS?|_PATH|_FILE)$/.test(name) || name === 'CODEX_HOME');
     assert.ok(pathNames.length >= 5, `detector found ${pathNames.join(', ')}`);
     for (const name of pathNames) {
       assert.ok(PATH_SETTINGS.has(name) || PATH_LIST_SETTINGS.has(name), `${name} is a path the service would not pin`);

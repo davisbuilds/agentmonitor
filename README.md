@@ -215,7 +215,10 @@ Both installers target the URL resolved from your current environment (`--url` o
     period activity/usage summaries plus selected top-session titles and opening prompts.
   - **Claude quota** — on macOS, reads Claude Code's existing Keychain token to query
     Anthropic's usage endpoint about every 5 minutes
-    (`AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` disables it).
+    (`AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` disables it). If you set
+    `AGENTMONITOR_CLAUDE_SIGNIN_FILE` and that sign-in yields no reading, it sends
+    one minimal Haiku request (`max_tokens: 1`) with your `claude setup-token` token,
+    which spends a sliver of your plan quota on each such poll.
   - **Codex & Antigravity quota** — polls `codex app-server` (every minute) and
     `agy usage --json` (every 5 minutes) if those CLIs are installed
     (`AGENTMONITOR_CODEX_QUOTA_POLL_ENABLED=false` /
@@ -240,6 +243,7 @@ environment variables (it does **not** load `.env` automatically; pass
 | `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` | Comma-separated globs to skip during history sync |
 | `AGENTMONITOR_TIMEZONE` | Time zone for daily rollups (default: host local time) |
 | `AGENTMONITOR_INSIGHTS_PROVIDER` | `openai` (default), `anthropic`, or `gemini`, paired with its API key env var |
+| `AGENTMONITOR_CLAUDE_SIGNIN_FILE` | Path to a private (`0600`) file holding one `CLAUDE_CODE_OAUTH_TOKEN=<token>` line from `claude setup-token`, used for Claude quota when the Keychain sign-in yields no reading ([details](docs/system/OPERATIONS.md#claude-token-file-fallback)) |
 
 See [Operations](docs/system/OPERATIONS.md#common-configuration) for more and
 [`src/config.ts`](src/config.ts) for the complete list.

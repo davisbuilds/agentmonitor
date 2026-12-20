@@ -46,6 +46,8 @@ interface QuotaConfig {
   codexPollIntervalMs: number;
   claudePollIntervalMs: number;
   claudePollEnabled: boolean;
+  /** A private file holding one `CLAUDE_CODE_OAUTH_TOKEN=` record, read when the Keychain sign-in yields no reading. */
+  claudeSignInFile: string | null;
   antigravityPollIntervalMs: number;
   antigravityPollEnabled: boolean;
   antigravityCommand: string;
@@ -132,11 +134,13 @@ function resolveProjectsDir(env: EnvMap, cwd: string): string {
   return detectProjectsDir(cwd);
 }
 
-function parseQuotaConfig(env: EnvMap): QuotaConfig {
+function parseQuotaConfig(env: EnvMap, cwd: string): QuotaConfig {
+  const claudeSignInFile = env.AGENTMONITOR_CLAUDE_SIGNIN_FILE?.trim();
   return {
     codexPollIntervalMs: parseEnvInt(env.AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS, 60_000, 1_000),
     claudePollIntervalMs: parseEnvInt(env.AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS, 300_000, 1_000, 2_147_483_647),
     claudePollEnabled: parseEnvBool(env.AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED, true),
+    claudeSignInFile: claudeSignInFile ? path.resolve(cwd, expandTilde(claudeSignInFile)) : null,
     antigravityPollIntervalMs: parseEnvInt(env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS, 300_000, 1_000, 2_147_483_647),
     antigravityPollEnabled: parseEnvBool(env.AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED, true),
     antigravityCommand: env.AGENTMONITOR_ANTIGRAVITY_COMMAND?.trim() || 'agy',
@@ -278,7 +282,7 @@ export function createConfig(env: EnvMap = process.env, cwd: string = process.cw
       : path.join(os.homedir(), '.local', 'state', 'agentmonitor', 'hook-spool'),
     executionSpoolDir: env.AGENTMONITOR_EXECUTIONS_DIR
       ? path.resolve(cwd, expandTilde(env.AGENTMONITOR_EXECUTIONS_DIR)) : undefined,
-    quotas: parseQuotaConfig(env),
+    quotas: parseQuotaConfig(env, cwd),
     git: parseGitConfig(env, cwd),
     contextWindow: {
       codexDefault: parseEnvInt(env.AGENTMONITOR_CODEX_CONTEXT_WINDOW, 256_000, 1),

@@ -73,9 +73,11 @@ needs more than the TypeScript route and query definitions.
 A snapshot with windows is `stale` if the latest refresh failed, any window's
 reported reset time has passed, or `windows_observed_at` is older than the
 source's freshness limit. The limit is three configured poll intervals for
-`codex-app-server` (three minutes by default), `claude-oauth-usage`, and
-`antigravity-cli-usage` (15 minutes by default for each), and 60 minutes for
-statusline bridges and other sources. Native Claude and Antigravity polls use
+`codex-app-server` (three minutes by default), `claude-oauth-usage`,
+`claude-ratelimit-headers`, and `antigravity-cli-usage` (15 minutes by default
+for each), and 60 minutes for statusline bridges and other sources.
+`claude-ratelimit-headers` is the Claude poll's token file fallback; it and
+`claude-oauth-usage` are one collector. Native Claude and Antigravity polls use
 their start time: a poll finishing after a newer pushed reading cannot replace
 it. When the collector that produced the current reading fails, the snapshot
 retains the last good values and their observation time, sets `status=error`

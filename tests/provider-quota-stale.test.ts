@@ -214,19 +214,66 @@ test('a Codex app-server reading goes stale beyond three configured poll interva
   assert.equal(codex().stale, false);
 });
 
-test('a Claude OAuth usage reading goes stale beyond three configured poll intervals', () => {
+for (const source of ['claude-oauth-usage', 'claude-ratelimit-headers']) {
+  test(`a Claude ${source} reading goes stale beyond three configured poll intervals`, () => {
+    getDb().exec('DELETE FROM provider_quota_bucket_history; DELETE FROM provider_quota_collection_state;');
+    const read = (minute: number) => {
+      upsertProviderQuotaSnapshot({
+        provider: 'claude',
+        source,
+        updated_at: at(minute),
+        primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
+      });
+      return getMonitorStats().quota_monitor.find(row => row.provider === 'claude')!;
+    };
+    assert.equal(read(-4).stale, true);
+    assert.equal(read(-3).stale, false);
+  });
+}
+
+test('Claude rate-limit header readings keep history continuity for three configured poll intervals', (t) => {
+  const db = getDb();
+  db.exec('DELETE FROM provider_quota_bucket_history; DELETE FROM provider_quota_collection_state;');
   const read = (minute: number) => {
+    t.mock.timers.setTime(Date.parse(at(minute)));
     upsertProviderQuotaSnapshot({
-      provider: 'claude',
-      source: 'claude-oauth-usage',
-      updated_at: at(minute),
+      provider: 'claude', status: 'available', source: 'claude-ratelimit-headers', updated_at: at(minute),
       primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
     });
-    return getMonitorStats().quota_monitor.find(row => row.provider === 'claude')!;
   };
-  assert.equal(read(-4).stale, true);
-  assert.equal(read(-3).stale, false);
+  read(0);
+  read(6);
+  read(13);
+  assert.deepEqual(db.prepare(`SELECT observation_count, start_reason FROM provider_quota_bucket_history
+    WHERE provider = 'claude' ORDER BY id`).all(), [
+    { observation_count: 2, start_reason: 'initial' },
+    { observation_count: 1, start_reason: 'gap' },
+  ]);
 });
+
+for (const [readSource, failedSource] of [
+  ['claude-oauth-usage', 'claude-ratelimit-headers'],
+  ['claude-ratelimit-headers', 'claude-oauth-usage'],
+] as const) {
+  test(`the Claude poll is one collector: a failure reported as ${failedSource} stales a ${readSource} reading`, (t) => {
+    const db = getDb();
+    db.exec('DELETE FROM provider_quota_bucket_history; DELETE FROM provider_quota_collection_state;');
+    t.mock.timers.setTime(Date.parse(at(1)));
+    upsertProviderQuotaSnapshot({
+      provider: 'claude', status: 'available', source: readSource, updated_at: at(0),
+      primary: { used_percent: 20, resets_at: at(60), window_minutes: 300 },
+    });
+    upsertProviderQuotaSnapshot({
+      provider: 'claude', status: 'error', source: failedSource, updated_at: at(1), error_message: 'Poll failed.',
+    });
+    const row = getProviderQuotas().find(quota => quota.provider === 'claude')!;
+    assert.equal(row.status, 'error');
+    assert.equal(row.stale, true);
+    assert.equal(row.primary?.used_percent, 20);
+    assert.deepEqual(db.prepare(`SELECT end_reason FROM provider_quota_bucket_history WHERE provider = 'claude'`)
+      .pluck().all(), ['failure']);
+  });
+}
 
 test('an unavailable snapshot still clears the windows', () => {
   goodRead(0, 40);

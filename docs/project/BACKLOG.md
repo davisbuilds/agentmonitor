@@ -214,7 +214,7 @@ so later readers know what still needs checking.
 
 A local consumer that gates work on quota can only wait for the next poll, and a
 Claude reading stays stale while the Keychain token is expired, because the poller
-skips silently and never renews it. **Next:** add
+skips silently and never renews it (unless the token file fallback is configured). **Next:** add
 `POST /api/provider-quotas/:provider/refresh` (and an `amon` command) that runs the
 provider's poll now and answers `refreshed` or `skipped` with a reason code
 (`credential-expired`, `credential-missing`, `provider-error`, `timeout`), never
