@@ -238,26 +238,17 @@ function checkAgentHistory(env: NodeJS.ProcessEnv, cwd: string): DoctorCheck {
     },
   };
   const found = Object.entries(roots).filter(([, info]) => info.exists).map(([name]) => name);
-  const claudeConfigDir = env.CLAUDE_CONFIG_DIR?.trim()
-    ? resolveUserPath(env.CLAUDE_CONFIG_DIR.trim(), cwd, home)
-    : null;
-  const claudeDirMismatch = Boolean(
-    claudeConfigDir && !env.AGENTMONITOR_CLAUDE_DIR?.trim() && claudeConfigDir !== claudeRoot,
-  );
   const missingConversationsRoot = antigravityEntries.find(entry => entry.root_exists && !entry.conversations_exists);
   return {
     id: 'agent_history',
     status: found.length > 0 ? 'pass' : 'warn',
     summary: found.length > 0
       ? `Found local history roots: ${found.join(', ')}`
-      : claudeDirMismatch
-        ? `No history at ${claudeRoot}; set AGENTMONITOR_CLAUDE_DIR=${claudeConfigDir} to import from CLAUDE_CONFIG_DIR`
-        : missingConversationsRoot
+      : missingConversationsRoot
           ? `Antigravity root exists at ${missingConversationsRoot.path}, but conversations/ is missing`
           : 'No local Claude, Codex, or Antigravity history roots found yet',
     details: {
       ...roots,
-      ...(claudeDirMismatch ? { claude_config_dir_unset_hint: claudeConfigDir } : {}),
     },
   };
 }

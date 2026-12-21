@@ -157,7 +157,7 @@ test('isSupportedNodeVersion enforces the >=22.22.0 floor matching chokidar', ()
   assert.equal(isSupportedNodeVersion('24.24.0'), true);
 });
 
-test('runDoctor agent_history matches runtime AGENTMONITOR_CLAUDE_DIR instead of CLAUDE_CONFIG_DIR', async () => {
+test('runDoctor agent_history follows Claude directory precedence', async () => {
   const pkgRoot = path.join(tempDir, 'pkg-claude-dir');
   const fakeHome = path.join(tempDir, 'home-no-claude');
   const customClaude = path.join(tempDir, 'custom-claude-config');
@@ -169,19 +169,18 @@ test('runDoctor agent_history matches runtime AGENTMONITOR_CLAUDE_DIR instead of
   }
   fs.mkdirSync(path.join(customClaude, 'projects'), { recursive: true });
 
-  const mismatchReport = await runDoctor({
+  const configReport = await runDoctor({
     url: 'http://127.0.0.1:1',
     env: { HOME: fakeHome, CLAUDE_CONFIG_DIR: customClaude },
     cwd: tempDir,
     packageRoot: pkgRoot,
   });
-  const history = mismatchReport.checks.find(c => c.id === 'agent_history');
-  assert.equal(history?.status, 'warn');
-  assert.match(history?.summary ?? '', /AGENTMONITOR_CLAUDE_DIR=/);
+  const history = configReport.checks.find(c => c.id === 'agent_history');
+  assert.equal(history?.status, 'pass');
 
   const alignedReport = await runDoctor({
     url: 'http://127.0.0.1:1',
-    env: { HOME: fakeHome, AGENTMONITOR_CLAUDE_DIR: customClaude },
+    env: { HOME: fakeHome, AGENTMONITOR_CLAUDE_DIR: customClaude, CLAUDE_CONFIG_DIR: path.join(tempDir, 'other') },
     cwd: tempDir,
     packageRoot: pkgRoot,
   });

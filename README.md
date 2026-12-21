@@ -201,7 +201,7 @@ Both installers target the URL resolved from your current environment (`--url` o
   Set `AGENTMONITOR_DB_PATH` to override.
 - **What it reads.** Claude Code history under `~/.claude/projects`, Codex history under
   `~/.codex/sessions`, and Antigravity CLI history under `~/.gemini/antigravity-cli`.
-  Override roots with `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, or
+  Override roots with `AGENTMONITOR_CLAUDE_DIR` (or `CLAUDE_CONFIG_DIR`), `CODEX_HOME`, or
   `AGENTMONITOR_ANTIGRAVITY_DIR`. Source files are never modified; embedded images are
   recorded only by fingerprint and size.
 - **Exclusions & redaction.** `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` skips matching
@@ -239,7 +239,7 @@ environment variables (it does **not** load `.env` automatically; pass
 | `AGENTMONITOR_DB_PATH` | SQLite database file path |
 | `AGENTMONITOR_PORT` | HTTP server port (default `3141`; hooks and Codex must match) |
 | `AGENTMONITOR_PORTLESS` | Set to `1` to enable Portless HTTPS proxy (`https://agentmonitor.localhost`) |
-| `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME` | Roots containing Claude `projects/` and Codex `sessions/` |
+| `AGENTMONITOR_CLAUDE_DIR`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Roots containing Claude `projects/` and Codex `sessions/`; `AGENTMONITOR_CLAUDE_DIR` takes precedence over `CLAUDE_CONFIG_DIR` |
 | `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` | Comma-separated globs to skip during history sync |
 | `AGENTMONITOR_TIMEZONE` | Time zone for daily rollups (default: host local time) |
 | `AGENTMONITOR_INSIGHTS_PROVIDER` | `openai` (default), `anthropic`, or `gemini`, paired with its API key env var |

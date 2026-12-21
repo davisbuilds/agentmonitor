@@ -152,6 +152,7 @@ describe('amon service (launchd)', () => {
         AGENTMONITOR_SKILL_CATALOG_DIRS: ['skills', '~/more-skills', '/abs/skills'].join(path.delimiter),
         AGENTMONITOR_GIT_EXCLUDE_DIRS: ['reference', '~/mirrors'].join(path.delimiter),
         CODEX_HOME: 'codex-home',
+        CLAUDE_CONFIG_DIR: 'claude-config',
       },
     });
     assert.equal(built.environment.AGENTMONITOR_PROJECTS_DIR, path.join(root, 'projects'));
@@ -164,6 +165,7 @@ describe('amon service (launchd)', () => {
       [path.join(root, 'skills'), path.join(home, 'more-skills'), '/abs/skills'].join(path.delimiter),
     );
     assert.equal(built.environment.CODEX_HOME, path.join(root, 'codex-home'));
+    assert.equal(built.environment.CLAUDE_CONFIG_DIR, path.join(root, 'claude-config'));
     assert.equal(built.environment.AGENTMONITOR_GIT_EXCLUDE_DIRS, [path.join(root, 'reference'), path.join(home, 'mirrors')].join(path.delimiter));
   });
 
@@ -182,7 +184,7 @@ describe('amon service (launchd)', () => {
   test('knows every path setting the server reads', () => {
     const configSource = ['config.ts', 'history-roots.ts']
       .map(file => fs.readFileSync(path.join(import.meta.dirname, '..', 'src', file), 'utf8')).join('\n');
-    const names = new Set([...configSource.matchAll(/env\.((?:AGENTMONITOR_[A-Z0-9_]+)|CODEX_HOME)\b/g)].map(m => m[1]!));
+    const names = new Set([...configSource.matchAll(/env\.((?:AGENTMONITOR_[A-Z0-9_]+)|CODEX_HOME|CLAUDE_CONFIG_DIR)\b/g)].map(m => m[1]!));
     const pathNames = [...names].filter(name => /(_DIRS?|_PATH|_FILE)$/.test(name) || name === 'CODEX_HOME');
     assert.ok(pathNames.length >= 5, `detector found ${pathNames.join(', ')}`);
     for (const name of pathNames) {

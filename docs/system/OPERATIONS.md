@@ -295,7 +295,7 @@ iCloud Drive, CloudStorage, `/Volumes`). A read would wait for someone to answer
 the prompt. Sessions run there have no commit attribution under the service.
 
 launchd starts the server without the shell's environment. The install records
-`PATH` (the Codex quota reader runs `codex app-server`), `CODEX_HOME`, and the
+`PATH` (the Codex quota reader runs `codex app-server`), `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and the
 `AGENTMONITOR_*` settings in effect when it runs, and lists them. The service
 runs from the install root, so relative and `~` paths in those settings are
 recorded as the absolute paths they meant where the install ran. A setting whose
@@ -402,7 +402,7 @@ instead. Common controls include:
 | Listener and database | `AGENTMONITOR_HOST`, `AGENTMONITOR_PORT`, `AGENTMONITOR_DB_PATH` |
 | Analytics reads | `AGENTMONITOR_READ_WORKERS` (default 4; worker threads that serve Analytics and Usage reads on their own read-only connections, one of them kept free of slow reads; `0` serves them on the main thread) |
 | Event/SSE limits | `AGENTMONITOR_MAX_PAYLOAD_KB`, `AGENTMONITOR_SESSION_TIMEOUT`, `AGENTMONITOR_STATS_INTERVAL`, `AGENTMONITOR_MAX_SSE_CLIENTS`, `AGENTMONITOR_SSE_HEARTBEAT_MS` |
-| Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `AGENTMONITOR_ANTIGRAVITY_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
+| Discovery and sync | `AGENTMONITOR_PROJECTS_DIR`, `AGENTMONITOR_CLAUDE_DIR`, `CLAUDE_CONFIG_DIR`, `AGENTMONITOR_ANTIGRAVITY_DIR`, `AGENTMONITOR_AUTO_IMPORT_MINUTES`, `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` |
 | Live fidelity/privacy | `AGENTMONITOR_ENABLE_LIVE_TAB`, `AGENTMONITOR_CODEX_LIVE_MODE`, `AGENTMONITOR_CODEX_CONTEXT_WINDOW`, `AGENTMONITOR_LIVE_CAPTURE_PROMPTS`, `AGENTMONITOR_LIVE_CAPTURE_REASONING`, `AGENTMONITOR_LIVE_CAPTURE_TOOL_ARGUMENTS`, `AGENTMONITOR_LIVE_DIFF_PAYLOAD_MAX_BYTES` |
 | Provider quotas | `AGENTMONITOR_CODEX_QUOTA_POLL_INTERVAL_MS`, `AGENTMONITOR_CLAUDE_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED` (default true on macOS), `AGENTMONITOR_CLAUDE_SIGNIN_FILE` (no default; [token file fallback](#claude-token-file-fallback)) |
 | Antigravity quotas | `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_ENABLED` (default true), `AGENTMONITOR_ANTIGRAVITY_QUOTA_POLL_INTERVAL_MS` (default 300000), `AGENTMONITOR_ANTIGRAVITY_COMMAND` (default `agy`) |
@@ -421,7 +421,8 @@ export ignores it and keeps UTC days, so rows already exported stay comparable.
 
 The default database follows the package installation rather than the invoking
 shell directory. An explicit relative `AGENTMONITOR_DB_PATH` resolves against the
-working directory. `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR`
+working directory. Claude discovery selects `AGENTMONITOR_CLAUDE_DIR`, then
+`CLAUDE_CONFIG_DIR`, then `~/.claude`. Both Claude settings and `AGENTMONITOR_ANTIGRAVITY_DIR`
 expand a leading `~` and resolve relative paths against the working directory, the
 same way for the server, `amon import`, and `amon doctor`.
 
@@ -2058,7 +2059,7 @@ Health reports `database_size_matches` as a size comparison only;
 server's database.
 
 Ingestion resolves `--claude-dir`, `--codex-home`, and `--antigravity-dir` first,
-then the caller's `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME`, and
+then the caller's `AGENTMONITOR_CLAUDE_DIR` or `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and
 `AGENTMONITOR_ANTIGRAVITY_DIR`, then home-directory defaults. Repeat
 `--exclude PATTERN` to override `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS`. Use
 `--exclude ""` to clear exclusions. Relative roots resolve against the

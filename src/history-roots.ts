@@ -12,7 +12,7 @@ function resolveOverride(value: string, env: NodeJS.ProcessEnv, cwd: string): st
 }
 
 export function resolveClaudeDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
-  const override = env.AGENTMONITOR_CLAUDE_DIR?.trim();
+  const override = env.AGENTMONITOR_CLAUDE_DIR?.trim() || env.CLAUDE_CONFIG_DIR?.trim();
   if (override) return resolveOverride(override, env, cwd);
   return path.join(userHome(env), '.claude');
 }

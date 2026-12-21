@@ -831,7 +831,7 @@ Source is authoritative when this map drifts.
   repairs refuse one that does not exist; only the server, imports, and syncs create a
   store (`src/cli/db.ts`).
 - `AGENTMONITOR_PROJECTS_DIR` controls the workspace root used for git identity.
-- `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR` control Claude and
+- `AGENTMONITOR_CLAUDE_DIR` (falling back to `CLAUDE_CONFIG_DIR`) and `AGENTMONITOR_ANTIGRAVITY_DIR` control Claude and
   Antigravity discovery and import independently; `src/history-roots.ts` resolves
   both for the server, importers, and `amon doctor`.
 

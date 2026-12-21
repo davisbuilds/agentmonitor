@@ -41,6 +41,15 @@ test('createConfig resolves AGENTMONITOR_CLAUDE_DIR relative to cwd', () => {
   assert.equal(config.claudeDir, path.resolve(cwd, '../claude-home'));
 });
 
+test('createConfig selects Claude directory by override, config directory, then home', () => {
+  const env = { HOME: '/home/example', CLAUDE_CONFIG_DIR: '~/claude-config' };
+  assert.equal(createConfig(env, repoRoot).claudeDir, '/home/example/claude-config');
+  assert.equal(createConfig({ ...env, AGENTMONITOR_CLAUDE_DIR: 'archive' }, repoRoot).claudeDir, path.join(repoRoot, 'archive'));
+  assert.equal(createConfig({ ...env, AGENTMONITOR_CLAUDE_DIR: '  ' }, repoRoot).claudeDir, '/home/example/claude-config');
+  assert.equal(createConfig({ ...env, CLAUDE_CONFIG_DIR: '  ' }, repoRoot).claudeDir, '/home/example/.claude');
+  assert.equal(createConfig({ ...env, CLAUDE_CONFIG_DIR: 'relative' }, repoRoot).claudeDir, path.join(repoRoot, 'relative'));
+});
+
 test('createConfig defaults antigravityDir and honors AGENTMONITOR_ANTIGRAVITY_DIR for builtin skills', () => {
   const defaults = createConfig({}, repoRoot);
   assert.equal(defaults.antigravityDir, path.join(os.homedir(), '.gemini', 'antigravity-cli'));
