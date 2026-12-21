@@ -159,6 +159,13 @@ function writeSummaryRows(
   return summaryPath;
 }
 
+function ageFixtureFiles(dir: string, ageMs = 60_000): void {
+  const settled = new Date(Date.now() - ageMs);
+  for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) fs.utimesSync(path.join(entry.parentPath, entry.name), settled, settled);
+  }
+}
+
 async function waitFor(predicate: () => boolean, timeoutMs = 4000, pollMs = 50): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -322,6 +329,43 @@ describe('Wave 3.1: Antigravity hash split, stat-stamp fast-skip, batched summar
     }
   });
 
+  test('a same-size in-place rewrite that keeps the cached modification time changes both hashes', () => {
+    const home = path.join(tempDir, 'same-tick-rewrite');
+    const id = '10000000-0000-4000-8000-000000000009';
+    const dbPath = createConversationDb(home, id);
+    const transcriptPath = writeTranscriptFile(home, id, 'transcript_full.jsonl', 'same tick session');
+    const tick = new Date();
+    fs.utimesSync(dbPath, tick, tick);
+    fs.utimesSync(transcriptPath, tick, tick);
+    const before = fs.statSync(dbPath, { bigint: true });
+    const importBefore = hashImport(dbPath);
+    const watcherBefore = hashWatcher(dbPath);
+
+    const writer = new Database(dbPath);
+    try {
+      writer.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 0')
+        .run(genBlob('gemini-4-neon', 3000, 150, 1796100005, `msg-${id}-0`));
+    } finally {
+      writer.close();
+    }
+    fs.utimesSync(dbPath, tick, tick);
+    const rewritten = fs.statSync(dbPath, { bigint: true });
+    assert.deepEqual([rewritten.ino, rewritten.size, rewritten.mtimeNs], [before.ino, before.size, before.mtimeNs]);
+
+    assert.notEqual(hashImport(dbPath), importBefore, 'import hash reflects the rewritten row');
+    assert.notEqual(hashWatcher(dbPath), watcherBefore, 'watcher hash reflects the rewritten row');
+
+    ageFixtureFiles(path.dirname(dbPath));
+    const watcherAfterRow = hashWatcher(dbPath);
+    const transcriptBefore = fs.statSync(transcriptPath, { bigint: true });
+    writeTranscriptFile(home, id, 'transcript_full.jsonl', 'SAME TICK SESSION');
+    fs.utimesSync(transcriptPath, tick, tick);
+    const transcriptRewritten = fs.statSync(transcriptPath, { bigint: true });
+    assert.deepEqual([transcriptRewritten.ino, transcriptRewritten.size, transcriptRewritten.mtimeNs],
+      [transcriptBefore.ino, transcriptBefore.size, transcriptBefore.mtimeNs]);
+    assert.notEqual(hashWatcher(dbPath), watcherAfterRow, 'watcher hash reflects the rewritten transcript');
+  });
+
   test('batched summary lookup opens conversation_summaries.db once and steady-state fast-skip avoids disk/SQLite reads', () => {
     const home = path.join(tempDir, 'batched-fast-skip');
     const count = 8;
@@ -334,6 +378,7 @@ describe('Wave 3.1: Antigravity hash split, stat-stamp fast-skip, batched summar
       rows.push({ id, title: `Title ${i}` });
     }
     writeSummaryRows(home, rows, { wal: true, checkpoint: true });
+    ageFixtureFiles(home);
 
     const db = getDb();
     let summaryOpens = 0;

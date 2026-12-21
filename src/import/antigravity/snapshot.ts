@@ -23,12 +23,13 @@ import {
   type LoadedCustomization,
   type StepEnvelope,
 } from './proto.js';
+import { mtimeSettled } from '../../util/settled-mtime.js';
 import { openReadOnlySqliteWithRetry, type SqliteReadRetryOptions } from './sqlite.js';
 import {
   findAntigravitySummaryDbPath,
   readAntigravityConversationSummary,
   readAntigravityConversationSummaryDetailed,
-  readAntigravitySummaryDbStamp,
+  readAntigravitySummaryDbStampDetail,
   type AntigravitySummaryLoader,
   type AntigravitySummaryMetadata,
   type AntigravitySummaryReadResult,
@@ -244,13 +245,20 @@ interface CompositeStatSnapshot {
   summaryDbPath: string | null;
   summaryStamp: string;
   importStamp: string;
+  importSettled: boolean;
+  transcriptSettled: boolean;
   fullTranscriptPath: string;
   fullTranscriptToken: string;
   compactTranscriptPath: string;
   compactTranscriptToken: string;
 }
 
+function presentMtimeNs(stat: fs.BigIntStats | null, token: string): bigint {
+  return token === 'absent' || !stat ? 0n : stat.mtimeNs;
+}
+
 function readCompositeStatSnapshot(filePath: string, includeTranscript: boolean): CompositeStatSnapshot {
+  const observedAtMs = Date.now();
   const resolvedPath = path.resolve(filePath);
   const sessionId = path.basename(resolvedPath, '.db');
   const dbStat = fs.statSync(resolvedPath, { bigint: true });
@@ -259,19 +267,27 @@ function readCompositeStatSnapshot(filePath: string, includeTranscript: boolean)
   const walPresent = walToken !== 'absent';
 
   const summaryDbPath = findAntigravitySummaryDbPath(resolvedPath);
-  const summaryStamp = summaryDbPath ? readAntigravitySummaryDbStamp(summaryDbPath) : 'absent|absent';
+  const summary = summaryDbPath ? readAntigravitySummaryDbStampDetail(summaryDbPath) : { stamp: 'absent|absent', newestMtimeNs: 0n };
+  const summaryStamp = summary.stamp;
   const importStamp = `${formatStatToken(dbStat)}|${walToken}|${summaryStamp}`;
+  const importSettled = [dbStat.mtimeNs, presentMtimeNs(walStat, walToken), summary.newestMtimeNs]
+    .every(mtime => mtimeSettled(mtime, observedAtMs));
 
   let fullTranscriptPath = '';
   let fullTranscriptToken = 'absent';
   let compactTranscriptPath = '';
   let compactTranscriptToken = 'absent';
+  let transcriptSettled = true;
   if (includeTranscript) {
     const resolved = resolveAntigravityTranscriptPaths(resolvedPath, sessionId);
     fullTranscriptPath = resolved.fullPath;
     compactTranscriptPath = resolved.compactPath;
-    fullTranscriptToken = formatStatToken(safeBigIntStat(fullTranscriptPath), true);
-    compactTranscriptToken = formatStatToken(safeBigIntStat(compactTranscriptPath), true);
+    const fullStat = safeBigIntStat(fullTranscriptPath);
+    const compactStat = safeBigIntStat(compactTranscriptPath);
+    fullTranscriptToken = formatStatToken(fullStat, true);
+    compactTranscriptToken = formatStatToken(compactStat, true);
+    transcriptSettled = [presentMtimeNs(fullStat, fullTranscriptToken), presentMtimeNs(compactStat, compactTranscriptToken)]
+      .every(mtime => mtimeSettled(mtime, observedAtMs));
   }
 
   return {
@@ -281,6 +297,8 @@ function readCompositeStatSnapshot(filePath: string, includeTranscript: boolean)
     summaryDbPath,
     summaryStamp,
     importStamp,
+    importSettled,
+    transcriptSettled,
     fullTranscriptPath,
     fullTranscriptToken,
     compactTranscriptPath,
@@ -316,10 +334,14 @@ function getCachedWatcherHash(composite: CompositeStatSnapshot): string | null {
 
 function setCachedHash(
   scope: AntigravityHashScope,
-  resolvedPath: string,
+  composite: CompositeStatSnapshot,
   entry: StatStampCacheEntry,
 ): void {
-  const key = `${scope}:${resolvedPath}`;
+  const key = `${scope}:${composite.resolvedPath}`;
+  if (!composite.importSettled || (scope === 'watcher' && !composite.transcriptSettled)) {
+    hashStampCache.delete(key);
+    return;
+  }
   if (hashStampCache.has(key)) {
     hashStampCache.delete(key);
   } else if (hashStampCache.size >= MAX_HASH_CACHE_ENTRIES) {
@@ -415,7 +437,7 @@ function computeAntigravityHashesFromComposite(
   const summary = summaryOk ? summaryResult.summary : undefined;
   const importHash = cachedImport ?? hash.copy().digest('hex');
   if (useCache && summaryOk && !cachedImport) {
-    setCachedHash('import', composite.resolvedPath, { stamp: composite.importStamp, hash: importHash });
+    setCachedHash('import', composite, { stamp: composite.importStamp, hash: importHash });
   }
 
   if (cachedWatcher) {
@@ -448,7 +470,7 @@ function computeAntigravityHashesFromComposite(
 
   const watcherHash = hash.digest('hex');
   if (useCache && summaryOk) {
-    setCachedHash('watcher', composite.resolvedPath, {
+    setCachedHash('watcher', composite, {
       stamp: watcherStampForMode(composite, transcriptMode),
       hash: watcherHash,
       transcriptMode,
@@ -484,7 +506,7 @@ export function hashAntigravityImport(
   const { hash, summaryResult } = hashImportPrefix(filePath, composite, options);
   const digest = hash.digest('hex');
   if (useCache && summaryResult.status === 'ok') {
-    setCachedHash('import', composite.resolvedPath, { stamp: composite.importStamp, hash: digest });
+    setCachedHash('import', composite, { stamp: composite.importStamp, hash: digest });
   }
   return digest;
 }
