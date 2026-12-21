@@ -368,7 +368,11 @@ and bounded retries in standalone CLI commands), and use composite stat-stamp
 fast-skip plus separate WAL-aware hashes (`importHash` over `.db` + non-empty
 `.db-wal` + summary row, and `watcherHash` also folding the preferred
 transcript), so WAL-only writes update both browser and event/usage projections
-without waiting for a checkpoint. The token leaves out `.db-shm` and an empty
+without waiting for a checkpoint. The in-memory hash cache behind the fast-skip,
+like the Codex rollout header cache, only stores a result once every stamped
+file's mtime is more than 2 s older than the stat (`src/util/settled-mtime.ts`),
+because a same-size rewrite in the same timestamp tick leaves the stamp
+unchanged. The token leaves out `.db-shm` and an empty
 `.db-wal`: any reader, the sync included, creates them, and counting them
 re-parsed unchanged conversations. It also keeps
 `watched_files.parser_version` and `import_state.parser_version` independent so

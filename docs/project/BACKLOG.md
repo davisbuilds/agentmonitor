@@ -97,6 +97,27 @@ so later readers know what still needs checking.
   nested transcripts over duplicate audit records. Do not claim full desktop
   coverage from local coding samples alone.
 
+### Persisted stat stamps trust same-tick rewrites
+
+- **What** — Claude and Codex files whose recorded size and nanosecond mtime
+  match `import_state` or `watched_files` are skipped without a read
+  (`isUnchangedOnDisk` in `src/import/shared.ts`, `canSkipFileRead` in
+  `src/watcher/index.ts`, and the paginated Codex `codexRolloutDependencyStamp`
+  suffix). A same-size rewrite in the same timestamp tick as the recorded stat
+  keeps both, so it is skipped until the file changes again; for a finished
+  file that survives restarts. The in-memory Claude line-lineage fingerprint
+  (`src/import/claude-line-lineage.ts`) has the same shape.
+- **Why or evidence** — The in-memory Codex header and Antigravity hash caches
+  had this shape, and a rollout-inventory test failed intermittently on Linux,
+  where mtime advances in 1 ms ticks (2026-12-20). Those caches now store only
+  settled files (`src/util/settled-mtime.ts`). Claude and Codex transcripts are
+  normally appended, which changes size and heals the persisted skip; how often a
+  final same-size rewrite happens is a **hypothesis, unmeasured**.
+- **Next** — Record a stamp whose mtime is within the settled window of its stat
+  as unverified (for example a null `file_mtime`) in every writer of both tables,
+  so the next pass reads and hashes that file once, and cover it with a
+  forced-mtime fixture like the one in `tests/codex-rollout-history.test.ts`.
+
 ### Guard emptied or truncated transcripts against deleting imported events
 
 - **What** — An emptied (0-byte) or truncated transcript still reconciles to
