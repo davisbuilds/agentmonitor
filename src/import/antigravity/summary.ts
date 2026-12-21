@@ -52,11 +52,22 @@ function formatStatToken(stat: fs.BigIntStats | null, skipEmpty = false): string
   return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
 }
 
-export function readAntigravitySummaryDbStamp(summaryDbPath: string): string {
+/** The summary database's stat stamp plus the newest mtime it covers, 0n when both files are absent. */
+export function readAntigravitySummaryDbStampDetail(summaryDbPath: string): { stamp: string; newestMtimeNs: bigint } {
   const resolved = path.resolve(summaryDbPath);
   const dbStat = safeBigIntStat(resolved);
   const walStat = safeBigIntStat(`${resolved}-wal`);
-  return `${resolved}:${formatStatToken(dbStat)}|${formatStatToken(walStat, true)}`;
+  const walToken = formatStatToken(walStat, true);
+  const dbMtimeNs = dbStat?.isFile() ? dbStat.mtimeNs : 0n;
+  const walMtimeNs = walStat && walToken !== 'absent' ? walStat.mtimeNs : 0n;
+  return {
+    stamp: `${resolved}:${formatStatToken(dbStat)}|${walToken}`,
+    newestMtimeNs: dbMtimeNs > walMtimeNs ? dbMtimeNs : walMtimeNs,
+  };
+}
+
+export function readAntigravitySummaryDbStamp(summaryDbPath: string): string {
+  return readAntigravitySummaryDbStampDetail(summaryDbPath).stamp;
 }
 
 function cleanSummaryText(value: unknown): string | null {

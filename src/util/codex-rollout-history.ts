@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { discoverCodexRolloutFilesRecursive } from './file-discovery.js';
+import { mtimeSettled } from './settled-mtime.js';
 import { readTranscriptFile, transcriptBaseName } from './transcript-file.js';
 
 export interface CodexHistoryPosition {
@@ -120,7 +121,7 @@ function addRolloutEntry(
   }
 }
 
-/** Header-only for plain files; unchanged headers are cached by nanosecond stat identity. */
+/** Header-only for plain files; headers of files unmodified for two seconds are cached by stat identity. */
 export function createCodexRolloutInventory(
   filePaths: readonly string[],
   readFile = readTranscriptFile,
@@ -254,6 +255,7 @@ function readEntry(
     const mtimeMs = snapshot.mtime && /^\d+$/.test(snapshot.mtime) ? Number(BigInt(snapshot.mtime)) / 1e6 : 0;
     return entryFromBytes(filePath, snapshot.bytes, { size: snapshot.size, mtimeMs, ctimeMs: 0 }, true);
   }
+  const observedAtMs = Date.now();
   const stats = fs.statSync(filePath, { bigint: true });
   if (!stats.isFile()) throw invalid('expected a regular rollout file');
   const key = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}`;
@@ -280,6 +282,10 @@ function readEntry(
     } finally { fs.closeSync(fd); }
   }
   const entry = entryFromBytes(filePath, bytes, { size: Number(stats.size), mtimeMs: Number(stats.mtimeNs) / 1e6, ctimeMs: Number(stats.ctimeNs) / 1e6 }, true);
+  if (!mtimeSettled(stats.mtimeNs, observedAtMs)) {
+    headerCache.delete(filePath);
+    return entry;
+  }
   if (headerCache.size >= 100_000) headerCache.clear();
   headerCache.set(filePath, { key, entry });
   return entry;
