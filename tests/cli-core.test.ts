@@ -79,6 +79,24 @@ test('a command group prints its subcommands for --help', async () => {
   assert.doesNotMatch(result.stdout, /^ {2}sessions /m, 'lists only the group asked for');
 });
 
+test('project repair appears in project help and the old command is rejected', async () => {
+  const group = await runCli(['projects', '--help']);
+  assert.equal(group.exitCode, 0);
+  assert.equal(group.stderr, '');
+  assert.match(group.stdout, /^ {2}projects repair /m);
+
+  const help = await runCli(['projects', 'repair', '--help']);
+  assert.equal(help.exitCode, 0);
+  assert.equal(help.stderr, '');
+  assert.match(help.stdout, /^Usage: amon projects repair /m);
+  assert.match(help.stdout, /--apply/);
+
+  const old = await runCli(['sessions', 'repair-projects']);
+  assert.equal(old.exitCode, 2);
+  assert.equal(old.stdout, '');
+  assert.match(old.stderr, /Unknown command/);
+});
+
 test('help <group> prints the same subcommand list', async () => {
   const viaFlag = await runCli(['service', '--help']);
   const viaHelp = await runCli(['help', 'service']);

@@ -292,10 +292,10 @@ test('sessions show returns exit 4 for missing sessions', async () => {
   assert.match(result.stderr, /Session not found/);
 });
 
-test('sessions repair-projects --names previews a listed rename without writing', async () => {
+test('projects repair --names previews a listed rename without writing', async () => {
   const names = path.join(tempDir, 'names.json');
   fs.writeFileSync(names, JSON.stringify({ agentmonitor: 'agentmonitor-renamed', 'never-stored': null }));
-  const result = await runCli(['sessions', 'repair-projects', '--names', names, '--json']);
+  const result = await runCli(['projects', 'repair', '--names', names, '--json']);
 
   assert.equal(result.exitCode, 0, result.stderr);
   const report = JSON.parse(result.stdout) as { apply: boolean; rows: Record<string, number>; renames: unknown[] };
@@ -306,14 +306,14 @@ test('sessions repair-projects --names previews a listed rename without writing'
   assert.match(listed.stdout, /"project": ?"agentmonitor"/);
 });
 
-test('sessions repair-projects --names rejects a list it cannot read as names', async () => {
+test('projects repair --names rejects a list it cannot read as names', async () => {
   for (const [file, body] of [['not-json.json', '{'], ['number.json', '{"tmp": 3}'], ['empty.json', '{"tmp": " "}'], ['array.json', '["tmp"]'], ['same.json', '{"tmp": "tmp"}'],
     // WHY: When a target is also a source, a sequential rename would make the result depend on key
     // order.
     ['chain.json', '{"old": "new", "new": null}'], ['swap.json', '{"a": "b", "b": "a"}']]) {
     const names = path.join(tempDir, file);
     fs.writeFileSync(names, body);
-    const result = await runCli(['sessions', 'repair-projects', '--names', names]);
+    const result = await runCli(['projects', 'repair', '--names', names]);
     assert.equal(result.exitCode, 2, `${file}: ${result.stderr}`);
     assert.match(result.stderr, /--names/);
   }

@@ -60,12 +60,12 @@ amon sync sessions --source antigravity --dry-run --json
 amon sync sessions --source antigravity --force
 
 # Repair project names from conversation_summaries.db
-amon sessions repair-projects --json
+amon projects repair --json
 
 # Target a single non-default root
 amon import --source antigravity --antigravity-dir /path/to/antigravity-cli
 amon sync sessions --source antigravity --antigravity-dir /path/to/antigravity-cli
-amon sessions repair-projects --antigravity-dir /path/to/antigravity-cli --json
+amon projects repair --antigravity-dir /path/to/antigravity-cli --json
 ```
 
 ## Live Watcher & Statusline Bridge

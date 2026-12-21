@@ -242,7 +242,7 @@ test('explicit antigravityDir override stays strictly single-root and skips othe
   assert.deepEqual(eventProjects(DESKTOP_ID), ['desktop-app-fix']);
 });
 
-test('CLI sessions repair-projects supports --antigravity-dir and rejects combining it with --names', async () => {
+test('CLI projects repair supports --antigravity-dir and rejects combining it with --names', async () => {
   const stdout = new CaptureStream();
   const stderr = new CaptureStream();
   const run = await main(
@@ -251,8 +251,8 @@ test('CLI sessions repair-projects supports --antigravity-dir and rejects combin
       '/repo/dist/cli.js',
       '--db-path',
       dbPath,
-      'sessions',
-      'repair-projects',
+      'projects',
+      'repair',
       '--claude-dir',
       claudeDir,
       '--codex-dir',
@@ -282,8 +282,8 @@ test('CLI sessions repair-projects supports --antigravity-dir and rejects combin
       '/repo/dist/cli.js',
       '--db-path',
       dbPath,
-      'sessions',
-      'repair-projects',
+      'projects',
+      'repair',
       '--names',
       namesFile,
       '--antigravity-dir',

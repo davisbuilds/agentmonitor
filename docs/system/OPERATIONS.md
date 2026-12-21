@@ -38,8 +38,8 @@ With no path configured, the first read on a fresh install initializes the defau
 
 Commands that only inspect or repair existing data refuse a missing database at any
 path with the same exit code: `database storage`; the previews of `import`, the `costs`
-commands, `sessions repair-projects`, and `warehouse publish`; and the applying forms
-of `costs recalc`, `costs repair-*-usage`, `sessions repair-projects`, and
+commands, `projects repair`, and `warehouse publish`; and the applying forms
+of `costs recalc`, `costs repair-*-usage`, `projects repair`, and
 `warehouse publish`. The other `database` maintenance commands refuse a missing source
 with their own diagnostics. Only `amon serve`, `import`, `import benchmark`,
 `sync sessions`, and `sync git` create a store at a new path; `sync sessions --dry-run`
@@ -512,7 +512,7 @@ CLI maintenance, diagnostics, and verification commands for Antigravity:
 amon doctor                                             # checks conversations/ across roots, agy >= 1.5.22 quota readiness, and bridge
 amon import --source antigravity                        # event/usage/cost backfill (--dry-run, --force, --antigravity-dir)
 amon sync sessions --source antigravity                 # browse-only session sync (--dry-run, --force, --antigravity-dir)
-amon sessions repair-projects --antigravity-dir <path>  # re-derive projects from conversation_summaries.db (--apply to write)
+amon projects repair --antigravity-dir <path>  # re-derive projects from conversation_summaries.db (--apply to write)
 pnpm --silent verify run antigravity-live --json        # compiled-app live WAL + browser verification
 ```
 
@@ -1337,15 +1337,15 @@ confirm a second `--dry-run --json` reports `sessions_changed: 0`.
 New sessions are named after their repository (see FEATURES). Rows stored
 earlier carry the old names: the working directory's basename for events,
 Monitor sessions and Codex browser rows, and a decoded folder name for Claude
-browser rows. `amon sessions repair-projects` re-derives each session from its
+browser rows. `amon projects repair` re-derives each session from its
 transcript or Antigravity `conversation_summaries.db` (supporting `--claude-dir`,
 `--codex-dir`, and `--antigravity-dir`) and renames those rows; event and
 session rows change only where they still carry the old basename. It reports by
 default and writes only with `--apply`:
 
 ```sh
-amon sessions repair-projects --json            # preview, no writes
-amon sessions repair-projects --apply
+amon projects repair --json            # preview, no writes
+amon projects repair --apply
 ```
 
 Take a validated backup first, and restart the server afterwards so the
@@ -1362,8 +1362,8 @@ run those as separate lists:
 
 ```sh
 echo '{"feed-code-coverage-backfill-feed-2026-05-05": "feed", "tmp": null}' > names.json
-amon sessions repair-projects --names names.json --json   # preview, no writes
-amon sessions repair-projects --names names.json --apply
+amon projects repair --names names.json --json   # preview, no writes
+amon projects repair --names names.json --apply
 ```
 
 ### Pricing a newly released model

@@ -211,7 +211,7 @@ const COMMANDS_NEEDING_A_STORE: string[][] = [
   ['costs', 'repair-claude-usage'],
   ['costs', 'repair-codex-usage'],
   ['costs', 'repair-antigravity-usage'],
-  ['sessions', 'repair-projects'],
+  ['projects', 'repair'],
   ['warehouse', 'publish', '--dry-run'],
   ['import', '--dry-run'],
   ['database', 'storage'],
@@ -219,7 +219,7 @@ const COMMANDS_NEEDING_A_STORE: string[][] = [
   ['costs', 'repair-claude-usage', '--apply'],
   ['costs', 'repair-codex-usage', '--apply'],
   ['costs', 'repair-antigravity-usage', '--apply'],
-  ['sessions', 'repair-projects', '--apply'],
+  ['projects', 'repair', '--apply'],
   ['warehouse', 'publish'],
 ];
 

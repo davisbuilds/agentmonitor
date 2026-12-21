@@ -663,18 +663,18 @@ export function registerMaintenanceCommands(): void {
   });
 
   registerCommand({
-    name: 'sessions repair-projects',
+    name: 'projects repair',
     group: 'Data Commands',
     summary: 'Rename stored projects to their repository, re-derived from each session transcript or conversation summary',
-    usage: 'sessions repair-projects [--apply] [--claude-dir <path>] [--codex-dir <path>] [--antigravity-dir <path>] [--names <file>]',
+    usage: 'projects repair [--apply] [--claude-dir <path>] [--codex-dir <path>] [--antigravity-dir <path>] [--names <file>]',
     examples: [
-      'sessions repair-projects --json',
-      'sessions repair-projects --apply',
-      'sessions repair-projects --names names.json --json',
+      'projects repair --json',
+      'projects repair --apply',
+      'projects repair --names names.json --json',
     ],
     async handler(ctx, args) {
       const parsed = parseOptionSet(args, new Set(['--claude-dir', '--codex-dir', '--antigravity-dir', '--names']), new Set(['--apply']));
-      rejectExtraPositionals(parsed.positionals, 'amon sessions repair-projects [--apply]');
+      rejectExtraPositionals(parsed.positionals, 'amon projects repair [--apply]');
       const namesPath = parsed.values.get('--names');
       if (namesPath !== undefined && (parsed.values.has('--claude-dir') || parsed.values.has('--codex-dir') || parsed.values.has('--antigravity-dir'))) {
         throw invalidUsage('--names renames by its list and reads no transcripts; drop --claude-dir, --codex-dir, and --antigravity-dir');

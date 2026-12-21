@@ -398,7 +398,7 @@ read accepts either spelling, so one filter value narrows every sub-view. The
 UI calls the harness Claude Code. Accessible quota labels call the provider
 Claude. Sessions run in scratch space, a temp directory, an app-support
 folder, or a worktree container that no repository holds, have no project;
-Usage lists their usage under No project. `amon sessions repair-projects
+Usage lists their usage under No project. `amon projects repair
 --apply` clears the names older rows still carry. A user
 message is a prompt: Claude Code returns each tool result to the model as a
 user-role transcript line, and those are counted as messages but not as user
