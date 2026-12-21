@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import { codexRolloutDependencyStamp, createCodexRolloutInventory, resolveCodexRolloutHistory } from '../src/util/codex-rollout-history.js';
+import { readTranscriptFile } from '../src/util/transcript-file.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-rollout-history-'));
 after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -103,6 +104,35 @@ test('inventory preserves malformed pointer owners, skips unrelated invalid file
   const updated = root.bytes.toString('utf8').replace(nativeId(41), nativeId(43));
   fs.writeFileSync(root.file, updated);
   assert.equal(createCodexRolloutInventory([root.file]).entries[0].sessionId, nativeId(43));
+});
+
+test('inventory refreshes a same-size header rewrite that keeps the cached modification time', () => {
+  const write = fixture();
+  const root = write(45, 45, [item(1, 'root')]);
+  const tick = new Date();
+  fs.utimesSync(root.file, tick, tick);
+  const before = fs.statSync(root.file, { bigint: true });
+  assert.equal(createCodexRolloutInventory([root.file]).entries[0].sessionId, nativeId(45));
+  fs.writeFileSync(root.file, root.bytes.toString('utf8').replace(nativeId(45), nativeId(46)));
+  fs.utimesSync(root.file, tick, tick);
+  const rewritten = fs.statSync(root.file, { bigint: true });
+  assert.deepEqual([rewritten.ino, rewritten.size, rewritten.mtimeNs], [before.ino, before.size, before.mtimeNs]);
+  assert.equal(createCodexRolloutInventory([root.file]).entries[0].sessionId, nativeId(46));
+});
+
+test('inventory reuses cached headers of settled rollouts without rereading them', () => {
+  const write = fixture();
+  const root = write(47, 47, [item(1, 'root')], {}, true);
+  const settled = new Date(Date.now() - 60_000);
+  fs.utimesSync(root.file, settled, settled);
+  const reads: string[] = [];
+  const readFile = (file: string) => {
+    reads.push(file);
+    return readTranscriptFile(file);
+  };
+  assert.equal(createCodexRolloutInventory([root.file], readFile).entries[0].sessionId, nativeId(47));
+  assert.equal(createCodexRolloutInventory([root.file], readFile).entries[0].sessionId, nativeId(47));
+  assert.deepEqual(reads, [root.file]);
 });
 
 test('one frozen read supplies metadata and records; malformed excluded suffix is never parsed', () => {
