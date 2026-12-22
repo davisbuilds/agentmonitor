@@ -115,6 +115,7 @@ describe('Fast mode rates', () => {
     'gpt-5.4': { base: [5, 30, 0.5, 0] },
     'gpt-5.4-mini': { base: [1.5, 9, 0.15, 0] },
     'claude-fable-5-2': { base: [16, 80, 0.4, 20] },
+    'claude-opus-5-6': { base: [8, 40, 0.4, 10] },
     'claude-opus-5-5': { base: [8, 40, 0.4, 10] },
     'claude-opus-5': { base: [10, 50, 1, 12.5] },
   };
@@ -135,7 +136,7 @@ describe('Fast mode rates', () => {
   });
 
   test('1-hour cache writes bill at the Fast 1-hour rate', () => {
-    for (const [model, rate] of [['claude-fable-5-2', 32], ['claude-opus-5-5', 16], ['claude-opus-5', 20]] as const) {
+    for (const [model, rate] of [['claude-fable-5-2', 32], ['claude-opus-5-6', 16], ['claude-opus-5-5', 16], ['claude-opus-5', 20]] as const) {
       near(pricingRegistry.calculate(model, { input: 0, output: 0, cacheWrite: 1_000_000, cacheWrite1h: 1_000_000, speed: 'fast' }), rate);
     }
   });
