@@ -1,6 +1,6 @@
 {
   "provider": "anthropic",
-  "lastUpdated": "2026-12-14T00:00:00Z",
+  "lastUpdated": "2026-12-21T00:00:00Z",
   "models": {
     "claude-fable-5-2": {
       "aliases": [],
@@ -35,6 +35,22 @@
       "cacheWriteCostPerMTok": 12.5,
       "cacheWrite1hCostPerMTok": 20,
       "deprecated": false
+    },
+    "claude-opus-5-6": {
+      "aliases": [],
+      "inputCostPerMTok": 4,
+      "outputCostPerMTok": 20,
+      "cacheReadCostPerMTok": 0.2,
+      "cacheWriteCostPerMTok": 5,
+      "cacheWrite1hCostPerMTok": 8,
+      "deprecated": false,
+      "fast": {
+        "inputCostPerMTok": 8,
+        "outputCostPerMTok": 40,
+        "cacheReadCostPerMTok": 0.4,
+        "cacheWriteCostPerMTok": 10,
+        "cacheWrite1hCostPerMTok": 16
+      }
     },
     "claude-opus-5-5": {
       "aliases": [],
@@ -130,6 +146,15 @@
       "cacheWriteCostPerMTok": 18.75,
       "cacheWrite1hCostPerMTok": 30,
       "deprecated": true
+    },
+    "claude-sonnet-5-6": {
+      "aliases": [],
+      "inputCostPerMTok": 2,
+      "outputCostPerMTok": 10,
+      "cacheReadCostPerMTok": 0.1,
+      "cacheWriteCostPerMTok": 2.5,
+      "cacheWrite1hCostPerMTok": 4,
+      "deprecated": false
     },
     "claude-sonnet-5-5": {
       "aliases": [],

@@ -88,6 +88,22 @@ describe('PricingRegistry', () => {
       assert.equal(pricing.deprecated, false);
     });
 
+    test('finds Claude Opus 5.6 and Sonnet 5.6 with their 0.05x cache-read rates', () => {
+      for (const [model, input, output, cacheRead, cacheWrite] of [
+        ['claude-opus-5-6', 4, 20, 0.2, 5],
+        ['claude-sonnet-5-6', 2, 10, 0.1, 2.5],
+      ] as const) {
+        const pricing = registry.lookup(model);
+        assert.ok(pricing, model);
+        assert.equal(pricing.provider, 'anthropic');
+        assert.equal(pricing.inputCostPerToken, input / 1_000_000);
+        assert.equal(pricing.outputCostPerToken, output / 1_000_000);
+        assert.equal(pricing.cacheReadCostPerToken, cacheRead / 1_000_000);
+        assert.equal(pricing.cacheWriteCostPerToken, cacheWrite / 1_000_000);
+        assert.equal(pricing.deprecated, false);
+      }
+    });
+
     test('finds Claude Fable 5.2 with its 0.025x cache-read rate', () => {
       const pricing = registry.lookup('claude-fable-5-2');
       assert.ok(pricing);
@@ -373,6 +389,9 @@ describe('PricingRegistry', () => {
 
     test('resolves Antigravity display names and effort/thinking suffixes on 3P Claude and GPT models', () => {
       for (const [raw, canonical] of [
+        ['claude-opus-5-6-high', 'claude-opus-5-6'],
+        ['Claude Opus 5.6 (High)', 'claude-opus-5-6'],
+        ['claude-opus-5-6[1m]', 'claude-opus-5-6'],
         ['claude-opus-5-5-high', 'claude-opus-5-5'],
         ['claude-opus-5-5-xhigh', 'claude-opus-5-5'],
         ['claude-sonnet-5-5-thinking', 'claude-sonnet-5-5'],
@@ -891,9 +910,9 @@ describe('PricingRegistry', () => {
 
   describe('Claude 1-hour cache writes', () => {
     const ONE_HOUR_RATES: Record<string, number> = {
-      'claude-fable-5-2': 16, 'claude-fable-5-1': 20, 'claude-fable-5': 20, 'claude-opus-5-5': 8, 'claude-opus-5': 10,
+      'claude-fable-5-2': 16, 'claude-fable-5-1': 20, 'claude-fable-5': 20, 'claude-opus-5-6': 8, 'claude-opus-5-5': 8, 'claude-opus-5': 10,
       'claude-opus-4-8': 10, 'claude-opus-4-7': 10, 'claude-opus-4-6': 10, 'claude-opus-4-5-20251101': 10,
-      'claude-opus-4-1-20250805': 30, 'claude-opus-4-20250514': 30, 'claude-sonnet-5-5': 4, 'claude-sonnet-5': 4,
+      'claude-opus-4-1-20250805': 30, 'claude-opus-4-20250514': 30, 'claude-sonnet-5-6': 4, 'claude-sonnet-5-5': 4, 'claude-sonnet-5': 4,
       'claude-sonnet-4-6': 6, 'claude-sonnet-4-5-20250929': 6, 'claude-sonnet-4-20250514': 6, 'claude-haiku-5-5': 0.2,
       'claude-haiku-4-5-20251001': 2,
     };
