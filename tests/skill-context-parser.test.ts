@@ -150,7 +150,7 @@ test('Codex retains the initial occurrence and reports uncorroborated compaction
   assert.deepEqual(parsed.skillContext?.capabilities.codexCatalogSources?.map(source => source.status), ['unknown']);
   assert.deepEqual(presentations[0]?.catalogEntries?.map(entry => entry.name), ['test-strategy']);
   assert.equal(
-    (presentations[0]?.metadata?.['measurement'] as { unit?: string }).unit,
+    (presentations[0]!.metadata!['measurement'] as { unit?: string }).unit,
     'utf8_bytes',
   );
   assert.deepEqual(presentations[0]?.metadata?.['runtime'], {
@@ -302,7 +302,7 @@ test('Codex preserves catalog bytes across contiguous content fragments', () => 
   assert.ok(presentation);
   assert.deepEqual(presentation.catalogEntries?.map(entry => entry.name), ['test-strategy']);
   assert.equal(
-    (presentation.metadata?.['measurement'] as { value?: number }).value,
+    (presentation.metadata!['measurement'] as { value?: number }).value,
     Buffer.byteLength(fragmentedCatalog),
   );
 });

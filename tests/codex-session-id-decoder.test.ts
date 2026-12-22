@@ -41,7 +41,7 @@ test('parseCodexFile derives filename fallback sessionId before matching token_u
   assert.equal(requestEvents[0].tokens_in, 600);
   assert.equal(requestEvents[0].cache_read_tokens, 200);
   assert.equal(requestEvents[0].tokens_out, 50);
-  assert.equal((endEvent?.metadata as Record<string, unknown>)['_usage_instrument'], 'request');
+  assert.equal((endEvent!.metadata as Record<string, unknown>)['_usage_instrument'], 'request');
 });
 
 test('watcher and importer normalize rollout-prefixed session_meta.payload.id identically', () => {

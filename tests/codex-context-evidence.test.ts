@@ -274,7 +274,7 @@ test('Codex preserves explicit legacy truncation without certifying a harness-wi
   const parsed = parse(record('response_item', 1, message(clipped)), scope(2));
   assert.equal(parsed.catalog[0]?.metadata?.['truncation'], 'observed');
   assert.equal(parsed.catalog[0]?.catalogEntries?.[0]?.name, 'visible');
-  assert.equal((parsed.catalog[0]?.metadata?.['measurement'] as { value: number }).value, Buffer.byteLength(clipped));
+  assert.equal((parsed.catalog[0]!.metadata!['measurement'] as { value: number }).value, Buffer.byteLength(clipped));
   assert.equal(parsed.capabilities.codexCatalogSources?.[0]?.status, 'unknown');
 });
 

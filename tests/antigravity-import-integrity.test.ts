@@ -466,10 +466,10 @@ test('antigravitySnapshotToEvents emits metadata.file_path on file-edit tool ste
   });
 
   const byTool = new Map(events.filter(e => e.tool_name).map(e => [e.tool_name, e]));
-  assert.equal((byTool.get('edit_file')?.metadata as Record<string, unknown>).file_path, '/repo/src/a.ts');
-  assert.equal((byTool.get('write_to_file')?.metadata as Record<string, unknown>).file_path, '/repo/src/b.ts');
-  assert.equal((byTool.get('replace_file_content')?.metadata as Record<string, unknown>).file_path, '/repo/src/c.ts');
-  assert.equal((byTool.get('file_change')?.metadata as Record<string, unknown>).file_path, '/repo/src/d.ts');
-  assert.equal((byTool.get('code_action')?.metadata as Record<string, unknown>).file_path, '/repo/src/e.ts');
-  assert.equal((byTool.get('read_file')?.metadata as Record<string, unknown>).file_path, undefined);
+  assert.equal((byTool.get('edit_file')!.metadata as Record<string, unknown>).file_path, '/repo/src/a.ts');
+  assert.equal((byTool.get('write_to_file')!.metadata as Record<string, unknown>).file_path, '/repo/src/b.ts');
+  assert.equal((byTool.get('replace_file_content')!.metadata as Record<string, unknown>).file_path, '/repo/src/c.ts');
+  assert.equal((byTool.get('file_change')!.metadata as Record<string, unknown>).file_path, '/repo/src/d.ts');
+  assert.equal((byTool.get('code_action')!.metadata as Record<string, unknown>).file_path, '/repo/src/e.ts');
+  assert.equal((byTool.get('read_file')!.metadata as Record<string, unknown>).file_path, undefined);
 });
