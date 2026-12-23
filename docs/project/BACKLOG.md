@@ -31,6 +31,11 @@ Fix simple, quick, or blocking issues inline when within the active task's scope
   reference. Roadmap records selected direction; Git and PRs hold routine shipped
   history. Revisit the broader list during prioritization or when stale entries
   impede work.
+- **Queue marker:** a line `Queue: ready (verified <short-sha>, YYYY-MM-DD)` in an
+  entry means the maintainer approved it for unattended agent work after its
+  premise was verified at that commit. Only the maintainer's triage adds it;
+  agents never add it on their own. Remove it when the premise changes or the
+  entry needs a decision.
 
 A past unmeasured Analytics fan-out claim nearly prompted a new endpoint before
 a cheap latency probe disproved it. Keep hypotheses visibly separate from facts
@@ -240,6 +245,49 @@ skips silently and never renews it (unless the token file fallback is configured
 provider's poll now and answers `refreshed` or `skipped` with a reason code
 (`credential-expired`, `credential-missing`, `provider-error`, `timeout`), never
 credential fields.
+
+### Claude token-file fallback behaviors without tests
+
+- **What**: Two documented behaviors of the Claude quota token-file fallback can
+  break with `pnpm test` still green: an expired Keychain sign-in carrying the
+  last observed plan onto header readings, and a usage-request network failure
+  sending no rate-limit probe.
+- **Why or evidence**: Mutation probes on 2026-12-22 at `42845f7`. Dropping
+  `claude-ratelimit-headers` from `CLAUDE_PLANLESS_SOURCES`
+  (`src/db/quota-history.ts`) loses the plan on header readings after the
+  Keychain credential expires. Making the final `catch` in `fetchKeychainQuota`
+  (`src/provider-quotas/claude.ts`) return `fallback: true` sends a probe, which
+  spends real plan quota, after a network failure; OPERATIONS.md says that never
+  happens. Both mutants pass the full suite. The existing "refused usage" test
+  supplies a `fallback_plan_type`, so it doesn't cover the expired case.
+- **Next**: Add two tests to `tests/claude-quota-poll.test.ts`: poll with a live
+  profile plan, expire the Keychain credentials, poll with the token file and
+  assert the plan carries; and have the usage server destroy the socket and
+  assert zero probe requests. Confirm each test fails on its mutant. Tests only;
+  no product change.
+
+Queue: ready (verified 42845f7, 2026-12-22)
+
+### Antigravity hash cache settled check untested for WAL writes
+
+- **What**: The settled-mtime guard on the Antigravity import hash cache is
+  tested only for the main conversation database and the transcript, not for
+  the conversation WAL or `conversation_summaries.db`.
+- **Why or evidence**: Mutation probes on 2026-12-22 at `42845f7`. Reducing
+  `importSettled` in `src/import/antigravity/snapshot.ts` to the main database's
+  mtime, or only dropping its WAL term, passes `pnpm test`; so does making
+  `newestMtimeNs` in `src/import/antigravity/summary.ts` ignore the WAL. A test
+  that writes in WAL mode with autocheckpoint off, pins the main file's mtime 60
+  seconds back and the WAL's to now, hashes, then checkpoints and makes a
+  same-size update with both mtimes restored, gets a stale cached hash under the
+  WAL mutant and the correct one on base. This is the same-tick case the
+  existing same-size rewrite test covers for the main file.
+- **Next**: Add that WAL test and a matching `conversation_summaries.db` WAL case
+  beside "a same-size in-place rewrite that keeps the cached modification time
+  changes both hashes" in `tests/antigravity-watcher-fast-skip.test.ts`. Confirm
+  each fails on its mutant. Tests only; no product change.
+
+Queue: ready (verified 42845f7, 2026-12-22)
 
 ### Quota burn rate
 
