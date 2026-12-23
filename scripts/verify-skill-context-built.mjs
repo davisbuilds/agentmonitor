@@ -39,7 +39,6 @@ async function stopChild(child) {
 
 async function waitForChildExit(child, label, timeoutMs) {
   const result = await new Promise((resolve, reject) => {
-    let timer;
     const cleanup = () => {
       clearTimeout(timer);
       child.off('error', onError);
@@ -53,7 +52,7 @@ async function waitForChildExit(child, label, timeoutMs) {
       cleanup();
       resolve({ code, signal, timedOut: false });
     };
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       cleanup();
       resolve({ code: null, signal: null, timedOut: true });
     }, timeoutMs);

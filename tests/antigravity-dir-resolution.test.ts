@@ -38,7 +38,7 @@ async function doctorAntigravityPath(): Promise<string> {
     packageRoot: path.join(tempDir, 'pkg'),
   });
   const history = report.checks.find(check => check.id === 'agent_history');
-  return (history?.details.antigravity as { path: string }).path;
+  return (history!.details.antigravity as { path: string }).path;
 }
 
 test('a ~ AGENTMONITOR_ANTIGRAVITY_DIR resolves to the same home directory for importer, watcher and doctor', async () => {

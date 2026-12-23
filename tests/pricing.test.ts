@@ -1453,22 +1453,22 @@ describe('Pricing auto-calculation on ingest', () => {
 });
 
 describe('Code quality', () => {
-  test('ESLint passes on all source files', () => {
+  test('Oxlint passes on all source files', () => {
     try {
-      execSync("npx eslint 'src/**/*.ts' 'tests/**/*.ts' 'scripts/**/*.ts'", {
+      execSync('npx --no-install oxlint src tests scripts', {
         cwd: path.resolve(import.meta.dirname, '..'),
         encoding: 'utf-8',
         timeout: 60_000,
       });
     } catch (err: unknown) {
       const e = err as { stdout: string; stderr: string };
-      assert.fail(`ESLint found errors:\n${e.stdout || e.stderr}`);
+      assert.fail(`Oxlint found errors:\n${e.stdout || e.stderr}`);
     }
   });
 
   test('TypeScript compiles without errors', () => {
     try {
-      execSync('npx tsc --noEmit', {
+      execSync('npx --no-install tsc --noEmit', {
         cwd: path.resolve(import.meta.dirname, '..'),
         encoding: 'utf-8',
         timeout: 60_000,
