@@ -482,8 +482,7 @@ Queue: ready (verified 42845f7, 2026-12-22)
   `costs check-sessions`), but nothing runs them, keeps their history, or
   ties a result to a harness version.
 - **Next**: work the spec's slices in its stated order. Its open questions
-  (an Antigravity version source, canary quota, yield margins) say which
-  slice each one blocks.
+  say which slice each one blocks and which are the maintainer's to decide.
 
 #### The rollback guards infer what `rollback.db` was taken for
 - **What**: the parser-upgrade guard and the schema upgrade decide whether an

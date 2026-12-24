@@ -6,7 +6,7 @@ stage: spec
 status: active
 source: conversation
 risk_profile: routine
-readiness: draft
+readiness: ready
 ---
 
 # Harness Drift Spec
@@ -27,14 +27,18 @@ parsers, and one installed store:
 - **Change is constant.** One host saw two to three Claude Code versions a
   week. A new transcript record type appears every one to three weeks, and
   the record types the parsers read gain tens of new keys a month. Almost all
-  of it is irrelevant to AgentMonitor.
-- **The costly changes were not new record types.** About half the upstream
-  changes were new models or prices, which are cheap to fix and already have
-  a notice. Of the rest, about a third were new record types. The others were
-  fields added, removed or reshaped on records the parsers already read,
-  values that changed meaning in place, files that moved or changed
-  container, and one renamed OTEL event. More than half of that
+  of the new keys are irrelevant to AgentMonitor.
+- **The costly changes were mostly not new record types.** About half the
+  upstream changes were new models or prices, which are cheap to fix and
+  already have a notice. Of the rest, about a third were new record types.
+  The others were fields added, removed or reshaped on records the parsers
+  already read, values that changed meaning in place, files that moved or
+  changed container, and one renamed OTEL event. More than half of that
   non-pricing group needed a data repair or a full re-parse.
+- **A new record type is not noise.** Of the six on record that the parsers
+  did not read, three changed what the product showed (unbilled compactions,
+  wrong session titles, missing inter-agent messages) and two sets were still
+  unclassified when this was written.
 - **Discovery was accidental.** Format changes were found by a manual audit
   or while investigating something else, one to three months after the
   upstream change where the delay is known.
@@ -47,156 +51,221 @@ parsers, and one installed store:
   history with no date or version, and stores nothing, so an old unknown type
   looks the same as one that appeared yesterday.
 - **Harness versions are not recorded.** Claude Code writes its version on
-  every transcript line and Codex in each rollout's `session_meta`; neither
+  conversation lines and Codex in each rollout's `session_meta`; neither
   reaches the store in a queryable form. The version of a CLI on `PATH` is
   not a substitute: a desktop app can write transcripts with its own bundled
   build.
 - **Some input is discarded with no count:** OTEL log events with an unmapped
-  name, hook posts the server rejects, and status line payloads it does not
-  accept.
+  name, and event posts the server rejects.
 
 ## Contract
 
 AgentMonitor notices an upstream change that degrades what it shows within a
-day of the first affected session, tells the operator in the app without
-being asked, and stays quiet about changes that do not matter.
+day of the first affected session ending, tells the operator in the app
+without being asked, and stays quiet about changes that do not matter.
 
 Three rules shape every signal:
 
-1. **Loss, not novelty.** A finding is something the parsers depend on that
-   stopped arriving, stopped reconciling, or cannot be classified. A new key
-   on a known record is never a finding. A new harness version is context for
-   a finding, never a finding itself.
+1. **Loss and unclassified input, not novelty.** A finding is something the
+   parsers depend on that stopped arriving or stopped reconciling, or a whole
+   record kind no one has classified. A new key on a known record is never a
+   finding. A new harness version is context for a finding, never a finding
+   itself.
 2. **Attributed to a harness version.** Every signal is recorded against the
-   harness version that wrote the data, taken from the data.
+   harness version in effect where the data was written, taken from the data.
 3. **In the running server.** Signals are collected and surfaced by the
    installed service. A probe may report them; none requires a probe.
 
 The work lands as the slices below. Each is useful alone and each later
 signal joins the same surface.
 
-### D0. Close the known catalog gap
+### D0. Start from a clean catalog
 
-The Codex record catalog lists every record type a Codex parser branches on,
-and the guard test that enforces this covers every parser file. Until it
-does, a signal built on "unknown" raises false findings.
+- Every record type a parser branches on is catalogued as read, and the guard
+  test covers every parser file that branches on one.
+- Every record kind a real store reports as unknown today is classified, on
+  all three harnesses, from the structure of real records. One that carries
+  something the product should show gets a backlog entry.
+
+Verified when the guard test fails with a branched type removed from the
+catalog, and `verify probe ingestion` on an installed store reports no
+unknown record kinds apart from Antigravity field kinds.
 
 ### D1. Version ledger and stored observations
 
-The server keeps, for each transcript source file, counts of what it holds:
-record kinds, by the harness version that wrote them, with the first and last
-record time of each.
+The server keeps, for each transcript source, counts of what it holds: record
+kinds, by harness version, with the first and last record time of each.
 
-- Counts for a file are replaced whole each time the file is tallied, so
-  re-reading a file, or reading it after lines were appended, never counts a
-  line twice.
-- Rows outlive the source file, so history survives a harness deleting or
-  compressing its transcripts.
-- Only kinds and counts are stored, never record content. A kind is a bounded
-  string, and one file can contribute only a bounded number of distinct kinds.
-- Classification as read, known but unused, or unknown is applied when the
-  data is read, from the current catalog. Cataloguing a kind changes its class
-  without another tally.
-- A tally runs in the server in the background, one file per event-loop turn,
-  over files that changed since their last tally. Existing history is tallied
-  the same way after upgrade, with no parser version bump and no rollback
-  copy.
-- A v2 read returns, per harness, the versions seen with first and last seen
-  times, and each record kind with its class, count, and the version and time
-  it first appeared.
+- **Source identity.** A source is one transcript, however it is stored. A
+  Codex rollout and its compressed form are one source. An Antigravity
+  conversation database and its transcript file are one source.
+- **Replace, never add.** Counts for a source are replaced whole each time it
+  is tallied, so re-reading it, reading it after lines were appended, or
+  reading its compressed form never counts a line twice. A read that fails or
+  returns no records leaves the stored counts as they were.
+- **Outlive the file.** Counts stay after the harness deletes the transcript.
+- **Counts are per source, not a product number.** A harness that copies
+  history into a new transcript (a resumed Claude session, a Codex subagent)
+  is counted in both, so copied records weigh on rates and can carry the
+  copy's time.
+- **Version attribution.** Most record kinds carry no version of their own.
+  A Claude record takes the version of the nearest preceding line that has
+  one, else the nearest following, else it is unattributed. Every record in
+  a Codex rollout takes the version in the rollout's own header, its first
+  `session_meta`: that build wrote the file, copied history included. A
+  rollout resumed after an upgrade stays attributed to the older version.
+  Record times take the nearest preceding line that has one, else the nearest
+  following. Antigravity conversation stores record no version and are
+  unattributed.
+- **No content.** Only kinds and counts are stored. A kind is a bounded
+  string, and one source contributes a bounded number of distinct kinds.
+  Lines with no type are counted as untyped.
+- **Classified on read.** Read, known but unused, or unknown is decided from
+  the current catalog when the data is read. Cataloguing a kind changes its
+  class without another tally. Antigravity top-level transcript keys are
+  stored as field kinds for parity with the probe and never raise a finding.
+- **Collection.** The server tallies in the background, in slices that return
+  to the event loop, a source that changed and has since been idle, or that
+  has waited several hours. It honours the sync exclude patterns and does not
+  run when the watcher is off. Existing history is tallied the same way after
+  upgrade. A source is tallied again when the tally logic's own version
+  rises; counts for a transcript already deleted then stay at the older
+  logic.
+- **Read.** A v2 read returns, per harness, the versions seen with first and
+  last seen times, and each record kind with its class, count, and the
+  version and time it first appeared. A store that has not been tallied yet
+  reads as not collected, not as empty.
 
-Verified when:
+Verified when, on fixtures with non-zero expected counts:
 
-- tallying a fixture corpus twice gives the counts of tallying it once, and
-  appending lines then re-tallying counts each line once;
-- a kind that occurs only from the second of two versions reports that version
-  and its first record time as first seen;
+- tallying a corpus twice gives the counts of tallying it once, and appending
+  lines then re-tallying counts each line once;
+- an unknown kind with no version or time of its own, placed after the second
+  of two versions, reports that version and the preceding line's time as
+  first seen; the same kind placed before any versioned line takes the
+  following version;
+- a Codex rollout with its own header, then a copied header from an older
+  version, then an unknown kind reports the rollout's own version;
+- tallying a rollout, compressing it, removing the plain file and tallying
+  again leaves the totals unchanged;
+- a source that becomes unreadable or empty keeps its counts, and a deleted
+  source's counts are still returned;
 - per-harness totals over a corpus equal the `verify probe ingestion`
-  record-type tally over the same corpus;
-- deleting a tallied file leaves its rows, and the read still reports them;
-- a record whose `type` is an oversized or unbounded string is counted under
-  one bounded overflow kind;
-- on an installed store, the unknown kinds the read returns are the ones the
-  ingestion probe returns, each with a first-seen version.
+  record-type tally over the same corpus, untyped lines included;
+- a record whose `type` is an oversized string is counted under one bounded
+  overflow kind;
+- a store at the current schema version without the new tables gains them on
+  the next server start, and a build from before this change still opens it;
+- on a snapshot of an installed store, the full first tally is timed, and no
+  slice holds the event loop longer than a stated limit.
 
 ### D2. Loss signals
 
-For each harness, a small set of yields is tracked per harness version: the
-share of records of a kind that carry what the parsers take from them. The
-first set comes from past incidents: assistant turns with usage, cache writes
-with their duration split, tool calls with a paired result, spawn calls that
-resolve to a child session, and records with a usable timestamp.
+For each harness, a small set of yields is tracked per harness version.
 
-- A yield is flagged when a version with enough records falls below the
-  preceding versions' rate by more than a stated margin.
-- A version with too few records reports insufficient data and is not flagged.
+- **Field yields:** the share of records of a kind that carry what the
+  parsers take from them. The first set comes from past incidents: assistant
+  turns with usage, cache writes with their duration split, tool calls with a
+  paired result, spawn calls that resolve to a child session, and records
+  with a usable timestamp.
+- **Presence yields:** the share of sources that hold at least one record of
+  each kind the parsers need (a usage record, a session header), and the
+  share of lines with no type. These catch a renamed kind or a renamed `type`
+  key, where a field yield only loses its denominator.
+- **Arrival:** hooks, OTEL or the status line reporting activity for a
+  harness while no transcript arrives. This catches files that moved or
+  changed container.
+
+A yield is flagged when it falls below the rate of the most recent versions
+that were not themselves flagged, by more than a stated margin. Consecutive
+versions with too few records are pooled until there are enough; a pool that
+is still too small reports insufficient data.
 
 Verified when a fixture in which the second version omits a field is flagged
-at that version; the same fixture with only new, unread keys added is not; and
-fixtures reproducing three past incidents (the cache-write duration split
-absent, a spawn result that changed shape, a creation time that stopped
-arriving) are each flagged.
+at that version and stays flagged over later versions that also omit it; the
+same fixture with only new, unread keys added is not flagged, for each
+harness; a fixture whose usage record kind is renamed is flagged by its
+presence yield, and one whose `type` key is renamed by its untyped share;
+hook or OTEL activity with no transcript is flagged, while a transcript hidden
+by the sync exclude patterns is not; and fixtures reproducing three past
+incidents (the cache-write duration split absent, a spawn result that changed
+shape, a creation time that stopped arriving) are each flagged.
 
 ### D3. Reconciliation against the harness's own totals
 
 `amon costs check-sessions` and `amon costs check-claude-sessions` already
-compare AgentMonitor's cost for a session with the figure the harness itself
-recorded.
-The comparison runs as sessions are imported, and the ratio is kept by
-harness version. A finding is raised when a version's ratio leaves the band
-the manual check documents. Antigravity records no total and is reported as
-uncovered.
+compare AgentMonitor's figures for a session with the totals the harness
+itself recorded. The comparison runs for finished sessions and its result is
+kept by harness version. A finding is raised when a version's result (cost
+coverage for Claude, the token ratio for Codex) leaves a stated band.
+Antigravity records no total and is reported as uncovered.
+
+Verified when a fixture session whose transcript drops part of its usage is
+flagged, and a session still being written is not.
 
 ### D4. Count what is discarded
 
-Unmapped OTEL log event names, OTEL records with no session, rejected hook
-posts, and unaccepted status line payloads are counted by day and by name,
-bounded as in D1. An OTEL token type the parser does not know is counted as
-unknown, not as input tokens. A name that newly accounts for a material share
-of a harness's OTEL records is a finding.
+OTEL log events with an unmapped name, OTEL metric names no parser maps, OTEL
+records with no session, and event posts the server rejects are counted by
+day and by name, bounded as in D1. Names the parsers skip on purpose are not
+counted. A name that newly accounts for a material share of a harness's OTEL
+records is a finding.
 
-Rejected hook posts are counted in the server. The hook scripts keep treating
-a rejection as delivered: spooling a payload the server will reject again
-would fill the spool's `rejected/` directory without bound if a harness
+Rejected event posts are counted in the server. The hook scripts keep
+treating a rejection as delivered: spooling a payload the server will reject
+again would fill the spool's `rejected/` directory without bound if a harness
 changed its hook payload.
+
+An OTEL token count whose type the parser does not know is stored as input
+tokens today. Counting it apart changes stored totals, so that change is
+measured on a replay before it is made.
+
+Verified when a replayed OTEL batch with one unmapped event name, one
+unmapped metric name and one skipped name stores a count for the first two
+and none for the third, and a rejected event post is counted.
 
 ### D5. Surface
 
-- `/api/health` carries a drift summary, and the app header shows a notice
-  beside the unpriced-model notice when there is an open finding.
-- `amon doctor` reports open findings.
+- The app header shows a notice beside the unpriced-model notice when there
+  is an open finding. It rides the same server state the unpriced notice
+  does. `/api/health` carries the same summary, and `amon doctor` reports it.
 - A finding names the harness, the version it first appeared in, when, and
   what the operator can do. It clears when its cause does: the kind is
-  catalogued, the yield recovers, or the operator dismisses it.
-- The notice ships with the first signal that can raise a finding (unknown
-  record kinds from D1).
+  catalogued, or the yield recovers.
+- The notice ships with the first signal that can raise a finding: unknown
+  record kinds from D1, after D0 has cleared the existing ones. Field kinds
+  never raise it.
 
-Verified by a `verify run` scenario: a fixture transcript with an uncatalogued
-record kind produces the notice in a real browser, and the notice is absent
-for a fixture that only adds keys to known records.
+Verified by a `verify run` scenario per harness: a fixture transcript with an
+uncatalogued record kind produces the notice in a real browser, and the
+notice is absent for a fixture that only adds keys to known records.
 
 ### D6. Triage that fits one person's attention
 
 - `amon drift report` prints open findings and, separately, catalog entries
-  marked known but unused that have not been reviewed since the harness
-  version they were filed at went out of use.
-- Catalog entries record the harness version they were reviewed against.
-- The report is the input to at most one triage task a week. How it is
-  scheduled belongs to the operator's own tooling, not to this repository.
+  marked known but unused that are due a second look: filed more than a
+  stated number of months ago, or whose share of records has since changed
+  severalfold.
+- Catalog entries record when they were reviewed.
+
+Verified when a fixture catalog entry past its review age, and one whose
+record share has grown severalfold, both appear in the report, and a
+recently reviewed, steady one does not.
 
 ### D7. Canary session
 
 `verify run` gains a scenario per harness that drives the real, installed
 harness through a tiny scripted session of known shape (one prompt, one tool
 call, one subagent) and asserts that AgentMonitor's projection of it has that
-shape. It catches a change of any class within one run.
+shape. It checks the paths it exercises against the installed harness version
+in one run; compaction, resume, forks and Fast mode are not among them.
 
 ### D8. Upstream sources
 
 Where a harness's format is readable ahead of time, diff it: Codex's rollout
 types between release tags, and Antigravity's protobuf descriptors against
 `src/import/antigravity/fieldmap.ts` on each `agy` upgrade. Feasibility is
-unverified.
+unverified; the first step is to establish it.
 
 ## Scope
 
@@ -217,16 +286,14 @@ unverified.
 
 ## Assumptions And Constraints
 
-- Tallying reads each changed transcript a second time. The ingestion probe
-  reads a whole store's history in seconds, and the background tally reads
-  only changed files, so the cost is accepted; D1 measures it on a snapshot.
-- Antigravity conversation stores do not record the version that wrote them.
-  Until a source is found, Antigravity observations are grouped by month
-  instead of version.
-- D1 adds tables. It is an additive schema version with no row rewrites and
-  no rollback copy.
-- New public surface in D1, D5 and D6 (a v2 read, a health field, a CLI
-  command) is documented in `docs/api/` and OPERATIONS.md as it lands.
+- Tallying reads each changed transcript a second time. Waiting for a source
+  to go idle keeps a live transcript from being re-read on every change.
+- D1 adds tables and no schema version. A build from before D1 still opens
+  the store and ignores them, so the upgrade can be reversed by running the
+  older build. Reads and CLI commands treat missing tables as not collected.
+- Schema changes are merged by the maintainer.
+- New public surface (a v2 read, a health field, a CLI command) is documented
+  in `docs/api/` and OPERATIONS.md as it lands.
 - A harness can change faster than findings are triaged. The containment is
   that findings accumulate with their first-seen version and date, so a late
   triage still knows how much history is affected.
@@ -236,14 +303,21 @@ unverified.
 - **Antigravity version source.** Whether the status line's reported version,
   joined by time, is accurate enough to attribute conversation rows. Blocks
   per-version yields for Antigravity in D2, not D1.
-- **Canary quota (D7).** Each run spends provider quota. Whether it runs
-  automatically when a version is first seen or only on request is the
-  maintainer's decision, needed before D7 is scheduled to run.
-- **Yield margins (D2).** The drop that counts as a finding is set from the
-  per-version spread measured on a real store once D1 has history.
+- **Yield margins and pool size (D2), and the coverage band (D3).** Set from
+  the per-version spread measured on a real store once D1 has history.
+- **Dismissing a finding.** Unknown-kind findings clear when the kind is
+  catalogued, as the unpriced notice clears when a rate is added. A loss
+  signal that is a false positive has no such exit. Whether findings need a
+  stored dismissal is decided when D2's first findings are seen.
+- **Who schedules triage (D6).** This repository provides the report. Whether
+  a weekly task consumes it, and where that task lives, is the maintainer's
+  decision.
+- **Canary trigger and quota (D7).** Each run spends provider quota. Whether
+  it runs when a version is first seen or only on request is the maintainer's
+  decision.
 
 ## Order
 
-D0, then D1 with the D5 notice for unknown kinds, then D2 and D3, then D4, D6,
-D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8 are
-independent of the rest.
+D0, then D1, then the D5 notice for unknown kinds, then D2 and D3, then D4,
+D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
+are independent of the rest.
