@@ -28,12 +28,13 @@ export interface ObservationRow {
   lastAt: string | null;
 }
 
-interface Entry {
-  kind: string;
-  version: string | null;
-  at: string | null;
-  isRecord: boolean;
+interface Row extends ObservationRow {
+  /** Whether the row holds records seen before any line in the source gave a time. */
+  untimed: boolean;
 }
+
+// WHY: Not a string a harness can report: `boundedVersion` admits no control characters.
+const PENDING_VERSION = '\u0000';
 
 function boundedVersion(value: unknown): string | null {
   return typeof value === 'string' && VERSION_PATTERN.test(value) ? value : null;
@@ -49,11 +50,16 @@ function recordTime(value: unknown): string | null {
  * What one transcript source holds: record kinds by harness version, with the
  * first and last record time of each. Most kinds carry no version or time of
  * their own, so a record takes them from the nearest preceding line that has
- * one, else the nearest following.
+ * one, else the nearest following. Counts are folded in as records are added,
+ * so a tally holds one row per kind and version however long the source is.
  */
 export class SourceTally {
-  private readonly entries: Entry[] = [];
-  private fixedVersion: string | null | undefined;
+  private readonly table = new Map<string, Row>();
+  private readonly kinds = new Set<string>([UNTYPED_KIND, OVERFLOW_KIND]);
+  private readonly versions = new Set<string>();
+  private version = PENDING_VERSION;
+  private versionFixed = false;
+  private at: string | null = null;
   private recordCount = 0;
 
   /** Records and untyped lines added so far; field kinds are not records. */
@@ -63,53 +69,79 @@ export class SourceTally {
 
   /** Attribute every record in the source to one version, known or not, instead of line by line. */
   attributeAllTo(version: unknown): void {
-    if (this.fixedVersion === undefined) this.fixedVersion = boundedVersion(version);
+    if (this.versionFixed) return;
+    this.versionFixed = true;
+    this.resolveVersion(boundedVersion(version) ?? UNATTRIBUTED_VERSION);
   }
 
   add(kind: string | null, version?: unknown, at?: unknown): void {
-    this.entries.push({ kind: kind ?? UNTYPED_KIND, version: boundedVersion(version), at: recordTime(at), isRecord: true });
+    const ownVersion = this.versionFixed ? null : boundedVersion(version);
+    if (ownVersion !== null) this.resolveVersion(ownVersion);
+    const ownTime = recordTime(at);
+    if (ownTime !== null) this.resolveTime(ownTime);
+    this.count(kind ?? UNTYPED_KIND);
     this.recordCount++;
   }
 
   /** A kind counted beside the record it was read from, at that record's version and time. */
   addField(kind: string): void {
-    this.entries.push({ kind, version: null, at: null, isRecord: false });
+    this.count(kind);
   }
 
   rows(): ObservationRow[] {
-    const rows = new Map<string, ObservationRow>();
-    const kinds = new Set<string>([UNTYPED_KIND, OVERFLOW_KIND]);
-    const versions = new Set<string>();
-    let version = this.fixedVersion !== undefined
-      ? this.fixedVersion
-      : this.entries.find(entry => entry.version !== null)?.version ?? null;
-    let at = this.entries.find(entry => entry.at !== null)?.at ?? null;
-    for (const entry of this.entries) {
-      if (this.fixedVersion === undefined && entry.version !== null) version = entry.version;
-      if (entry.at !== null) at = entry.at;
-      let rowVersion = version ?? UNATTRIBUTED_VERSION;
-      if (!versions.has(rowVersion)) {
-        if (versions.size >= MAX_VERSIONS_PER_SOURCE) rowVersion = UNATTRIBUTED_VERSION;
-        versions.add(rowVersion);
-      }
-      let kind = entry.kind === UNTYPED_KIND || KIND_PATTERN.test(entry.kind) ? entry.kind : OVERFLOW_KIND;
-      if (!kinds.has(kind)) {
-        if (kinds.size >= MAX_KINDS_PER_SOURCE) kind = OVERFLOW_KIND;
-        else kinds.add(kind);
-      }
-      const key = `${rowVersion}\n${kind}`;
-      const row = rows.get(key);
-      if (!row) {
-        rows.set(key, { harnessVersion: rowVersion, kind, count: 1, firstAt: at, lastAt: at });
-        continue;
-      }
-      row.count++;
-      if (at !== null) {
-        if (row.firstAt === null || at < row.firstAt) row.firstAt = at;
-        if (row.lastAt === null || at > row.lastAt) row.lastAt = at;
+    return [...this.table.values()].map(row => ({
+      harnessVersion: row.harnessVersion === PENDING_VERSION ? UNATTRIBUTED_VERSION : row.harnessVersion,
+      kind: row.kind,
+      count: row.count,
+      firstAt: row.firstAt,
+      lastAt: row.lastAt,
+    }));
+  }
+
+  private resolveVersion(version: string): void {
+    let bounded = version;
+    if (!this.versions.has(bounded)) {
+      if (this.versions.size >= MAX_VERSIONS_PER_SOURCE) bounded = UNATTRIBUTED_VERSION;
+      this.versions.add(bounded);
+    }
+    if (this.version === PENDING_VERSION) {
+      for (const [key, row] of [...this.table]) {
+        this.table.delete(key);
+        row.harnessVersion = bounded;
+        this.table.set(`${bounded}\n${row.kind}`, row);
       }
     }
-    return [...rows.values()];
+    this.version = bounded;
+  }
+
+  private resolveTime(at: string): void {
+    if (this.at === null) {
+      for (const row of this.table.values()) {
+        if (!row.untimed) continue;
+        row.firstAt = at;
+        row.lastAt = at;
+        row.untimed = false;
+      }
+    }
+    this.at = at;
+  }
+
+  private count(rawKind: string): void {
+    let kind = rawKind === UNTYPED_KIND || KIND_PATTERN.test(rawKind) ? rawKind : OVERFLOW_KIND;
+    if (!this.kinds.has(kind)) {
+      if (this.kinds.size >= MAX_KINDS_PER_SOURCE) kind = OVERFLOW_KIND;
+      else this.kinds.add(kind);
+    }
+    const key = `${this.version}\n${kind}`;
+    const row = this.table.get(key);
+    if (!row) {
+      this.table.set(key, { harnessVersion: this.version, kind, count: 1, firstAt: this.at, lastAt: this.at, untimed: this.at === null });
+      return;
+    }
+    row.count++;
+    if (this.at === null) return;
+    if (row.firstAt === null || this.at < row.firstAt) row.firstAt = this.at;
+    if (row.lastAt === null || this.at > row.lastAt) row.lastAt = this.at;
   }
 }
 

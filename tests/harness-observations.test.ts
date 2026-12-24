@@ -162,6 +162,37 @@ test('a Claude record with no version or time of its own takes them from the nea
   ]);
 });
 
+test('version and time are carried separately, each from the nearest line that has one', () => {
+  const source = new tally.SourceTally();
+  for (const raw of jsonl([
+    { type: 'mode' },
+    { type: 'summary', version: '2.1.300' },
+    { type: 'pr-link', timestamp: '2026-10-23T10:00:00.000Z' },
+    { type: 'user', version: '2.1.349', timestamp: '2026-12-16T09:00:00.000Z' },
+    { type: 'mode' },
+  ]).split('\n')) tally.addClaudeLine(source, raw);
+
+  const first = { firstAt: '2026-10-23T10:00:00.000Z', lastAt: '2026-10-23T10:00:00.000Z' };
+  const second = { firstAt: '2026-12-16T09:00:00.000Z', lastAt: '2026-12-16T09:00:00.000Z' };
+  assert.deepEqual(source.rows().sort((a, b) => `${a.harnessVersion}${a.kind}`.localeCompare(`${b.harnessVersion}${b.kind}`)), [
+    { harnessVersion: '2.1.300', kind: 'mode', count: 1, ...first },
+    { harnessVersion: '2.1.300', kind: 'pr-link', count: 1, ...first },
+    { harnessVersion: '2.1.300', kind: 'summary', count: 1, ...first },
+    { harnessVersion: '2.1.349', kind: 'mode', count: 1, ...second },
+    { harnessVersion: '2.1.349', kind: 'user', count: 1, ...second },
+  ]);
+});
+
+test('a source with no version or time at all is counted unattributed and undated', () => {
+  const source = new tally.SourceTally();
+  for (const raw of jsonl([{ type: 'mode' }, { type: 'mode' }, { type: 'pr-link' }]).split('\n')) tally.addClaudeLine(source, raw);
+
+  assert.deepEqual(source.rows(), [
+    { harnessVersion: '', kind: 'mode', count: 2, firstAt: null, lastAt: null },
+    { harnessVersion: '', kind: 'pr-link', count: 1, firstAt: null, lastAt: null },
+  ]);
+});
+
 test('a Codex rollout is attributed to its own header, not to a copied one', () => {
   const source = new tally.SourceTally();
   for (const raw of jsonl([
@@ -190,6 +221,23 @@ test('kinds and versions are bounded: oversized or unbounded input lands in one 
   assert.equal(rows.reduce((sum, row) => sum + row.count, 0), 402);
   const overflow = rows.find(row => row.kind === '(other)');
   assert.ok(overflow && overflow.count >= 2 + 400 - 256);
+
+  const upgraded = new tally.SourceTally();
+  for (let i = 0; i < 40; i++) tally.addClaudeLine(upgraded, JSON.stringify({ type: 'user', version: `2.1.${i}` }));
+  const versions = new Set(upgraded.rows().map(row => row.harnessVersion));
+  assert.equal(versions.size, 17, 'sixteen versions and one unattributed remainder');
+  assert.equal(upgraded.rows().find(row => row.harnessVersion === '')?.count, 24);
+});
+
+test('a kind seen more than once spans its first and last record time', () => {
+  const source = new tally.SourceTally();
+  for (const timestamp of ['2026-12-16T09:00:05.000Z', '2026-12-16T09:00:00.000Z', '2026-12-16T09:00:09.000Z']) {
+    tally.addClaudeLine(source, JSON.stringify({ type: 'user', version: '2.1.349', timestamp }));
+  }
+
+  assert.deepEqual(source.rows(), [
+    { harnessVersion: '2.1.349', kind: 'user', count: 3, firstAt: '2026-12-16T09:00:00.000Z', lastAt: '2026-12-16T09:00:09.000Z' },
+  ]);
 });
 
 test('sweeping a corpus twice stores what sweeping it once does, and appended lines count once', async () => {

@@ -138,10 +138,10 @@ export function readHarnessDrift(db: Database): HarnessDriftReport {
     SELECT harness, harness_version AS version, MIN(first_at) AS first_seen_at, MAX(last_at) AS last_seen_at,
       COUNT(DISTINCT source_id) AS sources, SUM(count) AS records
     FROM harness_observations
-    WHERE kind NOT LIKE ? ESCAPE '\\'
+    WHERE substr(kind, 1, ?) <> ?
     GROUP BY harness, harness_version
     ORDER BY first_seen_at IS NULL, first_seen_at, harness_version
-  `).all(`${FIELD_KIND_PREFIX.replace(/_/g, '\\_')}%`) as Array<HarnessVersionSeen & { harness: HarnessId; version: string }>;
+  `).all(FIELD_KIND_PREFIX.length, FIELD_KIND_PREFIX) as Array<HarnessVersionSeen & { harness: HarnessId; version: string }>;
   const totals = db.prepare(`
     SELECT harness, kind, SUM(count) AS records, COUNT(DISTINCT source_id) AS sources, MAX(last_at) AS last_seen_at
     FROM harness_observations GROUP BY harness, kind ORDER BY kind
