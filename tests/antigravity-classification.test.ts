@@ -64,6 +64,8 @@ test('Antigravity Gemini 4 ids and display strings resolve and price', () => {
     'gemini-4-neon-low',
     'Gemini 4 Neon (XHigh)',
     'Gemini 4 Neon (High)',
+    'Gemini Neon (XHigh)',
+    'Gemini Neon (High)',
   ]) {
     const c = classifyModel(id);
     assert.equal(c.provider, 'google', id);
@@ -80,6 +82,8 @@ test('Antigravity Gemini 4 ids and display strings resolve and price', () => {
     'gemini-4-hydrogen-xhigh',
     'gemini-4-hydrogen-high',
     'Gemini 4 Hydrogen (XHigh)',
+    'Gemini Hydrogen (XHigh)',
+    'Gemini Hydrogen (High)',
   ]) {
     const c = classifyModel(id);
     assert.equal(c.provider, 'google', id);
@@ -94,8 +98,10 @@ test('Antigravity Gemini 4 ids and display strings resolve and price', () => {
   for (const [id, canonical, tier] of [
     ['gemini-4-carbon-high', 'gemini-4-carbon', 'carbon'],
     ['Gemini 4 Carbon (High)', 'gemini-4-carbon', 'carbon'],
+    ['Gemini Carbon (High)', 'gemini-4-carbon', 'carbon'],
     ['gemini-4-argon-medium', 'gemini-4-argon', 'argon'],
     ['Gemini 4 Argon (Medium)', 'gemini-4-argon', 'argon'],
+    ['Gemini Argon (Medium)', 'gemini-4-argon', 'argon'],
   ] as const) {
     const c = classifyModel(id);
     assert.equal(c.provider, 'google', id);

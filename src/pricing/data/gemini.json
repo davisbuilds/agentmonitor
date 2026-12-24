@@ -1,6 +1,6 @@
 {
   "provider": "google",
-  "lastUpdated": "2026-12-16T00:00:00Z",
+  "lastUpdated": "2026-12-24T00:00:00Z",
   "models": {
     "gemini-4-carbon": {
       "aliases": [
@@ -19,7 +19,16 @@
         "Gemini 4 Carbon (Tiered XHigh)",
         "Gemini 4 Carbon (Tiered High)",
         "Gemini 4 Carbon (Tiered Medium)",
-        "Gemini 4 Carbon (Tiered Low)"
+        "Gemini 4 Carbon (Tiered Low)",
+        "Gemini Carbon",
+        "Gemini Carbon (XHigh)",
+        "Gemini Carbon (High)",
+        "Gemini Carbon (Medium)",
+        "Gemini Carbon (Low)",
+        "Gemini Carbon (Tiered XHigh)",
+        "Gemini Carbon (Tiered High)",
+        "Gemini Carbon (Tiered Medium)",
+        "Gemini Carbon (Tiered Low)"
       ],
       "inputCostPerMTok": 2,
       "outputCostPerMTok": 10,
@@ -54,7 +63,16 @@
         "Gemini 4 Argon (Tiered XHigh)",
         "Gemini 4 Argon (Tiered High)",
         "Gemini 4 Argon (Tiered Medium)",
-        "Gemini 4 Argon (Tiered Low)"
+        "Gemini 4 Argon (Tiered Low)",
+        "Gemini Argon",
+        "Gemini Argon (XHigh)",
+        "Gemini Argon (High)",
+        "Gemini Argon (Medium)",
+        "Gemini Argon (Low)",
+        "Gemini Argon (Tiered XHigh)",
+        "Gemini Argon (Tiered High)",
+        "Gemini Argon (Tiered Medium)",
+        "Gemini Argon (Tiered Low)"
       ],
       "inputCostPerMTok": 2,
       "outputCostPerMTok": 10,
@@ -89,7 +107,16 @@
         "Gemini 4 Neon (Tiered XHigh)",
         "Gemini 4 Neon (Tiered High)",
         "Gemini 4 Neon (Tiered Medium)",
-        "Gemini 4 Neon (Tiered Low)"
+        "Gemini 4 Neon (Tiered Low)",
+        "Gemini Neon",
+        "Gemini Neon (XHigh)",
+        "Gemini Neon (High)",
+        "Gemini Neon (Medium)",
+        "Gemini Neon (Low)",
+        "Gemini Neon (Tiered XHigh)",
+        "Gemini Neon (Tiered High)",
+        "Gemini Neon (Tiered Medium)",
+        "Gemini Neon (Tiered Low)"
       ],
       "inputCostPerMTok": 3,
       "outputCostPerMTok": 15,
@@ -114,7 +141,16 @@
         "Gemini 4 Hydrogen (Tiered XHigh)",
         "Gemini 4 Hydrogen (Tiered High)",
         "Gemini 4 Hydrogen (Tiered Medium)",
-        "Gemini 4 Hydrogen (Tiered Low)"
+        "Gemini 4 Hydrogen (Tiered Low)",
+        "Gemini Hydrogen",
+        "Gemini Hydrogen (XHigh)",
+        "Gemini Hydrogen (High)",
+        "Gemini Hydrogen (Medium)",
+        "Gemini Hydrogen (Low)",
+        "Gemini Hydrogen (Tiered XHigh)",
+        "Gemini Hydrogen (Tiered High)",
+        "Gemini Hydrogen (Tiered Medium)",
+        "Gemini Hydrogen (Tiered Low)"
       ],
       "inputCostPerMTok": 1.5,
       "outputCostPerMTok": 7.5,

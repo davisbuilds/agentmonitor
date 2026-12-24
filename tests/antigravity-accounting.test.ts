@@ -413,12 +413,17 @@ test('decodes newly recovered CLI step oneofs directory_rules (156) and tool_sea
     [
       { idx: 0, type: 15, payload: plannerStepBlob({ messageId: 'm-full' }), meta: stepMetaBlob(ts) },
       { idx: 1, type: 15, payload: plannerStepBlob({ messageId: 'm-disp' }), meta: stepMetaBlob(ts + 1) },
+      { idx: 2, type: 15, payload: plannerStepBlob({ messageId: 'm-disp-new' }), meta: stepMetaBlob(ts + 2) },
     ],
     [
       genMetaBlob({ modelFull: 'gemini-4-neon-xhigh', usage: { modelEnum: 1531, input: 100, output: 10, messageId: 'm-full' } }),
       genMetaBlob({ modelDisplay: 'Gemini 4 Neon (High)', usage: { modelEnum: 1531, input: 100, output: 10, messageId: 'm-disp' } }),
+      genMetaBlob({ modelDisplay: 'Gemini Neon (High)', usage: { modelEnum: 1531, input: 100, output: 10, messageId: 'm-disp-new' } }),
     ],
   );
   const llms = parseAntigravityFile(fallbackDb).filter(e => e.event_type === 'llm_response');
-  assert.deepEqual(llms.map(e => e.model), ['gemini-4-neon-xhigh', 'Gemini 4 Neon (High)']);
+  assert.deepEqual(llms.map(e => e.model), ['gemini-4-neon-xhigh', 'Gemini 4 Neon (High)', 'Gemini Neon (High)']);
+  for (const llm of llms) {
+    assert.ok(typeof llm.cost_usd === 'number' && llm.cost_usd > 0, `expected priced fallback for ${llm.model}, got ${llm.cost_usd}`);
+  }
 });

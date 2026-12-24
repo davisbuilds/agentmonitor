@@ -105,10 +105,12 @@ describe('pricing: date-aware rate schedules', () => {
       'gemini-4-carbon-xhigh',
       'gemini-4-carbon-high',
       'Gemini 4 Carbon (Tiered XHigh)',
+      'Gemini Carbon (Tiered XHigh)',
       'gemini-4-argon',
       'gemini-4-argon-medium',
       'gemini-4-argon-tiered-xhigh',
       'Gemini 4 Argon (XHigh)',
+      'Gemini Argon (XHigh)',
     ]) {
       const promoCost = pricingRegistry.calculate(model, tokens, '2026-11-24T00:00:00Z');
       const justBeforeCost = pricingRegistry.calculate(model, tokens, g4Before);
