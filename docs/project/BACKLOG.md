@@ -246,28 +246,6 @@ provider's poll now and answers `refreshed` or `skipped` with a reason code
 (`credential-expired`, `credential-missing`, `provider-error`, `timeout`), never
 credential fields.
 
-### Claude token-file fallback behaviors without tests
-
-- **What**: Two documented behaviors of the Claude quota token-file fallback can
-  break with `pnpm test` still green: an expired Keychain sign-in carrying the
-  last observed plan onto header readings, and a usage-request network failure
-  sending no rate-limit probe.
-- **Why or evidence**: Mutation probes on 2026-12-22 at `42845f7`. Dropping
-  `claude-ratelimit-headers` from `CLAUDE_PLANLESS_SOURCES`
-  (`src/db/quota-history.ts`) loses the plan on header readings after the
-  Keychain credential expires. Making the final `catch` in `fetchKeychainQuota`
-  (`src/provider-quotas/claude.ts`) return `fallback: true` sends a probe, which
-  spends real plan quota, after a network failure; OPERATIONS.md says that never
-  happens. Both mutants pass the full suite. The existing "refused usage" test
-  supplies a `fallback_plan_type`, so it doesn't cover the expired case.
-- **Next**: Add two tests to `tests/claude-quota-poll.test.ts`: poll with a live
-  profile plan, expire the Keychain credentials, poll with the token file and
-  assert the plan carries; and have the usage server destroy the socket and
-  assert zero probe requests. Confirm each test fails on its mutant. Tests only;
-  no product change.
-
-Queue: ready (verified 42845f7, 2026-12-22)
-
 ### Antigravity hash cache settled check untested for WAL writes
 
 - **What**: The settled-mtime guard on the Antigravity import hash cache is

@@ -583,6 +583,33 @@ test('a refused usage request falls back to the probe and keeps the plan the pol
   assert.equal(claude().plan_type, null);
 });
 
+test('an expired Keychain sign-in falls back to the probe and keeps the plan the poll last observed', async () => {
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`);
+  profile({ organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' });
+  await poll(undefined, tokenPath);
+  assert.equal(claude().plan_type, 'max_20x', lastPoll);
+  assert.equal(claude().source, 'claude-oauth-usage');
+  assert.equal(probes.length, 0);
+
+  credentials(Date.now() - 1);
+  await poll(undefined, tokenPath);
+  assert.equal(claude().status, 'available', lastPoll);
+  assert.equal(claude().source, 'claude-ratelimit-headers');
+  assert.equal(claude().plan_type, 'max_20x');
+  assert.equal(probes.length, 1);
+});
+
+test('a network failure on the usage request sends no probe, even with a token file configured', async () => {
+  writeTokenFile(`CLAUDE_CODE_OAUTH_TOKEN=${setupToken}\n`);
+  respond = (req, res) => { req.socket.destroy(); res.destroy(); };
+  await poll(undefined, tokenPath);
+  assert.equal(usageRequests().length, 1, lastPoll);
+  assert.equal(probes.length, 0, lastPoll);
+  assert.equal(claude().status, 'error');
+  assert.equal(claude().source, 'claude-oauth-usage');
+  assert.equal(claude().error_message, 'Could not read Claude quotas. Check subscription sign-in in the service context.');
+});
+
 test('a token file that is not private, not a file or not exactly one token record is refused without a request', async () => {
   credentials(Date.now() - 1);
   const record = `CLAUDE_CODE_OAUTH_TOKEN=${setupToken}`;
