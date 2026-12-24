@@ -306,6 +306,33 @@ Queue: ready (verified 42845f7, 2026-12-22)
 
 ### Ingestion
 
+#### Record kinds filed as unused that carry something amon could use
+- **What**: on 2026-12-24 every transcript record kind a store reported as
+  unknown was classified from the structure of real records. Most are harness
+  bookkeeping. These are filed as known but unused although each carries
+  something the product does not have:
+  - Codex `response_item/web_search_call` (search, open and find actions) and
+    `tool_search_call` with its `tool_search_output`: tool activity the
+    session browser and tool analytics never show.
+  - Claude `session-owner`: the account and organization a session ran under.
+    `quota-forecast` and `plan-yield` need an explicit single-account
+    assumption when the account is unknown.
+  - Claude `derived-from`: the sessions a transcript was derived from, and
+    how. Lineage for resumed and remote-synced transcripts is inferred from
+    copied lines today.
+  - Claude `fork-context-ref`: the parent session of a forked subagent, one
+    of the links [the transcripts cannot supply](#claude-subagent-links-the-transcripts-cannot-supply).
+  - Claude `call-started`: when a tool call began, written before its result
+    exists. Tool timing starts from the assistant line, and a call with no
+    result has no record of having started.
+- **Why or evidence**: structure only, from one host's transcripts; no
+  consumer was built or measured. `call-started` first appeared in
+  mid-December 2026 and `session-owner` in early November.
+- **Next**: pick by consumer. The Codex search calls are the only ones that
+  are missing product content, not a better source for something inferred.
+- **Revisit when**: quota attribution has to tell accounts apart, or a
+  lineage or subagent-link gap is traced to inference.
+
 #### Extend native Codex tool-outcome coverage
 - **What** — Native Codex result receipts carry call linkage, a timestamp,
   output size, and a bounded preview when capture is enabled. General native
