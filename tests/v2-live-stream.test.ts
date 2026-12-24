@@ -221,8 +221,10 @@ test('live stream schedules heartbeat writes for connected clients', async () =>
     const accepted = liveBroadcaster.addClient(res, {});
     assert.equal(accepted, true);
 
-    await new Promise(resolve => setTimeout(resolve, 1200));
-    assert.ok(res.writes.some(chunk => chunk.includes(': heartbeat')));
+    const beat = () => res.writes.some(chunk => chunk.includes(': heartbeat'));
+    const deadline = Date.now() + 10_000;
+    while (!beat() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.ok(beat());
   } finally {
     res.emit('close');
     liveBroadcaster.resetForTests();

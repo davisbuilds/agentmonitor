@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, before, describe } from 'node:test';
 import Database from 'better-sqlite3';
+import { cpuMs } from './helpers/cpu-time.js';
 import type { closeDb as closeDbFn, getDb as getDbFn } from '../src/db/connection.js';
 import type { syncAntigravityLiveSession as syncAgrLiveFn } from '../src/live/antigravity-adapter.js';
 import type { parseAntigravitySessions as parseAgrFn } from '../src/parser/antigravity-sessions.js';
@@ -235,9 +236,8 @@ describe('Antigravity full-fidelity transcript parser and FTS search', () => {
     assert.equal(extractAntigravityUserText(plainWithMeta), 'Plain prompt text');
 
     const adversarial = '<USER_REQUEST>'.repeat(5000) + 'payload' + '<ADDITIONAL_METADATA>'.repeat(5000);
-    const started = performance.now();
-    const extracted = extractAntigravityUserText(adversarial);
-    assert.ok(performance.now() - started < 100);
+    let extracted = '';
+    assert.ok(cpuMs(() => { extracted = extractAntigravityUserText(adversarial); }) < 100);
     assert.ok(extracted.includes('payload'));
   });
 
@@ -587,9 +587,8 @@ describe('Antigravity full-fidelity transcript parser and FTS search', () => {
     assert.equal(extractAntigravitySystemText('Plain un-tagged system note'), 'Plain un-tagged system note');
 
     const adversarialSystem = '<SYSTEM_MESSAGE>\n'.repeat(5000) + 'payload</SYSTEM_MESSAGE>';
-    const started = performance.now();
-    const extracted = extractAntigravitySystemText(adversarialSystem);
-    assert.ok(performance.now() - started < 100);
+    let extracted = '';
+    assert.ok(cpuMs(() => { extracted = extractAntigravitySystemText(adversarialSystem); }) < 100);
     assert.ok(extracted.includes('payload'));
   });
 

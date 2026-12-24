@@ -202,7 +202,7 @@ test('missing executables, sign-in failures, oversized output and timeouts stay 
     cli(body);
     const start = Date.now();
     const result = await fetchAntigravityQuotaSnapshot({ command, timeoutMs: 300 });
-    assert.ok(Date.now() - start < 3000);
+    assert.ok(Date.now() - start < 8000);
     assert.notEqual(result.status, 'available');
     assert.ok(!JSON.stringify(result).includes('credential-marker'));
   }

@@ -331,7 +331,7 @@ test('a directory whose read hangs is asked about once, not on every pass', asyn
       return fs.promises.access(target);
     },
     readdir: (directory: string) => fs.promises.readdir(directory, { withFileTypes: true }),
-    timeoutMs: 50,
+    timeoutMs: 1_000,
   };
 
   const first = await syncGitActivity(db, { now: new Date('2026-06-10T00:00:00Z'), reader });

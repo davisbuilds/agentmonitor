@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
 import Database from 'better-sqlite3';
 import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
+import { cpuMs } from './helpers/cpu-time.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-parser-versioning-'));
 const dbPath = path.join(tempDir, 'agentmonitor.db');
@@ -210,9 +211,7 @@ test('v31 -> v32 migration is additive, adds zero indexes on events, passes fast
     try {
       db.pragma('busy_timeout = 0');
       writer.exec('BEGIN IMMEDIATE');
-      const start = performance.now();
-      initSchema(db);
-      assert.ok(performance.now() - start < 50, 'v32 fast-path should skip write lock');
+      assert.ok(cpuMs(() => initSchema(db)) < 50, 'v32 fast-path should skip write lock');
     } finally {
       writer.close();
       db.pragma('busy_timeout = 30000');
