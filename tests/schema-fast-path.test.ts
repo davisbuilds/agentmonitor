@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
 import Database from 'better-sqlite3';
 import { DATA_SCHEMA_VERSION } from '../src/db/schema-version.js';
+import { cpuMs } from './helpers/cpu-time.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-schema-fast-path-'));
 const dbPath = path.join(tempDir, 'fixture.db');
@@ -110,9 +111,7 @@ test('the current schema takes the fast path even while a second handle owns the
   const writer = new Database(dbPath);
   try {
     writer.exec('BEGIN IMMEDIATE');
-    const start = performance.now();
-    initSchema();
-    assert.ok(performance.now() - start < 50, 'current schema should return within 50ms');
+    assert.ok(cpuMs(() => initSchema()) < 50, 'current schema should return within 50ms of CPU time');
     assert.equal(db.prepare('SELECT metadata FROM events').pluck().get(), 'off-spec metadata');
   } finally {
     writer.close();

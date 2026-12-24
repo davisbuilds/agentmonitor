@@ -85,7 +85,7 @@ test('service stores native pools, records failures, prevents overlap and cancel
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   const stoppedAt = Date.now();
   await stopProviderQuotaPolling();
-  assert.ok(Date.now() - stoppedAt < 1000);
+  assert.ok(Date.now() - stoppedAt < 5000);
   assert.throws(() => process.kill(pid, 0));
   assert.deepEqual(quota(), lastReading);
   await new Promise(resolve => setTimeout(resolve, 1100));

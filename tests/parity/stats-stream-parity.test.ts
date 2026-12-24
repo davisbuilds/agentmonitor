@@ -106,10 +106,12 @@ test('SSE broadcasts ingested events to connected clients', async () => {
 });
 
 test('GET /api/health reflects SSE client count', async () => {
-  await new Promise(resolve => setTimeout(resolve, 200));
-
-  const before = await getJson('/api/health');
-  const healthBefore = await before.json();
+  let healthBefore = await (await getJson('/api/health')).json();
+  const settleDeadline = Date.now() + 2000;
+  while (healthBefore.sse_clients > 0 && Date.now() < settleDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    healthBefore = await (await getJson('/api/health')).json();
+  }
   const baselineClients: number = healthBefore.sse_clients;
 
   const controller = new AbortController();
@@ -135,10 +137,12 @@ test('GET /api/health reflects SSE client count', async () => {
     }
     assert.ok(buffer.includes('connected'), 'should receive connected message');
 
-    await new Promise(resolve => setTimeout(resolve, 100));
-
-    const during = await getJson('/api/health');
-    const healthDuring = await during.json();
+    let healthDuring = await (await getJson('/api/health')).json();
+    const countDeadline = Date.now() + 5000;
+    while (healthDuring.sse_clients <= baselineClients && Date.now() < countDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      healthDuring = await (await getJson('/api/health')).json();
+    }
     assert.ok(
       healthDuring.sse_clients > baselineClients,
       `expected sse_clients > ${baselineClients}, got ${healthDuring.sse_clients}`,
