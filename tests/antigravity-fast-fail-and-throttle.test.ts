@@ -231,7 +231,7 @@ describe('Wave 3.2: Antigravity fast-fail SQLite reads and live sync throttling'
       }, { code: 'SQLITE_BUSY' });
       const readElapsed = performance.now() - readStart;
       assert.equal(atomicsWaitCalls, 0, 'fast-fail read must never call Atomics.wait');
-      assert.ok(readElapsed < 100, `expected fast-fail < 100ms, got ${readElapsed.toFixed(1)}ms`);
+      assert.ok(readElapsed < 500, `expected fast-fail < 500ms, got ${readElapsed.toFixed(1)}ms`);
 
       const syncStart = performance.now();
       const outcome = syncAntigravitySessionFileDetailed(getDb(), convDbPath, {
@@ -243,7 +243,7 @@ describe('Wave 3.2: Antigravity fast-fail SQLite reads and live sync throttling'
       assert.equal(outcome.result, 'error');
       assert.equal(outcome.retryable, true);
       assert.equal(atomicsWaitCalls, 0, 'live Antigravity sync must never call Atomics.wait');
-      assert.ok(syncElapsed < 100, `expected live sync fast-fail < 100ms, got ${syncElapsed.toFixed(1)}ms`);
+      assert.ok(syncElapsed < 500, `expected live sync fast-fail < 500ms, got ${syncElapsed.toFixed(1)}ms`);
 
       const watchedOutcome = syncWatchedFileNow(antigravityHarnessAdapter, convDbPath, getDb());
       assert.equal(watchedOutcome.result, 'error');

@@ -8,6 +8,7 @@ import {
   deriveProjectNameFromPath,
   normalizeProjectPath,
 } from '../src/util/project-path.js';
+import { cpuMs } from './helpers/cpu-time.js';
 
 describe('project-path pure normalization and classification', () => {
   test('normalizeProjectPath trims, strips trailing separators in linear time, and rejects bare roots', () => {
@@ -26,10 +27,12 @@ describe('project-path pure normalization and classification', () => {
     assert.equal(normalizeProjectPath('  /workspace/Dev/app///  '), '/workspace/Dev/app');
     assert.equal(normalizeProjectPath('C:\\Work\\bridge-proj\\\\'), 'C:\\Work\\bridge-proj');
 
-    const adversarial = `/workspace/Dev/trailing-proj/${'/'.repeat(50_000)}`;
-    const start = performance.now();
-    assert.equal(normalizeProjectPath(adversarial), '/workspace/Dev/trailing-proj');
-    assert.ok(performance.now() - start < 200, 'trailing-separator stripping must stay linear');
+    const inner = `/workspace${'/'.repeat(50_000)}trailing-proj`;
+    const adversarial = `${inner}${'/'.repeat(50_000)}`;
+    let normalized: string | null = null;
+    const used = cpuMs(() => { normalized = normalizeProjectPath(adversarial); });
+    assert.equal(normalized, inner);
+    assert.ok(used < 200, 'trailing-separator stripping must stay linear');
   });
 
   test('classifyProjectPath handles POSIX and Windows paths, invalid segments, scratch roots, and agent worktrees', () => {
