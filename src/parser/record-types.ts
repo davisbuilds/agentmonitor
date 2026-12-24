@@ -40,6 +40,14 @@ export const CLAUDE_RECORD_TYPES: RecordTypeCatalog = {
     'api-request': 'request system prompt and parameters; usage comes from assistant lines',
     'api-request-blob': 'request payload bodies',
     'api-request-shape': 'request shape digests',
+    'api-request-route': 'provider and credential kind of a request; cost uses the model id',
+    'call-started': 'tool call start marker; tool calls and their times come from assistant lines',
+    'session-owner': 'account and organization ids; sessions are not attributed to an account',
+    'derived-from': 'sessions this one was derived from; lineage is inferred from copied lines',
+    'fork-context-ref': 'parent session of a forked subagent; links come from spawn results',
+    relocated: 'working directory the session moved to; project comes from each line\'s cwd',
+    'data-flow-records': 'harness data-flow bookkeeping',
+    'data-flow-incomplete': 'harness data-flow bookkeeping',
   },
 };
 
@@ -55,6 +63,13 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'event_msg/thread_settings_applied': 'import usage (Fast mode pricing)',
     'event_msg/token_count': 'import usage (cumulative counter), context occupancy',
     'event_msg/agent_reasoning': 'legacy session browser and live reasoning summaries',
+    'event_msg/task_started': 'skill catalog turn boundary',
+    'event_msg/task_complete': 'skill catalog turn boundary',
+    'event_msg/turn_started': 'skill catalog turn boundary',
+    'event_msg/turn_completed': 'skill catalog turn boundary',
+    'event_msg/turn_aborted': 'skill catalog turn boundary',
+    'event_msg/user_message': 'skill catalog turn boundary',
+    'event_msg/thread_rolled_back': 'skill catalog invalidation',
     token_usage_record: 'import usage (compaction requests), thread total',
     compacted: 'compaction observations and billing',
     world_state: 'instruction-load observations',
@@ -70,9 +85,11 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'response_item/additional_tools': 'tool catalog presentation',
     inter_agent_communication_metadata: 'inter-agent routing metadata',
     'event_msg/item_completed': 'structured items; their ids do not link to call ids',
-    'event_msg/task_started': 'turn lifecycle',
-    'event_msg/task_complete': 'turn lifecycle',
-    'event_msg/turn_aborted': 'turn lifecycle',
+    'response_item/web_search_call': 'built-in web search, open and find actions; not shown as tool calls',
+    'response_item/tool_search_call': 'deferred-tool search; not shown as a tool call',
+    'response_item/tool_search_output': 'deferred-tool search result',
+    'response_item/compaction': 'encrypted compaction item; compactions come from compacted records',
+    'response_item/configuration_update': 'mid-session reasoning effort change; effort is not recorded',
   },
 };
 
@@ -198,6 +215,15 @@ const ANTIGRAVITY_TRANSCRIPT_FIELDS_UNUSED: Readonly<Record<string, string>> = {
   output_tokens: 'per-step output count; usage and cost come from SQLite gen_metadata',
   exit_code: 'command exit status (agy 1.5.31+); parser currently checks result text for non-zero exit',
   media: 'attached media metadata (agy 1.5.31+); transcript parser keeps text only',
+  response_id: 'model response id on planner responses; nothing correlates on it',
+};
+
+// WHY: A step whose payload holds only the envelope is kinded by its type number, which the field
+// map does not name. Each is listed singly so a new one is still reported.
+const ANTIGRAVITY_PAYLOADLESS_STEP_TYPES: Readonly<Record<number, string>> = {
+  23: 'checkpoint step with no payload',
+  101: 'step with no payload, after a planner response or tool result',
+  132: 'step with no payload, after a planner response or tool result',
 };
 
 function buildAntigravityRecordTypes(): RecordTypeCatalog {
@@ -224,6 +250,9 @@ function buildAntigravityRecordTypes(): RecordTypeCatalog {
   }
   for (const [field, reason] of Object.entries(ANTIGRAVITY_TRANSCRIPT_FIELDS_UNUSED)) {
     knownUnused[`transcript_field/${field}`] = reason;
+  }
+  for (const [type, reason] of Object.entries(ANTIGRAVITY_PAYLOADLESS_STEP_TYPES)) {
+    knownUnused[`sqlite/step_type:${type}`] = reason;
   }
 
   return { read, knownUnused };
