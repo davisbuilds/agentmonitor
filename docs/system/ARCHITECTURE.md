@@ -169,6 +169,19 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   and rebuilds it in short chunks. Bulk rewrites (data migrations, fragment
   pruning) drop the triggers first with `suspendModelUseRollup`, since any
   trigger on `events` makes each deleted row cost about five times as much.
+- **Harness observations:** what each transcript source holds, as counts and
+  never content: record kinds by harness version, with the first and last
+  record time of each (`harness_observations`, one row set per source in
+  `harness_observation_sources`; `src/drift/`). A source is one transcript
+  however it is stored: a Codex rollout and its compressed form, or an
+  Antigravity conversation store and its transcript file. The server tallies a
+  source in the background once it has changed and gone idle, replacing that
+  source's rows whole, so nothing is counted twice. A kind is classified as
+  read, known but unused, or unknown when the rows are read, against the
+  catalog in `src/parser/record-types.ts`. Unlike the other derived tables,
+  these rows outlive the transcript they came from, so they cannot be rebuilt
+  once a harness deletes it. Adding the two tables did not raise the schema
+  version: a build from before them still opens the store.
 
 Source events and parsed session rows remain authoritative. Derived summaries must
 be rebuildable and must never silently replace their inputs.
@@ -809,6 +822,7 @@ src/api/              v1 and v2 route handlers and the local-origin guard
 src/contracts/        Event-ingest contract types and validation
 src/db/               Schema, migrations, v1/v2 queries, connection, storage maintenance
 src/harnesses/        Typed HarnessAdapter implementations and single harness registry
+src/drift/            Per-source tallies of transcript record kinds by harness version
 src/import/           Claude Code, Codex, Antigravity, and benchmark importers
 src/watcher/          Session-file discovery and session-browser projection
 src/live/             Live session adapters and normalization

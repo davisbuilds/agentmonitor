@@ -1,6 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { zstdDecompressSync } from 'zlib';
+import { promisify } from 'util';
+import { zstdDecompress, zstdDecompressSync } from 'zlib';
+
+const zstdDecompressAsync = promisify(zstdDecompress);
 
 /** Codex compresses a finished rollout to `<name>.jsonl.zst`; both forms are one rollout. */
 export const COMPRESSED_ROLLOUT_SUFFIX = '.jsonl.zst';
@@ -15,6 +18,17 @@ export function readTranscriptFile(filePath: string, maxBytes?: number): Buffer 
   if (maxBytes !== undefined && bytes.length > maxBytes) throw new Error('Transcript exceeds read budget');
   return filePath.endsWith(COMPRESSED_ROLLOUT_SUFFIX)
     ? zstdDecompressSync(bytes, { maxOutputLength: maxBytes })
+    : bytes;
+}
+
+/** `readTranscriptFile` for a caller that must not hold the event loop while a large transcript is read. */
+export async function readTranscriptFileAsync(filePath: string, maxBytes: number): Promise<Buffer> {
+  const stat = await fs.promises.stat(filePath);
+  if (!stat.isFile() || stat.size > maxBytes) throw new Error('Transcript exceeds read budget or is not a regular file');
+  const bytes = await fs.promises.readFile(filePath);
+  if (bytes.length > maxBytes) throw new Error('Transcript exceeds read budget');
+  return filePath.endsWith(COMPRESSED_ROLLOUT_SUFFIX)
+    ? zstdDecompressAsync(bytes, { maxOutputLength: maxBytes })
     : bytes;
 }
 

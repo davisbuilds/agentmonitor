@@ -321,3 +321,6 @@ unverified; the first step is to establish it.
 D0, then D1, then the D5 notice for unknown kinds, then D2 and D3, then D4,
 D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
+
+Done: D0, D1. D1's sweep timings are constants; the D5 scenario needs a way
+to shorten them.

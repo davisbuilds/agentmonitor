@@ -738,6 +738,14 @@ Three things keep the database from growing without bound:
 - **Explicit compaction.** Free pages stay inside the file until a `VACUUM`. That
   only runs when you ask for it.
 
+The server also tallies transcript record kinds in the background, 2 minutes
+after the first watcher sync and every 15 minutes. A run reads only the
+transcripts that changed since their last tally and have been unchanged for 15
+minutes, or have waited 6 hours, in slices of about 20 ms. The first run after
+an upgrade reads every transcript once. It does not run under `--no-watch`.
+`GET /api/v2/harness-drift` reports the result
+([contract](../api/README.md#harness-drift)).
+
 Check the current state at any time; this is read-only and safe while the server
 runs (from a checkout, `pnpm --silent verify probe reclaim --json` also projects
 what a compaction would free, without stopping anything; see
