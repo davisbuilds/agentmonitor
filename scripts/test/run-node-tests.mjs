@@ -8,6 +8,8 @@ import path from 'node:path';
 
 // WHY: Child servers can time out while the transpiler warms an empty cache.
 const TOOL_CACHES = [`tsx-${os.userInfo().uid}`, 'node-compile-cache'];
+// WHY: tsx ignores a symlinked cache directory, so this one is left private to the run.
+const PRIVATE_CACHES = [`tsx-cache-${os.userInfo().uid}`];
 
 // WHY: Nested invocations need the whole suite, even if their parent is running a CI shard.
 const { AGENTMONITOR_TEST_SHARD: shard, AGENTMONITOR_TEST_CONCURRENCY: concurrency, ...testEnv } = process.env;
@@ -48,7 +50,7 @@ process.on('SIGINT', forward);
 process.on('SIGTERM', forward);
 
 child.on('exit', code => {
-  const leftovers = fs.readdirSync(privateTmp).filter(entry => !TOOL_CACHES.includes(entry));
+  const leftovers = fs.readdirSync(privateTmp).filter(entry => ![...TOOL_CACHES, ...PRIVATE_CACHES].includes(entry));
   fs.rmSync(privateTmp, { recursive: true, force: true });
   if (leftovers.length > 0) {
     console.error(`\n✖ Tests left ${leftovers.length} entr${leftovers.length === 1 ? 'y' : 'ies'} in the temp directory:`);

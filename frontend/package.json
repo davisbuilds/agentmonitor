@@ -16,17 +16,17 @@
     "@tailwindcss/vite": "^4.3.5",
     "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.7.9",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
   "dependencies": {
     "@fontsource-variable/geist-mono": "^5.3.1",
     "@fontsource-variable/mona-sans": "^5.3.1",
     "dompurify": "^3.5.1",
-    "marked": "^18.4.1"
+    "marked": "^18.4.2"
   }
 }
