@@ -467,32 +467,22 @@ Queue: ready (verified 42845f7, 2026-12-22)
 
 ### Reliability And Observability
 
-#### Proactive harness-drift monitoring across Claude, Codex, and Antigravity
-- **What**: detect silent upstream harness upgrades, format changes, and
-  coverage regressions automatically instead of discovering them reactively
-  during manual audits.
-- **Why or evidence**: on 2026-12-15, a single audit uncovered multiple silent
-  upstream drifts that had accumulated unnoticed: `Antigravity.app` upgraded
-  from 2.0.11 to 2.36.0 and switched `~/.gemini/antigravity/` to SQLite +
-  `transcript_full.jsonl`; `agy` 1.5.31 added `exit_code`/`media` JSONL keys
-  and stripped `planner_response` field 7 on compacted steps (dropping
-  Antigravity `subagent-links` coverage to 3.2%); `verify probe ingestion`
-  showed 6 unknown Claude record types (`data-flow-records`, `session-owner`,
-  `api-request-route`, etc.) and 5 unknown Codex record types
-  (`web_search_call`, `tool_search_call`, `compaction`, etc.) while
-  Antigravity had no record-type tally at all (now added in
-  `ANTIGRAVITY_RECORD_TYPES`, PR #441); and `gemini.json` lagged 3
-  weeks behind `claude.json`/`codex.json`. Most individual detectors already
-  exist in `verify probe` and `src/parser/record-types.ts`, but nothing runs
-  them together or diffs them against a baseline.
-- **Next**: add a read-only `verify probe harness-drift` (and optional
-  scheduled digest / `amon doctor` notice) that snapshots and diffs five
-  signals across all harnesses: installed CLI/app versions and storage layout
-  changes, unknown record types/keys/protobuf oneofs (`record-types.ts`),
-  per-agent coverage regressions (`subagent-links`, unpaired `tool_result`
-  rate, `quota-forecast` `context_changed` and blocker shares, missing browser
-  projections), unpriced/unclassified models and pricing-table age, and
-  diff-only alerting when a version changes or a metric crosses a threshold.
+#### Harness drift: detect upstream changes that degrade what amon shows
+- **What**: notice, in the running server and attributed to a harness
+  version, when Claude Code, Codex or Antigravity changes a format the
+  parsers depend on. The contract and its slices (D0 to D8) are in the
+  [harness drift spec](../specs/2026-12-24-harness-drift-spec.md).
+- **Why or evidence**: a 2026-12-24 review of six months of merged pull
+  requests found every upstream change silent, and format changes found one
+  to three months late by manual audit. A 2026-12-15 audit alone uncovered an
+  Antigravity storage move, new Antigravity transcript keys, a collapse in
+  Antigravity subagent-link coverage, and unknown record types on all three
+  harnesses. Two more unknown Claude record types appeared in the two days
+  after it. Detectors exist (`verify probe ingestion`, `subagent-links`,
+  `costs check-sessions`), but nothing runs them, keeps their history, or
+  ties a result to a harness version.
+- **Next**: work the spec's slices in its stated order. Its open questions
+  say which slice each one blocks and which are the maintainer's to decide.
 
 #### The rollback guards infer what `rollback.db` was taken for
 - **What**: the parser-upgrade guard and the schema upgrade decide whether an
