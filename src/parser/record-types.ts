@@ -55,6 +55,13 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'event_msg/thread_settings_applied': 'import usage (Fast mode pricing)',
     'event_msg/token_count': 'import usage (cumulative counter), context occupancy',
     'event_msg/agent_reasoning': 'legacy session browser and live reasoning summaries',
+    'event_msg/task_started': 'skill catalog turn boundary',
+    'event_msg/task_complete': 'skill catalog turn boundary',
+    'event_msg/turn_started': 'skill catalog turn boundary',
+    'event_msg/turn_completed': 'skill catalog turn boundary',
+    'event_msg/turn_aborted': 'skill catalog turn boundary',
+    'event_msg/user_message': 'skill catalog turn boundary',
+    'event_msg/thread_rolled_back': 'skill catalog invalidation',
     token_usage_record: 'import usage (compaction requests), thread total',
     compacted: 'compaction observations and billing',
     world_state: 'instruction-load observations',
@@ -70,9 +77,6 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'response_item/additional_tools': 'tool catalog presentation',
     inter_agent_communication_metadata: 'inter-agent routing metadata',
     'event_msg/item_completed': 'structured items; their ids do not link to call ids',
-    'event_msg/task_started': 'turn lifecycle',
-    'event_msg/task_complete': 'turn lifecycle',
-    'event_msg/turn_aborted': 'turn lifecycle',
   },
 };
 

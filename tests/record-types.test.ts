@@ -54,7 +54,7 @@ test('Codex lines are kinded by payload type, and an older role-only response it
     { type: 'event_msg', payload: { type: 'token_count' } },
     { type: 'event_msg', payload: { type: 'agent_reasoning' } },
     { type: 'event_msg', payload: { type: 'agent_reasoning_v2' } },
-    { type: 'event_msg', payload: { type: 'task_started' } },
+    { type: 'event_msg', payload: { type: 'item_completed' } },
     { type: 'response_item', payload: { role: 'user', content: [] } },
     { type: 'response_item', payload: { type: 'reasoning' } },
     { type: 'session_meta', payload: {} },
@@ -66,7 +66,7 @@ test('Codex lines are kinded by payload type, and an older role-only response it
     'response_item/reasoning': 1,
     session_meta: 1,
   });
-  assert.deepEqual(tally.known_unused, { 'event_msg/task_started': 1 });
+  assert.deepEqual(tally.known_unused, { 'event_msg/item_completed': 1 });
   assert.deepEqual(tally.unknown, { 'event_msg/agent_reasoning_v2': 1 });
 });
 
@@ -91,9 +91,19 @@ test('every record type a parser branches on is listed as read', () => {
     /line\.type [!=]== '(?!event_msg'|response_item')([a-z_]+)'/g,
     /line\.type === '(event_msg)' && (?:entry\.)?line\.payload\?\.type === '([a-z_]+)'/g,
   ];
+  const contextSource = fs.readFileSync('src/parser/codex-context.ts', 'utf8');
+  const contextEventBranch = contextSource.slice(
+    contextSource.indexOf("case 'event_msg': {"), contextSource.indexOf("case 'response_item': {"),
+  );
+  const contextEvents = [...contextEventBranch.matchAll(/\btype === '([a-z_]+)'/g)].map(match => `event_msg/${match[1]}`);
+  const contextRecordBranch = contextSource.slice(contextSource.indexOf('switch (line.type) {'), contextSource.indexOf("case 'event_msg': {"));
+  const contextRecords = [...contextRecordBranch.matchAll(/case '([a-z_]+)': \{/g)].map(match => match[1]);
+  assert.ok(contextEvents.length >= 5 && contextRecords.length >= 4, 'the patterns must find the context parser\'s branches');
   const codex = [
     ...branchedTypes('src/parser/codex-sessions.ts', codexPatterns),
     ...branchedTypes('src/import/codex.ts', codexPatterns),
+    ...contextRecords,
+    ...contextEvents,
   ];
   assert.ok(claude.length >= 4 && codex.length >= 6, 'the patterns must find the parsers\' branches');
   assert.deepEqual([...new Set(claude)].filter(type => !Object.hasOwn(CLAUDE_RECORD_TYPES.read, type)), []);
