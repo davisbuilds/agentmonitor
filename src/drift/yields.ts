@@ -40,7 +40,7 @@ export const YIELD_RULES: Record<YieldBasis, YieldRule> = {
 };
 
 /** A pool is compared with this many of the most recent pools that were not flagged. */
-export const BASELINE_POOLS = 3;
+const BASELINE_POOLS = 3;
 
 const field = (harness: HarnessId, id: string, label: string): YieldDefinition => ({ id, harness, basis: 'field', label });
 const presence = (harness: HarnessId, recordKind: string, label: string): YieldDefinition => ({
