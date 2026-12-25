@@ -4,7 +4,7 @@ import { getStatsForBroadcast, getProviderQuotas, onSessionSweep } from '../db/q
 import { config } from '../config.js';
 import { serverBuildStatus } from '../build-fingerprint.js';
 import { getRecentUnpricedModels } from '../db/v2-queries.js';
-import { getHarnessDriftSummary } from '../drift/findings.js';
+import { describeFinding, getHarnessDriftSummary } from '../drift/findings.js';
 
 export const streamRouter = Router();
 
@@ -26,7 +26,7 @@ export function startStatsBroadcast(): void {
       console.warn(`[pricing] recent usage from models with no rate card bills as $0: ${unpriced}. Update AgentMonitor when pricing for these models is available, then restart; startup then prices the stored rows.`);
     }
     unpricedLogged = unpriced;
-    const drift = getHarnessDriftSummary().findings.map(finding => `${finding.harness} ${finding.record_kind}`).join(', ');
+    const drift = getHarnessDriftSummary().findings.map(describeFinding).join(', ');
     if (drift && drift !== driftLogged) {
       console.warn(`[drift] transcripts hold record kinds no parser knows: ${drift}. Check what each holds, then list it in src/parser/record-types.ts as read or known unused.`);
     }

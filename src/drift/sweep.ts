@@ -3,7 +3,7 @@ import type { DriftSource, TallySlices } from './sources.js';
 import { loadSourceStates, replaceSourceObservations } from './store.js';
 
 /** Raise to tally every source again after a change to what a tally holds or how it attributes. */
-export const TALLY_VERSION = 1;
+export const TALLY_VERSION = 2;
 
 export interface ObservationSweepOptions {
   now?: () => number;
