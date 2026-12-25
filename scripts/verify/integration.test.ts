@@ -95,7 +95,8 @@ test('verification pilot lifecycle, real workflows, and negative controls', { ti
     assert.equal(result.cleanup, 'stopped');
     assert.deepEqual(result.checks.map(check => [check.name, check.status]), [
       ['no-finding-for-new-keys', 'passed'], ['claude-unknown-kind', 'passed'], ['codex-unknown-kind', 'passed'],
-      ['antigravity-unknown-kind', 'passed'], ['claude-yield-drop', 'passed'], ['notice-details', 'passed'],
+      ['antigravity-unknown-kind', 'passed'], ['claude-yield-drop', 'passed'], ['claude-transcripts-missing', 'passed'],
+      ['notice-details', 'passed'],
     ]);
     assert.ok(result.artifacts.some(file => file.endsWith('after.png') && fs.statSync(file).size > 0));
   });

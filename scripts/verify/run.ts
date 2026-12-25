@@ -303,10 +303,29 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
           await expect(notice).toHaveText(`${planted.length + 1} harness changes`, { timeout: 1_000 });
         }).toPass({ timeout: 12_000 });
       });
+      await check('claude-transcripts-missing', async () => {
+        observations.arrival = await control(session!, 'drift', { step: 'arrival' });
+        const current = await summary('arrival-api') as unknown as { total: number; findings: Array<Record<string, unknown>> };
+        assert.equal(current.total, planted.length + 2, 'Live sessions with no transcript add exactly one finding');
+        const { first_seen_at: since, ...finding } = current.findings.find(entry => entry.signal === 'transcripts_missing') ?? {};
+        assert.deepEqual(finding, {
+          harness: 'claude', signal: 'transcripts_missing', live_source: 'hook', first_seen_version: null, sessions: 8, with_transcript: 2,
+        });
+        assert.ok(typeof since === 'string' && Date.now() - Date.parse(since) > 60 * 60_000, 'The finding dates from the oldest session with no transcript');
+        const report = await api('/api/v2/harness-drift', 'arrival-report') as { arrivals: Array<{ harness: string; status: string }> };
+        assert.deepEqual(report.arrivals.map(entry => [entry.harness, entry.status]), [['claude', 'missing'], ['codex', 'not_judged']]);
+        await expect(async () => {
+          await control(session!, 'drift', { step: 'broadcast' });
+          await expect(notice).toHaveText(`${planted.length + 2} harness changes`, { timeout: 1_000 });
+        }).toPass({ timeout: 12_000 });
+      });
       await check('notice-details', async () => {
         await notice.click();
         const rows = page!.getByRole('dialog', { name: 'Harness changes' }).getByTestId('harness-drift-finding');
-        await expect(rows).toHaveCount(planted.length + 1);
+        await expect(rows).toHaveCount(planted.length + 2);
+        const missing = rows.filter({ hasText: 'Live sessions with no transcript' });
+        await expect(missing).toContainText('2 of the last 8 have one');
+        await expect(missing).toContainText('Claude Code');
         const drop = rows.filter({ hasText: 'Fewer assistant turns that carry token usage' });
         await expect(drop).toContainText('0%, was 100%');
         await expect(drop).toContainText('Claude Code 9.9.2');

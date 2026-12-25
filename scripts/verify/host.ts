@@ -6,6 +6,7 @@ import type * as Connection from '../../src/db/connection.js';
 import type * as Schema from '../../src/db/schema.js';
 import type * as DriftSources from '../../src/drift/sources.js';
 import type * as DriftSweep from '../../src/drift/sweep.js';
+import type * as Queries from '../../src/db/queries.js';
 import type * as Stream from '../../src/api/stream.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -60,6 +61,7 @@ const { liveBroadcaster } = await import(built('api/v2/live-stream.js')) as type
 const { broadcaster } = await import(built('sse/emitter.js')) as typeof Sse;
 const { discoverDriftSources } = await import(built('drift/sources.js')) as typeof DriftSources;
 const { runObservationSweep } = await import(built('drift/sweep.js')) as typeof DriftSweep;
+const { insertEvent } = await import(built('db/queries.js')) as typeof Queries;
 const { statsBroadcastPayload } = await import(built('api/stream.js')) as typeof Stream;
 
 let application: Server | undefined;
@@ -442,6 +444,30 @@ try {
       fs.writeFileSync(path.join(path.dirname(transcript), `${driftConversation}.jsonl`), (
         turns('9.9.1', { input_tokens: 1, output_tokens: 1 }) + turns('9.9.2', undefined)
       ));
+    },
+    arrival: () => {
+      // WHY: Ingestion stamps an event with the time it arrived, and a session is judged only after an hour's quiet.
+      const backdate = db.prepare('UPDATE events SET created_at = ? WHERE id = ?');
+      const imported = db.prepare("UPDATE browsing_sessions SET integration_mode = 'claude-jsonl', fidelity = 'full', file_path = ? WHERE id = ?");
+      for (let session = 0; session < 8; session++) {
+        const id = `verify-arrival-${startup.id}-${session}`;
+        const endedMs = Date.now() - (10 - session) * 60 * 60_000;
+        for (let event = 0; event < 6; event++) {
+          const at = new Date(endedMs - (6 - event) * 60_000).toISOString();
+          const row = insertEvent({
+            session_id: id, agent_type: 'claude_code', event_type: 'tool_use', tool_name: 'Bash', status: 'success',
+            tokens_in: 0, tokens_out: 0, metadata: null, source: 'hook', client_timestamp: at,
+          });
+          assert.ok(row, 'The hook event was stored');
+          backdate.run(at, row.id);
+        }
+        if (session < 2) assert.equal(imported.run(path.join(projects, `${id}.jsonl`), id).changes, 1, 'Ingestion gave the live session a row');
+      }
+      // WHY: The summary is read again once a tally is stored, so the harness also writes a record the parsers know.
+      fs.appendFileSync(transcript, jsonLine({
+        type: 'user', uuid: randomUUID(), sessionId: liveId, cwd: '/verification', timestamp: new Date().toISOString(),
+        version: driftVersion, message: { role: 'user', content: 'Sessions go on reporting through hooks' },
+      }));
     },
   };
   const requestJson = async (request: AsyncIterable<Buffer>) => {

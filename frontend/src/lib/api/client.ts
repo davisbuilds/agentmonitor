@@ -59,7 +59,15 @@ export interface YieldDropFinding extends HarnessDriftFindingBase {
   opportunities: number;
 }
 
-export type HarnessDriftFinding = UnknownKindFinding | YieldDropFinding;
+/** Sessions a harness reported while they ran have left no transcript. */
+export interface TranscriptsMissingFinding extends HarnessDriftFindingBase {
+  signal: 'transcripts_missing';
+  live_source: 'hook' | 'otel';
+  sessions: number;
+  with_transcript: number;
+}
+
+export type HarnessDriftFinding = UnknownKindFinding | YieldDropFinding | TranscriptsMissingFinding;
 
 export interface HarnessDriftSummary {
   collected: boolean;

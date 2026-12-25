@@ -1,6 +1,7 @@
 import type { Database } from 'better-sqlite3';
 import { getDb } from '../db/connection.js';
 import type { HarnessId } from '../harnesses/types.js';
+import type { LiveSource } from './arrival.js';
 import { harnessObservationStamp, readHarnessDrift, type HarnessDriftReport } from './store.js';
 
 interface FindingBase {
@@ -29,8 +30,17 @@ export interface YieldDropFinding extends FindingBase {
   opportunities: number;
 }
 
+/** Sessions the harness reported while they ran have left no transcript in the store. */
+export interface TranscriptsMissingFinding extends FindingBase {
+  signal: 'transcripts_missing';
+  live_source: LiveSource;
+  /** The most recent finished live sessions, and how many of them have a transcript. */
+  sessions: number;
+  with_transcript: number;
+}
+
 /** One thing an upstream harness change did that the operator should look at. */
-export type HarnessDriftFinding = UnknownKindFinding | YieldDropFinding;
+export type HarnessDriftFinding = UnknownKindFinding | YieldDropFinding | TranscriptsMissingFinding;
 
 export interface HarnessDriftSummary {
   /** False until the server has tallied a transcript: no findings then means not looked, not clean. */
@@ -44,8 +54,13 @@ export interface HarnessDriftSummary {
 /** What makes a finding the same finding from one reading to the next, whatever its counts are now. */
 export function findingKey(finding: HarnessDriftFinding): string {
   return [
-    finding.harness, finding.signal, finding.signal === 'yield_drop' ? finding.yield : finding.record_kind, finding.first_seen_version ?? '',
+    finding.harness, finding.signal, subject(finding), finding.first_seen_version ?? '',
   ].join(' ');
+}
+
+function subject(finding: HarnessDriftFinding): string {
+  if (finding.signal === 'yield_drop') return finding.yield;
+  return finding.signal === 'unknown_record_kind' ? finding.record_kind : finding.live_source;
 }
 
 /** The findings as log lines: one for each kind of finding present, each with what to do about it. */
@@ -54,9 +69,13 @@ export function findingLogLines(findings: readonly HarnessDriftFinding[]): strin
   const shares = findings.flatMap(finding => (finding.signal === 'yield_drop'
     ? [`${finding.harness} ${finding.label} (${percent(finding.rate)}, was ${percent(finding.baseline_rate)}, since ${finding.first_seen_version ?? 'an unnamed version'})`]
     : []));
+  const absent = findings.flatMap(finding => (finding.signal === 'transcripts_missing'
+    ? [`${finding.harness}: ${finding.with_transcript} of the last ${finding.sessions} sessions reported by ${finding.live_source} events ${finding.with_transcript === 1 ? 'has' : 'have'} a transcript, since ${finding.first_seen_at ?? 'an unknown time'}`]
+    : []));
   return [
     ...(kinds.length ? [`transcripts hold record kinds no parser knows: ${kinds.join(', ')}. Check what each holds, then list it in src/parser/record-types.ts as read or known unused.`] : []),
     ...(shares.length ? [`fewer records carry what the parsers take: ${shares.join(', ')}. Compare a transcript from that version with the parser that reads the record, then fix the parser and its check in src/drift/yields.ts.`] : []),
+    ...(absent.length ? [`live sessions are leaving no transcript: ${absent.join('; ')}. Check where the harness writes its transcripts now and that the watcher reads that directory.`] : []),
   ];
 }
 
@@ -93,6 +112,15 @@ export function harnessDriftFindings(report: HarnessDriftReport): HarnessDriftFi
       opportunities: entry.opportunities,
     }])),
   ]);
+  findings.push(...report.arrivals.flatMap((entry): TranscriptsMissingFinding[] => (entry.status !== 'missing' ? [] : [{
+    harness: entry.harness,
+    signal: 'transcripts_missing',
+    live_source: entry.live_source,
+    first_seen_version: null,
+    first_seen_at: entry.missing_since_at,
+    sessions: entry.sessions,
+    with_transcript: entry.with_transcript,
+  }])));
   return findings.sort((a, b) => (b.first_seen_at ?? '').localeCompare(a.first_seen_at ?? ''));
 }
 
@@ -106,7 +134,7 @@ let cache: { at: number; db: Database; stamp: string | null; summary: HarnessDri
 export function getHarnessDriftSummary(nowMs = Date.now(), db: Database = getDb()): HarnessDriftSummary {
   const stamp = harnessObservationStamp(db);
   if (!cache || cache.db !== db || cache.stamp !== stamp || nowMs - cache.at >= SUMMARY_CACHE_MS) {
-    const report = readHarnessDrift(db);
+    const report = readHarnessDrift(db, undefined, { nowMs });
     const findings = harnessDriftFindings(report);
     cache = {
       at: nowMs, db, stamp,

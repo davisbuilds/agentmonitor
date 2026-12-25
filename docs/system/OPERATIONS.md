@@ -777,6 +777,29 @@ changed to read the new shape, change the matching check in
 closes when the share is back within its margin. Shares and margins are
 defined in `src/drift/yields.ts`.
 
+### Live sessions leave no transcript
+
+The notice can also say "Live sessions with no transcript: 2 of the last 8
+have one". Claude Code hooks reported those sessions while they ran, but no
+transcript for them was imported, so their messages, tools and costs are
+missing from Sessions and Usage. The likely cause is a harness version that
+writes its transcripts somewhere else or under another name.
+`GET /api/v2/harness-drift` lists the counts under `arrivals`. Codex counts
+are listed there too but never raise the notice: Codex reports one-shot runs
+and its own review conversations over OpenTelemetry and keeps no rollout for
+them.
+
+Find where the harness writes a current session's transcript and compare it
+with the directories the watcher reads (`amon doctor` lists them). When the
+location or file name changed, change the harness adapter's discovery to
+match; the watcher then imports the sessions it missed and the finding
+closes once half or more of the recent sessions have a transcript. A
+transcript that is on disk but matches `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS`
+is left out on purpose and is not counted; if the skipped directories cannot
+be read, the server logs that once and judges no session. Sessions of fewer than five live
+events are not counted either, since a session that never ran a turn writes
+no transcript. The rule is in `src/drift/arrival.ts`.
+
 Check the current state at any time; this is read-only and safe while the server
 runs (from a checkout, `pnpm --silent verify probe reclaim --json` also projects
 what a compaction would free, without stopping anything; see
@@ -1534,7 +1557,8 @@ commits a live WAL-only step and generation update and observes both the Live
 browser stream (without reload) and updated Usage totals.
 Harness-drift verification plants a known record with a new key, then a record
 kind no parser knows, in one transcript per harness, then a Claude Code
-version whose assistant turns carry no token usage. It runs the compiled
+version whose assistant turns carry no token usage, then Claude Code sessions
+reported through hooks of which most have no transcript. It runs the compiled
 tally after each and checks `/api/health`, `/api/v2/harness-drift` and the
 header notice in the open page. The host starts the tally and the stats
 message itself, so the server's own schedule for them is not covered.

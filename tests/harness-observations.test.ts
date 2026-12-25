@@ -505,13 +505,18 @@ test('the sweep pauses a tally that has held the event loop past the slice limit
   assert.ok(result.longest_slice_ms >= 14, `the long slice is reported (${result.longest_slice_ms} ms)`);
 });
 
+const NO_LIVE_SESSIONS = [
+  { harness: 'claude', live_source: 'hook', status: 'insufficient_data', sessions: 0, with_transcript: 0, missing_since_at: null },
+  { harness: 'codex', live_source: 'otel', status: 'not_judged', sessions: 0, with_transcript: 0, missing_since_at: null },
+];
+
 test('GET /api/v2/harness-drift serves the report, and says when nothing has been collected', async () => {
   const { createApp } = await import('../src/app.js');
   const server = createApp().listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v2/harness-drift`;
-    assert.deepEqual(await (await fetch(url)).json(), { collected: false, harnesses: [] });
+    assert.deepEqual(await (await fetch(url)).json(), { collected: false, harnesses: [], arrivals: NO_LIVE_SESSIONS });
 
     const fixture = makeCorpus();
     await sweep.runObservationSweep(db, fixture.discover());
@@ -530,10 +535,10 @@ test('GET /api/v2/harness-drift serves the report, and says when nothing has bee
 });
 
 test('a store that has not been tallied reads as not collected', () => {
-  assert.deepEqual(store.readHarnessDrift(db), { collected: false, harnesses: [] });
+  assert.deepEqual(store.readHarnessDrift(db), { collected: false, harnesses: [], arrivals: NO_LIVE_SESSIONS });
   const bare = new SqliteDatabase(':memory:');
   try {
-    assert.deepEqual(store.readHarnessDrift(bare), { collected: false, harnesses: [] });
+    assert.deepEqual(store.readHarnessDrift(bare), { collected: false, harnesses: [], arrivals: [] });
   } finally {
     bare.close();
   }

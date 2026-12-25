@@ -193,6 +193,28 @@ the margin is not detected.
 Versions are ordered by their numbers, not by first-seen time: Codex copies
 older records into a rollout written by a newer version.
 
+The arrival signal is not compared between versions, because hook and OTEL
+events are matched to a transcript by session and name no version reliably.
+It judges the ten most recent sessions of the last 14 days that reported at
+least five live events and have been quiet for an hour, and is flagged when
+at least five are judged and fewer than half have an imported transcript. A
+session row that live events created on their own is not a transcript: only
+a row that names its transcript file counts. On one host's store 96% of such
+Claude Code sessions have a transcript, and the rule raises nothing as of any
+of the last 28 days. Sessions of fewer than five events are left out because
+fewer than half of those have a transcript. A transcript on disk that the
+sync exclude patterns hide is not judged.
+
+Codex is counted and not judged. It reports every conversation over OTEL,
+including one-shot runs and its own review conversations, and keeps no
+rollout for those: on the same store 44% of three weeks of Codex sessions
+have no transcript, none of them has a thread in Codex's own index, and
+every session that does have one is in the store. The same rule would have
+flagged Codex on most recent days. Judging Codex needs a reference for which
+sessions it persisted (see Open Questions). Antigravity reports no live
+sessions, so it has no arrival signal; the status line's quota reports name
+no session to match.
+
 D2 lands in parts. Field, presence and typed yields with their findings come
 first. The arrival signal follows on its own. Antigravity yields are counted
 and reported but not compared, because its records name no version (see Open
@@ -322,6 +344,11 @@ unverified; the first step is to establish it.
   joined by time, is accurate enough to attribute conversation rows. Until it
   is settled, Antigravity yields have a rate and no comparison, so a loss
   there raises no finding.
+- **A reference for Codex arrival.** OTEL cannot tell a conversation Codex
+  persists from one it does not. Codex's own thread index names the ones it
+  kept, with their rollout paths, and matched the store exactly on one host,
+  but it is another undocumented format to depend on. Whether to read it is
+  open; until then a Codex rollout that moved raises no finding.
 - **The coverage band (D3).** Set from the per-version spread measured on a
   real store. D2's margins and pool sizes were set the same way and are
   stated under D2.
@@ -346,8 +373,9 @@ D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
 
 Done: D0, D1, D5 for unknown record kinds, and D2's field, presence and typed
-yields for Claude Code and Codex. D5's scenario runs the tally from the
+yields for Claude Code and Codex and its arrival signal for Claude Code. D5's scenario runs the tally from the
 fixture host, so D1's schedule is covered by its own tests only. Each later
 signal adds its finding to the same summary.
 
-Left in D2: the arrival signal, and comparing Antigravity yields.
+Left in D2: comparing Antigravity yields, which waits on a version source, and
+judging Codex arrival, which waits on a reference for the sessions it keeps.
