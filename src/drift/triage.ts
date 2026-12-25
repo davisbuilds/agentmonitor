@@ -105,13 +105,8 @@ export interface DriftTriageOptions {
   nowMs?: number;
 }
 
-/**
- * A known-unused kind is listed when its share of records grew this many
- * times over, on at least these counts. Set against two hosts' stores under
- * four earlier review dates: this lists at most one kind per harness, and
- * three sources let through kinds that a few long sessions had grown.
- */
-export const GROWTH_RULE = { factor: 3, minRecordsBefore: 20, minRecordsAfter: 20, minSourcesAfter: 5 };
+// WHY: Set against two hosts' stores under four earlier review dates: this lists at most one kind per harness, and three sources let through kinds that a few long sessions had grown.
+const GROWTH_RULE = { factor: 3, minRecordsBefore: 20, minRecordsAfter: 20, minSourcesAfter: 5 };
 
 const LISTED_SOURCES = 5;
 const LISTED_KINDS = 10;
