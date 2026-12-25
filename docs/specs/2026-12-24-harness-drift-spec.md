@@ -335,12 +335,15 @@ that evidence, with every disposition made in the repository.
   types are given.
 - **A loss signal that is the new normal is accepted in code.** An entry in
   `src/drift/dispositions.ts` names the harness, the signal, the first
-  version whose own rate fell, the reason and the date. The entry takes
-  effect when the fall is flagged in the pool that holds that version or the
-  pool after it. That version then begins a new pool with nothing before it
-  as a baseline, so pooling cannot mix it with the healthy versions before
-  it, and later versions are compared with the accepted level: a fall past
-  the margin from there is flagged again. A presence signal accepted at or
+  version whose own rate fell, the reason and the date. A store applies it
+  at that version, or at the first later one it has seen. The entry is in
+  effect when the records from there on, up to a full pool, fall short of
+  the baseline before them by more than the margin. That version then begins
+  a new pool with nothing before it as a baseline, so pooling cannot mix it
+  with the healthy versions before it, and later versions are compared with
+  the accepted level: a fall past the margin from there is flagged again.
+  Records of the versions just before it that do not fill a pool are left
+  unjudged. A presence signal accepted at or
   below its 50-point margin cannot fall that far, and the report says so.
   The header notice, `/api/health`, `amon doctor` and
   `GET /api/v2/harness-drift` all follow: the signal reads `ok`, with the
@@ -350,8 +353,8 @@ that evidence, with every disposition made in the repository.
   each one and reviewed on none.
 - **The report gives each accepted entry one of three states,** because a
   store only knows its own host: in effect here; not judged here, when this
-  store has not seen that version or holds too little before or after it;
-  and no fall here. Only the last suggests removing the entry, and only
+  store has seen no version from that one on or has no baseline before it;
+  and no fall here, which changes no verdict. Only the last suggests removing the entry, and only
   after the other hosts say the same.
 - **Known-unused kinds are resurfaced on change, not on age.** Each catalog
   records the date its entries were last checked against real transcripts,
@@ -377,7 +380,7 @@ explanation shows the keys of a record that missed beside one that carried
 the field; an accepted entry removes the finding from the summary and reads
 as in effect, including when an underfilled healthy version sits just before
 the fall, a fall past the margin after it is flagged again, an entry for a
-version the store never saw reads as not judged, and one where nothing fell
+version the store has not reached reads as not judged, and one where nothing fell
 reads as no fall and changes no verdict; and a known-unused kind whose share
 tripled after its review date is listed, while a steady one, one reviewed
 after the growth, and one that first appeared just before its review and
