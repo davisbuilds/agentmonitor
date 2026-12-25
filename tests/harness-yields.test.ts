@@ -507,6 +507,28 @@ test('a workflow run journal under a Claude session is not tallied as a transcri
   assert.deepEqual([claude?.sources, claude?.unknown_kinds], [2, []]);
 });
 
+test('counts stored for a workflow run journal are dropped at the next sweep; a deleted transcript keeps its counts', async () => {
+  const fixture = makeCorpus();
+  fixture.claude(uuid(1), stamps('2026-12-01', 3).map(at => claudeTurn('2.1.300', at)));
+  const projects = path.join(dir, `corpus-${corpus - 1}`, 'claude', 'projects', 'p');
+  const stored = (key: string, kind: string) => store.replaceSourceObservations(
+    db,
+    { key, harness: 'claude', fingerprint: 'earlier', tallyVersion: 2, talliedAt: '2026-12-01T00:00:00.000Z' },
+    [{ harnessVersion: '2.1.300', kind, count: 1, firstAt: null, lastAt: null }],
+  );
+  stored(path.join(projects, uuid(1), 'subagents', 'workflows', 'wf_1', 'journal.jsonl'), 'launched');
+  stored(path.join(projects, `${uuid(2)}.jsonl`), 'kind_of_a_deleted_transcript');
+  const claudeOf = (report: StoreModule.HarnessDriftReport) => report.harnesses.find(entry => entry.harness === 'claude');
+  assert.deepEqual(claudeOf(store.readHarnessDrift(db))?.unknown_kinds, ['kind_of_a_deleted_transcript', 'launched']);
+  const stamp = store.harnessObservationStamp(db);
+
+  const claude = claudeOf(await fixture.report());
+
+  assert.deepEqual([claude?.sources, claude?.unknown_kinds], [2, ['kind_of_a_deleted_transcript']]);
+  assert.equal(db.prepare("SELECT COUNT(*) FROM harness_observations WHERE kind = 'launched'").pluck().get(), 0);
+  assert.notEqual(store.harnessObservationStamp(db), stamp);
+});
+
 test('a renamed type key is flagged by the share of lines that name no type', async () => {
   const fixture = makeCorpus();
   fixture.claude(uuid(1), stamps('2026-10-23', 60).map(at => claudeTurn('2.1.300', at)));

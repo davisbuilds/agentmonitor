@@ -177,7 +177,8 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   Antigravity conversation store and its transcript file. A Claude Code
   workflow run's `journal.jsonl`, kept under a session's `subagents/workflows/`,
   is not a transcript: sync, import, the file watcher and the tally all leave
-  it out (`isClaudeTranscriptFile`). The server tallies a
+  it out (`isClaudeTranscriptFile`), and each sweep drops what an earlier
+  build stored for one. The server tallies a
   source in the background once it has changed and gone idle, replacing that
   source's rows whole, so nothing is counted twice. A kind is classified as
   read, known but unused, or unknown when the rows are read, against the

@@ -1,6 +1,6 @@
 import type { Database } from 'better-sqlite3';
-import type { DriftSource, TallySlices } from './sources.js';
-import { loadSourceStates, replaceSourceObservations } from './store.js';
+import { isDriftSourceKey, type DriftSource, type TallySlices } from './sources.js';
+import { forgetSources, loadSourceStates, replaceSourceObservations } from './store.js';
 
 /** Raise to tally every source again after a change to what a tally holds or how it attributes. */
 export const TALLY_VERSION = 3;
@@ -53,6 +53,10 @@ export async function runObservationSweep(
   const tallyVersion = options.tallyVersion ?? TALLY_VERSION;
   const result: ObservationSweepResult = { tallied: 0, empty: 0, failed: 0, waiting: 0, unchanged: 0, longest_slice_ms: 0 };
   const states = loadSourceStates(db);
+  // WHY: A source that is no longer discovered is never tallied again, so what was stored for a
+  // file that turned out not to be a transcript would be reported for good.
+  const mistaken = [...states].filter(([key, state]) => !isDriftSourceKey(state.harness, key)).map(([key]) => key);
+  forgetSources(db, mistaken);
 
   let sliceStart = performance.now();
   const endSlice = () => {
