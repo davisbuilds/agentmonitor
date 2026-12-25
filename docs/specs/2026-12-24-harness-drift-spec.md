@@ -289,7 +289,7 @@ and none for the third, and a rejected event post is counted.
   does. `/api/health` carries the same summary, and `amon doctor` reports it.
 - A finding names the harness, the version it first appeared in, when, and
   what the operator can do. It clears when its cause does: the kind is
-  catalogued, or the yield recovers.
+  catalogued, or the yield recovers or its fall is accepted (D6).
 - The notice ships with the first signal that can raise a finding: unknown
   record kinds from D1, after D0 has cleared the existing ones. Field kinds
   never raise it.
@@ -308,42 +308,80 @@ that evidence, with every disposition made in the repository.
 - **`amon drift report`** reads the local store and prints the open findings
   with what explains each, the loss signals that were accepted, and the
   known-unused kinds whose share of records has grown. `--json` gives the
-  same content. It reads only; the header notice, `/api/health` and
-  `amon doctor` keep reporting the open findings as before.
-- **An explanation is built from the stored counts.** For an unknown kind:
-  how many records and sources hold it, the paths of the newest sources, the
-  other kinds those sources hold, and the key names and value types of one
-  record of that kind, read from the newest source still on disk. For a loss
-  signal: how many of the sources judged in the flagged versions miss it, the
-  kinds the missing sources hold beside the kinds the others hold, and the
-  paths of the newest missing sources. No record value is ever printed.
+  same content. It reads only.
+- **An unknown kind is explained by** how many records and sources hold it,
+  the paths of the sources that held it most recently, the other kinds those
+  sources hold, and the key names and value types of one record of that
+  kind, read from the most recent of those sources still on disk in either
+  of its forms.
+- **A loss signal is explained by** the rate of each version in the flagged
+  run; how many of the sources judged there fall short, where a source falls
+  short when its own rate is below the baseline by more than the signal's
+  margin; the kinds the short sources hold beside the kinds the others hold;
+  and the paths of the most recent short sources. The others are the rest of
+  the sources in those versions, or when every source falls short, the
+  sources of the versions the baseline came from. For a signal read from a
+  record's fields the stored counts cannot show a renamed field, so the
+  report also gives the key names of one record that missed beside one that
+  carried it, re-read from disk.
+- **Missing transcripts are explained by** the judged sessions that have
+  none and when each began.
+- **Key names are printed only where they are plain identifiers.** Listed are
+  a record's top-level keys, the keys of the object a signal reads from, and
+  for an unknown kind one level below the top where an object's keys are few
+  and all identifiers. Any other key is counted, not printed: transcripts
+  use file paths and prose as keys. No value is printed. An Antigravity
+  conversation-store step has no key names, so its field numbers and wire
+  types are given.
 - **A loss signal that is the new normal is accepted in code.** An entry in
-  `src/drift/dispositions.ts` names the harness, the signal, the version the
-  drop began at, the reason and the date. The pool that holds that version is
-  then not flagged, and later pools are compared with it and what follows,
-  not with what came before, so a further fall is still flagged. The report
-  lists each entry and says when one no longer matches a drop and can go.
-  Unknown kinds keep their existing exit, a catalog entry. A dismissal stored
-  in the database was not chosen: stores are per host, so it would be made on
+  `src/drift/dispositions.ts` names the harness, the signal, the first
+  version whose own rate fell, the reason and the date. The entry takes
+  effect when the fall is flagged in the pool that holds that version or the
+  pool after it. That version then begins a new pool with nothing before it
+  as a baseline, so pooling cannot mix it with the healthy versions before
+  it, and later versions are compared with the accepted level: a fall past
+  the margin from there is flagged again. A presence signal accepted at or
+  below its 50-point margin cannot fall that far, and the report says so.
+  The header notice, `/api/health`, `amon doctor` and
+  `GET /api/v2/harness-drift` all follow: the signal reads `ok`, with the
+  accepted version named. An unknown kind keeps its existing exit, a catalog
+  entry, and missing transcripts cannot be accepted. A dismissal stored in
+  the database was not chosen: stores are per host, so it would be made on
   each one and reviewed on none.
+- **The report gives each accepted entry one of three states,** because a
+  store only knows its own host: in effect here; not judged here, when this
+  store has not seen that version or holds too little before or after it;
+  and no fall here. Only the last suggests removing the entry, and only
+  after the other hosts say the same.
 - **Known-unused kinds are resurfaced on change, not on age.** Each catalog
   records the date its entries were last checked against real transcripts,
   and a kind checked later records its own. A known-unused kind is listed
-  when its share of the harness's records in sources that began after that
-  date is at least three times its share before it, on enough records to
-  mean something (the numbers are set from the stores, as for D2). Entries
-  not checked for six months are counted in the report, not listed as due.
+  when its share of the harness's records after that date is at least three
+  times its share between its own first appearance and that date, with a
+  minimum number of its records on both sides; without those it has no
+  baseline and is not judged. Counts are stored per source, version and kind
+  with the time of the first such record, and a count is placed by that
+  time: history Codex copies into a new rollout keeps its original time, and
+  counts with no time are left out. Field kinds are left out. Entries not
+  checked for six months are counted in the report, not listed as due. The
+  numbers are set from the stores, as for D2.
 - D6 adds no finding to the header notice and no dismissal to the app.
 
 Verified when, on a fixture store: an unknown kind's explanation names its
-source path, the kinds beside it and its record's key names, and holds no
-value from the record; a flagged loss signal's explanation separates the
-kinds the missing sources hold from the kinds the others hold; an accepted
-entry at the drop's version removes the finding from the summary and is
-listed as applied, a fall past the margin after it is flagged again, and an
-entry that matches no drop is listed as unused; and a known-unused kind whose
-share tripled after its review date is listed, while a steady one and one
-reviewed after the growth are not.
+source path, the kinds beside it and its record's key names, and prints
+neither a value from the record nor a nested key that is a path or a
+sentence; a flagged loss signal's explanation separates the kinds the short
+sources hold from the kinds the others hold, and when every source falls
+short compares them with the baseline's sources; a field signal's
+explanation shows the keys of a record that missed beside one that carried
+the field; an accepted entry removes the finding from the summary and reads
+as in effect, including when an underfilled healthy version sits just before
+the fall, a fall past the margin after it is flagged again, an entry for a
+version the store never saw reads as not judged, and one where nothing fell
+reads as no fall and changes no verdict; and a known-unused kind whose share
+tripled after its review date is listed, while a steady one, one reviewed
+after the growth, and one that first appeared just before its review and
+then held steady are not.
 
 ### D7. Canary session
 
@@ -414,8 +452,9 @@ unverified; the first step is to establish it.
 
 ## Order
 
-D0, then D1, then the D5 notice for unknown kinds, then D2 and D3, then D4,
-D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
+D0, then D1, then the D5 notice for unknown kinds, then D2, then D6, then D3,
+D4, D7 and D8. D6 moved ahead of D3 and D4 once the first findings showed
+that explaining a finding was the cost. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
 
 Done: D0, D1, D5 for unknown record kinds, and D2's field, presence and typed
