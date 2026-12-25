@@ -80,7 +80,7 @@ export function readSession(directory: string): Session {
   return session;
 }
 
-export type DriftStep = 'new-keys' | 'claude' | 'codex' | 'antigravity' | 'broadcast';
+export type DriftStep = 'new-keys' | 'claude' | 'codex' | 'antigravity' | 'yield' | 'broadcast';
 
 export async function control(
   session: Session,

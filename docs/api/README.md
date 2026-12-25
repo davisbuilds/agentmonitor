@@ -81,6 +81,20 @@ version and time it first appeared.
   named a version. Antigravity conversation stores never do.
 - Entries with `field: true` are top-level transcript keys counted beside their
   records. They are left out of `unknown_kinds` and of each version's `records`.
+- Each harness also lists `yields`: how much of what the parsers take from
+  its records is still arriving, compared between harness versions. A yield is
+  a share from 0 to 1. `field` yields count records of a kind that carry a
+  value the parsers read, `presence` yields count transcripts that hold a
+  record kind at all, and `typed` is the share of lines that name a type.
+- Versions are compared in pools. Consecutive versions are pooled until they
+  hold enough opportunities (50 records, or 20 transcripts for a presence
+  yield), and a pool is flagged when its rate is more than 10 points (50 for
+  presence) below the pooled rate of the last three pools that were not
+  flagged. `pools` lists the 12 most recent.
+- A yield's `status` is `dropped` while its most recent pool is flagged, with
+  the version and time the run of flagged pools began; `insufficient_data`
+  when no pool is full yet; and `unversioned` when the harness's records name
+  no version, as Antigravity's do, so there is a rate but nothing to compare.
 - The response carries no transcript content, path or session id.
 
 `GET /api/health` and the shared SSE `stats` message carry a `harness_drift`
@@ -88,12 +102,14 @@ summary of the same data, which the app's header notice shows.
 
 - `findings` lists the open findings, newest first seen first, at most 20.
   `total` counts them all. `collected` means the same as above.
-- A finding's `signal` says what raised it. The only one today is
-  `unknown_record_kind`: a record kind no parser knows, with the harness, the
-  version and time it first appeared, and how many records and transcripts
-  hold it.
+- A finding's `signal` says what raised it, and decides its other fields.
+  `unknown_record_kind` is a record kind no parser knows, with the harness,
+  the version and time it first appeared, and how many records and
+  transcripts hold it. `yield_drop` is a yield whose status is `dropped`, with
+  its `label`, the current and earlier rate, and the version the drop began.
 - A finding closes when its cause does. For an unknown kind, that is a server
-  running a build whose catalog lists it.
+  running a build whose catalog lists it. For a yield, that is a pool back
+  within its margin.
 - The summary follows a new tally at once, and the catalog only at startup.
 
 Response-shape compatibility is enforced by the API and CLI test suites. Add

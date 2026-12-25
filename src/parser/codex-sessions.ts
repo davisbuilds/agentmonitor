@@ -17,6 +17,7 @@ import {
 import { projectNameFromCwd } from '../util/project-identity.js';
 import { isFailedCodexToolResult } from '../util/codex-tool-result.js';
 import { isCodexUuid } from '../util/codex-session-id.js';
+import { codexSpawnedAgent, codexToolOutputText } from './subagent-spawn-tools.js';
 import { TOOL_OUTPUT_PREVIEW_CHARS, truncateToolOutputHeadTail } from './tool-output.js';
 
 interface CodexTokenUsage {
@@ -169,38 +170,6 @@ function toolCallId(payload: CodexPayload): string | undefined {
 function isToolResult(payload: CodexPayload): boolean {
   return payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output';
 }
-
-/**
- * The subagent a spawn_agent output reports: its agent path (`task_name`), or,
- * from Codex versions before agent paths, its thread id (`agent_id`).
- */
-function spawnedAgent(output: string): { subagent_handle: string | null; subagent_session_id?: string } | null {
-  if (!output.startsWith('{')) return null;
-  let parsed: Record<string, unknown> | undefined;
-  try {
-    parsed = asRecord(JSON.parse(output));
-  } catch {
-    return null;
-  }
-  const agentPath = parsed?.['task_name'];
-  if (typeof agentPath === 'string' && agentPath.startsWith('/')) return { subagent_handle: agentPath };
-  const agentId = parsed?.['agent_id'];
-  if (typeof agentId === 'string' && isCodexUuid(agentId)) return { subagent_handle: null, subagent_session_id: agentId.toLowerCase() };
-  return null;
-}
-
-/** A tool output's text: a plain string, or the text of its content parts. */
-function toolOutputText(output: unknown): string {
-  if (typeof output === 'string') return output;
-  if (!Array.isArray(output)) return '';
-  return output
-    .map(part => {
-      const block = asRecord(part);
-      return typeof block?.['text'] === 'string' ? block['text'] : '';
-    })
-    .join('');
-}
-
 
 /** What a Codex parse carries forward; see ClaudeParseState. */
 export interface CodexParseState {
@@ -447,8 +416,8 @@ export function parseCodexSessionChunk(
     const callId = toolCallId(line.payload);
 
     if (isToolResult(line.payload) && callId) {
-      const text = toolOutputText(line.payload['output']);
-      const spawned = spawnedAgent(text);
+      const text = codexToolOutputText(line.payload['output']);
+      const spawned = codexSpawnedAgent(text);
       if (spawned) subagentLinks.push({ tool_use_id: callId, ...spawned });
       const receipt: ContentBlock = {
         type: 'tool_result',

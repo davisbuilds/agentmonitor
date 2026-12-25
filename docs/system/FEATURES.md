@@ -24,9 +24,15 @@ the v2 route/query source and [API index](../api/README.md).
 Every page's header carries the notices that mean a view is quietly wrong:
 models with no rate card (see [Usage And Cost](#usage-and-cost)), a server that
 needs a restart to load a rebuilt artifact, and harness changes. The
-**harness changes** notice appears when transcripts hold a record kind no
-parser knows. It names each kind, the harness and version it first appeared
-in, the date, and how many records hold it. It follows the background tally,
+**harness changes** notice appears for two things. One is a record kind no
+parser knows: the notice names the kind, the harness and version it first
+appeared in, the date, and how many records hold it. The other is a record
+the parsers do read that carries something less often than it did in earlier
+versions, such as assistant turns without token usage or subagent spawns
+whose result no longer names the child: the notice gives the share now, the
+share before, and the version the fall began. Claude Code and Codex are
+compared between versions; Antigravity records name no version, so its
+shares are reported by `GET /api/v2/harness-drift` but raise no notice. It follows the background tally,
 so it appears 15 to 30 minutes after the transcript was last written, or
 within about 6 hours for one written without a pause. A known record that
 only gains keys does not raise it.

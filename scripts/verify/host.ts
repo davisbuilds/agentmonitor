@@ -433,6 +433,16 @@ try {
     antigravity: () => fs.appendFileSync(driftTranscript, jsonLine({
       step_index: 1, type: 'VERIFICATION_UNKNOWN_STEP', created_at: new Date().toISOString(),
     })),
+    yield: () => {
+      const turns = (version: string, usage: Record<string, number> | undefined) => Array.from({ length: 60 }, (_, index) => jsonLine({
+        type: 'assistant', uuid: randomUUID(), sessionId: driftConversation, cwd: '/verification', version,
+        timestamp: new Date(Date.now() - (120 - index) * 1000).toISOString(),
+        message: { id: `${version}-${index}`, role: 'assistant', model: 'claude-verification', content: [{ type: 'text', text: 'ok' }], usage },
+      })).join('');
+      fs.writeFileSync(path.join(path.dirname(transcript), `${driftConversation}.jsonl`), (
+        turns('9.9.1', { input_tokens: 1, output_tokens: 1 }) + turns('9.9.2', undefined)
+      ));
+    },
   };
   const requestJson = async (request: AsyncIterable<Buffer>) => {
     const chunks: Buffer[] = [];

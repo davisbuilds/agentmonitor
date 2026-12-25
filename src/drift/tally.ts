@@ -5,6 +5,9 @@ import {
   claudeRecordKind,
   codexRecordKind,
 } from '../parser/record-types.js';
+import { SUBAGENT_SPAWN_TOOLS, claudeSpawnedAgentId, codexSpawnedAgent, codexToolOutputText } from '../parser/subagent-spawn-tools.js';
+import { isFailedCodexToolResult } from '../util/codex-tool-result.js';
+import { YIELD_HIT_KIND_PREFIX, YIELD_KIND_PREFIX } from './yields.js';
 
 /** The harness version of a record no line in its source attributes. */
 export const UNATTRIBUTED_VERSION = '';
@@ -19,6 +22,7 @@ export const FIELD_OVERFLOW_KIND = `${FIELD_KIND_PREFIX}${OVERFLOW_KIND}`;
 
 const MAX_KINDS_PER_SOURCE = 256;
 const MAX_VERSIONS_PER_SOURCE = 16;
+const MAX_OPEN_YIELDS = 4096;
 const KIND_PATTERN = /^[A-Za-z0-9_.:/-]{1,96}$/;
 const VERSION_PATTERN = /^[A-Za-z0-9_.+-]{1,40}$/;
 
@@ -63,6 +67,8 @@ export class SourceTally {
   private versionFixed = false;
   private at: string | null = null;
   private recordCount = 0;
+  private readonly openYields = new Map<string, { id: string; version: string; countUnclosed: boolean }>();
+  private firstVersion: string | null = null;
 
   /** Records and untyped lines added so far; field kinds are not records. */
   get records(): number {
@@ -90,7 +96,48 @@ export class SourceTally {
     this.count(kind, FIELD_OVERFLOW_KIND);
   }
 
+  /** Count one record a yield could have been read from, at that record's version, and whether it was. */
+  addYield(id: string, hit: boolean): void {
+    this.countYield(id, hit, this.version);
+  }
+
+  /**
+   * Remember a record whose yield is decided by a later one, such as a tool
+   * call waiting for its result. `countUnclosed` counts it as missed when the
+   * source ends first; otherwise it is then left out.
+   */
+  openYield(id: string, key: string, countUnclosed: boolean): void {
+    const openKey = `${id}\n${key}`;
+    if (this.openYields.has(openKey)) return;
+    if (this.openYields.size >= MAX_OPEN_YIELDS) {
+      for (const oldest of this.openYields.keys()) {
+        this.openYields.delete(oldest);
+        break;
+      }
+    }
+    this.openYields.set(openKey, { id, version: this.version, countUnclosed });
+  }
+
+  /** Decide an open yield, counted at the version of the record that opened it. No-op when not open. */
+  closeYield(id: string, key: string, hit: boolean): void {
+    const openKey = `${id}\n${key}`;
+    const open = this.openYields.get(openKey);
+    if (!open) return;
+    this.openYields.delete(openKey);
+    this.countYield(id, hit, open.version);
+  }
+
+  /** Forget an open yield without counting it. */
+  dropYield(id: string, key: string): void {
+    this.openYields.delete(`${id}\n${key}`);
+  }
+
+  /** The source's rows. Ends the source: a yield still open is settled as its `countUnclosed` says. */
   rows(): ObservationRow[] {
+    for (const open of this.openYields.values()) {
+      if (open.countUnclosed) this.countYield(open.id, false, open.version);
+    }
+    this.openYields.clear();
     return [...this.table.values()].map(row => ({
       harnessVersion: row.harnessVersion === PENDING_VERSION ? UNATTRIBUTED_VERSION : row.harnessVersion,
       kind: row.kind,
@@ -107,6 +154,7 @@ export class SourceTally {
       this.versions.add(bounded);
     }
     if (this.version === PENDING_VERSION) {
+      this.firstVersion = bounded;
       for (const [key, row] of [...this.table]) {
         this.table.delete(key);
         row.harnessVersion = bounded;
@@ -126,6 +174,18 @@ export class SourceTally {
       }
     }
     this.at = at;
+  }
+
+  // WHY: Yield ids are fixed in code, so they need no bounding and must not compete with a
+  // source's record kinds for its distinct-kind limit.
+  private countYield(id: string, hit: boolean, openedAt: string): void {
+    const version = openedAt === PENDING_VERSION && this.firstVersion !== null ? this.firstVersion : openedAt;
+    for (const kind of hit ? [`${YIELD_KIND_PREFIX}${id}`, `${YIELD_HIT_KIND_PREFIX}${id}`] : [`${YIELD_KIND_PREFIX}${id}`]) {
+      const key = `${version}\n${kind}`;
+      const row = this.table.get(key);
+      if (row) row.count++;
+      else this.table.set(key, { harnessVersion: version, kind, count: 1, firstAt: null, lastAt: null, untimed: false });
+    }
   }
 
   private count(rawKind: string, overflowKind: string): void {
@@ -159,11 +219,81 @@ function field(value: unknown, key: string): unknown {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 }
 
+const hasText = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const blocksOf = (content: unknown): unknown[] => (Array.isArray(content) ? content : []);
+
+// WHY: Claude Code writes an API error as an assistant turn from this model, with no usage or id of
+// its own. Counting those would move the rates with the error rate, not with the format.
+const CLAUDE_SYNTHETIC_MODEL = '<synthetic>';
+
+function addClaudeYields(tally: SourceTally, line: unknown): void {
+  const type = field(line, 'type');
+  if (type !== 'user' && type !== 'assistant') return;
+  tally.addYield('record.timestamp', recordTime(field(line, 'timestamp')) !== null);
+  tally.addYield('record.cwd', hasText(field(line, 'cwd')));
+  const message = field(line, 'message');
+  const blocks = blocksOf(field(message, 'content'));
+  if (type === 'user') {
+    for (const block of blocks) {
+      const id = field(block, 'tool_use_id');
+      if (field(block, 'type') !== 'tool_result' || typeof id !== 'string') continue;
+      tally.closeYield('tool_use.result', id, true);
+      if (field(block, 'is_error') === true) tally.dropYield('spawn.child', id);
+      else tally.closeYield('spawn.child', id, claudeSpawnedAgentId(field(line, 'toolUseResult'), field(block, 'content')) !== null);
+    }
+    return;
+  }
+  if (field(message, 'model') !== CLAUDE_SYNTHETIC_MODEL) {
+    const usage = field(message, 'usage');
+    tally.addYield('assistant.usage', isCount(field(usage, 'input_tokens')) && isCount(field(usage, 'output_tokens')));
+    tally.addYield('assistant.message_id', hasText(field(message, 'id')));
+    tally.addYield('assistant.model', hasText(field(message, 'model')));
+    const written = field(usage, 'cache_creation_input_tokens');
+    if (isCount(written) && written > 0) {
+      const split = field(usage, 'cache_creation');
+      tally.addYield('cache_write.split', isCount(field(split, 'ephemeral_5m_input_tokens')) || isCount(field(split, 'ephemeral_1h_input_tokens')));
+    }
+  }
+  for (const block of blocks) {
+    const id = field(block, 'id');
+    if (field(block, 'type') !== 'tool_use' || typeof id !== 'string' || !id) continue;
+    tally.openYield('tool_use.result', id, true);
+    const name = field(block, 'name');
+    if (typeof name === 'string' && SUBAGENT_SPAWN_TOOLS.includes(name)) tally.openYield('spawn.child', id, false);
+  }
+}
+
+function addCodexYields(tally: SourceTally, line: unknown): void {
+  const type = field(line, 'type');
+  if (typeof type !== 'string') return;
+  tally.addYield('record.timestamp', recordTime(field(line, 'timestamp')) !== null);
+  const payload = field(line, 'payload');
+  const payloadType = field(payload, 'type');
+  if (type === 'session_meta') tally.addYield('session_meta.cwd', hasText(field(payload, 'cwd')));
+  if (type === 'turn_context') tally.addYield('turn_context.model', hasText(field(payload, 'model')));
+  if (type === 'event_msg' && payloadType === 'token_count') {
+    tally.addYield('token_count.usage', isCount(field(field(field(payload, 'info'), 'total_token_usage'), 'input_tokens')));
+  }
+  const callId = field(payload, 'call_id');
+  if (type !== 'response_item' || typeof callId !== 'string' || !callId) return;
+  if (payloadType === 'function_call' || payloadType === 'custom_tool_call') {
+    tally.openYield('tool_call.output', callId, true);
+    const name = field(payload, 'name');
+    if (typeof name === 'string' && SUBAGENT_SPAWN_TOOLS.includes(name)) tally.openYield('spawn.child', callId, false);
+  } else if (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output') {
+    tally.closeYield('tool_call.output', callId, true);
+    if (isFailedCodexToolResult(payload as Record<string, unknown>)) tally.dropYield('spawn.child', callId);
+    else tally.closeYield('spawn.child', callId, codexSpawnedAgent(codexToolOutputText(field(payload, 'output'))) !== null);
+  }
+}
+
 /** Add one Claude Code transcript line. Blank lines are not records. */
 export function addClaudeLine(tally: SourceTally, raw: string): void {
   if (!raw.trim()) return;
   const line = parseLine(raw);
   tally.add(claudeRecordKind(line), field(line, 'version'), field(line, 'timestamp'));
+  addClaudeYields(tally, line);
 }
 
 /**
@@ -176,6 +306,7 @@ export function addCodexLine(tally: SourceTally, raw: string): void {
   const line = parseLine(raw);
   if (field(line, 'type') === 'session_meta') tally.attributeAllTo(field(field(line, 'payload'), 'cli_version'));
   tally.add(codexRecordKind(line), undefined, field(line, 'timestamp'));
+  addCodexYields(tally, line);
 }
 
 /** Add one Antigravity transcript line: its entry type, and each top-level key as a field kind. */
@@ -186,6 +317,8 @@ export function addAntigravityTranscriptLine(tally: SourceTally, raw: string): v
   tally.add(kind, undefined, field(line, 'created_at'));
   if (kind === null) return;
   for (const fieldKind of antigravityTranscriptFieldKinds(line)) tally.addField(fieldKind);
+  tally.addYield('transcript.created_at', recordTime(field(line, 'created_at')) !== null);
+  if (field(line, 'type') === 'PLANNER_RESPONSE') tally.addYield('planner.model', hasText(field(line, 'model')));
 }
 
 /** Add one Antigravity conversation-store step. Steps carry no time of their own. */

@@ -6,6 +6,10 @@ import {
 import {
   FIELD_KIND_PREFIX, FIELD_OVERFLOW_KIND, OVERFLOW_KIND, UNATTRIBUTED_VERSION, UNTYPED_KIND, type ObservationRow,
 } from './tally.js';
+import {
+  YIELD_HIT_KIND_PREFIX, YIELD_KIND_PREFIX, YIELD_RULES, YIELDS, compareHarnessVersions, evaluateYield,
+  type YieldBasis, type YieldDefinition, type YieldPoint, type YieldPool, type YieldStatus,
+} from './yields.js';
 
 export interface SourceState {
   fingerprint: string;
@@ -109,12 +113,32 @@ export interface HarnessRecordKind {
   last_seen_at: string | null;
 }
 
+/** How much of what the parsers take from a harness's records is still arriving, by version. */
+export interface HarnessYield {
+  id: string;
+  label: string;
+  basis: YieldBasis;
+  status: YieldStatus;
+  /** The most recent pool's rate, opportunities and baseline; null or zero when no pool is full. */
+  rate: number | null;
+  baseline_rate: number | null;
+  opportunities: number;
+  dropped_since_version: string | null;
+  dropped_since_at: string | null;
+  /** Opportunities in the newest versions that do not yet fill a pool. */
+  pending_opportunities: number;
+  /** The most recent pools, oldest first. */
+  pools: YieldPool[];
+}
+
 export interface HarnessDrift {
   harness: HarnessId;
   sources: number;
   last_tallied_at: string | null;
   versions: HarnessVersionSeen[];
   record_kinds: HarnessRecordKind[];
+  /** Field kinds and yield counts are left out of `record_kinds`; yields are judged here. */
+  yields: HarnessYield[];
   /** Record kinds no catalog entry classifies; field kinds are left out. */
   unknown_kinds: string[];
 }
@@ -135,6 +159,60 @@ function classify(catalog: RecordTypeCatalog, kind: string): { class: RecordKind
 
 const versionOrNull = (version: string | null) => (version === null || version === UNATTRIBUTED_VERSION ? null : version);
 
+/** The report lists a yield's most recent pools; older ones only add size. */
+const REPORTED_POOLS = 12;
+const YIELD_PREFIXES = [YIELD_KIND_PREFIX, YIELD_HIT_KIND_PREFIX];
+const NOT_RECORD_PREFIXES = [FIELD_KIND_PREFIX, ...YIELD_PREFIXES];
+const notPrefixed = (prefixes: readonly string[]) => prefixes.map(() => 'substr(kind, 1, ?) <> ?').join(' AND ');
+const prefixArgs = (prefixes: readonly string[]) => prefixes.flatMap(prefix => [prefix.length, prefix]);
+
+type VersionRow = HarnessVersionSeen & { harness: HarnessId; version: string };
+type KindCount = { records: number; sources: number } | undefined;
+
+function judgeYield(
+  definition: YieldDefinition,
+  versions: readonly VersionRow[],
+  countOf: (version: string, kind: string) => KindCount,
+): HarnessYield {
+  const pointAt = (version: VersionRow): YieldPoint => {
+    if (definition.basis === 'presence') {
+      return { version: version.version, opportunities: version.sources, hits: countOf(version.version, definition.recordKind ?? '')?.sources ?? 0 };
+    }
+    if (definition.basis === 'typed') {
+      return { version: version.version, opportunities: version.records, hits: version.records - (countOf(version.version, UNTYPED_KIND)?.records ?? 0) };
+    }
+    return {
+      version: version.version,
+      opportunities: countOf(version.version, `${YIELD_KIND_PREFIX}${definition.id}`)?.records ?? 0,
+      hits: countOf(version.version, `${YIELD_HIT_KIND_PREFIX}${definition.id}`)?.records ?? 0,
+    };
+  };
+  const base = { id: definition.id, label: definition.label, basis: definition.basis };
+  const versioned = versions.filter(row => row.version !== UNATTRIBUTED_VERSION).sort((a, b) => compareHarnessVersions(a.version, b.version));
+  const evaluation = evaluateYield(versioned.map(pointAt), YIELD_RULES[definition.basis]);
+  const unattributed = versions.find(row => row.version === UNATTRIBUTED_VERSION);
+  if (evaluation.pools.length === 0 && evaluation.pending_opportunities === 0 && unattributed) {
+    const point = pointAt(unattributed);
+    return {
+      ...base, status: point.opportunities > 0 ? 'unversioned' : 'insufficient_data',
+      rate: point.opportunities > 0 ? point.hits / point.opportunities : null, baseline_rate: null, opportunities: point.opportunities,
+      dropped_since_version: null, dropped_since_at: null, pending_opportunities: 0, pools: [],
+    };
+  }
+  const latest = evaluation.pools.at(-1);
+  return {
+    ...base,
+    status: evaluation.status,
+    rate: latest?.rate ?? null,
+    baseline_rate: latest?.baseline_rate ?? null,
+    opportunities: latest?.opportunities ?? 0,
+    dropped_since_version: evaluation.dropped_since_version,
+    dropped_since_at: versioned.find(row => row.version === evaluation.dropped_since_version)?.first_seen_at ?? null,
+    pending_opportunities: evaluation.pending_opportunities,
+    pools: evaluation.pools.slice(-REPORTED_POOLS),
+  };
+}
+
 /** What the stored observations say about each harness, classified against the current catalogs. */
 export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATALOGS): HarnessDriftReport {
   if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [] };
@@ -148,20 +226,36 @@ export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATAL
     SELECT harness, harness_version AS version, MIN(first_at) AS first_seen_at, MAX(last_at) AS last_seen_at,
       COUNT(DISTINCT source_id) AS sources, SUM(count) AS records
     FROM harness_observations
-    WHERE substr(kind, 1, ?) <> ?
+    WHERE ${notPrefixed(NOT_RECORD_PREFIXES)}
     GROUP BY harness, harness_version
     ORDER BY first_seen_at IS NULL, first_seen_at, harness_version
-  `).all(FIELD_KIND_PREFIX.length, FIELD_KIND_PREFIX) as Array<HarnessVersionSeen & { harness: HarnessId; version: string }>;
+  `).all(...prefixArgs(NOT_RECORD_PREFIXES)) as VersionRow[];
   const totals = db.prepare(`
     SELECT harness, kind, SUM(count) AS records, COUNT(DISTINCT source_id) AS sources, MAX(last_at) AS last_seen_at
-    FROM harness_observations GROUP BY harness, kind ORDER BY kind
-  `).all() as Array<{ harness: HarnessId; kind: string; records: number; sources: number; last_seen_at: string | null }>;
-  // WHY: With one min() aggregate, SQLite takes the bare column from the row that holds the minimum.
-  const firsts = db.prepare(`
-    SELECT harness, kind, MIN(first_at) AS first_seen_at, harness_version AS version
-    FROM harness_observations WHERE first_at IS NOT NULL GROUP BY harness, kind
-  `).all() as Array<{ harness: HarnessId; kind: string; first_seen_at: string; version: string }>;
-  const firstSeen = new Map(firsts.map(row => [`${row.harness}\n${row.kind}`, row]));
+    FROM harness_observations WHERE ${notPrefixed(YIELD_PREFIXES)} GROUP BY harness, kind ORDER BY kind
+  `).all(...prefixArgs(YIELD_PREFIXES)) as Array<{ harness: HarnessId; kind: string; records: number; sources: number; last_seen_at: string | null }>;
+  // WHY: Codex copies history into a new rollout under the newer version, so two versions can first
+  // show a kind at the same instant. The older one wrote it.
+  const firstSeen = new Map<string, { first_seen_at: string; version: string }>();
+  for (const row of db.prepare(`
+    SELECT harness, kind, harness_version AS version, MIN(first_at) AS first_seen_at
+    FROM harness_observations WHERE first_at IS NOT NULL GROUP BY harness, kind, harness_version
+  `).all() as Array<{ harness: HarnessId; kind: string; first_seen_at: string; version: string }>) {
+    const key = `${row.harness}\n${row.kind}`;
+    const held = firstSeen.get(key);
+    const earlier = !held || row.first_seen_at < held.first_seen_at
+      || (row.first_seen_at === held.first_seen_at && row.version !== UNATTRIBUTED_VERSION
+        && (held.version === UNATTRIBUTED_VERSION || compareHarnessVersions(row.version, held.version) < 0));
+    if (earlier) firstSeen.set(key, row);
+  }
+  const presenceKinds = [...new Set(YIELDS.flatMap(entry => (entry.recordKind === undefined ? [] : [entry.recordKind]))), UNTYPED_KIND];
+  const yieldCounts = new Map((db.prepare(`
+    SELECT harness, harness_version AS version, kind, SUM(count) AS records, COUNT(DISTINCT source_id) AS sources
+    FROM harness_observations
+    WHERE substr(kind, 1, ?) = ? OR substr(kind, 1, ?) = ? OR kind IN (${presenceKinds.map(() => '?').join(', ')})
+    GROUP BY harness, harness_version, kind
+  `).all(...prefixArgs(YIELD_PREFIXES), ...presenceKinds) as Array<{ harness: HarnessId; version: string; kind: string; records: number; sources: number }>)
+    .map(row => [`${row.harness}\n${row.version}\n${row.kind}`, row]));
 
   const harnesses = HARNESS_ORDER.flatMap((harness): HarnessDrift[] => {
     const source = sources.find(row => row.harness === harness);
@@ -191,6 +285,9 @@ export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATAL
         records: row.records,
       })),
       record_kinds,
+      yields: YIELDS.filter(entry => entry.harness === harness).map(entry => judgeYield(
+        entry, versions.filter(row => row.harness === harness), (version, kind) => yieldCounts.get(`${harness}\n${version}\n${kind}`),
+      )),
       unknown_kinds: record_kinds.filter(kind => kind.class === 'unknown' && !kind.field).map(kind => kind.kind),
     }];
   });

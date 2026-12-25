@@ -100,6 +100,12 @@ function storedRows(): Array<{ source_key: string; harness: string; harness_vers
   `).all() as ReturnType<typeof storedRows>;
 }
 
+const isYieldKind = (name: string) => name.startsWith('yield/') || name.startsWith('yield_hit/');
+const recordRows = (source: TallyModule.SourceTally) => source.rows().filter(row => !isYieldKind(row.kind));
+const recordCount = (rows: ReturnType<typeof storedRows>, harness: string) => (
+  rows.filter(row => row.harness === harness && !isYieldKind(row.kind)).reduce((sum, row) => sum + row.count, 0)
+);
+
 function kind(report: StoreModule.HarnessDriftReport, harness: string, name: string): StoreModule.HarnessRecordKind {
   const found = report.harnesses.find(entry => entry.harness === harness)?.record_kinds.find(entry => entry.kind === name);
   assert.ok(found, `${harness} ${name} is reported`);
@@ -153,7 +159,7 @@ test('a Claude record with no version or time of its own takes them from the nea
   ]).split('\n')) tally.addClaudeLine(source, raw);
 
   assert.equal(source.records, 5);
-  assert.deepEqual(source.rows().sort((a, b) => `${a.harnessVersion}${a.kind}`.localeCompare(`${b.harnessVersion}${b.kind}`)), [
+  assert.deepEqual(recordRows(source).sort((a, b) => `${a.harnessVersion}${a.kind}`.localeCompare(`${b.harnessVersion}${b.kind}`)), [
     { harnessVersion: '2.1.300', kind: 'mode', count: 1, firstAt: '2026-10-23T10:00:00.000Z', lastAt: '2026-10-23T10:00:00.000Z' },
     { harnessVersion: '2.1.300', kind: 'user', count: 1, firstAt: '2026-10-23T10:00:00.000Z', lastAt: '2026-10-23T10:00:00.000Z' },
     { harnessVersion: '2.1.349', kind: '(untyped)', count: 1, firstAt: '2026-12-16T09:00:00.000Z', lastAt: '2026-12-16T09:00:00.000Z' },
@@ -174,7 +180,7 @@ test('version and time are carried separately, each from the nearest line that h
 
   const first = { firstAt: '2026-10-23T10:00:00.000Z', lastAt: '2026-10-23T10:00:00.000Z' };
   const second = { firstAt: '2026-12-16T09:00:00.000Z', lastAt: '2026-12-16T09:00:00.000Z' };
-  assert.deepEqual(source.rows().sort((a, b) => `${a.harnessVersion}${a.kind}`.localeCompare(`${b.harnessVersion}${b.kind}`)), [
+  assert.deepEqual(recordRows(source).sort((a, b) => `${a.harnessVersion}${a.kind}`.localeCompare(`${b.harnessVersion}${b.kind}`)), [
     { harnessVersion: '2.1.300', kind: 'mode', count: 1, ...first },
     { harnessVersion: '2.1.300', kind: 'pr-link', count: 1, ...first },
     { harnessVersion: '2.1.300', kind: 'summary', count: 1, ...first },
@@ -187,7 +193,7 @@ test('a source with no version or time at all is counted unattributed and undate
   const source = new tally.SourceTally();
   for (const raw of jsonl([{ type: 'mode' }, { type: 'mode' }, { type: 'pr-link' }]).split('\n')) tally.addClaudeLine(source, raw);
 
-  assert.deepEqual(source.rows(), [
+  assert.deepEqual(recordRows(source), [
     { harnessVersion: '', kind: 'mode', count: 2, firstAt: null, lastAt: null },
     { harnessVersion: '', kind: 'pr-link', count: 1, firstAt: null, lastAt: null },
   ]);
@@ -201,7 +207,7 @@ test('a Codex rollout is attributed to its own header, not to a copied one', () 
     { type: 'response_item', timestamp: '2026-12-01T10:00:02.000Z', payload: { type: 'brand_new_item' } },
   ]).split('\n')) tally.addCodexLine(source, raw);
 
-  const rows = source.rows();
+  const rows = recordRows(source);
   assert.deepEqual([...new Set(rows.map(row => row.harnessVersion))], ['0.180.0']);
   assert.deepEqual(rows.find(row => row.kind === 'response_item/brand_new_item'), {
     harnessVersion: '0.180.0', kind: 'response_item/brand_new_item', count: 1,
@@ -215,7 +221,7 @@ test('kinds and versions are bounded: oversized or unbounded input lands in one 
   tally.addClaudeLine(source, JSON.stringify({ type: 'has spaces and "quotes"' }));
   for (let i = 0; i < 400; i++) tally.addClaudeLine(source, JSON.stringify({ type: `kind-${i}` }));
 
-  const rows = source.rows();
+  const rows = recordRows(source);
   assert.ok(rows.length <= 256, `a source holds a bounded number of kinds, got ${rows.length}`);
   assert.ok(rows.every(row => row.kind.length <= 96 && row.harnessVersion === ''));
   assert.equal(rows.reduce((sum, row) => sum + row.count, 0), 402);
@@ -232,14 +238,14 @@ test('kinds and versions are bounded: oversized or unbounded input lands in one 
 test('an oversized or surplus field kind stays a field and is not counted as a record', async () => {
   const source = new tally.SourceTally();
   tally.addAntigravityTranscriptLine(source, JSON.stringify({ type: 'USER_INPUT', created_at: '2026-11-26T04:00:00Z', ['k'.repeat(100)]: 1 }));
-  assert.deepEqual(source.rows().map(row => [row.kind, row.count]).sort(), [
+  assert.deepEqual(recordRows(source).map(row => [row.kind, row.count]).sort(), [
     ['transcript/USER_INPUT', 1], ['transcript_field/(other)', 1], ['transcript_field/created_at', 1], ['transcript_field/type', 1],
   ]);
 
   const crowded = new tally.SourceTally();
   const keys = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`key_${i}`, 1]));
   tally.addAntigravityTranscriptLine(crowded, JSON.stringify({ type: 'USER_INPUT', ...keys }));
-  const rows = crowded.rows();
+  const rows = crowded.rows().filter(row => !isYieldKind(row.kind));
   assert.ok(rows.length <= 256);
   assert.equal(rows.find(row => row.kind === '(other)'), undefined);
   assert.ok((rows.find(row => row.kind === 'transcript_field/(other)')?.count ?? 0) > 100);
@@ -262,7 +268,7 @@ test('a kind seen more than once spans its first and last record time', () => {
     tally.addClaudeLine(source, JSON.stringify({ type: 'user', version: '2.1.349', timestamp }));
   }
 
-  assert.deepEqual(source.rows(), [
+  assert.deepEqual(recordRows(source), [
     { harnessVersion: '2.1.349', kind: 'user', count: 3, firstAt: '2026-12-16T09:00:00.000Z', lastAt: '2026-12-16T09:00:09.000Z' },
   ]);
 });
@@ -272,7 +278,7 @@ test('sweeping a corpus twice stores what sweeping it once does, and appended li
   const first = await sweep.runObservationSweep(db, fixture.discover());
   assert.deepEqual({ tallied: first.tallied, failed: first.failed, waiting: first.waiting }, { tallied: 3, failed: 0, waiting: 0 });
   const once = storedRows();
-  assert.equal(once.filter(row => row.harness === 'claude').reduce((sum, row) => sum + row.count, 0), 7);
+  assert.equal(recordCount(once, 'claude'), 7);
 
   const second = await sweep.runObservationSweep(db, fixture.discover());
   assert.deepEqual({ tallied: second.tallied, unchanged: second.unchanged }, { tallied: 0, unchanged: 3 });
@@ -282,7 +288,7 @@ test('sweeping a corpus twice stores what sweeping it once does, and appended li
   fs.utimesSync(fixture.claudeFile, new Date(LONG_AGO + 1000), new Date(LONG_AGO + 1000));
   const third = await sweep.runObservationSweep(db, fixture.discover());
   assert.deepEqual({ tallied: third.tallied, unchanged: third.unchanged }, { tallied: 1, unchanged: 2 });
-  assert.equal(storedRows().filter(row => row.harness === 'claude').reduce((sum, row) => sum + row.count, 0), 8);
+  assert.equal(recordCount(storedRows(), 'claude'), 8);
 });
 
 test('the report gives each kind its class, and the version and time it first appeared', async () => {
@@ -357,7 +363,7 @@ test('a rollout that Codex compresses keeps one set of counts', async () => {
   const fixture = makeCorpus();
   await sweep.runObservationSweep(db, fixture.discover());
   const plain = storedRows().filter(row => row.harness === 'codex');
-  assert.equal(plain.reduce((sum, row) => sum + row.count, 0), 5);
+  assert.equal(recordCount(plain, 'codex'), 5);
 
   fs.writeFileSync(`${fixture.codexFile}.zst`, zstdCompressSync(fs.readFileSync(fixture.codexFile)));
   fs.rmSync(fixture.codexFile);
