@@ -359,7 +359,7 @@ test('the record that carried a field is said to be gone when no source that hel
   const explained = only(await files.triage(), 'yield_drop').explanation;
 
   assert.equal(explained.records?.carried, null);
-  assert.equal(explained.records?.note, 'no record that carried it is shown: of the 5 sources tried, 2 are no longer on disk, 3 hold no such record now');
+  assert.equal(explained.records?.note, 'no record that carried it is shown: of the 5 sources tried, 2 are no longer on disk, 3 hold no whole record of the kind now');
   assert.deepEqual(keyNames(explained.records?.missed ?? null, 'message'), ['id', 'model', 'role', 'content', 'token_usage']);
 });
 
@@ -571,7 +571,7 @@ test('a record that cannot be shown says why: its source is gone, cannot be read
     assert.equal(explained.records?.carried, null);
     assert.equal(
       explained.records?.note,
-      'no record that carried it is shown: of the 5 sources tried, 1 is no longer on disk, 1 could not be read, 3 hold no such record now',
+      'no record that carried it is shown: of the 5 sources tried, 1 is no longer on disk, 1 could not be read, 3 hold no whole record of the kind now',
     );
     assert.equal(explained.records?.missed?.path, short[2]);
   } finally {
@@ -585,6 +585,9 @@ test('a source is read for a sample only up to a size, and a file that was empti
 
   assert.equal(sourceRecords.readSourceLines('claude', file)?.lines.length, 3);
   assert.throws(() => sourceRecords.readSourceLines('claude', file, 64));
+  const large = files.claudeText('large', `${JSON.stringify(prompt('2.1.300', '2026-11-01T10:00:00.000Z'))}\n${' '.repeat(64 * 1024 * 1024)}`);
+  assert.throws(() => sourceRecords.readSourceLines('claude', large));
+  fs.rmSync(large);
   fs.writeFileSync(file, '');
   assert.deepEqual(sourceRecords.readSourceLines('claude', file), { path: file, lines: [] });
   fs.rmSync(file);

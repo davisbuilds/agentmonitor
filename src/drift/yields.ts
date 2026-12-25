@@ -121,7 +121,12 @@ export interface YieldEvaluation {
   accepted: AcceptedOutcome[];
   /** The pools the fall that is still open is compared with, oldest first. Empty when nothing is flagged. */
   baseline_versions: Array<{ from_version: string; to_version: string }>;
-  /** The earliest version at which accepting the open fall would clear it: the one to name in an entry. Null when nothing is flagged. */
+  /**
+   * The version to name in an entry that accepts the open fall. Accepting it
+   * leaves nothing flagged. It is the first such version whose own rate fell
+   * and whose accepted level is the level the signal is at now, then the
+   * first whose own rate fell, then the earliest. Null when nothing is flagged.
+   */
   accept_at_version: string | null;
 }
 
@@ -259,10 +264,15 @@ export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule, ac
   const since = judged.dropped_since_version;
   if (since === null) return { ...judged, accept_at_version: null };
   const baseline = judged.pools.find(pool => pool.dropped && pool.from_version === since)?.baseline_rate ?? null;
-  const clearing = seen.filter(point => (
-    compareHarnessVersions(point.version, since) >= 0 && judge(seen, rule, [...accepted, point.version]).status !== 'dropped'
-  ));
+  const now = judged.pools[judged.pools.length - 1].rate;
+  const clearing = seen.flatMap(point => {
+    if (compareHarnessVersions(point.version, since) < 0) return [];
+    const tried = judge(seen, rule, [...accepted, point.version]);
+    return tried.status === 'dropped' ? [] : [{ point, level: tried.accepted.find(outcome => outcome.version === point.version)?.rate ?? null }];
+  });
   // WHY: A healthy version too small to fill a pool is pooled into the fall after it, and accepting it would accept a level halfway down.
-  const fell = clearing.find(point => baseline !== null && fallsShort(point.hits / point.opportunities, baseline, rule));
-  return { ...judged, accept_at_version: (fell ?? clearing[0])?.version ?? null };
+  const fell = clearing.filter(({ point }) => baseline !== null && fallsShort(point.hits / point.opportunities, baseline, rule));
+  // WHY: A fall that partly recovered clears at its lowest version too, and accepting that level would hide a later fall from the level it is at now.
+  const current = fell.find(({ level }) => level === null || !fallsShort(level, now, rule));
+  return { ...judged, accept_at_version: (current ?? fell[0] ?? clearing[0])?.point.version ?? null };
 }

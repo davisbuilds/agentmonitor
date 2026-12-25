@@ -183,3 +183,14 @@ test('a fall in two steps names the version whose acceptance leaves nothing flag
   assert.deepEqual([plain.dropped_since_version, plain.accept_at_version], ['1.1', '1.2']);
   assert.deepEqual([evaluateYield(history, FIELD_RULE, ['1.1']).status, evaluateYield(history, FIELD_RULE, ['1.2']).status], ['dropped', 'ok']);
 });
+
+test('a fall that partly recovered names the version at the level it is now, so a later fall from there is still seen', () => {
+  const history = points([['1.0', 100, 100], ['1.1', 100, 0], ['1.2', 100, 85]]);
+
+  const plain = evaluateYield(history, FIELD_RULE);
+
+  assert.deepEqual([plain.status, plain.dropped_since_version, plain.accept_at_version], ['dropped', '1.1', '1.2']);
+  const later = [...history, ...points([['1.3', 100, 40]])];
+  assert.deepEqual([evaluateYield(later, FIELD_RULE, ['1.1']).status, evaluateYield(later, FIELD_RULE, ['1.2']).status], ['ok', 'dropped']);
+  assert.equal(evaluateYield(later, FIELD_RULE, ['1.2']).dropped_since_version, '1.3');
+});

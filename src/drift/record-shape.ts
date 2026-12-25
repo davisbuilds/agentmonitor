@@ -18,7 +18,7 @@ export interface RecordShape {
 }
 
 // WHY: Transcripts key some objects by file path, by prose or by an id, so a key is printed only
-// when it reads as a field name. A name or a bare filename used as a key still passes.
+// when it reads as a field name. A name, a bare filename or an id with few digits still passes.
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;
 const MAX_KEY_DIGITS = 3;
 const isFieldName = (key: string) => IDENTIFIER.test(key) && key.replace(/\D/g, '').length <= MAX_KEY_DIGITS;

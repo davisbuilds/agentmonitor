@@ -340,19 +340,25 @@ that evidence, with every disposition made in the repository.
   for an unknown kind one level below the top where an object's keys are few
   and all field names. A field name is a plain identifier with at most three
   digits in it. Any other key is counted, not printed: transcripts use file
-  paths, prose, ids and digests as keys. The rule cannot tell a field name
-  from a short word used as a map key, such as a person's name or a bare
-  filename, so the report says to check it before it is pasted anywhere
-  public. No value is printed. An Antigravity
+  paths, prose, ids and digests as keys. The rule stops paths, prose and
+  most ids and digests. It cannot tell a field name from a short word used
+  as a map key, such as a person's name or a bare filename, or from an id
+  that happens to hold few digits, so the report says to check it before it
+  is pasted anywhere public. No value is printed. An Antigravity
   conversation-store step has no key names, so its field numbers and wire
   types are given.
 - **A loss signal that is the new normal is accepted in code.** An entry in
   `src/drift/dispositions.ts` names the harness, the signal, the first
   version whose own rate fell, the reason and the date. The report names
-  that version: the first from the fall on whose own rate falls short and
-  whose acceptance leaves nothing flagged, which is not always where the
-  flagged pool begins, since a small healthy version can be pooled into the
-  fall after it. A store applies it
+  that version: the first from the fall on whose own rate falls short,
+  whose acceptance leaves nothing flagged, and whose accepted level is the
+  level the signal is at now. That is not always where the flagged pool
+  begins, since a small healthy version can be pooled into the fall after
+  it, and not always its lowest version, since a fall can partly recover.
+  Where no version meets all three, the level condition is dropped, then the
+  own-rate condition. A version holding a handful of records can still be
+  named ahead of the one meant; the level the report then prints for the
+  entry shows it. A store applies it
   at that version, or at the first later one it has seen. The entry is in
   effect when the records from there on, up to a full pool, fall short of
   the baseline before them by more than the margin. That version then begins
@@ -362,7 +368,9 @@ that evidence, with every disposition made in the repository.
   The accepted level is the rate of that first pool. When the accepted
   version holds too few records to fill a pool, the pool takes in the
   versions after it, and a further fall inside that pool is not told apart
-  from the accepted one: the pool is the unit every verdict is made in. So
+  from the accepted one, including one that began after an accepted version
+  that was itself healthy on this host: the pool is the unit every verdict
+  is made in. So
   the report gives each entry's accepted level and the versions it was
   measured over. A later fall is explained against the sources from the
   accepted level on, never those from before it.

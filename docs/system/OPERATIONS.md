@@ -821,11 +821,12 @@ pasting any of it into an issue or pull request.
   fall short, the record kinds that set those apart, and a record that missed
   beside one that carried the value. Missing transcripts come with their
   sessions. A key is printed only when it reads as a field name, and no value
-  is printed. A short word used as a map key, such as a name, still reads as
-  a field name, which is one reason to check the report before sharing it.
+  is printed. A short word used as a map key, such as a name, and an id with
+  few digits in it still read as field names, which is one reason to check
+  the report before sharing it.
   When no record can be shown, the report says how many of the transcripts it
   tried are gone, could not be read (unreadable, or larger than 64 MB), or no
-  longer hold such a record.
+  longer hold a whole record of the kind.
 - **Accepted falls.** A fall that is the new normal is recorded in
   `src/drift/dispositions.ts` with the signal, the version the report names,
   a reason and the date, then rebuilt and restarted like a catalog change.

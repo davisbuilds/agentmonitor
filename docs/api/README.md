@@ -106,8 +106,10 @@ version and time it first appeared.
 - While a yield is `dropped`, `baseline_versions` lists the version ranges
   the fall is compared with, and `accept_at_version` is the version to name
   in an entry that would accept it: the first from the fall on whose own rate
-  fell and whose acceptance leaves nothing flagged. Both are empty or null
-  otherwise.
+  fell, whose acceptance leaves nothing flagged, and whose accepted level is
+  the level the yield is at now; failing that, the first whose own rate fell,
+  then the earliest whose acceptance leaves nothing flagged. Both are empty
+  or null otherwise.
 - A yield's `status` is `dropped` while its most recent pool is flagged, with
   the version and time the run of flagged pools began; `insufficient_data`
   when no pool is full yet; and `unversioned` when the harness's records name

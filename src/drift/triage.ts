@@ -265,7 +265,7 @@ function yieldRecord(
   const parts = [
     ...(tried.gone ? [`${tried.gone} ${tried.gone === 1 ? 'is' : 'are'} no longer on disk`] : []),
     ...(tried.unread ? [`${tried.unread} could not be read`] : []),
-    ...(tried.without ? [`${tried.without} ${tried.without === 1 ? 'holds' : 'hold'} no such record now`] : []),
+    ...(tried.without ? [`${tried.without} ${tried.without === 1 ? 'holds' : 'hold'} no whole record of the kind now`] : []),
   ];
   const why = total === 0 ? 'there is no source to read one from' : `of the ${total} ${total === 1 ? 'source' : 'sources'} tried, ${parts.join(', ')}`;
   return { record: null, note: `no record that ${which} it is shown: ${why}` };
