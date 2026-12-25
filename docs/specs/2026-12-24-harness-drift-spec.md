@@ -323,11 +323,15 @@ that evidence, with every disposition made in the repository.
   sources of the versions the baseline came from. For a signal read from a
   record's fields the stored counts cannot show a renamed field, so the
   report also gives the key names of one record that missed beside one that
-  carried it, re-read from disk.
+  carried it, re-read from disk, or says that none is left there. Where a
+  later record decides the signal, the record shown is the one the signal
+  counts: the tool call for a missing result, the result for a missing child
+  link.
 - **Missing transcripts are explained by** the judged sessions that have
   none and when each began.
 - **Key names are printed only where they are plain identifiers.** Listed are
-  a record's top-level keys, the keys of the object a signal reads from, and
+  a record's top-level keys, the keys of each object on the path to the field
+  a signal reads as far as that path exists, and
   for an unknown kind one level below the top where an object's keys are few
   and all identifiers. Any other key is counted, not printed: transcripts
   use file paths and prose as keys. No value is printed. An Antigravity
@@ -353,19 +357,20 @@ that evidence, with every disposition made in the repository.
   each one and reviewed on none.
 - **The report gives each accepted entry one of three states,** because a
   store only knows its own host: in effect here; not judged here, when this
-  store has seen no version from that one on or has no baseline before it;
-  and no fall here, which changes no verdict. Only the last suggests removing the entry, and only
+  store has seen no version from that one on, has no baseline before it, or
+  holds less than a pool from it on without a fall; and no fall here, which
+  changes no verdict. Only the last suggests removing the entry, and only
   after the other hosts say the same.
 - **Known-unused kinds are resurfaced on change, not on age.** Each catalog
   records the date its entries were last checked against real transcripts,
   and a kind checked later records its own. A known-unused kind is listed
   when its share of the harness's records after that date is at least three
   times its share between its own first appearance and that date, with a
-  minimum number of its records on both sides; without those it has no
-  baseline and is not judged. Counts are stored per source, version and kind
+  minimum number of its records on both sides and of sources after; without
+  those it has no baseline and is not judged. Counts are stored per source, version and kind
   with the time of the first such record, and a count is placed by that
-  time: history Codex copies into a new rollout keeps its original time, and
-  counts with no time are left out. Field kinds are left out. Entries not
+  time: a count that includes history Codex copied into a new rollout is placed
+  at the copied time, and counts with no time are left out. Field kinds are left out. Entries not
   checked for six months are counted in the report, not listed as due. The
   numbers are set from the stores, as for D2.
 - D6 adds no finding to the header notice and no dismissal to the app.
@@ -376,11 +381,13 @@ neither a value from the record nor a nested key that is a path or a
 sentence; a flagged loss signal's explanation separates the kinds the short
 sources hold from the kinds the others hold, and when every source falls
 short compares them with the baseline's sources; a field signal's
-explanation shows the keys of a record that missed beside one that carried
-the field; an accepted entry removes the finding from the summary and reads
+explanation, on a fixture where the object that held the field was renamed,
+shows the new name among the keys of a record that missed beside one that
+carried the field; an accepted entry removes the finding from the summary and reads
 as in effect, including when an underfilled healthy version sits just before
 the fall, a fall past the margin after it is flagged again, an entry for a
-version the store has not reached reads as not judged, and one where nothing fell
+version the store has not reached, or holds only a few healthy records of,
+reads as not judged, and one where nothing fell
 reads as no fall and changes no verdict; and a known-unused kind whose share
 tripled after its review date is listed, while a steady one, one reviewed
 after the growth, and one that first appeared just before its review and

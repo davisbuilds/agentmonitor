@@ -95,6 +95,8 @@ export interface YieldPool {
   /** Null when no earlier pool exists to compare with. */
   baseline_rate: number | null;
   dropped: boolean;
+  /** The pool begins at a version whose fall was accepted, so it has no baseline and later pools are compared from it on. */
+  accepted: boolean;
 }
 
 /**
@@ -111,6 +113,22 @@ export interface YieldEvaluation {
   dropped_since_version: string | null;
   /** Opportunities in the newest versions that do not yet fill a pool. */
   pending_opportunities: number;
+  /** What each accepted version came to on these counts, oldest version first. */
+  accepted: AcceptedOutcome[];
+}
+
+/**
+ * `in_effect`: the fall is there and is not reported. `not_judged`: these
+ * counts hold no version from that one on, or no baseline before it.
+ * `no_fall`: judged, and nothing fell, so the entry changes no verdict.
+ */
+export type AcceptedState = 'in_effect' | 'not_judged' | 'no_fall';
+
+export interface AcceptedOutcome {
+  version: string;
+  /** The version the entry was applied at: the accepted one, or the first later one in these counts. */
+  at_version: string | null;
+  state: AcceptedState;
 }
 
 const VERSION_NUMBERS = /^v?(\d+(?:\.\d+)*)(.*)$/;
@@ -137,32 +155,71 @@ export function compareHarnessVersions(a: string, b: string): number {
 
 const RATE_TOLERANCE = 1e-9;
 
-/** Judge a yield from its per-version counts, given oldest version first. */
-export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule): YieldEvaluation {
+interface Counts { opportunities: number; hits: number }
+
+function pooled(points: readonly YieldPoint[], rule: YieldRule, accepted: boolean): { pools: YieldPool[]; baseline: number | null; open: Counts | null } {
   const pools: YieldPool[] = [];
-  const unflagged: Array<{ opportunities: number; hits: number }> = [];
+  const unflagged: Counts[] = [];
+  const baselineNow = () => {
+    const recent = unflagged.slice(-BASELINE_POOLS);
+    return recent.length === 0 ? null : recent.reduce((sum, pool) => sum + pool.hits, 0) / recent.reduce((sum, pool) => sum + pool.opportunities, 0);
+  };
   let open: { from: string; to: string; opportunities: number; hits: number } | null = null;
   for (const point of points) {
-    if (point.opportunities <= 0) continue;
     open = open
       ? { from: open.from, to: point.version, opportunities: open.opportunities + point.opportunities, hits: open.hits + point.hits }
       : { from: point.version, to: point.version, opportunities: point.opportunities, hits: point.hits };
     if (open.opportunities < rule.minOpportunities) continue;
-    const recent = unflagged.slice(-BASELINE_POOLS);
-    const baseline = recent.length === 0
-      ? null
-      : recent.reduce((sum, pool) => sum + pool.hits, 0) / recent.reduce((sum, pool) => sum + pool.opportunities, 0);
+    const baseline = baselineNow();
     const rate = open.hits / open.opportunities;
     const dropped = baseline !== null && baseline - rate > rule.margin + RATE_TOLERANCE;
-    pools.push({ from_version: open.from, to_version: open.to, opportunities: open.opportunities, rate, baseline_rate: baseline, dropped });
+    pools.push({
+      from_version: open.from, to_version: open.to, opportunities: open.opportunities, rate, baseline_rate: baseline, dropped,
+      accepted: accepted && pools.length === 0,
+    });
     if (!dropped) unflagged.push(open);
     open = null;
   }
-  const pending_opportunities = open?.opportunities ?? 0;
-  if (pools.length === 0) return { status: 'insufficient_data', pools, dropped_since_version: null, pending_opportunities };
+  return { pools, baseline: baselineNow(), open };
+}
+
+/**
+ * Judge a yield from its per-version counts, given oldest version first.
+ * `accepted` names the versions at which a fall was accepted: where one is in
+ * effect, that version begins a pool with no baseline before it.
+ */
+export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule, accepted: readonly string[] = []): YieldEvaluation {
+  const seen = points.filter(point => point.opportunities > 0);
+  const starts: number[] = [];
+  const outcomes: AcceptedOutcome[] = [];
+  for (const version of [...new Set(accepted)].sort(compareHarnessVersions)) {
+    const at = seen.findIndex(point => compareHarnessVersions(point.version, version) >= 0);
+    const at_version = at === -1 ? null : seen[at].version;
+    let state: AcceptedState = 'not_judged';
+    if (at !== -1 && starts.includes(at)) state = 'in_effect';
+    else if (at !== -1) {
+      const before = pooled(seen.slice(starts.at(-1) ?? 0, at), rule, false).baseline;
+      const after = pooled(seen.slice(at), rule, false);
+      const first = after.pools[0]?.rate ?? (after.open ? after.open.hits / after.open.opportunities : null);
+      const fell = before !== null && first !== null && before - first > rule.margin + RATE_TOLERANCE;
+      if (fell) state = 'in_effect';
+      else if (before !== null && after.pools.length > 0) state = 'no_fall';
+      if (state === 'in_effect') starts.push(at);
+    }
+    outcomes.push({ version, at_version, state });
+  }
+  const pools: YieldPool[] = [];
+  let open: Counts | null = null;
+  [0, ...starts].forEach((from, index, bounds) => {
+    const segment = pooled(seen.slice(from, bounds[index + 1] ?? seen.length), rule, index > 0);
+    pools.push(...segment.pools);
+    open = segment.open;
+  });
+  const pending_opportunities = (open as Counts | null)?.opportunities ?? 0;
+  if (pools.length === 0) return { status: 'insufficient_data', pools, dropped_since_version: null, pending_opportunities, accepted: outcomes };
   let since = pools.length;
   while (since > 0 && pools[since - 1].dropped) since--;
   return since === pools.length
-    ? { status: 'ok', pools, dropped_since_version: null, pending_opportunities }
-    : { status: 'dropped', pools, dropped_since_version: pools[since].from_version, pending_opportunities };
+    ? { status: 'ok', pools, dropped_since_version: null, pending_opportunities, accepted: outcomes }
+    : { status: 'dropped', pools, dropped_since_version: pools[since].from_version, pending_opportunities, accepted: outcomes };
 }

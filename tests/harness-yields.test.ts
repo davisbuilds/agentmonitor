@@ -180,7 +180,7 @@ test('versions with too few opportunities are pooled until there are enough', ()
 test('a yield with no full pool reports insufficient data instead of a verdict', () => {
   const result = yields.evaluateYield(points([['1.0.0', 30, 0], ['1.0.1', 10, 0]]), FIELD_RULE);
 
-  assert.deepEqual(result, { status: 'insufficient_data', pools: [], dropped_since_version: null, pending_opportunities: 40 });
+  assert.deepEqual(result, { status: 'insufficient_data', pools: [], dropped_since_version: null, pending_opportunities: 40, accepted: [] });
 });
 
 test('the baseline is the three most recent pools that were not flagged', () => {
@@ -199,7 +199,7 @@ test('the first pool has nothing to compare with and is not flagged', () => {
   const result = yields.evaluateYield(points([['1.0.0', 100, 0]]), FIELD_RULE);
 
   assert.equal(result.status, 'ok');
-  assert.deepEqual(result.pools, [{ from_version: '1.0.0', to_version: '1.0.0', opportunities: 100, rate: 0, baseline_rate: null, dropped: false }]);
+  assert.deepEqual(result.pools, [{ from_version: '1.0.0', to_version: '1.0.0', opportunities: 100, rate: 0, baseline_rate: null, dropped: false, accepted: false }]);
 });
 
 test('versions order by their numbers, a prerelease before its release', () => {
