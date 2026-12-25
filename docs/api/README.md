@@ -58,11 +58,30 @@ rebuild and restart.
 
 The Svelte app and agent-first CLI consume v2. Its route families cover Monitor,
 Live, sessions, search, analytics, usage, insights, benchmarks, trace quality,
-operational metrics, pins, skill context, and filter metadata.
+operational metrics, pins, skill context, harness drift, and filter metadata.
 
 - Content-free activity reads and their coverage limits: [activity-contract.md](activity-contract.md)
 - Route source and response wiring: [../../src/api/v2/router.ts](../../src/api/v2/router.ts)
 - Query contracts: [../../src/db/v2-queries.ts](../../src/db/v2-queries.ts)
+
+### Harness drift
+
+`GET /api/v2/harness-drift` reports what the transcripts of each harness hold:
+the harness versions seen, and every record kind with its class, count, and the
+version and time it first appeared.
+
+- `collected: false` means the server has not tallied any transcript yet, which
+  is different from having found nothing. The lists are then empty.
+- Counts are per transcript, not per session. A harness that copies history
+  into a new transcript is counted in both, so these are not product totals.
+- A kind's `class` (`read`, `known_unused`, `unknown`, `untyped`, `overflow`)
+  is decided when the response is built, from the current record-type catalog.
+  Cataloguing a kind changes its class in the next response.
+- A `version` or `first_seen_version` of `null` means no line in the transcript
+  named a version. Antigravity conversation stores never do.
+- Entries with `field: true` are top-level transcript keys counted beside their
+  records. They are left out of `unknown_kinds` and of each version's `records`.
+- The response carries no transcript content, path or session id.
 
 Response-shape compatibility is enforced by the API and CLI test suites. Add
 durable semantics here or in a focused contract document when an external client

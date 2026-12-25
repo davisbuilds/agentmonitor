@@ -49,6 +49,7 @@ import { getInsightsListResponse } from '../../insights/responses.js';
 import { runRead } from '../../analytics/read-pool.js';
 import { resolvePlanValueRange } from '../../usage/plan-value.js';
 import { getDb } from '../../db/connection.js';
+import { readHarnessDrift } from '../../drift/store.js';
 import {
   associateExpectedRealization,
   createExpectedRealization,
@@ -1066,6 +1067,15 @@ v2Router.get('/benchmarks/:studyId', (req: Request, res: Response) => {
   } catch (err) {
     console.error('[v2/benchmarks/:studyId] Error:', err);
     res.status(500).json({ error: 'Failed to get benchmark study' });
+  }
+});
+
+v2Router.get('/harness-drift', (_req: Request, res: Response) => {
+  try {
+    res.json(readHarnessDrift(getDb()));
+  } catch (err) {
+    console.error('[v2/harness-drift] Error:', err);
+    res.status(500).json({ error: 'Failed to get harness drift' });
   }
 });
 

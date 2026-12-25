@@ -32,6 +32,8 @@ import {
 } from './trace-quality/summary.js';
 import { recalculateEventCosts } from './pricing/recalc.js';
 import { startSearchIndexMaintenance, type SearchIndexMaintenance } from './db/storage.js';
+import { discoverDriftSources } from './drift/sources.js';
+import { startObservationSweep, type ObservationSweep } from './drift/sweep.js';
 import { advanceModelUseRollup } from './db/model-use-rollup.js';
 import { coalesceRuns } from './util/coalesce-runs.js';
 import { startReadPool, stopReadPool } from './analytics/read-pool.js';
@@ -59,6 +61,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
   let autoImportController: AbortController | undefined;
   let activeAutoImport: Promise<void> | undefined;
   let searchIndexMaintenance: SearchIndexMaintenance | undefined;
+  let observationSweep: ObservationSweep | undefined;
   let closing = false;
   let warmupError: string | null = null;
   let cancelWarmupYield: (() => void) | undefined;
@@ -179,6 +182,15 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
         await startWatcher(undefined, { noImport: options.noImport });
         if (!closing) updateStartupStatus({ watcher_synced: true });
       });
+      // WHY: Record kinds are tallied after the first sync so the two do not compete for the same files at startup.
+      if (!closing) {
+        observationSweep = startObservationSweep({
+          db: getDb,
+          discover: () => discoverDriftSources({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config }),
+          initialDelayMs: 2 * 60_000,
+          intervalMs: 15 * 60_000,
+        });
+      }
     }
 
     await attemptWarmupPhase('Auto-import scheduling', () => {
@@ -248,6 +260,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       if (!options.noQuotaPolling) await attempt(stopProviderQuotaPolling);
       await attempt(stopGitActivityPolling);
       await attempt(() => searchIndexMaintenance?.stop());
+      await attempt(() => observationSweep?.stop());
       if (serverClosePromise) await attempt(() => serverClosePromise);
       await attempt(stopReadPool);
       await attempt(() => closeDb());

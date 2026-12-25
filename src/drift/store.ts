@@ -1,0 +1,190 @@
+import type { Database } from 'better-sqlite3';
+import type { HarnessId } from '../harnesses/types.js';
+import {
+  ANTIGRAVITY_RECORD_TYPES, CLAUDE_RECORD_TYPES, CODEX_RECORD_TYPES, type RecordTypeCatalog,
+} from '../parser/record-types.js';
+import {
+  FIELD_KIND_PREFIX, FIELD_OVERFLOW_KIND, OVERFLOW_KIND, UNATTRIBUTED_VERSION, UNTYPED_KIND, type ObservationRow,
+} from './tally.js';
+
+export interface SourceState {
+  fingerprint: string;
+  tallyVersion: number;
+  talliedAt: string;
+}
+
+export interface SourceStamp {
+  key: string;
+  harness: HarnessId;
+  fingerprint: string;
+  tallyVersion: number;
+  talliedAt: string;
+}
+
+const CATALOGS: Record<HarnessId, RecordTypeCatalog> = {
+  claude: CLAUDE_RECORD_TYPES,
+  codex: CODEX_RECORD_TYPES,
+  antigravity: ANTIGRAVITY_RECORD_TYPES,
+};
+const HARNESS_ORDER: readonly HarnessId[] = ['claude', 'codex', 'antigravity'];
+
+/** False on a store no server with this build has opened for writing yet. */
+export function hasHarnessObservationTables(db: Database): boolean {
+  return db.prepare(`
+    SELECT COUNT(*) FROM sqlite_master
+    WHERE type = 'table' AND name IN ('harness_observation_sources', 'harness_observations')
+  `).pluck().get() === 2;
+}
+
+export function loadSourceStates(db: Database): Map<string, SourceState> {
+  const rows = db.prepare('SELECT source_key, fingerprint, tally_version, tallied_at FROM harness_observation_sources').all() as Array<{
+    source_key: string; fingerprint: string; tally_version: number; tallied_at: string;
+  }>;
+  return new Map(rows.map(row => [row.source_key, {
+    fingerprint: row.fingerprint, tallyVersion: row.tally_version, talliedAt: row.tallied_at,
+  }]));
+}
+
+function stampSource(db: Database, source: SourceStamp): number {
+  return db.prepare(`
+    INSERT INTO harness_observation_sources (source_key, harness, fingerprint, tally_version, tallied_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(source_key) DO UPDATE SET
+      harness = excluded.harness, fingerprint = excluded.fingerprint,
+      tally_version = excluded.tally_version, tallied_at = excluded.tallied_at
+    RETURNING id
+  `).pluck().get(source.key, source.harness, source.fingerprint, source.tallyVersion, source.talliedAt) as number;
+}
+
+/**
+ * Store one source's tally in place of what was stored for it. A tally with no
+ * rows keeps the stored counts and only records that this state of the source
+ * was read, so a transcript that was emptied does not erase its history.
+ */
+export function replaceSourceObservations(db: Database, source: SourceStamp, rows: readonly ObservationRow[]): void {
+  db.transaction(() => {
+    const sourceId = stampSource(db, source);
+    if (rows.length === 0) return;
+    db.prepare('DELETE FROM harness_observations WHERE source_id = ?').run(sourceId);
+    const insert = db.prepare(`
+      INSERT INTO harness_observations (source_id, harness, harness_version, kind, count, first_at, last_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const row of rows) {
+      insert.run(sourceId, source.harness, row.harnessVersion, row.kind, row.count, row.firstAt, row.lastAt);
+    }
+  }).immediate();
+}
+
+export type RecordKindClass = 'read' | 'known_unused' | 'unknown' | 'untyped' | 'overflow';
+
+export interface HarnessVersionSeen {
+  /** Null for records no line in their source attributes to a version. */
+  version: string | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  sources: number;
+  records: number;
+}
+
+export interface HarnessRecordKind {
+  kind: string;
+  class: RecordKindClass;
+  /** What reads the kind, or why nothing does; null for an unknown kind. */
+  note: string | null;
+  /** A top-level key tallied beside its record: never a finding, and not counted in `records` totals. */
+  field: boolean;
+  records: number;
+  sources: number;
+  first_seen_at: string | null;
+  first_seen_version: string | null;
+  last_seen_at: string | null;
+}
+
+export interface HarnessDrift {
+  harness: HarnessId;
+  sources: number;
+  last_tallied_at: string | null;
+  versions: HarnessVersionSeen[];
+  record_kinds: HarnessRecordKind[];
+  /** Record kinds no catalog entry classifies; field kinds are left out. */
+  unknown_kinds: string[];
+}
+
+export interface HarnessDriftReport {
+  /** False until a server has tallied at least one source; the lists are then empty, not zero. */
+  collected: boolean;
+  harnesses: HarnessDrift[];
+}
+
+function classify(catalog: RecordTypeCatalog, kind: string): { class: RecordKindClass; note: string | null } {
+  if (kind === UNTYPED_KIND) return { class: 'untyped', note: null };
+  if (kind === OVERFLOW_KIND || kind === FIELD_OVERFLOW_KIND) return { class: 'overflow', note: null };
+  if (Object.hasOwn(catalog.read, kind)) return { class: 'read', note: catalog.read[kind] };
+  if (Object.hasOwn(catalog.knownUnused, kind)) return { class: 'known_unused', note: catalog.knownUnused[kind] };
+  return { class: 'unknown', note: null };
+}
+
+const versionOrNull = (version: string | null) => (version === null || version === UNATTRIBUTED_VERSION ? null : version);
+
+/** What the stored observations say about each harness, classified against the current catalogs. */
+export function readHarnessDrift(db: Database): HarnessDriftReport {
+  if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [] };
+  const sources = db.prepare(`
+    SELECT harness, COUNT(*) AS sources, MAX(tallied_at) AS last_tallied_at
+    FROM harness_observation_sources GROUP BY harness
+  `).all() as Array<{ harness: HarnessId; sources: number; last_tallied_at: string | null }>;
+  if (sources.length === 0) return { collected: false, harnesses: [] };
+
+  const versions = db.prepare(`
+    SELECT harness, harness_version AS version, MIN(first_at) AS first_seen_at, MAX(last_at) AS last_seen_at,
+      COUNT(DISTINCT source_id) AS sources, SUM(count) AS records
+    FROM harness_observations
+    WHERE substr(kind, 1, ?) <> ?
+    GROUP BY harness, harness_version
+    ORDER BY first_seen_at IS NULL, first_seen_at, harness_version
+  `).all(FIELD_KIND_PREFIX.length, FIELD_KIND_PREFIX) as Array<HarnessVersionSeen & { harness: HarnessId; version: string }>;
+  const totals = db.prepare(`
+    SELECT harness, kind, SUM(count) AS records, COUNT(DISTINCT source_id) AS sources, MAX(last_at) AS last_seen_at
+    FROM harness_observations GROUP BY harness, kind ORDER BY kind
+  `).all() as Array<{ harness: HarnessId; kind: string; records: number; sources: number; last_seen_at: string | null }>;
+  // WHY: With one min() aggregate, SQLite takes the bare column from the row that holds the minimum.
+  const firsts = db.prepare(`
+    SELECT harness, kind, MIN(first_at) AS first_seen_at, harness_version AS version
+    FROM harness_observations WHERE first_at IS NOT NULL GROUP BY harness, kind
+  `).all() as Array<{ harness: HarnessId; kind: string; first_seen_at: string; version: string }>;
+  const firstSeen = new Map(firsts.map(row => [`${row.harness}\n${row.kind}`, row]));
+
+  const harnesses = HARNESS_ORDER.flatMap((harness): HarnessDrift[] => {
+    const source = sources.find(row => row.harness === harness);
+    if (!source) return [];
+    const record_kinds = totals.filter(row => row.harness === harness).map((row): HarnessRecordKind => {
+      const first = firstSeen.get(`${harness}\n${row.kind}`);
+      return {
+        kind: row.kind,
+        ...classify(CATALOGS[harness], row.kind),
+        field: row.kind.startsWith(FIELD_KIND_PREFIX),
+        records: row.records,
+        sources: row.sources,
+        first_seen_at: first?.first_seen_at ?? null,
+        first_seen_version: versionOrNull(first?.version ?? null),
+        last_seen_at: row.last_seen_at,
+      };
+    });
+    return [{
+      harness,
+      sources: source.sources,
+      last_tallied_at: source.last_tallied_at,
+      versions: versions.filter(row => row.harness === harness).map(row => ({
+        version: versionOrNull(row.version),
+        first_seen_at: row.first_seen_at,
+        last_seen_at: row.last_seen_at,
+        sources: row.sources,
+        records: row.records,
+      })),
+      record_kinds,
+      unknown_kinds: record_kinds.filter(kind => kind.class === 'unknown' && !kind.field).map(kind => kind.kind),
+    }];
+  });
+  return { collected: true, harnesses };
+}

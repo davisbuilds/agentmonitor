@@ -1091,6 +1091,26 @@ function initSchemaLocked(db: Database, target: number): void {
 
     CREATE INDEX IF NOT EXISTS idx_retired_session_aliases_canonical
       ON retired_session_aliases(canonical_session_id);
+
+    CREATE TABLE IF NOT EXISTS harness_observation_sources (
+      id INTEGER PRIMARY KEY,
+      source_key TEXT NOT NULL UNIQUE,
+      harness TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      tally_version INTEGER NOT NULL,
+      tallied_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS harness_observations (
+      source_id INTEGER NOT NULL,
+      harness TEXT NOT NULL,
+      harness_version TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      first_at TEXT,
+      last_at TEXT,
+      PRIMARY KEY (source_id, harness_version, kind)
+    ) WITHOUT ROWID;
   `);
 
   runDataMigrations(db, target);
@@ -1290,6 +1310,7 @@ const REQUIRED_SCHEMA_TABLES = [
   'session_catalog_observation_entries', 'skill_expected_realizations', 'session_expected_skill_realizations',
   'session_turns', 'session_items', 'trace_quality_export_state', 'session_trace_summary',
   'watched_files', 'skill_catalog_snapshots', 'retired_session_aliases',
+  'harness_observation_sources', 'harness_observations',
 ];
 const REQUIRED_SCHEMA_NAMES = sqlStringList([
   ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,
