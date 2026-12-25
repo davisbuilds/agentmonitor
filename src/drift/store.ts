@@ -144,6 +144,10 @@ export interface HarnessYield {
   dropped_since_at: string | null;
   /** What each entry for this signal in `src/drift/dispositions.ts` came to on this store. */
   accepted: AcceptedOutcome[];
+  /** The version ranges the open fall is compared with, oldest first; empty when nothing is flagged. */
+  baseline_versions: Array<{ from_version: string; to_version: string }>;
+  /** The version to name in `src/drift/dispositions.ts` to accept the open fall; null when nothing is flagged. */
+  accept_at_version: string | null;
   /** Opportunities in the newest versions that do not yet fill a pool. */
   pending_opportunities: number;
   /** The most recent pools, oldest first. */
@@ -218,7 +222,8 @@ function judgeYield(
     return {
       ...base, status: point.opportunities > 0 ? 'unversioned' : 'insufficient_data',
       rate: point.opportunities > 0 ? point.hits / point.opportunities : null, baseline_rate: null, opportunities: point.opportunities,
-      dropped_since_version: null, dropped_since_at: null, accepted: evaluation.accepted, pending_opportunities: 0, pools: [],
+      dropped_since_version: null, dropped_since_at: null, accepted: evaluation.accepted, baseline_versions: [], accept_at_version: null,
+      pending_opportunities: 0, pools: [],
     };
   }
   const latest = evaluation.pools.at(-1);
@@ -231,6 +236,8 @@ function judgeYield(
     dropped_since_version: evaluation.dropped_since_version,
     dropped_since_at: versioned.find(row => row.version === evaluation.dropped_since_version)?.first_seen_at ?? null,
     accepted: evaluation.accepted,
+    baseline_versions: evaluation.baseline_versions,
+    accept_at_version: evaluation.accept_at_version,
     pending_opportunities: evaluation.pending_opportunities,
     pools: evaluation.pools.slice(-REPORTED_POOLS),
   };

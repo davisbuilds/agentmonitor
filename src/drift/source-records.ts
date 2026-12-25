@@ -26,12 +26,13 @@ function candidateFiles(harness: HarnessId, key: string): string[] {
 /**
  * A stored source's transcript lines as they are on disk now, to show one
  * record of it. Null when no file of the source is left; throws when one is
- * there and cannot be read, or is too large to read for a sample.
+ * there and cannot be read, or is larger than `maxBytes`.
  */
-export function readSourceLines(harness: HarnessId, key: string): SourceLines | null {
-  const path = candidateFiles(harness, key).find(file => (fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > 0);
+export function readSourceLines(harness: HarnessId, key: string, maxBytes = MAX_SAMPLE_BYTES): SourceLines | null {
+  const files = candidateFiles(harness, key).map(file => ({ file, size: fs.statSync(file, { throwIfNoEntry: false })?.size }));
+  const path = (files.find(entry => (entry.size ?? 0) > 0) ?? files.find(entry => entry.size !== undefined))?.file;
   if (!path) return null;
-  const lines = readTranscriptFile(path, MAX_SAMPLE_BYTES).toString('utf8').split('\n').filter(line => line.trim());
+  const lines = readTranscriptFile(path, maxBytes).toString('utf8').split('\n').filter(line => line.trim());
   return { path, lines };
 }
 

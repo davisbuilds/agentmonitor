@@ -13,7 +13,7 @@ import {
 } from './store.js';
 import { FIELD_KIND_PREFIX, UNATTRIBUTED_VERSION, UNTYPED_KIND } from './tally.js';
 import {
-  BASELINE_POOLS, YIELD_HIT_KIND_PREFIX, YIELD_KIND_PREFIX, YIELD_RULES, YIELDS, compareHarnessVersions, fallsShort,
+  YIELD_HIT_KIND_PREFIX, YIELD_KIND_PREFIX, YIELD_RULES, YIELDS, compareHarnessVersions, fallsShort,
   type AcceptedState, type YieldDefinition,
 } from './yields.js';
 
@@ -38,6 +38,8 @@ export interface UnknownKindExplanation {
 export interface YieldDropExplanation {
   /** Each version from the fall on, oldest first. */
   versions: Array<{ version: string; opportunities: number; hits: number; rate: number }>;
+  /** The version to name in an entry that accepts the fall: the first whose own rate fell, where accepting clears the finding. */
+  accept_at_version: string | null;
   margin: number;
   /** Sources judged in those versions, and how many fall short: a rate below the baseline by more than the margin. */
   sources: { judged: number; short: number };
@@ -66,6 +68,13 @@ export interface AcceptedDropStatus extends AcceptedDrop {
   /** `no_fall` suggests removing the entry, once every host's report says the same. */
   state: AcceptedState;
   at_version: string | null;
+  /**
+   * The level the entry accepted and the last version it was measured over.
+   * A small accepted version is measured together with the versions after it,
+   * so check that this is the level meant. Null until a pool holds it.
+   */
+  rate: number | null;
+  through_version: string | null;
   /** False when the accepted level is at or under the signal's margin, so no further fall can be flagged. Null until a pool holds it. */
   can_fall_again: boolean | null;
 }
@@ -119,12 +128,14 @@ const newestFirst = <T extends { last_seen_at: string | null; path: string }>(a:
   (b.last_seen_at ?? '').localeCompare(a.last_seen_at ?? '') || a.path.localeCompare(b.path)
 );
 
-function recordOf(harness: HarnessId, sourceKey: string, find: (lines: readonly string[]) => number | null, fieldPath?: readonly string[]): RecordShape | 'gone' | null {
+function recordOf(
+  harness: HarnessId, sourceKey: string, find: (lines: readonly string[]) => number | null, fieldPath?: readonly string[],
+): RecordShape | 'gone' | 'unread' | null {
   let read;
   try {
     read = readSourceLines(harness, sourceKey);
   } catch {
-    return null;
+    return 'unread';
   }
   if (!read) return 'gone';
   const at = find(read.lines);
@@ -168,7 +179,7 @@ function explainUnknownKind(db: Database, finding: UnknownKindFinding): UnknownK
         return at === -1 ? null : at;
       });
     if (found === 'gone') gone++;
-    else if (found) {
+    else if (found && found !== 'unread') {
       record = found;
       break;
     }
@@ -229,19 +240,35 @@ function judgedSources(db: Database, harness: HarnessId, definition: YieldDefini
   return { sources: [...sources.values()].filter(source => source.opportunities > 0), versions: perVersion };
 }
 
+const isRecord = (value: unknown) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** One record the signal missed on, or was read from, among the newest sources of each group in turn; or why none is shown. */
 function yieldRecord(
-  harness: HarnessId, definition: YieldDefinition, sources: readonly JudgedSource[], which: 'missed' | 'carried',
-): RecordShape | null {
-  for (const source of [...sources].sort(newestFirst).slice(0, LISTED_SOURCES)) {
+  harness: HarnessId, definition: YieldDefinition, groups: ReadonlyArray<readonly JudgedSource[]>, which: 'missed' | 'carried',
+): { record: RecordShape | null; note: string | null } {
+  const tried = { gone: 0, unread: 0, without: 0 };
+  for (const source of groups.flatMap(sources => [...sources].sort(newestFirst).slice(0, LISTED_SOURCES))) {
     const found = recordOf(harness, source.path, lines => {
       if (definition.basis !== 'typed') return findYieldLines(harness, lines, definition.id)[which];
-      const untyped = (line: string) => sourceLineKind(harness, parseSourceLine(line)) === null;
-      const at = which === 'missed' ? lines.map(untyped).lastIndexOf(true) : lines.findIndex(line => !untyped(line));
+      const parsed = lines.map(parseSourceLine);
+      // WHY: A line cut off mid-write is untyped too, and shows nothing of how the records changed.
+      const untyped = parsed.map(line => isRecord(line) && sourceLineKind(harness, line) === null);
+      const at = which === 'missed' ? untyped.lastIndexOf(true) : parsed.findIndex(line => sourceLineKind(harness, line) !== null);
       return at === -1 ? null : at;
     }, definition.path);
-    if (found && found !== 'gone') return found;
+    if (found === 'gone') tried.gone++;
+    else if (found === 'unread') tried.unread++;
+    else if (found === null) tried.without++;
+    else return { record: found, note: null };
   }
-  return null;
+  const total = tried.gone + tried.unread + tried.without;
+  const parts = [
+    ...(tried.gone ? [`${tried.gone} ${tried.gone === 1 ? 'is' : 'are'} no longer on disk`] : []),
+    ...(tried.unread ? [`${tried.unread} could not be read`] : []),
+    ...(tried.without ? [`${tried.without} ${tried.without === 1 ? 'holds' : 'hold'} no such record now`] : []),
+  ];
+  const why = total === 0 ? 'there is no source to read one from' : `of the ${total} ${total === 1 ? 'source' : 'sources'} tried, ${parts.join(', ')}`;
+  return { record: null, note: `no record that ${which} it is shown: ${why}` };
 }
 
 function explainYieldDrop(db: Database, harness: HarnessDrift, finding: YieldDropFinding): YieldDropExplanation {
@@ -249,7 +276,7 @@ function explainYieldDrop(db: Database, harness: HarnessDrift, finding: YieldDro
   const reported = harness.yields.find(entry => entry.id === finding.yield);
   const rule = YIELD_RULES[definition?.basis ?? 'field'];
   const empty: YieldDropExplanation = {
-    versions: [], margin: rule.margin, sources: { judged: 0, short: 0 }, compared_with: null, kinds: [], recent_short_sources: [], records: null,
+    versions: [], accept_at_version: null, margin: rule.margin, sources: { judged: 0, short: 0 }, compared_with: null, kinds: [], recent_short_sources: [], records: null,
   };
   const since = finding.first_seen_version;
   if (!definition || !reported || since === null) return empty;
@@ -260,9 +287,7 @@ function explainYieldDrop(db: Database, harness: HarnessDrift, finding: YieldDro
   let others = judged.sources.filter(source => !isShort(source));
   let compared_with: YieldDropExplanation['compared_with'] = others.length > 0 ? 'same_versions' : null;
   if (others.length === 0) {
-    const fallAt = reported.pools.findIndex(pool => pool.from_version === since);
-    const baseline = reported.pools.slice(0, Math.max(fallAt, 0)).filter(pool => !pool.dropped).slice(-BASELINE_POOLS);
-    const within = seen.filter(version => baseline.some(pool => (
+    const within = seen.filter(version => reported.baseline_versions.some(pool => (
       compareHarnessVersions(pool.from_version, version) <= 0 && compareHarnessVersions(version, pool.to_version) <= 0
     )));
     others = judgedSources(db, finding.harness, definition, within).sources;
@@ -276,14 +301,15 @@ function explainYieldDrop(db: Database, harness: HarnessDrift, finding: YieldDro
     .slice(0, LISTED_KINDS);
   let records: YieldDropExplanation['records'] = null;
   if (definition.recordKind === undefined && (definition.basis === 'field' || definition.basis === 'typed')) {
-    const missed = yieldRecord(finding.harness, definition, short, 'missed');
-    const carried = yieldRecord(finding.harness, definition, others, 'carried') ?? yieldRecord(finding.harness, definition, short, 'carried');
-    const absent = [...(missed ? [] : ['no record that missed it is left on disk']), ...(carried ? [] : ['no record that carried it is left on disk'])];
-    records = { missed, carried, note: absent.length ? absent.join('; ') : null };
+    const missed = yieldRecord(finding.harness, definition, [short], 'missed');
+    const carried = yieldRecord(finding.harness, definition, [others, short], 'carried');
+    const notes = [missed.note, carried.note].filter(note => note !== null);
+    records = { missed: missed.record, carried: carried.record, note: notes.length ? notes.join('; ') : null };
   }
   return {
     versions: [...judged.versions].filter(([, counts]) => counts.opportunities > 0).sort(([a], [b]) => compareHarnessVersions(a, b))
       .map(([version, counts]) => ({ version, ...counts, rate: counts.hits / counts.opportunities })),
+    accept_at_version: reported.accept_at_version,
     margin: rule.margin,
     sources: { judged: judged.sources.length, short: short.length },
     compared_with,
@@ -299,13 +325,15 @@ function acceptedStatus(report: HarnessDriftReport, entry: AcceptedDrop): Accept
   const definition = YIELDS.find(candidate => candidate.harness === entry.harness && candidate.id === entry.yield);
   const reported: HarnessYield | undefined = report.harnesses.find(harness => harness.harness === entry.harness)?.yields.find(candidate => candidate.id === entry.yield);
   const outcome = reported?.accepted.find(candidate => candidate.version === entry.since_version);
-  const pool = outcome?.state === 'in_effect' ? reported?.pools.find(candidate => candidate.accepted && candidate.from_version === outcome.at_version) : undefined;
+  const rate = outcome?.rate ?? null;
   return {
     ...entry,
     label: definition?.label ?? null,
     state: outcome?.state ?? 'not_judged',
     at_version: outcome?.at_version ?? null,
-    can_fall_again: pool && definition ? pool.rate > YIELD_RULES[definition.basis].margin : null,
+    rate,
+    through_version: outcome?.through_version ?? null,
+    can_fall_again: rate !== null && definition ? rate > YIELD_RULES[definition.basis].margin : null,
   };
 }
 

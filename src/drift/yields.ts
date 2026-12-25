@@ -44,7 +44,7 @@ export const YIELD_RULES: Record<YieldBasis, YieldRule> = {
 };
 
 /** A pool is compared with this many of the most recent pools that were not flagged. */
-export const BASELINE_POOLS = 3;
+const BASELINE_POOLS = 3;
 
 const field = (harness: HarnessId, id: string, label: string, path?: string): YieldDefinition => ({
   id, harness, basis: 'field', label, ...(path ? { path: path.split('.') } : {}),
@@ -119,6 +119,10 @@ export interface YieldEvaluation {
   pending_opportunities: number;
   /** What each accepted version came to on these counts, oldest version first. */
   accepted: AcceptedOutcome[];
+  /** The pools the fall that is still open is compared with, oldest first. Empty when nothing is flagged. */
+  baseline_versions: Array<{ from_version: string; to_version: string }>;
+  /** The earliest version at which accepting the open fall would clear it: the one to name in an entry. Null when nothing is flagged. */
+  accept_at_version: string | null;
 }
 
 /**
@@ -133,6 +137,14 @@ export interface AcceptedOutcome {
   /** The version the entry was applied at: the accepted one, or the first later one in these counts. */
   at_version: string | null;
   state: AcceptedState;
+  /**
+   * The last version of the pool the entry accepted, and that pool's rate: the
+   * level later versions are compared with. The pool takes in later versions
+   * when the accepted one holds too few records to fill it, and a fall within
+   * it is not told apart from the accepted one. Null until a pool holds it.
+   */
+  through_version: string | null;
+  rate: number | null;
 }
 
 const VERSION_NUMBERS = /^v?(\d+(?:\.\d+)*)(.*)$/;
@@ -192,13 +204,7 @@ function pooled(points: readonly YieldPoint[], rule: YieldRule, accepted: boolea
   return { pools, baseline: baselineNow(), open };
 }
 
-/**
- * Judge a yield from its per-version counts, given oldest version first.
- * `accepted` names the versions at which a fall was accepted: where one is in
- * effect, that version begins a pool with no baseline before it.
- */
-export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule, accepted: readonly string[] = []): YieldEvaluation {
-  const seen = points.filter(point => point.opportunities > 0);
+function judge(seen: readonly YieldPoint[], rule: YieldRule, accepted: readonly string[]): Omit<YieldEvaluation, 'accept_at_version'> {
   const starts: number[] = [];
   const outcomes: AcceptedOutcome[] = [];
   for (const version of [...new Set(accepted)].sort(compareHarnessVersions)) {
@@ -215,7 +221,7 @@ export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule, ac
       else if (before !== null && after.pools.length > 0) state = 'no_fall';
       if (state === 'in_effect') starts.push(at);
     }
-    outcomes.push({ version, at_version, state });
+    outcomes.push({ version, at_version, state, through_version: null, rate: null });
   }
   const pools: YieldPool[] = [];
   let open: Counts | null = null;
@@ -225,10 +231,38 @@ export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule, ac
     open = segment.open;
   });
   const pending_opportunities = (open as Counts | null)?.opportunities ?? 0;
-  if (pools.length === 0) return { status: 'insufficient_data', pools, dropped_since_version: null, pending_opportunities, accepted: outcomes };
+  for (const outcome of outcomes) {
+    const pool = outcome.state === 'in_effect' ? pools.find(candidate => candidate.accepted && candidate.from_version === outcome.at_version) : undefined;
+    if (pool) Object.assign(outcome, { through_version: pool.to_version, rate: pool.rate });
+  }
+  if (pools.length === 0) return { status: 'insufficient_data', pools, dropped_since_version: null, pending_opportunities, accepted: outcomes, baseline_versions: [] };
   let since = pools.length;
   while (since > 0 && pools[since - 1].dropped) since--;
-  return since === pools.length
-    ? { status: 'ok', pools, dropped_since_version: null, pending_opportunities, accepted: outcomes }
-    : { status: 'dropped', pools, dropped_since_version: pools[since].from_version, pending_opportunities, accepted: outcomes };
+  if (since === pools.length) return { status: 'ok', pools, dropped_since_version: null, pending_opportunities, accepted: outcomes, baseline_versions: [] };
+  let segment = since;
+  while (segment > 0 && !pools[segment].accepted) segment--;
+  return {
+    status: 'dropped', pools, dropped_since_version: pools[since].from_version, pending_opportunities, accepted: outcomes,
+    baseline_versions: pools.slice(segment, since).filter(pool => !pool.dropped).slice(-BASELINE_POOLS)
+      .map(pool => ({ from_version: pool.from_version, to_version: pool.to_version })),
+  };
+}
+
+/**
+ * Judge a yield from its per-version counts, given oldest version first.
+ * `accepted` names the versions at which a fall was accepted: where one is in
+ * effect, that version begins a pool with no baseline before it.
+ */
+export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule, accepted: readonly string[] = []): YieldEvaluation {
+  const seen = points.filter(point => point.opportunities > 0);
+  const judged = judge(seen, rule, accepted);
+  const since = judged.dropped_since_version;
+  if (since === null) return { ...judged, accept_at_version: null };
+  const baseline = judged.pools.find(pool => pool.dropped && pool.from_version === since)?.baseline_rate ?? null;
+  const clearing = seen.filter(point => (
+    compareHarnessVersions(point.version, since) >= 0 && judge(seen, rule, [...accepted, point.version]).status !== 'dropped'
+  ));
+  // WHY: A healthy version too small to fill a pool is pooled into the fall after it, and accepting it would accept a level halfway down.
+  const fell = clearing.find(point => baseline !== null && fallsShort(point.hits / point.opportunities, baseline, rule));
+  return { ...judged, accept_at_version: (fell ?? clearing[0])?.version ?? null };
 }

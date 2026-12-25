@@ -6,7 +6,7 @@ export interface ShapeObject {
   /** Where the object sits in the record: empty for the record itself, else a dotted path. */
   at: string;
   keys: Array<{ key: string; type: ShapeType }>;
-  /** Keys left out because they are not plain identifiers, or are past the listed number. */
+  /** Keys left out because they do not read as field names, or are past the listed number. */
   unlisted: number;
 }
 
@@ -17,9 +17,11 @@ export interface RecordShape {
   objects: ShapeObject[];
 }
 
-// WHY: Transcripts key some objects by file path or by prose, so a key is printed only when it
-// reads as a field name.
+// WHY: Transcripts key some objects by file path, by prose or by an id, so a key is printed only
+// when it reads as a field name. A name or a bare filename used as a key still passes.
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;
+const MAX_KEY_DIGITS = 3;
+const isFieldName = (key: string) => IDENTIFIER.test(key) && key.replace(/\D/g, '').length <= MAX_KEY_DIGITS;
 const MAX_LISTED_KEYS = 40;
 const MAX_NESTED_KEYS = 16;
 const WIRE_TYPES: Record<number, ShapeType> = { 0: 'varint', 1: 'fixed64', 2: 'bytes', 5: 'fixed32' };
@@ -36,7 +38,7 @@ function typeOf(value: unknown): ShapeType {
 function listed(at: string, value: Record<string, unknown>): ShapeObject {
   const shown: ShapeObject = { at, keys: [], unlisted: 0 };
   for (const [key, held] of Object.entries(value)) {
-    if (IDENTIFIER.test(key) && shown.keys.length < MAX_LISTED_KEYS) shown.keys.push({ key, type: typeOf(held) });
+    if (isFieldName(key) && shown.keys.length < MAX_LISTED_KEYS) shown.keys.push({ key, type: typeOf(held) });
     else shown.unlisted++;
   }
   return shown;
@@ -65,7 +67,7 @@ export function shapeOfRecord(value: unknown, fieldPath?: readonly string[]): Sh
     const nested = value[key];
     if (type !== 'object' || !isPlainObject(nested)) continue;
     const keys = Object.keys(nested);
-    objects.push(keys.length <= MAX_NESTED_KEYS && keys.every(name => IDENTIFIER.test(name))
+    objects.push(keys.length <= MAX_NESTED_KEYS && keys.every(isFieldName)
       ? listed(key, nested)
       : { at: key, keys: [], unlisted: keys.length });
   }

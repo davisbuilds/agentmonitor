@@ -13,7 +13,7 @@ test('a drop that was accepted at its version is not flagged, and what follows i
   const accepted = evaluateYield(history, FIELD_RULE, ['1.2']);
 
   assert.deepEqual([accepted.status, accepted.dropped_since_version], ['ok', null]);
-  assert.deepEqual(accepted.accepted, [{ version: '1.2', at_version: '1.2', state: 'in_effect' }]);
+  assert.deepEqual(accepted.accepted, [{ version: '1.2', at_version: '1.2', state: 'in_effect', through_version: '1.2', rate: 0.4 }]);
   assert.deepEqual(verdicts(accepted), [['1.0', false, false], ['1.1', false, false], ['1.2', false, true], ['1.3', false, false], ['1.4', false, false]]);
   assert.deepEqual(accepted.pools.map(pool => pool.baseline_rate), [null, 1, null, 0.4, 0.41]);
 });
@@ -44,6 +44,7 @@ test('an accepted version begins its own pool, so a small healthy version before
   const early = evaluateYield(history.slice(0, 4), FIELD_RULE, ['1.4']);
 
   assert.deepEqual([early.status, early.accepted[0].state, early.pending_opportunities], ['ok', 'in_effect', 30]);
+  assert.deepEqual([early.accepted[0].through_version, early.accepted[0].rate], [null, null]);
   assert.deepEqual(early.pools.map(pool => pool.from_version), ['1.1', '1.2']);
 });
 
@@ -62,7 +63,7 @@ test('a store that skipped the accepted version applies it at the first later on
 
   const accepted = evaluateYield(history, FIELD_RULE, ['1.2']);
 
-  assert.deepEqual(accepted.accepted, [{ version: '1.2', at_version: '1.3', state: 'in_effect' }]);
+  assert.deepEqual(accepted.accepted, [{ version: '1.2', at_version: '1.3', state: 'in_effect', through_version: '1.3', rate: 0.4 }]);
   assert.equal(accepted.status, 'ok');
 });
 
@@ -73,15 +74,15 @@ test('an accepted version the store has not reached, or has nothing before, is n
   const ahead = evaluateYield(history, FIELD_RULE, ['2.0']);
   const first = evaluateYield(history, FIELD_RULE, ['0.9']);
 
-  assert.deepEqual(ahead.accepted, [{ version: '2.0', at_version: null, state: 'not_judged' }]);
-  assert.deepEqual(first.accepted, [{ version: '0.9', at_version: '1.0', state: 'not_judged' }]);
+  assert.deepEqual(ahead.accepted, [{ version: '2.0', at_version: null, state: 'not_judged', through_version: null, rate: null }]);
+  assert.deepEqual(first.accepted, [{ version: '0.9', at_version: '1.0', state: 'not_judged', through_version: null, rate: null }]);
   for (const judged of [ahead, first]) assert.deepEqual([judged.status, judged.pools], ['dropped', plain.pools]);
 });
 
 test('a few healthy records at the accepted version are too little to say nothing fell', () => {
   const history = points([['1.0', 100, 100], ['1.1', 2, 2]]);
 
-  assert.deepEqual(evaluateYield(history, FIELD_RULE, ['1.1']).accepted, [{ version: '1.1', at_version: '1.1', state: 'not_judged' }]);
+  assert.deepEqual(evaluateYield(history, FIELD_RULE, ['1.1']).accepted, [{ version: '1.1', at_version: '1.1', state: 'not_judged', through_version: null, rate: null }]);
   assert.deepEqual(evaluateYield([...history, ...points([['1.2', 60, 60]])], FIELD_RULE, ['1.1']).accepted[0].state, 'no_fall');
 });
 
@@ -92,7 +93,7 @@ test('an accepted version where nothing fell changes no verdict and reads as no 
 
   const named = evaluateYield(history, FIELD_RULE, ['1.1']);
 
-  assert.deepEqual(named.accepted, [{ version: '1.1', at_version: '1.1', state: 'no_fall' }]);
+  assert.deepEqual(named.accepted, [{ version: '1.1', at_version: '1.1', state: 'no_fall', through_version: null, rate: null }]);
   assert.deepEqual([named.status, named.dropped_since_version, named.pools], ['dropped', '1.2', plain.pools]);
 });
 
@@ -111,4 +112,74 @@ test('a second accepted version is judged against the level the first one accept
   const accepted = evaluateYield(history, FIELD_RULE, ['1.2', '1.3']);
 
   assert.deepEqual(accepted.accepted.map(entry => [entry.version, entry.state]), [['1.2', 'in_effect'], ['1.3', 'no_fall']]);
+});
+
+test('a fall names the earliest version at which accepting it clears it, past a small healthy version pooled into it', () => {
+  const history = points([['1.1', 50, 50], ['1.2', 50, 50], ['1.3', 30, 30], ['1.4', 30, 0], ['1.5', 60, 0], ['1.6', 60, 0]]);
+
+  const plain = evaluateYield(history, FIELD_RULE);
+
+  assert.deepEqual([plain.status, plain.dropped_since_version, plain.accept_at_version], ['dropped', '1.3', '1.4']);
+  assert.deepEqual([evaluateYield(history, FIELD_RULE, ['1.3']).status, evaluateYield(history, FIELD_RULE, ['1.4']).status], ['dropped', 'ok']);
+  assert.equal(evaluateYield(history, FIELD_RULE, ['1.4']).accept_at_version, null);
+  assert.equal(evaluateYield(history.slice(0, 2), FIELD_RULE).accept_at_version, null);
+});
+
+test('a fall after an accepted one names the version to accept next, with the first entry kept', () => {
+  const history = points([['1.0', 100, 100], ['1.2', 100, 40], ['1.3', 40, 40], ['1.4', 100, 0]]);
+
+  const accepted = evaluateYield(history, FIELD_RULE, ['1.2']);
+
+  assert.deepEqual([accepted.status, accepted.dropped_since_version, accepted.accept_at_version], ['dropped', '1.3', '1.4']);
+  assert.equal(evaluateYield(history, FIELD_RULE, ['1.2', '1.4']).status, 'ok');
+});
+
+test('with nothing after it yet, a healthy version pooled into a fall is still not the one to accept', () => {
+  const history = points([['1.1', 50, 50], ['1.2', 50, 50], ['1.3', 30, 30], ['1.4', 30, 0]]);
+
+  const plain = evaluateYield(history, FIELD_RULE);
+
+  assert.deepEqual([plain.dropped_since_version, plain.accept_at_version], ['1.3', '1.4']);
+  assert.equal(evaluateYield(history, FIELD_RULE, ['1.3']).status, 'ok');
+});
+
+test('a fall no version of its own falls short in names the earliest version that clears it', () => {
+  const history = points([['1.0', 100, 100], ['1.1', 30, 26], ['1.2', 30, 26], ['1.3', 30, 26]]);
+  const loose = { margin: 0.1, minOpportunities: 90 };
+
+  const plain = evaluateYield(history, loose);
+
+  assert.deepEqual([plain.status, plain.dropped_since_version], ['dropped', '1.1']);
+  assert.equal(plain.accept_at_version, '1.1');
+});
+
+test('a fall is compared with the three pools before it that were not flagged, and never with one from before an accepted fall', () => {
+  const steady = points([['1.0', 50, 50], ['1.1', 50, 50], ['1.2', 50, 10], ['1.3', 50, 50], ['1.4', 50, 50], ['1.5', 50, 50], ['1.6', 50, 5]]);
+  assert.deepEqual(evaluateYield(steady, FIELD_RULE).baseline_versions, [
+    { from_version: '1.3', to_version: '1.3' }, { from_version: '1.4', to_version: '1.4' }, { from_version: '1.5', to_version: '1.5' },
+  ]);
+  assert.deepEqual(evaluateYield(steady.slice(0, 6), FIELD_RULE).baseline_versions, []);
+
+  const afterAccepted = evaluateYield(points([['1.0', 50, 50], ['1.2', 50, 30], ['1.3', 50, 0]]), FIELD_RULE, ['1.2']);
+
+  assert.deepEqual([afterAccepted.status, afterAccepted.pools.at(-1)?.baseline_rate], ['dropped', 0.6]);
+  assert.deepEqual(afterAccepted.baseline_versions, [{ from_version: '1.2', to_version: '1.2' }]);
+});
+
+test('the level an entry accepts is its first full pool, which takes in later versions when the accepted one is small', () => {
+  const history = points([['1.0', 100, 100], ['1.2', 10, 6], ['1.3', 100, 0], ['1.4', 100, 0]]);
+
+  const accepted = evaluateYield(history, FIELD_RULE, ['1.2']);
+
+  assert.equal(accepted.status, 'ok');
+  assert.deepEqual(accepted.accepted, [{ version: '1.2', at_version: '1.2', state: 'in_effect', through_version: '1.3', rate: 6 / 110 }]);
+});
+
+test('a fall in two steps names the version whose acceptance leaves nothing flagged', () => {
+  const history = points([['1.0', 100, 100], ['1.1', 100, 50], ['1.2', 100, 0]]);
+
+  const plain = evaluateYield(history, FIELD_RULE);
+
+  assert.deepEqual([plain.dropped_since_version, plain.accept_at_version], ['1.1', '1.2']);
+  assert.deepEqual([evaluateYield(history, FIELD_RULE, ['1.1']).status, evaluateYield(history, FIELD_RULE, ['1.2']).status], ['dropped', 'ok']);
 });

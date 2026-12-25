@@ -2,7 +2,7 @@ import type { RecordShape } from '../../drift/record-shape.js';
 import type { AcceptedDropStatus, DriftTriageReport, KnownUnusedReview, TriagedFinding } from '../../drift/triage.js';
 import { sanitizeTerminal } from '../output.js';
 
-const clean = sanitizeTerminal;
+const clean = (value: unknown) => sanitizeTerminal(value).replace(/[^\S ]|[\u0080-\u009f]/g, ' ');
 const percent = (share: number) => `${Math.round(share * 1000) / 10}%`;
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 const since = (version: string | null, at: string | null) => [
@@ -57,7 +57,7 @@ function findingLines(finding: TriagedFinding): string[] {
       ...shapeLines('A record that carried it', explained.records?.carried ?? null),
       ...(explained.records?.note ? [`   Not shown: ${explained.records.note}.`] : []),
       '   Next: compare the two with the parser that reads the record, then fix the parser and its check in src/drift/yields.ts.',
-      `   If the harness dropped it for good and nothing can be read instead, accept the fall in src/drift/dispositions.ts${finding.first_seen_version === null ? '' : ` with since_version "${clean(finding.first_seen_version)}"`}.`,
+      `   If the harness dropped it for good and nothing can be read instead, accept the fall in src/drift/dispositions.ts${explained.accept_at_version === null ? '' : ` with since_version "${clean(explained.accept_at_version)}"`}.`,
     ];
   }
   return [
@@ -78,7 +78,11 @@ function acceptedLine(entry: AcceptedDropStatus): string {
   const applied = entry.at_version !== null && entry.at_version !== entry.since_version ? `, applied at ${clean(entry.at_version)}` : '';
   const floor = entry.can_fall_again === false ? '; the accepted share is too low for a further fall to be flagged until it recovers' : '';
   const unknown = entry.label === null ? ' (not a signal this build counts)' : '';
-  return `  ${entry.harness} ${clean(entry.yield)}${unknown} since ${clean(entry.since_version)}${applied}, accepted ${clean(entry.accepted_on)}: ${ACCEPTED_STATE[entry.state]}${floor}. ${clean(entry.reason)}`;
+  const over = entry.through_version !== null && entry.through_version !== entry.at_version
+    ? `, measured over ${clean(entry.at_version ?? entry.since_version)} to ${clean(entry.through_version)}` : '';
+  const level = entry.state !== 'in_effect' ? ''
+    : entry.rate === null ? ', with too few records since to set its level' : ` at ${percent(entry.rate)}${over}`;
+  return `  ${entry.harness} ${clean(entry.yield)}${unknown} since ${clean(entry.since_version)}${applied}, accepted ${clean(entry.accepted_on)}: ${ACCEPTED_STATE[entry.state]}${level}${floor}. ${clean(entry.reason)}`;
 }
 
 function knownUnusedLines(review: KnownUnusedReview): string[] {

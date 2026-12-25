@@ -53,6 +53,7 @@ function makeCorpus() {
   const rollout = (name: string) => path.join(codexHome, 'sessions', '2026', '12', '01', `rollout-2026-12-01T10-00-00-${name}.jsonl`);
   return {
     claude: (name: string, lines: unknown[]) => write(path.join(claudeDir, 'projects', 'p', `${name}.jsonl`), jsonl(lines)),
+    claudeText: (name: string, text: string) => write(path.join(claudeDir, 'projects', 'p', `${name}.jsonl`), text),
     codex: (name: string, lines: unknown[]) => write(rollout(name), jsonl(lines)),
     codexCompressed: (name: string, lines: unknown[]) => write(`${rollout(name)}.zst`, zstdCompressSync(Buffer.from(jsonl(lines)))),
     rolloutKey: rollout,
@@ -84,6 +85,15 @@ const prompt = (version: string, at: string) => ({ type: 'user', version, timest
 const other = (type: string, version: string, at: string) => ({ type, version, timestamp: at });
 const turns = (version: string, day: string, n: number, message?: Record<string, unknown>) => stamps(day, n).map(at => turn(version, at, message));
 const RENAMED = { token_usage: { input_tokens: 3, output_tokens: 5 } };
+
+const readNow = (options: TriageModule.DriftTriageOptions = {}) => triage.readDriftTriage(db, { arrival: { nowMs: NOW, hidden: nothingHidden }, nowMs: NOW, ...options });
+let planted = 0;
+function plant(harness: string, version: string, at: string, counts: Record<string, number>) {
+  const source = db.prepare("INSERT INTO harness_observation_sources (source_key, harness, fingerprint, tally_version, tallied_at) VALUES (?, ?, 'f', 3, ?)")
+    .run(`/planted/${planted++}`, harness, at).lastInsertRowid;
+  const row = db.prepare('INSERT INTO harness_observations (source_id, harness, harness_version, kind, count, first_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (const [kind, count] of Object.entries(counts)) row.run(source, harness, version, kind, count, at, at);
+}
 
 function only<S extends TriageModule.TriagedFinding['signal']>(
   report: TriageModule.DriftTriageReport, signal: S,
@@ -144,6 +154,26 @@ test('a record is shown as key names and value types, with keys that are not pla
   ]);
   assert.deepEqual(shape.shapeOfRecord('a line that is not an object'), []);
   assert.deepEqual(shape.shapeOfRecord([1, 2]), []);
+});
+
+test('a key that reads as an id or a digest is not a field name, so the object it keys is counted, not listed', () => {
+  const objects = shape.shapeOfRecord({
+    type: 'x',
+    byCall: { toolu_01AbCdEf9912: { ok: true } },
+    digests: { a3f5c2d9e1b70a3f5c2d9e1b70a3f5c2d9e1b70a: 1 },
+    sizes: { sha256: 1, ephemeral_5m_input_tokens: 2, utf8: 3 },
+    c0ffee1234: 1,
+  });
+
+  assert.deepEqual(objects, [
+    { at: '', keys: [{ key: 'type', type: 'string' }, { key: 'byCall', type: 'object' }, { key: 'digests', type: 'object' }, { key: 'sizes', type: 'object' }], unlisted: 1 },
+    { at: 'byCall', keys: [], unlisted: 1 },
+    { at: 'digests', keys: [], unlisted: 1 },
+    { at: 'sizes', keys: [{ key: 'sha256', type: 'number' }, { key: 'ephemeral_5m_input_tokens', type: 'number' }, { key: 'utf8', type: 'number' }], unlisted: 0 },
+  ]);
+  assert.deepEqual(shape.shapeOfRecord({ message: { usage: { tok_20261201: 1, input_tokens: 2 } } }, ['message', 'usage', 'input_tokens']).at(-1), {
+    at: 'message.usage', keys: [{ key: 'input_tokens', type: 'number' }], unlisted: 1,
+  });
 });
 
 test('a large object one level down is counted, not listed, and a record lists at most forty keys', () => {
@@ -329,7 +359,7 @@ test('the record that carried a field is said to be gone when no source that hel
   const explained = only(await files.triage(), 'yield_drop').explanation;
 
   assert.equal(explained.records?.carried, null);
-  assert.match(explained.records?.note ?? '', /no record that carried it is left on disk/);
+  assert.equal(explained.records?.note, 'no record that carried it is shown: of the 5 sources tried, 2 are no longer on disk, 3 hold no such record now');
   assert.deepEqual(keyNames(explained.records?.missed ?? null, 'message'), ['id', 'model', 'role', 'content', 'token_usage']);
 });
 
@@ -365,6 +395,7 @@ test('an accepted fall leaves the findings and reads as in effect; other entries
   const report = await files.triage({ accepted });
 
   assert.deepEqual(report.findings, []);
+  assert.deepEqual([report.accepted[0].rate, report.accepted[0].through_version, report.accepted[1].rate, report.accepted[2].through_version], [9 / 70, '2.1.301', null, null]);
   assert.deepEqual(report.accepted.map(entry => [entry.yield, entry.state, entry.at_version, entry.can_fall_again, entry.label]), [
     ['assistant.usage', 'in_effect', '2.1.301', true, 'assistant turns that carry token usage'],
     ['assistant.usage', 'not_judged', null, null, 'assistant turns that carry token usage'],
@@ -376,7 +407,7 @@ test('an accepted fall leaves the findings and reads as in effect; other entries
   const drift = store.readHarnessDrift(db, undefined, { nowMs: NOW, hidden: nothingHidden }, accepted);
   assert.deepEqual(findings.harnessDriftFindings(drift), []);
   const usage = drift.harnesses.find(entry => entry.harness === 'claude')?.yields.find(entry => entry.id === 'assistant.usage');
-  assert.deepEqual([usage?.status, usage?.accepted[0]], ['ok', { version: '2.1.301', at_version: '2.1.301', state: 'in_effect' }]);
+  assert.deepEqual([usage?.status, usage?.accepted[0]], ['ok', { version: '2.1.301', at_version: '2.1.301', state: 'in_effect', through_version: '2.1.301', rate: 9 / 70 }]);
   assert.equal(findings.harnessDriftFindings(store.readHarnessDrift(db, undefined, { nowMs: NOW, hidden: nothingHidden }, [])).length, 1);
 });
 
@@ -468,6 +499,157 @@ test('a known-unused kind is listed when its share tripled since its review, not
       share_before: 20 / 540, share_after: 120 / 1001, records_before: 20, records_after: 120, sources_after: 5,
     }],
   });
+});
+
+test('the report names the version to accept, past a small healthy version pooled into the fall', async () => {
+  const files = makeCorpus();
+  files.claude('a', turns('2.1.298', '2026-11-01', 50));
+  files.claude('b', turns('2.1.299', '2026-11-02', 50));
+  files.claude('c', turns('2.1.300', '2026-11-03', 30));
+  files.claude('d', turns('2.1.301', '2026-12-01', 30, RENAMED));
+  files.claude('e', turns('2.1.302', '2026-12-02', 60, RENAMED));
+
+  const finding = only(await files.triage(), 'yield_drop');
+
+  assert.deepEqual([finding.first_seen_version, finding.explanation.accept_at_version], ['2.1.300', '2.1.301']);
+  assert.equal(readNow({ accepted: [accept('assistant.usage', '2.1.300')] }).findings.length, 1);
+  assert.deepEqual(readNow({ accepted: [accept('assistant.usage', '2.1.301')] }).findings, []);
+});
+
+test('a fall after an accepted one is compared with sources from the accepted level on, not from before it', async () => {
+  const files = makeCorpus();
+  files.claude('before', [...turns('2.1.300', '2026-11-01', 50), other('system', '2.1.300', '2026-11-01T12:00:00.000Z')]);
+  files.claude('accepted', [...turns('2.1.301', '2026-12-01', 30), ...stamps('2026-12-01', 20, 11).map(at => turn('2.1.301', at, RENAMED))]);
+  files.claude('short', turns('2.1.302', '2026-12-02', 50, RENAMED));
+
+  const report = await files.triage({ accepted: [accept('assistant.usage', '2.1.301')] });
+  const finding = only(report, 'yield_drop');
+
+  assert.deepEqual([finding.first_seen_version, finding.baseline_rate], ['2.1.302', 0.6]);
+  assert.deepEqual([finding.explanation.sources, finding.explanation.compared_with, finding.explanation.kinds], [{ judged: 1, short: 1 }, 'baseline_versions', []]);
+  assert.deepEqual(report.accepted.map(entry => [entry.state, entry.through_version, entry.rate, entry.can_fall_again]), [['in_effect', '2.1.301', 0.6, true]]);
+});
+
+test('a fall many pools old is still compared with the versions its baseline came from', async () => {
+  const files = makeCorpus();
+  for (let i = 0; i < 3; i++) files.claude(`ok-${i}`, turns(`2.1.${300 + i}`, `2026-11-0${i + 1}`, 50));
+  for (let i = 0; i < 12; i++) files.claude(`short-${i}`, turns(`2.1.${310 + i}`, `2026-12-${String(i + 1).padStart(2, '0')}`, 50, RENAMED));
+
+  const explained = only(await files.triage(), 'yield_drop').explanation;
+
+  assert.deepEqual([explained.sources, explained.compared_with], [{ judged: 12, short: 12 }, 'baseline_versions']);
+  assert.deepEqual(keyNames(explained.records?.carried ?? null, 'message.usage'), ['input_tokens', 'output_tokens']);
+  assert.equal(explained.records?.note, null);
+});
+
+test('the floor of an accepted share is still reported when many pools have followed it', async () => {
+  const files = fewerAnswersCorpus();
+  for (let v = 0; v < 12; v++) {
+    for (let i = 0; i < 20; i++) {
+      const at = `2027-01-${String(v + 1).padStart(2, '0')}T10:00:${String(i).padStart(2, '0')}.000Z`;
+      files.claude(`later-${v}-${i}`, [i < 8 ? turn(`2.1.${310 + v}`, at) : prompt(`2.1.${310 + v}`, at)]);
+    }
+  }
+
+  const report = await files.triage({ accepted: [accept('presence.assistant', '2.1.301')] });
+
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(report.accepted.map(entry => [entry.state, entry.rate, entry.can_fall_again]), [['in_effect', 0.4, false]]);
+});
+
+test('a record that cannot be shown says why: its source is gone, cannot be read, or no longer holds one', async () => {
+  const { files, old, short } = renamedUsageCorpus(false);
+  await files.triage();
+  fs.rmSync(old[0]);
+  fs.chmodSync(old[1], 0o000);
+  fs.writeFileSync(short[0], jsonl([prompt('2.1.301', '2026-12-01T10:00:00.000Z')]));
+  fs.writeFileSync(short[1], '');
+
+  try {
+    const explained = only(readNow(), 'yield_drop').explanation;
+
+    assert.equal(explained.records?.carried, null);
+    assert.equal(
+      explained.records?.note,
+      'no record that carried it is shown: of the 5 sources tried, 1 is no longer on disk, 1 could not be read, 3 hold no such record now',
+    );
+    assert.equal(explained.records?.missed?.path, short[2]);
+  } finally {
+    fs.chmodSync(old[1], 0o600);
+  }
+});
+
+test('a source is read for a sample only up to a size, and a file that was emptied reads as holding nothing', () => {
+  const files = makeCorpus();
+  const file = files.claude('sized', turns('2.1.300', '2026-11-01', 3));
+
+  assert.equal(sourceRecords.readSourceLines('claude', file)?.lines.length, 3);
+  assert.throws(() => sourceRecords.readSourceLines('claude', file, 64));
+  fs.writeFileSync(file, '');
+  assert.deepEqual(sourceRecords.readSourceLines('claude', file), { path: file, lines: [] });
+  fs.rmSync(file);
+  assert.equal(sourceRecords.readSourceLines('claude', file), null);
+});
+
+test('the line shown for one that stopped naming a type is the last whole one, not a half-written line after it', async () => {
+  const files = makeCorpus();
+  files.claude('typed', turns('2.1.300', '2026-11-01', 60));
+  const untyped = files.claudeText('untyped', [
+    jsonl([{ sort: 'assistant', version: '2.1.301', timestamp: '2026-12-01T09:00:00.000Z' }]),
+    jsonl(stamps('2026-12-01', 60).map(at => ({ kind: 'assistant', version: '2.1.301', timestamp: at }))),
+    '{"kind":"assistant","vers',
+  ].join(''));
+
+  const report = await files.triage();
+  const finding = report.findings.find(entry => entry.signal === 'yield_drop' && entry.yield === 'typed');
+
+  assert.ok(finding?.signal === 'yield_drop', 'the typed share is flagged');
+  assert.deepEqual([finding.explanation.records?.missed?.path, keyNames(finding.explanation.records?.missed ?? null, '')], [untyped, ['kind', 'version', 'timestamp']]);
+});
+
+test('an entry in the repository list is applied wherever the summary is read, with no list passed', async () => {
+  const { files } = renamedUsageCorpus(true);
+  await files.triage();
+  const listed = dispositions.ACCEPTED_DROPS as DispositionsModule.AcceptedDrop[];
+  const read = () => findings.harnessDriftFindings(store.readHarnessDrift(db, undefined, { nowMs: NOW, hidden: nothingHidden })).length;
+  const triaged = () => triage.readDriftTriage(db, { arrival: { nowMs: NOW, hidden: nothingHidden }, nowMs: NOW });
+  assert.deepEqual([read(), triaged().findings.length], [1, 1]);
+
+  listed.push(accept('assistant.usage', '2.1.301'));
+  try {
+    assert.deepEqual([read(), triaged().findings.length, triaged().accepted.map(entry => entry.state)], [0, 0, ['in_effect']]);
+  } finally {
+    listed.pop();
+  }
+  assert.equal(read(), 1);
+});
+
+test('a kind is judged for growth only with twenty records on each side of its review', () => {
+  const catalogs: StoreModule.HarnessCatalogs = {
+    ...store.HARNESS_CATALOGS,
+    claude: { read: { user: 'r' }, knownUnused: { enough: 'e', 'thin-before': 'b', 'thin-after': 'a' }, reviewed: '2026-06-30' },
+  };
+  plant('claude', '2.1.300', '2026-06-01T10:00:00.000Z', { user: 2000, enough: 20, 'thin-before': 19, 'thin-after': 20 });
+  for (let i = 0; i < 5; i++) plant('claude', '2.1.300', `2026-07-0${i + 1}T10:00:00.000Z`, { user: 60, enough: 4, 'thin-before': 20, 'thin-after': i < 4 ? 4 : 3 });
+
+  assert.deepEqual(readNow({ catalogs }).known_unused.find(entry => entry.harness === 'claude')?.grown.map(kind => [kind.kind, kind.records_before, kind.records_after]), [
+    ['enough', 20, 20],
+  ]);
+});
+
+test('keys tallied as fields do not count toward the records a kind is a share of', () => {
+  const catalogs: StoreModule.HarnessCatalogs = {
+    ...store.HARNESS_CATALOGS,
+    antigravity: { read: { 'transcript/USER_INPUT': 'r', 'transcript_field/type': 'r' }, knownUnused: { 'transcript/NOTE': 'n' }, reviewed: '2026-06-30' },
+  };
+  plant('antigravity', '', '2026-06-01T10:00:00.000Z', { 'transcript/USER_INPUT': 380, 'transcript/NOTE': 20, 'transcript_field/type': 400 });
+  for (let i = 0; i < 5; i++) {
+    plant('antigravity', '', `2026-07-0${i + 1}T10:00:00.000Z`, { 'transcript/USER_INPUT': 60, 'transcript/NOTE': 20, 'transcript_field/type': 80, 'transcript_field/more': 4000 });
+  }
+
+  const [grown] = readNow({ catalogs }).known_unused.find(entry => entry.harness === 'antigravity')?.grown ?? [];
+
+  assert.deepEqual([grown?.kind, grown?.share_before, grown?.share_after], ['transcript/NOTE', 20 / 400, 100 / 400]);
 });
 
 test('a store nothing was tallied in reports that, and no finding', () => {
