@@ -260,7 +260,7 @@ test('a signal a later record decides shows the record that decided it, or the o
     .map(line => JSON.stringify(line));
 
   assert.deepEqual(sourceRecords.findYieldLines('claude', lines, 'tool_use.result'), { missed: 2, carried: 1 });
-  assert.deepEqual(sourceRecords.findYieldLines('claude', lines, 'assistant.usage'), { missed: 0, carried: null });
+  assert.deepEqual(sourceRecords.findYieldLines('claude', lines, 'assistant.usage'), { missed: 2, carried: null });
   assert.deepEqual(sourceRecords.findYieldLines('claude', lines, 'record.cwd'), { missed: null, carried: 0 });
 });
 
@@ -429,24 +429,26 @@ test('missing transcripts are explained by the judged sessions that have none', 
   assert.deepEqual(finding.explanation.sessions, lost.map(session => ({ session_id: session.id, began_at: session.began, last_event_at: session.ended })));
 });
 
-test('a known-unused kind is listed when its share tripled since its review, not when it grew less, was reviewed later, is new, or is in one source', async () => {
+test('a known-unused kind is listed when its share tripled since its review, not when it grew less, was reviewed later, is new, or is in few sources', async () => {
   const files = makeCorpus();
   const version = '2.1.300';
   const mixed = (day: string, counts: Record<string, number>) => {
     const kinds = Object.entries(counts).flatMap(([kind, n]) => Array.from({ length: n }, () => kind));
     return stamps(day, kinds.length).map((at, i) => (kinds[i] === 'user' ? prompt(version, at) : other(kinds[i], version, at)));
   };
-  files.claude('before', mixed('2026-06-01', { user: 400, steady: 40, grown: 20, 'late-review': 20, 'one-source': 20 }));
+  files.claude('before', mixed('2026-06-01', { user: 400, steady: 40, grown: 20, 'late-review': 20, 'few-sources': 20 }));
   files.claude('just-before', mixed('2026-06-28', { user: 20, 'new-then-steady': 20 }));
-  files.claude('after-1', mixed('2026-07-15', { user: 133, steady: 37, grown: 40, 'late-review': 33, 'new-then-steady': 50, 'one-source': 120 }));
-  files.claude('after-2', mixed('2026-07-16', { user: 133, steady: 37, grown: 40, 'late-review': 33, 'new-then-steady': 50 }));
-  files.claude('after-3', mixed('2026-07-17', { user: 134, steady: 37, grown: 40, 'late-review': 34, 'new-then-steady': 50 }));
+  for (let i = 0; i < 5; i++) {
+    files.claude(`after-${i}`, mixed(`2026-07-1${i + 1}`, {
+      user: 80, steady: i === 0 ? 23 : 22, grown: 24, 'late-review': 20, 'new-then-steady': 30, ...(i < 4 ? { 'few-sources': 30 } : {}),
+    }));
+  }
   const catalogs: StoreModule.HarnessCatalogs = {
     ...store.HARNESS_CATALOGS,
     claude: {
       read: store.HARNESS_CATALOGS.claude.read,
       knownUnused: {
-        steady: 's', grown: 'looked at; nothing the product uses', 'late-review': 'l', 'new-then-steady': 'n', 'one-source': 'o',
+        steady: 's', grown: 'looked at; nothing the product uses', 'late-review': 'l', 'new-then-steady': 'n', 'few-sources': 'o',
         'transcript_field/extra': 'a key, not a record',
       },
       reviewed: '2026-06-30',
@@ -463,7 +465,7 @@ test('a known-unused kind is listed when its share tripled since its review, not
     not_reviewed_in_six_months: 4,
     grown: [{
       kind: 'grown', note: 'looked at; nothing the product uses', reviewed: '2026-06-30',
-      share_before: 20 / 540, share_after: 120 / 1001, records_before: 20, records_after: 120, sources_after: 3,
+      share_before: 20 / 540, share_after: 120 / 1001, records_before: 20, records_after: 120, sources_after: 5,
     }],
   });
 });

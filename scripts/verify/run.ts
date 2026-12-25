@@ -319,6 +319,32 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
           await expect(notice).toHaveText(`${planted.length + 2} harness changes`, { timeout: 1_000 });
         }).toPass({ timeout: 12_000 });
       });
+      await check('triage-report', async () => {
+        interface Shape { path: string; objects: Array<{ at: string; keys: Array<{ key: string }> }> }
+        interface Triaged {
+          harness: string; signal: string; record_kind?: string;
+          explanation: {
+            recent_sources?: Array<{ path: string }>; record?: Shape | null;
+            sources?: { judged: number; short: number }; records?: { missed: Shape | null; carried: Shape | null } | null;
+            sessions?: Array<{ session_id: string }>;
+          };
+        }
+        const { triage } = await control(session!, 'drift', { step: 'triage' }) as { triage: { collected: boolean; findings: Triaged[]; accepted: unknown[] } };
+        observations.triage = { findings: triage.findings.map(finding => [finding.harness, finding.signal]) };
+        const keysAt = (shape: Shape | null | undefined, at: string) => shape?.objects.find(object => object.at === at)?.keys.map(key => key.key);
+        assert.deepEqual([triage.collected, triage.findings.length, triage.accepted], [true, planted.length + 2, []]);
+        for (const plant of planted) {
+          const finding = triage.findings.find(entry => entry.record_kind === plant.kind);
+          assert.equal(finding?.explanation.recent_sources?.length, 1, `${plant.kind} names the source that holds it`);
+          assert.ok(keysAt(finding?.explanation.record, '')?.includes('type'), `${plant.kind} shows the keys of one record`);
+        }
+        const drop = triage.findings.find(entry => entry.signal === 'yield_drop')?.explanation;
+        assert.ok(drop?.sources && drop.sources.short >= 1 && drop.sources.short <= drop.sources.judged, 'The fall names the sources that fall short');
+        assert.ok(keysAt(drop.records?.missed, 'message')?.includes('role'), 'A record that missed shows the object the field was in');
+        assert.equal(keysAt(drop.records?.missed, 'message')?.includes('usage'), false, 'The record that missed has no usage key');
+        assert.deepEqual(keysAt(drop.records?.carried, 'message.usage'), ['input_tokens', 'output_tokens']);
+        assert.equal(triage.findings.find(entry => entry.signal === 'transcripts_missing')?.explanation.sessions?.length, 6);
+      });
       await check('notice-details', async () => {
         await notice.click();
         const rows = page!.getByRole('dialog', { name: 'Harness changes' }).getByTestId('harness-drift-finding');

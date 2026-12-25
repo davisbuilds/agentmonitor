@@ -52,9 +52,10 @@ export function sourceLineKind(harness: HarnessId, line: unknown): string | null
 const ADD_LINE = { claude: addClaudeLine, codex: addCodexLine, antigravity: addAntigravityTranscriptLine } as const;
 
 /**
- * The first line a yield missed on and the first it was read from, as
- * positions in `lines`. For a yield a later record decides, the line is the
- * one that decided it, or the one left waiting.
+ * The last line a yield missed on and the first it was read from, as
+ * positions in `lines`: in a source that runs across a fall, the last miss
+ * is after it. For a yield a later record decides, the line is the one that
+ * decided it, or the one left waiting.
  */
 export function findYieldLines(harness: HarnessId, lines: readonly string[], yieldId: string): { missed: number | null; carried: number | null } {
   const found: { missed: number | null; carried: number | null } = { missed: null, carried: null };
@@ -62,7 +63,7 @@ export function findYieldLines(harness: HarnessId, lines: readonly string[], yie
   tally.onYield = (id, hit, record) => {
     if (id !== yieldId) return;
     if (hit) found.carried ??= record - 1;
-    else found.missed ??= record - 1;
+    else found.missed = Math.max(found.missed ?? -1, record - 1);
   };
   for (const raw of lines) ADD_LINE[harness](tally, raw);
   tally.rows();

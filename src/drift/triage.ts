@@ -105,8 +105,13 @@ export interface DriftTriageOptions {
   nowMs?: number;
 }
 
-/** A known-unused kind is listed when its share of records grew this many times over, on at least these counts. */
-export const GROWTH_RULE = { factor: 3, minRecordsBefore: 20, minRecordsAfter: 20, minSourcesAfter: 3 };
+/**
+ * A known-unused kind is listed when its share of records grew this many
+ * times over, on at least these counts. Set against two hosts' stores under
+ * four earlier review dates: this lists at most one kind per harness, and
+ * three sources let through kinds that a few long sessions had grown.
+ */
+export const GROWTH_RULE = { factor: 3, minRecordsBefore: 20, minRecordsAfter: 20, minSourcesAfter: 5 };
 
 const LISTED_SOURCES = 5;
 const LISTED_KINDS = 10;
@@ -235,7 +240,8 @@ function yieldRecord(
   for (const source of [...sources].sort(newestFirst).slice(0, LISTED_SOURCES)) {
     const found = recordOf(harness, source.path, lines => {
       if (definition.basis !== 'typed') return findYieldLines(harness, lines, definition.id)[which];
-      const at = lines.findIndex(line => (sourceLineKind(harness, parseSourceLine(line)) === null) === (which === 'missed'));
+      const untyped = (line: string) => sourceLineKind(harness, parseSourceLine(line)) === null;
+      const at = which === 'missed' ? lines.map(untyped).lastIndexOf(true) : lines.findIndex(line => !untyped(line));
       return at === -1 ? null : at;
     }, definition.path);
     if (found && found !== 'gone') return found;
