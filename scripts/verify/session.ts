@@ -80,11 +80,18 @@ export function readSession(directory: string): Session {
   return session;
 }
 
-export async function control(session: Session, action: 'status' | 'advance' | 'advance-antigravity' | 'stop') {
+export type DriftStep = 'new-keys' | 'claude' | 'codex' | 'antigravity' | 'broadcast';
+
+export async function control(
+  session: Session,
+  action: 'status' | 'advance' | 'advance-antigravity' | 'drift' | 'stop',
+  body?: { step: DriftStep },
+) {
   const token = fs.readFileSync(path.join(session.directory, 'control-token'), 'utf8');
   const response = await fetch(`${session.control_url}/${action}`, {
     method: action === 'status' ? 'GET' : 'POST',
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new Error(`Verification host ${action}: HTTP ${response.status}`);

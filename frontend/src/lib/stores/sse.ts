@@ -1,4 +1,4 @@
-import { applyBroadcastStats, setServerBuild, setUnpricedModels, applyLiveEvent, handleSessionUpdate, setConnectionStatus, setQuotaMonitor, signalReconnect } from './monitor.svelte';
+import { applyBroadcastStats, setServerBuild, setUnpricedModels, setHarnessDrift, applyLiveEvent, handleSessionUpdate, setConnectionStatus, setQuotaMonitor, signalReconnect } from './monitor.svelte';
 import type { AgentEvent, Stats } from '../api/client';
 import { reconcileStartupReadiness, signalStartupReady } from './startup';
 
@@ -65,6 +65,7 @@ function dispatch(msg: { type: string; payload: unknown }): void {
       const statsPayload = msg.payload as Stats & { quota_monitor?: unknown[]; usage_monitor?: unknown[] };
       setServerBuild(statsPayload.server_build);
       setUnpricedModels(statsPayload.unpriced_models);
+      setHarnessDrift(statsPayload.harness_drift);
       applyBroadcastStats(statsPayload);
       if (statsPayload.quota_monitor || statsPayload.usage_monitor) {
         setQuotaMonitor((statsPayload.quota_monitor || statsPayload.usage_monitor) as ReturnType<typeof import('./monitor.svelte').getQuotaMonitor>);

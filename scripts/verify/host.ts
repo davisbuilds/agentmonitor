@@ -4,6 +4,9 @@ import type * as Watcher from '../../src/watcher/service.js';
 import type * as App from '../../src/app.js';
 import type * as Connection from '../../src/db/connection.js';
 import type * as Schema from '../../src/db/schema.js';
+import type * as DriftSources from '../../src/drift/sources.js';
+import type * as DriftSweep from '../../src/drift/sweep.js';
+import type * as Stream from '../../src/api/stream.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +16,7 @@ import { once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
-import { repoRoot, sessionPrefix, writeJson, type Session } from './session.js';
+import { repoRoot, sessionPrefix, writeJson, type DriftStep, type Session } from './session.js';
 
 const directory = fs.realpathSync(process.argv[2]);
 assert.equal(path.dirname(directory), fs.realpathSync(os.tmpdir()));
@@ -55,6 +58,9 @@ const { createApp } = await import(built('app.js')) as typeof App;
 const { startWatcher, stopWatcher } = await import(built('watcher/service.js')) as typeof Watcher;
 const { liveBroadcaster } = await import(built('api/v2/live-stream.js')) as typeof Live;
 const { broadcaster } = await import(built('sse/emitter.js')) as typeof Sse;
+const { discoverDriftSources } = await import(built('drift/sources.js')) as typeof DriftSources;
+const { runObservationSweep } = await import(built('drift/sweep.js')) as typeof DriftSweep;
+const { statsBroadcastPayload } = await import(built('api/stream.js')) as typeof Stream;
 
 let application: Server | undefined;
 let controller: Server | undefined;
@@ -389,6 +395,51 @@ try {
     };
   }
 
+  const driftVersion = '9.9.9';
+  const driftRollout = path.join(codexHome, 'sessions', '2026', '12', '01', `rollout-2026-12-01T10-00-00-${randomUUID()}.jsonl`);
+  const driftConversation = randomUUID();
+  const driftTranscript = path.join(antigravityDir, 'brain', driftConversation, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const jsonLine = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
+  const plantDrift: Record<Exclude<DriftStep, 'broadcast'>, () => void> = {
+    'new-keys': () => {
+      fs.appendFileSync(transcript, jsonLine({
+        type: 'assistant', uuid: randomUUID(), sessionId: liveId, cwd: '/verification', timestamp: new Date().toISOString(),
+        version: driftVersion, verification_new_key: true,
+        message: { id: randomUUID(), role: 'assistant', content: [{ type: 'text', text: 'A known record with a new key' }] },
+      }));
+      fs.mkdirSync(path.dirname(driftRollout), { recursive: true });
+      fs.writeFileSync(driftRollout, jsonLine({
+        type: 'session_meta', timestamp: new Date().toISOString(),
+        payload: { id: randomUUID(), cli_version: driftVersion, cwd: '/verification', verification_new_key: true },
+      }));
+      const conversations = path.join(antigravityDir, 'conversations');
+      fs.mkdirSync(conversations, { recursive: true });
+      const conversation = new Database(path.join(conversations, `${driftConversation}.db`));
+      try {
+        conversation.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+        conversation.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)')
+          .run(0, 14, 3, agrStepBlob({ type: 14, oneof: 19 }), agrMetaBlob(Math.floor(Date.now() / 1000)));
+      } finally { conversation.close(); }
+      fs.mkdirSync(path.dirname(driftTranscript), { recursive: true });
+      fs.writeFileSync(driftTranscript, jsonLine({
+        step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: new Date().toISOString(),
+        content: 'A known entry with a new key', verification_new_field: true,
+      }));
+    },
+    claude: () => fs.appendFileSync(transcript, jsonLine({ type: 'verification-unknown-kind' })),
+    codex: () => fs.appendFileSync(driftRollout, jsonLine({
+      type: 'response_item', timestamp: new Date().toISOString(), payload: { type: 'verification_unknown_item' },
+    })),
+    antigravity: () => fs.appendFileSync(driftTranscript, jsonLine({
+      step_index: 1, type: 'VERIFICATION_UNKNOWN_STEP', created_at: new Date().toISOString(),
+    })),
+  };
+  const requestJson = async (request: AsyncIterable<Buffer>) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { step?: string };
+  };
+
   await startWatcher({ claudeDir, codexHome, antigravityDir });
   if (closing) {
     await closing;
@@ -420,6 +471,21 @@ try {
           return;
         }
         response.end(JSON.stringify(advanceAntigravity()));
+      } else if (request.method === 'POST' && request.url === '/drift' && !closing) {
+        const { step } = await requestJson(request);
+        if (step !== 'broadcast' && !(step !== undefined && Object.hasOwn(plantDrift, step))) {
+          response.writeHead(400).end(JSON.stringify({ error: 'Unknown drift step' }));
+          return;
+        }
+        let sweep: Awaited<ReturnType<typeof runObservationSweep>> | null = null;
+        if (step !== 'broadcast') {
+          plantDrift[step as Exclude<DriftStep, 'broadcast'>]();
+          sweep = await runObservationSweep(
+            getDb(), discoverDriftSources({ claudeDir, codexHome, antigravityDir, excludePatterns: [] }), { idleMs: 0 },
+          );
+        }
+        broadcaster.broadcast('stats', statsBroadcastPayload());
+        response.end(JSON.stringify({ step, sweep }));
       } else if (request.method === 'POST' && request.url === '/stop') {
         await closeApplication();
         response.end(JSON.stringify({ status: 'stopped' }));

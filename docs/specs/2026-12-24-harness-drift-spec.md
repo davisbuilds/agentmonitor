@@ -322,5 +322,6 @@ D0, then D1, then the D5 notice for unknown kinds, then D2 and D3, then D4,
 D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
 
-Done: D0, D1. D1's sweep timings are constants; the D5 scenario needs a way
-to shorten them.
+Done: D0, D1, and D5 for unknown record kinds. D5's scenario runs the tally
+from the fixture host, so D1's schedule is covered by its own tests only.
+Each later signal adds its finding to the same summary.

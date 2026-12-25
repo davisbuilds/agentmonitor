@@ -21,6 +21,16 @@ the v2 route/query source and [API index](../api/README.md).
 - Deep links preserve the active view and selected session, message, or trace where
   applicable.
 
+Every page's header carries the notices that mean a view is quietly wrong:
+models with no rate card (see [Usage And Cost](#usage-and-cost)), a server that
+needs a restart to load a rebuilt artifact, and harness changes. The
+**harness changes** notice appears when transcripts hold a record kind no
+parser knows. It names each kind, the harness and version it first appeared
+in, the date, and how many records hold it. It follows the background tally,
+so it appears 15 to 30 minutes after the transcript was last written, or
+within about 6 hours for one written without a pause. A known record that
+only gains keys does not raise it.
+
 The app can open while the server is still processing history and rebuilding
 trace summaries. Sessions, Analytics Overview, and Trace Quality can show partial
 results during startup. Each refreshes automatically if it is open when warmup

@@ -83,6 +83,19 @@ version and time it first appeared.
   records. They are left out of `unknown_kinds` and of each version's `records`.
 - The response carries no transcript content, path or session id.
 
+`GET /api/health` and the shared SSE `stats` message carry a `harness_drift`
+summary of the same data, which the app's header notice shows.
+
+- `findings` lists the open findings, newest first seen first, at most 20.
+  `total` counts them all. `collected` means the same as above.
+- A finding's `signal` says what raised it. The only one today is
+  `unknown_record_kind`: a record kind no parser knows, with the harness, the
+  version and time it first appeared, and how many records and transcripts
+  hold it.
+- A finding closes when its cause does. For an unknown kind, that is a server
+  running a build whose catalog lists it.
+- The summary follows a new tally at once, and the catalog only at startup.
+
 Response-shape compatibility is enforced by the API and CLI test suites. Add
 durable semantics here or in a focused contract document when an external client
 needs more than the TypeScript route and query definitions.

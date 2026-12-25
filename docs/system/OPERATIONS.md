@@ -58,7 +58,8 @@ inspects that state. `--no-portless` remains accepted as an explicit override of
 `better-sqlite3`, database path and file permissions, built frontend and pricing assets,
 local agent history roots (including Antigravity `conversations/` across resolved roots),
 Antigravity CLI availability and `>= 1.5.22` quota-polling readiness,
-optional live hooks/OTEL/statusline integrations, and server health.
+optional live hooks/OTEL/statusline integrations, and server health, which warns
+when the server reports unpriced models or harness drift findings.
 It reports Claude hooks only when the settings file `amon hooks install claude`
 writes (under `CLAUDE_CONFIG_DIR`, else `~/.claude`) holds AgentMonitor hook
 entries; a statusline bridge or another mention of AgentMonitor does not count.
@@ -745,6 +746,21 @@ minutes, or have waited 6 hours, in slices of about 20 ms. The first run after
 an upgrade reads every transcript once. It does not run under `--no-watch`.
 `GET /api/v2/harness-drift` reports the result
 ([contract](../api/README.md#harness-drift)).
+
+### A harness starts writing a record kind no parser knows
+
+The parsers skip a record kind they do not know, so whatever it carries is
+missing from every view with no error. The app header then shows a
+**harness changes** notice, `/api/health` lists the kinds under
+`harness_drift`, `amon doctor` warns on the server check, and the server log
+warns once per new set. Each names the harness and the version the kind first
+appeared in.
+
+Find a record of that kind in a recent transcript and decide whether it holds
+something a view should show. List the kind in `src/parser/record-types.ts`
+as read, with the parser change that reads it, or as known unused with a note
+saying what it holds. The catalog loads from the build, so the notice clears
+after a rebuild and `amon service restart`.
 
 Check the current state at any time; this is read-only and safe while the server
 runs (from a checkout, `pnpm --silent verify probe reclaim --json` also projects
@@ -1487,6 +1503,7 @@ pnpm test:browser-runtime # requires patched installed Google Chrome
 pnpm --silent verify run live-session --json
 pnpm --silent verify run usage --json
 pnpm --silent verify run antigravity-live --json
+pnpm --silent verify run harness-drift --json
 ```
 
 Each one-shot run starts its own loopback app and stops it after verification,
@@ -1500,6 +1517,11 @@ Antigravity live verification seeds a WAL-mode conversation database,
 detail, nested subagent lineage, search, Usage, and Live/Monitor views, then
 commits a live WAL-only step and generation update and observes both the Live
 browser stream (without reload) and updated Usage totals.
+Harness-drift verification plants a known record with a new key, then a record
+kind no parser knows, in one transcript per harness. It runs the compiled
+tally after each and checks `/api/health`, `/api/v2/harness-drift` and the
+header notice in the open page. The host starts the tally and the stats
+message itself, so the server's own schedule for them is not covered.
 
 For exploration, `pnpm --silent verify start --json` returns a URL and session
 directory. Open that URL with ordinary browser tools; `advance <directory>` adds

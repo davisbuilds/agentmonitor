@@ -70,6 +70,13 @@ export function setUnpricedModels(models: Stats['unpriced_models']): void {
   unpricedModels = models ?? [];
 }
 
+const NO_HARNESS_DRIFT: NonNullable<Stats['harness_drift']> = { collected: false, total: 0, findings: [] };
+let harnessDrift = $state(NO_HARNESS_DRIFT);
+export function getHarnessDrift(): NonNullable<Stats['harness_drift']> { return harnessDrift; }
+export function setHarnessDrift(summary: Stats['harness_drift']): void {
+  harnessDrift = summary ?? NO_HARNESS_DRIFT;
+}
+
 // WHY: A start-time filter admits live events by definition. An agent filter can still exclude a
 // different agent.
 function matchesFilters(event: AgentEvent): boolean {

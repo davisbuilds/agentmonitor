@@ -14,7 +14,7 @@ import { browserAgentName } from '../../src/util/agent-identity.js';
 const help = `AgentMonitor development verification (run pnpm build first)
   pnpm --silent verify list [--json]
   pnpm --silent verify start [--json]
-  pnpm --silent verify run <live-session|usage|antigravity-live> [--session DIR] [--json]
+  pnpm --silent verify run <live-session|usage|antigravity-live|harness-drift> [--session DIR] [--json]
        [--max-api-ms N] [--max-ui-ms N]  (usage only; UI filter timing)
   pnpm --silent verify inspect <session-or-evidence-DIR> [--json]
   pnpm --silent verify advance <session-DIR> [--json]

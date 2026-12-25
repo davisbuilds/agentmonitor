@@ -25,7 +25,10 @@ test('verification pilot lifecycle, real workflows, and negative controls', { ti
     const invoke = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/verify/cli.ts', ...args, '--json'], { cwd: repoRoot, encoding: 'utf8' });
     const listing = invoke('list');
     assert.equal(listing.status, 0);
-    assert.equal(JSON.parse(listing.stdout).scenarios.length, 3);
+    assert.deepEqual(
+      JSON.parse(listing.stdout).scenarios.map((entry: { id: string }) => entry.id),
+      ['live-session', 'usage', 'antigravity-live', 'harness-drift'],
+    );
     for (const args of [['run', 'bogus'], ['start', '--session', 'oops'], ['run', 'usage', '--max-api-ms', '-1']]) {
       const rejected = invoke(...args);
       assert.equal(rejected.status, 2);
@@ -85,6 +88,16 @@ test('verification pilot lifecycle, real workflows, and negative controls', { ti
     assert.equal(result.checks.every(check => check.status === 'passed'), true);
     assert.ok(result.artifacts.some(file => file.endsWith('after.png') && fs.statSync(file).size > 0));
     t.diagnostic(`Antigravity evidence: ${result.directory}`);
+  });
+  await t.test('one-shot harness-drift raises the header notice for an unknown record kind per harness', async () => {
+    const result = await scenario('harness-drift');
+    assert.equal(result.status, 'passed', JSON.stringify(result.errors));
+    assert.equal(result.cleanup, 'stopped');
+    assert.deepEqual(result.checks.map(check => [check.name, check.status]), [
+      ['no-finding-for-new-keys', 'passed'], ['claude-unknown-kind', 'passed'], ['codex-unknown-kind', 'passed'],
+      ['antigravity-unknown-kind', 'passed'], ['notice-details', 'passed'],
+    ]);
+    assert.ok(result.artifacts.some(file => file.endsWith('after.png') && fs.statSync(file).size > 0));
   });
   await t.test('one-shot usage records API/UI evidence and closes its host', async () => {
     const result = await scenario('usage');

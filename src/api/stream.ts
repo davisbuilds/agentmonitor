@@ -4,6 +4,7 @@ import { getStatsForBroadcast, getProviderQuotas, onSessionSweep } from '../db/q
 import { config } from '../config.js';
 import { serverBuildStatus } from '../build-fingerprint.js';
 import { getRecentUnpricedModels } from '../db/v2-queries.js';
+import { getHarnessDriftSummary } from '../drift/findings.js';
 
 export const streamRouter = Router();
 
@@ -13,6 +14,7 @@ export function startStatsBroadcast(): void {
   if (statsInterval) return;
   let staleBuildLogged = false;
   let unpricedLogged = '';
+  let driftLogged = '';
   statsInterval = setInterval(() => {
     const build = serverBuildStatus();
     if (build.stale && !staleBuildLogged) {
@@ -24,6 +26,11 @@ export function startStatsBroadcast(): void {
       console.warn(`[pricing] recent usage from models with no rate card bills as $0: ${unpriced}. Update AgentMonitor when pricing for these models is available, then restart; startup then prices the stored rows.`);
     }
     unpricedLogged = unpriced;
+    const drift = getHarnessDriftSummary().findings.map(finding => `${finding.harness} ${finding.record_kind}`).join(', ');
+    if (drift && drift !== driftLogged) {
+      console.warn(`[drift] transcripts hold record kinds no parser knows: ${drift}. Check what each holds, then list it in src/parser/record-types.ts as read or known unused.`);
+    }
+    driftLogged = drift;
     if (broadcaster.clientCount === 0) return;
     broadcaster.broadcast('stats', statsBroadcastPayload());
   }, config.statsIntervalMs);
@@ -36,7 +43,8 @@ export function statsBroadcastPayload(): Record<string, unknown> {
   const quota_monitor = getProviderQuotas();
   const server_build = { tracked: build.tracked, stale: build.stale };
   const unpriced_models = getRecentUnpricedModels();
-  return { ...stats, quota_monitor, usage_monitor: quota_monitor, server_build, unpriced_models } as unknown as Record<string, unknown>;
+  const harness_drift = getHarnessDriftSummary();
+  return { ...stats, quota_monitor, usage_monitor: quota_monitor, server_build, unpriced_models, harness_drift } as unknown as Record<string, unknown>;
 }
 
 export function stopStatsBroadcast(): void {
