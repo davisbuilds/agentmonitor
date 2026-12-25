@@ -24,7 +24,7 @@ the v2 route/query source and [API index](../api/README.md).
 Every page's header carries the notices that mean a view is quietly wrong:
 models with no rate card (see [Usage And Cost](#usage-and-cost)), a server that
 needs a restart to load a rebuilt artifact, and harness changes. The
-**harness changes** notice appears for two things. One is a record kind no
+**harness changes** notice appears for three things. One is a record kind no
 parser knows: the notice names the kind, the harness and version it first
 appeared in, the date, and how many records hold it. The other is a record
 the parsers do read that carries something less often than it did in earlier
@@ -32,10 +32,16 @@ versions, such as assistant turns without token usage or subagent spawns
 whose result no longer names the child: the notice gives the share now, the
 share before, and the version the fall began. Claude Code and Codex are
 compared between versions; Antigravity records name no version, so its
-shares are reported by `GET /api/v2/harness-drift` but raise no notice. It follows the background tally,
-so it appears 15 to 30 minutes after the transcript was last written, or
+shares are reported by `GET /api/v2/harness-drift` but raise no notice. These two follow the background tally,
+so they appear 15 to 30 minutes after the transcript was last written, or
 within about 6 hours for one written without a pause. A known record that
-only gains keys does not raise it.
+only gains keys does not raise it. The third is sessions that reported
+activity while they ran, through Claude Code hooks or Codex OpenTelemetry,
+and left no transcript: the notice says how many of the recent sessions have
+one. It appears once fewer than half of the last ten finished sessions do,
+which is how a harness that moved or renamed its transcript files shows up.
+Sessions the sync exclude patterns hide are not counted, and neither is a
+harness with no hooks or OpenTelemetry configured.
 
 The app can open while the server is still processing history and rebuilding
 trace summaries. Sessions, Analytics Overview, and Trace Quality can show partial

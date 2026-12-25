@@ -193,6 +193,18 @@ the margin is not detected.
 Versions are ordered by their numbers, not by first-seen time: Codex copies
 older records into a rollout written by a newer version.
 
+The arrival signal is not compared between versions, because hook and OTEL
+events are matched to a transcript by session and name no version reliably.
+It judges the ten most recent sessions of the last 14 days that reported at
+least five live events and have been quiet for an hour, and is flagged when
+at least five are judged and fewer than half have a transcript in the store.
+On one host's store 96% of such Claude Code sessions and every Codex session
+have a transcript, and the rule raises nothing as of any of the last 28 days. Sessions of fewer than five events are left out because the
+ones with no transcript were all of that size. A transcript on disk that the
+sync exclude patterns hide is not judged. Antigravity reports no live
+sessions, so it has no arrival signal; the status line's quota reports name
+no session to match.
+
 D2 lands in parts. Field, presence and typed yields with their findings come
 first. The arrival signal follows on its own. Antigravity yields are counted
 and reported but not compared, because its records name no version (see Open
@@ -345,9 +357,9 @@ D0, then D1, then the D5 notice for unknown kinds, then D2 and D3, then D4,
 D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
 
-Done: D0, D1, D5 for unknown record kinds, and D2's field, presence and typed
-yields for Claude Code and Codex. D5's scenario runs the tally from the
+Done: D0, D1, D5 for unknown record kinds, and D2 for Claude Code and Codex:
+field, presence and typed yields, and the arrival signal. D5's scenario runs the tally from the
 fixture host, so D1's schedule is covered by its own tests only. Each later
 signal adds its finding to the same summary.
 
-Left in D2: the arrival signal, and comparing Antigravity yields.
+Left in D2: comparing Antigravity yields, which waits on a version source.

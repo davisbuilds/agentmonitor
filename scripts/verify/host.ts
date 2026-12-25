@@ -443,6 +443,23 @@ try {
         turns('9.9.1', { input_tokens: 1, output_tokens: 1 }) + turns('9.9.2', undefined)
       ));
     },
+    arrival: () => {
+      const reported = db.prepare("INSERT INTO events (session_id, agent_type, event_type, source, created_at) VALUES (?, 'claude_code', 'tool_use', 'hook', ?)");
+      const stored = db.prepare("INSERT INTO browsing_sessions (id, agent) VALUES (?, 'claude')");
+      db.transaction(() => {
+        for (let session = 0; session < 8; session++) {
+          const id = `verify-arrival-${startup.id}-${session}`;
+          const endedMs = Date.now() - (10 - session) * 60 * 60_000;
+          for (let event = 0; event < 6; event++) reported.run(id, new Date(endedMs - (6 - event) * 60_000).toISOString());
+          if (session < 2) stored.run(id);
+        }
+      })();
+      // WHY: The summary is read again once a tally is stored, so the harness also writes a record the parsers know.
+      fs.appendFileSync(transcript, jsonLine({
+        type: 'user', uuid: randomUUID(), sessionId: liveId, cwd: '/verification', timestamp: new Date().toISOString(),
+        version: driftVersion, message: { role: 'user', content: 'Sessions go on reporting through hooks' },
+      }));
+    },
   };
   const requestJson = async (request: AsyncIterable<Buffer>) => {
     const chunks: Buffer[] = [];

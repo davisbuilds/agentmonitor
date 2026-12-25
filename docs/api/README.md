@@ -95,6 +95,16 @@ version and time it first appeared.
   the version and time the run of flagged pools began; `insufficient_data`
   when no pool is full yet; and `unversioned` when the harness's records name
   no version, as Antigravity's do, so there is a rate but nothing to compare.
+- `arrivals` says, for each harness that reports sessions while they run
+  (Claude Code through hooks, Codex through OpenTelemetry), whether those
+  sessions also left a transcript in the store. It judges the 10 most recent
+  sessions of the last 14 days that reported at least 5 live events and have
+  been quiet for an hour. `status` is `missing` when at least 5 are judged and
+  fewer than half have a transcript, and `insufficient_data` below 5. A
+  session whose transcript is on disk but matches the sync exclude patterns
+  is not judged. Antigravity reports no live sessions and has no entry.
+  `arrivals` is read from live activity, so it is filled when `collected` is
+  false.
 - The response carries no transcript content, path or session id.
 
 `GET /api/health` and the shared SSE `stats` message carry a `harness_drift`
@@ -107,10 +117,17 @@ summary of the same data, which the app's header notice shows.
   the version and time it first appeared, and how many records and
   transcripts hold it. `yield_drop` is a yield whose status is `dropped`, with
   its `label`, the current and earlier rate, and the version the drop began.
+  `transcripts_missing` is an arrival whose status is `missing`, with the
+  live source, how many recent sessions were judged and how many have a
+  transcript; it names no version, and its time is when the oldest judged
+  session with no transcript began. It can be listed while `collected` is
+  false.
 - A finding closes when its cause does. For an unknown kind, that is a server
   running a build whose catalog lists it. For a yield, that is a pool back
-  within its margin.
-- The summary follows a new tally at once, and the catalog only at startup.
+  within its margin. For missing transcripts, that is half or more of the
+  recent sessions having one again.
+- The summary follows a new tally at once, live sessions within a minute, and
+  the catalog only at startup.
 
 Response-shape compatibility is enforced by the API and CLI test suites. Add
 durable semantics here or in a focused contract document when an external client

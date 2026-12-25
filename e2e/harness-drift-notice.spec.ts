@@ -61,7 +61,16 @@ interface YieldDrop {
   baseline_rate: number;
   opportunities: number;
 }
-type Finding = UnknownKind | YieldDrop;
+interface TranscriptsMissing {
+  harness: string;
+  signal: 'transcripts_missing';
+  live_source: 'hook' | 'otel';
+  first_seen_version: null;
+  first_seen_at: string | null;
+  sessions: number;
+  with_transcript: number;
+}
+type Finding = UnknownKind | YieldDrop | TranscriptsMissing;
 const push = (findings: Finding[], total = findings.length) => broadcaster.broadcast('stats', {
   ...getStats(), harness_drift: { collected: true, total, findings },
 } as unknown as Record<string, unknown>);
@@ -121,4 +130,29 @@ test('a falling share names what is arriving less often, by how much, and since 
   push([drop, { harness: 'claude', signal: 'unknown_record_kind', record_kind: 'brand-new-record', first_seen_version: '2.1.349', first_seen_at: '2026-12-16T09:00:00.000Z', records: 2, sources: 1 }]);
   await expect(dialog.getByTestId('harness-drift-finding')).toHaveCount(2);
   await expect(dialog).toContainText('src/parser/record-types.ts');
+});
+
+test('live sessions with no transcript are named with how many of the recent ones have one', async ({ page }) => {
+  await page.goto(`${baseUrl}/app/`);
+  await expect(page.getByRole('heading', { name: 'Active Agents' })).toBeVisible();
+  const notice = page.getByTestId('harness-drift-notice');
+  const missing: TranscriptsMissing = {
+    harness: 'claude', signal: 'transcripts_missing', live_source: 'hook', first_seen_version: null,
+    first_seen_at: '2026-12-20T05:30:00.000Z', sessions: 8, with_transcript: 1,
+  };
+  await expect(async () => {
+    broadcaster.broadcast('stats', { ...getStats(), harness_drift: { collected: false, total: 1, findings: [missing] } } as unknown as Record<string, unknown>);
+    await expect(notice).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await expect(notice).toHaveText('Harness change');
+  await notice.click();
+  const dialog = page.getByRole('dialog', { name: 'Harness changes' });
+  const row = dialog.getByTestId('harness-drift-finding');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Live sessions with no transcript');
+  await expect(row).toContainText('1 of the last 8 have one');
+  await expect(row).toContainText('Claude Code, first seen Dec 20, 2026');
+  await expect(dialog).toContainText('where the harness writes transcripts now');
+  await expect(dialog).not.toContainText('src/drift/yields.ts');
+  await expect(dialog).not.toContainText('src/parser/record-types.ts');
 });

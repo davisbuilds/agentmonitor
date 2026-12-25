@@ -8,11 +8,14 @@
   const unlisted = $derived(drift.total - drift.findings.length);
   const hasUnknownKind = $derived(drift.findings.some(finding => finding.signal === 'unknown_record_kind'));
   const hasYieldDrop = $derived(drift.findings.some(finding => finding.signal === 'yield_drop'));
+  const hasMissingTranscripts = $derived(drift.findings.some(finding => finding.signal === 'transcripts_missing'));
 
   const percent = (share: number) => `${Math.round(share * 100)}%`;
-  const findingKey = (finding: HarnessDriftFinding) => (
-    `${finding.harness}/${finding.signal}/${finding.signal === 'yield_drop' ? finding.yield : finding.record_kind}`
-  );
+  const subject = (finding: HarnessDriftFinding) => {
+    if (finding.signal === 'yield_drop') return finding.yield;
+    return finding.signal === 'unknown_record_kind' ? finding.record_kind : finding.live_source;
+  };
+  const findingKey = (finding: HarnessDriftFinding) => `${finding.harness}/${finding.signal}/${subject(finding)}`;
   const since = (finding: HarnessDriftFinding) => (
     `${agentName(finding.harness)}${finding.first_seen_version ? ` ${finding.first_seen_version}` : ''}`
     + (finding.first_seen_at ? `, first seen ${formatDateOnly(finding.first_seen_at.slice(0, 10))}` : '')
@@ -36,8 +39,8 @@
     {/snippet}
     <div class="space-y-2 text-meta">
       <p class="text-text">
-        A harness changed what it writes to its transcripts. Until the parsers catch up, what these
-        records carry is missing from every view.
+        A harness changed what it writes to its transcripts, or where. Until the parsers catch up,
+        what these records carry is missing from every view.
       </p>
       <ul class="space-y-1.5">
         {#each drift.findings as finding (findingKey(finding))}
@@ -46,6 +49,11 @@
               <div class="flex justify-between gap-3">
                 <span class="text-text">Fewer {finding.label}</span>
                 <span class="shrink-0 text-text-muted">{percent(finding.rate)}, was {percent(finding.baseline_rate)}</span>
+              </div>
+            {:else if finding.signal === 'transcripts_missing'}
+              <div class="flex justify-between gap-3">
+                <span class="text-text">Live sessions with no transcript</span>
+                <span class="shrink-0 text-text-muted">{formatNumber(finding.with_transcript)} of the last {formatNumber(finding.sessions)} have one</span>
               </div>
             {:else}
               <div class="flex justify-between gap-3">
@@ -72,6 +80,13 @@
           A falling share means records the parsers read have changed shape. Compare a recent
           transcript with what the parser takes; the shares are defined in
           <code class="font-mono">src/drift/yields.ts</code>. It clears when the share recovers.
+        </p>
+      {/if}
+      {#if hasMissingTranscripts}
+        <p class="text-text-muted">
+          Sessions reported through hooks or OpenTelemetry left no transcript, so their messages,
+          tools and costs are missing. Check where the harness writes transcripts now and that
+          the watcher reads that directory. It clears when recent sessions have transcripts again.
         </p>
       {/if}
     </div>
