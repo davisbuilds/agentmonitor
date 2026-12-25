@@ -821,13 +821,21 @@ pasting any of it into an issue or pull request.
   fall short, the record kinds that set those apart, and a record that missed
   beside one that carried the value. Missing transcripts come with their
   sessions. A key is printed only when it reads as a field name, and no value
-  is printed; a transcript that is gone or larger than 64 MB is said to be
-  unread.
+  is printed. A short word used as a map key, such as a name, still reads as
+  a field name, which is one reason to check the report before sharing it.
+  When no record can be shown, the report says how many of the transcripts it
+  tried are gone, could not be read (unreadable, or larger than 64 MB), or no
+  longer hold such a record.
 - **Accepted falls.** A fall that is the new normal is recorded in
   `src/drift/dispositions.ts` with the signal, the version the report names,
   a reason and the date, then rebuilt and restarted like a catalog change.
-  That version then starts a baseline of its own: the notice clears, and a
-  further fall past the margin raises it again. The report says what each
+  The version to use is the one in the report's last line for the finding,
+  which is not always the version the finding is dated from. That version
+  then starts a baseline of its own: the notice clears, and a
+  further fall past the margin raises it again. After the restart, run the
+  report again and read the entry's level: a version with few records is
+  measured together with the versions after it, so confirm the level and the
+  versions it was measured over are the ones meant. The report says what each
   entry came to on this store. `no fall here` means the entry does nothing on
   this host; remove it only when every host says so. A share of transcripts
   accepted at half or less cannot be flagged again until it recovers, and the

@@ -323,31 +323,49 @@ that evidence, with every disposition made in the repository.
   sources of the versions the baseline came from. For a signal read from a
   record's fields the stored counts cannot show a renamed field, so the
   report also gives the key names of one record that missed beside one that
-  carried it, re-read from disk, or says that none is left there. The record
-  that missed is the last one in its source, so a transcript that runs
-  across the fall shows a record from after it. Where a
+  carried it, re-read from disk. When it can show none it says how many of
+  the sources it tried are gone, could not be read, or no longer hold such a
+  record; it tries the newest few of each group. The record
+  that missed is the last whole one in its source, so a transcript that runs
+  across the fall shows a record from after it, and a line cut off mid-write
+  is passed over. Where a
   later record decides the signal, the record shown is the one the signal
   counts: the tool call for a missing result, the result for a missing child
   link.
 - **Missing transcripts are explained by** the judged sessions that have
   none and when each began.
-- **Key names are printed only where they are plain identifiers.** Listed are
+- **Key names are printed only where they read as field names.** Listed are
   a record's top-level keys, the keys of each object on the path to the field
   a signal reads as far as that path exists, and
   for an unknown kind one level below the top where an object's keys are few
-  and all identifiers. Any other key is counted, not printed: transcripts
-  use file paths and prose as keys. No value is printed. An Antigravity
+  and all field names. A field name is a plain identifier with at most three
+  digits in it. Any other key is counted, not printed: transcripts use file
+  paths, prose, ids and digests as keys. The rule cannot tell a field name
+  from a short word used as a map key, such as a person's name or a bare
+  filename, so the report says to check it before it is pasted anywhere
+  public. No value is printed. An Antigravity
   conversation-store step has no key names, so its field numbers and wire
   types are given.
 - **A loss signal that is the new normal is accepted in code.** An entry in
   `src/drift/dispositions.ts` names the harness, the signal, the first
-  version whose own rate fell, the reason and the date. A store applies it
+  version whose own rate fell, the reason and the date. The report names
+  that version: the first from the fall on whose own rate falls short and
+  whose acceptance leaves nothing flagged, which is not always where the
+  flagged pool begins, since a small healthy version can be pooled into the
+  fall after it. A store applies it
   at that version, or at the first later one it has seen. The entry is in
   effect when the records from there on, up to a full pool, fall short of
   the baseline before them by more than the margin. That version then begins
   a new pool with nothing before it as a baseline, so pooling cannot mix it
   with the healthy versions before it, and later versions are compared with
   the accepted level: a fall past the margin from there is flagged again.
+  The accepted level is the rate of that first pool. When the accepted
+  version holds too few records to fill a pool, the pool takes in the
+  versions after it, and a further fall inside that pool is not told apart
+  from the accepted one: the pool is the unit every verdict is made in. So
+  the report gives each entry's accepted level and the versions it was
+  measured over. A later fall is explained against the sources from the
+  accepted level on, never those from before it.
   Records of the versions just before it that do not fill a pool are left
   unjudged. A presence signal accepted at or
   below its 50-point margin cannot fall that far, and the report says so.
@@ -386,9 +404,14 @@ sources hold from the kinds the others hold, and when every source falls
 short compares them with the baseline's sources; a field signal's
 explanation, on a fixture where the object that held the field was renamed,
 shows the new name among the keys of a record that missed beside one that
-carried the field; an accepted entry removes the finding from the summary and reads
-as in effect, including when an underfilled healthy version sits just before
-the fall, a fall past the margin after it is flagged again, an entry for a
+carried the field; a record that cannot be shown says whether its source is
+gone, unreadable or no longer holds one; the version the report says to
+accept clears the finding where the flagged pool's first version would not;
+an accepted entry removes the finding from the summary, whether passed in or
+read from the repository list, and reads
+as in effect with its level, including when an underfilled healthy version sits just before
+the fall, a fall past the margin after it is flagged again and is compared
+only with sources from the accepted level on, an entry for a
 version the store has not reached, or holds only a few healthy records of,
 reads as not judged, and one where nothing fell
 reads as no fall and changes no verdict; and a known-unused kind whose share

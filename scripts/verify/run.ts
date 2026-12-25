@@ -324,7 +324,7 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
         interface Triaged {
           harness: string; signal: string; record_kind?: string;
           explanation: {
-            recent_sources?: Array<{ path: string }>; record?: Shape | null;
+            recent_sources?: Array<{ path: string }>; record?: Shape | null; accept_at_version?: string | null;
             sources?: { judged: number; short: number }; records?: { missed: Shape | null; carried: Shape | null } | null;
             sessions?: Array<{ session_id: string }>;
           };
@@ -340,6 +340,7 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
         }
         const drop = triage.findings.find(entry => entry.signal === 'yield_drop')?.explanation;
         assert.ok(drop?.sources && drop.sources.short >= 1 && drop.sources.short <= drop.sources.judged, 'The fall names the sources that fall short');
+        assert.equal(drop.accept_at_version, '9.9.2', 'The fall names the version to accept');
         assert.ok(keysAt(drop.records?.missed, 'message')?.includes('role'), 'A record that missed shows the object the field was in');
         assert.equal(keysAt(drop.records?.missed, 'message')?.includes('usage'), false, 'The record that missed has no usage key');
         assert.deepEqual(keysAt(drop.records?.carried, 'message.usage'), ['input_tokens', 'output_tokens']);
