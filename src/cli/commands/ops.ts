@@ -1,9 +1,10 @@
 import { parseIntegerOption, parseOptionSet } from '../args.js';
 import { registerCommand } from '../commands.js';
 import { invalidUsage } from '../errors.js';
+import { formatDriftTriage } from '../formatters/drift.js';
 import { formatOpsMetrics } from '../formatters/ops.js';
 import { writeJson, writeStdout } from '../output.js';
-import { initReadDb } from '../db.js';
+import { initReadDb, initReadOnlyDb } from '../db.js';
 
 const RELATIVE_SINCE_RE = /^(\d+)(s|m|h|d|w)$/;
 const UNIT_MS: Record<string, number> = {
@@ -62,6 +63,27 @@ export function registerOpsCommands(): void {
         const metrics = getOperationalMetricSummary(query);
         if (ctx.global.json) writeJson(ctx, { metrics });
         else writeStdout(ctx, formatOpsMetrics(metrics));
+      } finally {
+        closeDb();
+      }
+    },
+  });
+
+  registerCommand({
+    name: 'drift report',
+    group: 'Operational Commands',
+    summary: 'Explain each harness drift finding, and list accepted falls and known-unused record kinds that grew',
+    usage: 'drift report [--json]',
+    examples: ['drift report', 'drift report --json'],
+    async handler(ctx, args) {
+      const parsed = parseOptionSet(args, new Set(), new Set());
+      if (parsed.positionals.length > 0) throw invalidUsage(`Unexpected argument: ${parsed.positionals[0]}`);
+      const { db, closeDb } = await initReadOnlyDb();
+      try {
+        const { readDriftTriage } = await import('../../drift/triage.js');
+        const report = readDriftTriage(db);
+        if (ctx.global.json) writeJson(ctx, report);
+        else writeStdout(ctx, formatDriftTriage(report));
       } finally {
         closeDb();
       }
