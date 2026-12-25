@@ -31,6 +31,25 @@ export interface Stats {
   server_build?: { tracked: boolean; stale: boolean };
   /** On the SSE stats snapshot only: models whose last week of usage bills as $0 for want of a rate card. */
   unpriced_models?: UnpricedModelUsage[];
+  /** On the SSE stats snapshot only: upstream harness changes the server found in transcripts. */
+  harness_drift?: HarnessDriftSummary;
+}
+
+export interface HarnessDriftFinding {
+  harness: string;
+  signal: 'unknown_record_kind';
+  record_kind: string;
+  first_seen_version: string | null;
+  first_seen_at: string | null;
+  records: number;
+  sources: number;
+}
+
+export interface HarnessDriftSummary {
+  collected: boolean;
+  /** Every open finding; `findings` lists only the newest. */
+  total: number;
+  findings: HarnessDriftFinding[];
 }
 
 export interface UnpricedModelUsage {

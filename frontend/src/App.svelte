@@ -13,6 +13,7 @@
   import ConnectionStatus from './lib/components/monitor/ConnectionStatus.svelte';
   import StaleBuildNotice from './lib/components/monitor/StaleBuildNotice.svelte';
   import UnpricedModelsNotice from './lib/components/monitor/UnpricedModelsNotice.svelte';
+  import HarnessDriftNotice from './lib/components/monitor/HarnessDriftNotice.svelte';
   import QuotaPill from './lib/components/monitor/QuotaPill.svelte';
   import MonitorPage from './lib/components/monitor/MonitorPage.svelte';
   import SessionsPage from './lib/components/sessions/SessionsPage.svelte';
@@ -88,6 +89,7 @@
         </svg>
       </button>
       <UnpricedModelsNotice />
+      <HarnessDriftNotice />
       <StaleBuildNotice />
       <ConnectionStatus />
     </div>

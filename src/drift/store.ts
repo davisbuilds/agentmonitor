@@ -21,7 +21,9 @@ export interface SourceStamp {
   talliedAt: string;
 }
 
-const CATALOGS: Record<HarnessId, RecordTypeCatalog> = {
+export type HarnessCatalogs = Record<HarnessId, RecordTypeCatalog>;
+
+const CATALOGS: HarnessCatalogs = {
   claude: CLAUDE_RECORD_TYPES,
   codex: CODEX_RECORD_TYPES,
   antigravity: ANTIGRAVITY_RECORD_TYPES,
@@ -54,6 +56,12 @@ function stampSource(db: Database, source: SourceStamp): number {
       tally_version = excluded.tally_version, tallied_at = excluded.tallied_at
     RETURNING id
   `).pluck().get(source.key, source.harness, source.fingerprint, source.tallyVersion, source.talliedAt) as number;
+}
+
+/** Changes whenever a tally is stored, so a reader can tell its copy of a report is out of date. Null without the tables. */
+export function harnessObservationStamp(db: Database): string | null {
+  if (!hasHarnessObservationTables(db)) return null;
+  return db.prepare("SELECT COUNT(*) || ':' || COALESCE(MAX(tallied_at), '') FROM harness_observation_sources").pluck().get() as string;
 }
 
 /**
@@ -128,7 +136,7 @@ function classify(catalog: RecordTypeCatalog, kind: string): { class: RecordKind
 const versionOrNull = (version: string | null) => (version === null || version === UNATTRIBUTED_VERSION ? null : version);
 
 /** What the stored observations say about each harness, classified against the current catalogs. */
-export function readHarnessDrift(db: Database): HarnessDriftReport {
+export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATALOGS): HarnessDriftReport {
   if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [] };
   const sources = db.prepare(`
     SELECT harness, COUNT(*) AS sources, MAX(tallied_at) AS last_tallied_at
@@ -162,7 +170,7 @@ export function readHarnessDrift(db: Database): HarnessDriftReport {
       const first = firstSeen.get(`${harness}\n${row.kind}`);
       return {
         kind: row.kind,
-        ...classify(CATALOGS[harness], row.kind),
+        ...classify(catalogs[harness], row.kind),
         field: row.kind.startsWith(FIELD_KIND_PREFIX),
         records: row.records,
         sources: row.sources,

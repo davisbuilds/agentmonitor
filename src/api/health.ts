@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { broadcaster } from '../sse/emitter.js';
 import { serverBuildStatus } from '../build-fingerprint.js';
 import { getRecentUnpricedModels } from '../db/v2-queries.js';
+import { getHarnessDriftSummary } from '../drift/findings.js';
 import { hookSpoolStatus } from '../import/hook-spool.js';
 
 export const healthRouter = Router();
@@ -50,6 +51,7 @@ healthRouter.get('/', (_req: Request, res: Response) => {
     build: serverBuildStatus(),
     startup: startupStatus,
     pricing: { unpriced_models: getRecentUnpricedModels() },
+    harness_drift: getHarnessDriftSummary(),
     hook_spool: hookSpoolStatus(),
   });
 });

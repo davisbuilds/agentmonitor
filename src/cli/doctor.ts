@@ -410,6 +410,7 @@ async function checkServer(baseUrl: string): Promise<DoctorCheck> {
       startup?: { ready?: boolean; error?: string | null };
       build?: { stale?: boolean };
       pricing?: { unpriced_models?: unknown[] };
+      harness_drift?: { total?: unknown };
     };
     const startupError = health?.startup?.error ?? null;
     if (health?.status !== 'ok' || startupError) {
@@ -422,19 +423,21 @@ async function checkServer(baseUrl: string): Promise<DoctorCheck> {
     }
     const stale = Boolean(health?.build?.stale);
     const unpricedCount = Array.isArray(health?.pricing?.unpriced_models) ? health.pricing.unpriced_models.length : 0;
+    const driftCount = typeof health?.harness_drift?.total === 'number' ? health.harness_drift.total : 0;
     const ready = Boolean(health?.startup?.ready);
-    const status: DoctorCheckStatus = stale || !ready || unpricedCount > 0 ? 'warn' : 'pass';
+    const status: DoctorCheckStatus = stale || !ready || unpricedCount > 0 || driftCount > 0 ? 'warn' : 'pass';
     const notes: string[] = [];
     if (!ready) notes.push('warming up');
     if (stale) notes.push('restart needed');
     if (unpricedCount > 0) notes.push(`${unpricedCount} unpriced model(s)`);
+    if (driftCount > 0) notes.push(`${driftCount} harness drift finding(s)`);
     return {
       id: 'server',
       status,
       summary: notes.length > 0
         ? `Server reachable at ${baseUrl} (${notes.join(', ')})`
         : `Server healthy and ready at ${baseUrl}`,
-      details: { url: baseUrl, reachable: true, ready, stale, unpriced_models: unpricedCount },
+      details: { url: baseUrl, reachable: true, ready, stale, unpriced_models: unpricedCount, harness_drift_findings: driftCount },
     };
   } catch {
     return {

@@ -335,6 +335,23 @@ describe('server build', () => {
     store.setUnpricedModels(undefined);
     expect(store.getUnpricedModels()).toEqual([]);
   });
+
+  it('tracks harness drift from the snapshot, and an absent summary clears it', () => {
+    const none = { collected: false, total: 0, findings: [] };
+    expect(store.getHarnessDrift()).toEqual(none);
+    const summary = {
+      collected: true,
+      total: 1,
+      findings: [{
+        harness: 'claude', signal: 'unknown_record_kind' as const, record_kind: 'brand-new-record',
+        first_seen_version: '2.1.349', first_seen_at: '2026-12-16T09:00:00.000Z', records: 5, sources: 2,
+      }],
+    };
+    store.setHarnessDrift(summary);
+    expect(store.getHarnessDrift()).toEqual(summary);
+    store.setHarnessDrift(undefined);
+    expect(store.getHarnessDrift()).toEqual(none);
+  });
 });
 
 describe('edited-file tracking', () => {

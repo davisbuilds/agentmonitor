@@ -1,0 +1,87 @@
+import { test, expect } from '@playwright/test';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Server } from 'node:http';
+import { useIsolatedDb } from './isolated-db.js';
+
+let tempDir = '';
+let baseUrl = '';
+let server: Server;
+/* eslint-disable @typescript-eslint/consistent-type-imports */
+let closeDb: typeof import('../src/db/connection.js').closeDb;
+let getStats: typeof import('../src/db/queries.js').getStats;
+let broadcaster: typeof import('../src/sse/emitter.js').broadcaster;
+/* eslint-enable @typescript-eslint/consistent-type-imports */
+
+test.beforeAll(async () => {
+  const builtIndex = path.join(process.cwd(), 'frontend', 'dist', 'index.html');
+  if (!fs.existsSync(builtIndex)) {
+    throw new Error('frontend/dist/index.html is missing. Run `pnpm build` before Playwright tests.');
+  }
+  tempDir = await useIsolatedDb('agentmonitor-e2e-harness-drift-');
+
+  const { initSchema } = await import('../src/db/schema.js');
+  ({ closeDb } = await import('../src/db/connection.js'));
+  ({ getStats } = await import('../src/db/queries.js'));
+  ({ broadcaster } = await import('../src/sse/emitter.js'));
+  const { createApp } = await import('../src/app.js');
+  initSchema();
+
+  server = createApp().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Failed to resolve Playwright test server address');
+  baseUrl = `http://127.0.0.1:${address.port}`;
+});
+
+test.afterAll(async () => {
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  closeDb();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+interface Finding {
+  harness: string;
+  signal: 'unknown_record_kind';
+  record_kind: string;
+  first_seen_version: string | null;
+  first_seen_at: string | null;
+  records: number;
+  sources: number;
+}
+const push = (findings: Finding[], total = findings.length) => broadcaster.broadcast('stats', {
+  ...getStats(), harness_drift: { collected: true, total, findings },
+} as unknown as Record<string, unknown>);
+
+test('the header names record kinds no parser knows, by harness and first version', async ({ page }) => {
+  await page.goto(`${baseUrl}/app/`);
+  await expect(page.getByRole('heading', { name: 'Active Agents' })).toBeVisible();
+  const notice = page.getByTestId('harness-drift-notice');
+  await expect(notice).toHaveCount(0);
+
+  const findings: Finding[] = [
+    { harness: 'claude', signal: 'unknown_record_kind', record_kind: 'brand-new-record', first_seen_version: '2.1.349', first_seen_at: '2026-12-16T09:00:00.000Z', records: 1234, sources: 2 },
+    { harness: 'antigravity', signal: 'unknown_record_kind', record_kind: 'transcript/FUTURE_STEP_TYPE', first_seen_version: null, first_seen_at: null, records: 1, sources: 1 },
+  ];
+  await expect(async () => { push(findings, 5); await expect(notice).toBeVisible({ timeout: 500 }); }).toPass();
+  await expect(notice).toHaveText('5 harness changes');
+  await notice.click();
+  const dialog = page.getByRole('dialog', { name: 'Harness changes' });
+  const rows = dialog.getByTestId('harness-drift-finding');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('brand-new-record');
+  await expect(rows.nth(0)).toContainText('1.2K records');
+  await expect(rows.nth(0)).toContainText('Claude Code 2.1.349, first seen Dec 16, 2026');
+  await expect(rows.nth(1)).toContainText('transcript/FUTURE_STEP_TYPE');
+  await expect(rows.nth(1)).toContainText('1 record');
+  await expect(rows.nth(1)).toContainText(/Antigravity\s*$/);
+  await expect(dialog).toContainText('and 3 more.');
+  await expect(dialog).toContainText('src/parser/record-types.ts');
+
+  push(findings.slice(0, 1));
+  await expect(notice).toHaveText('Harness change');
+
+  push([]);
+  await expect(notice).toHaveCount(0);
+});
