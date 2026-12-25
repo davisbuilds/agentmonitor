@@ -94,6 +94,12 @@ version and time it first appeared.
   yield), and a pool is flagged when its rate is more than 10 points (50 for
   presence) below the pooled rate of the last three pools that were not
   flagged. `pools` lists the 12 most recent.
+- A fall recorded in `src/drift/dispositions.ts` is not flagged. `accepted`
+  lists what each entry for the yield came to on this store: `in_effect`,
+  `not_judged` when the store has no version from that one on or no baseline
+  before it, or `no_fall`. Where one is in effect, the version it was applied
+  at begins a pool marked `accepted: true`, with no `baseline_rate`, and later
+  pools are compared from it on.
 - A yield's `status` is `dropped` while its most recent pool is flagged, with
   the version and time the run of flagged pools began; `insufficient_data`
   when no pool is full yet; and `unversioned` when the harness's records name

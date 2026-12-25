@@ -29,7 +29,7 @@ pnpm's global bin directory must be on `PATH` (`pnpm setup`). `amon <command>` a
 
 Local reads require an existing database file when you select one with `--db-path` or
 `AGENTMONITOR_DB_PATH`: the `sessions`, `live`, `pins`, `monitor`, `usage`, `analytics`,
-`quality`, `insights`, and `benchmarks` reads and `amon ops metrics` all refuse a path
+`quality`, `insights`, and `benchmarks` reads, `amon ops metrics` and `amon drift report` all refuse a path
 that names no file.
 A missing file produces exit code 4, `Database not found: <path>` on stderr, and no
 output, and nothing is created at that path, so a typo or an unmounted volume cannot
@@ -756,7 +756,8 @@ missing from every view with no error. The app header then shows a
 warns once per new set. Each names the harness and the version the kind first
 appeared in.
 
-Find a record of that kind in a recent transcript and decide whether it holds
+`amon drift report` names the transcripts that hold the kind and shows how one
+record of it is built. Decide whether it holds
 something a view should show. List the kind in `src/parser/record-types.ts`
 as read, with the parser change that reads it, or as known unused with a note
 saying what it holds. The catalog loads from the build, so the notice clears
@@ -770,12 +771,14 @@ kind is still arriving, but something the parsers take from it is not, so
 views built on it are wrong from that version on. `GET /api/v2/harness-drift`
 lists every share under `yields`, with its recent rate by version.
 
-Compare a transcript from that version with the parser. When the parser is
+`amon drift report` shows a record that lost the value beside one that carried
+it, and which transcripts fall short. Compare them with the parser. When the parser is
 changed to read the new shape, change the matching check in
 `src/drift/tally.ts` to accept it too and raise `TALLY_VERSION` in
 `src/drift/sweep.ts`, so every transcript is counted again. The finding
 closes when the share is back within its margin. Shares and margins are
-defined in `src/drift/yields.ts`.
+defined in `src/drift/yields.ts`. When the harness dropped the value for good
+and nothing can be read instead, [accept the fall](#triage-a-drift-finding).
 
 ### Live sessions leave no transcript
 
@@ -789,7 +792,7 @@ are listed there too but never raise the notice: Codex reports one-shot runs
 and its own review conversations over OpenTelemetry and keeps no rollout for
 them.
 
-Find where the harness writes a current session's transcript and compare it
+`amon drift report` lists the sessions. Find where the harness writes a current session's transcript and compare it
 with the directories the watcher reads (`amon doctor` lists them). When the
 location or file name changed, change the harness adapter's discovery to
 match; the watcher then imports the sessions it missed and the finding
@@ -799,6 +802,44 @@ is left out on purpose and is not counted; if the skipped directories cannot
 be read, the server logs that once and judges no session. Sessions of fewer than five live
 events are not counted either, since a session that never ran a turn writes
 no transcript. The rule is in `src/drift/arrival.ts`.
+
+### Triage a drift finding
+
+```bash
+amon drift report
+```
+
+It reads the local store and, for one record per finding, the transcript the
+finding points at. `--json` gives the same content. Run it on the host whose
+app shows the notice: each host has its own store and its own transcripts.
+The report names local transcript paths and session ids, so check it before
+pasting any of it into an issue or pull request.
+
+- **Findings.** An unknown kind comes with the transcripts that held it most
+  recently, the kinds beside it, and the key names and value types of one
+  record. A fallen share comes with its rate by version, how many transcripts
+  fall short, the record kinds that set those apart, and a record that missed
+  beside one that carried the value. Missing transcripts come with their
+  sessions. A key is printed only when it reads as a field name, and no value
+  is printed; a transcript that is gone or larger than 64 MB is said to be
+  unread.
+- **Accepted falls.** A fall that is the new normal is recorded in
+  `src/drift/dispositions.ts` with the signal, the version the report names,
+  a reason and the date, then rebuilt and restarted like a catalog change.
+  That version then starts a baseline of its own: the notice clears, and a
+  further fall past the margin raises it again. The report says what each
+  entry came to on this store. `no fall here` means the entry does nothing on
+  this host; remove it only when every host says so. A share of transcripts
+  accepted at half or less cannot be flagged again until it recovers, and the
+  report says so. An unknown kind has no entry here, since the catalog is its
+  exit, and missing transcripts cannot be accepted.
+- **Known-unused kinds.** Each catalog in `src/parser/record-types.ts` carries
+  the date its known-unused entries were last checked against real
+  transcripts. The report lists a kind whose share of the harness's records
+  has at least tripled since, on at least 20 records before and after and 5
+  transcripts after. Look at what it holds now, then give it its own date
+  under `reviewedKinds`, or move it to `read` with the parser change. Entries
+  older than six months are counted, not listed.
 
 Check the current state at any time; this is read-only and safe while the server
 runs (from a checkout, `pnpm --silent verify probe reclaim --json` also projects

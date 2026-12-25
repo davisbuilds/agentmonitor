@@ -125,6 +125,8 @@ test('a falling share names what is arriving less often, by how much, and since 
   await expect(row).toContainText('12%, was 100%');
   await expect(row).toContainText('Codex 0.181.0, first seen Dec 8, 2026');
   await expect(dialog).toContainText('src/drift/yields.ts');
+  await expect(dialog).toContainText('amon drift report shows a record that lost it');
+  await expect(dialog).toContainText('src/drift/dispositions.ts');
   await expect(dialog).not.toContainText('src/parser/record-types.ts');
 
   push([drop, { harness: 'claude', signal: 'unknown_record_kind', record_kind: 'brand-new-record', first_seen_version: '2.1.349', first_seen_at: '2026-12-16T09:00:00.000Z', records: 2, sources: 1 }]);

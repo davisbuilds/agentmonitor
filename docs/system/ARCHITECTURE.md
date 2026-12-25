@@ -189,7 +189,12 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   in holds a token count, is stored the same way. They are judged
   between harness versions when read. Whether live sessions also left a
   transcript is not stored: `src/drift/arrival.ts` reads it from `events` and
-  `browsing_sessions` when the report is built. Live events give a session a
+  `browsing_sessions` when the report is built. A fall accepted as the new
+  normal is an entry in `src/drift/dispositions.ts`, applied when the rows
+  are read, so it is reviewed in the repository and holds on every host.
+  `amon drift report` (`src/drift/triage.ts`) explains each finding from the
+  same rows, and is the one reader that opens a transcript again: for the key
+  names and value types of one record, never a value. Live events give a session a
   row of their own, so only a row with a `file_path` counts as a transcript. Unlike the other derived tables,
   these rows outlive the transcript they came from, so they cannot be rebuilt
   once a harness deletes it. Adding the two tables did not raise the schema

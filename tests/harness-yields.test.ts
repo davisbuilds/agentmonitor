@@ -670,6 +670,8 @@ test('the log says what to do for each kind of finding, and never sends a fallin
   assert.match(shares, /codex token counts that carry totals \(12%, was 100%, since 0\.181\.0\)/);
   assert.match(shares, /src\/drift\/yields\.ts/);
   assert.doesNotMatch(shares, /record-types/);
+  for (const line of [kinds, shares]) assert.match(line, /`amon drift report` shows/);
+  assert.match(shares, /accept the fall in src\/drift\/dispositions\.ts/);
   assert.deepEqual(findings.findingLogLines([drop]).length, 1);
 
   assert.equal(findings.findingKey(drop), findings.findingKey({ ...drop, rate: 0.05, opportunities: 900 }));

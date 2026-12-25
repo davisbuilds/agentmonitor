@@ -323,7 +323,9 @@ that evidence, with every disposition made in the repository.
   sources of the versions the baseline came from. For a signal read from a
   record's fields the stored counts cannot show a renamed field, so the
   report also gives the key names of one record that missed beside one that
-  carried it, re-read from disk, or says that none is left there. Where a
+  carried it, re-read from disk, or says that none is left there. The record
+  that missed is the last one in its source, so a transcript that runs
+  across the fall shows a record from after it. Where a
   later record decides the signal, the record shown is the one the signal
   counts: the tool call for a missing result, the result for a missing child
   link.
@@ -456,7 +458,8 @@ unverified; the first step is to establish it.
   stated under D2.
 - **Who schedules triage (D6).** This repository provides the report. Whether
   a weekly task consumes it, and where that task lives, is the maintainer's
-  decision.
+  decision. Each host has its own store and transcripts, so the task runs on
+  each.
 - **Canary trigger and quota (D7).** Each run spends provider quota. Whether
   it runs when a version is first seen or only on request is the maintainer's
   decision.
@@ -468,7 +471,7 @@ D4, D7 and D8. D6 moved ahead of D3 and D4 once the first findings showed
 that explaining a finding was the cost. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
 
-Done: D0, D1, D5 for unknown record kinds, and D2's field, presence and typed
+Done: D0, D1, D5 for unknown record kinds, D6, and D2's field, presence and typed
 yields for Claude Code and Codex and its arrival signal for Claude Code. D5's scenario runs the tally from the
 fixture host, so D1's schedule is covered by its own tests only. Each later
 signal adds its finding to the same summary.
