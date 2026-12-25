@@ -300,15 +300,50 @@ notice is absent for a fixture that only adds keys to known records.
 
 ### D6. Triage that fits one person's attention
 
-- `amon drift report` prints open findings and, separately, catalog entries
-  marked known but unused that are due a second look: filed more than a
-  stated number of months ago, or whose share of records has since changed
-  severalfold.
-- Catalog entries record when they were reviewed.
+The first real findings set the shape of this slice. All three ended in a
+code change, and the cost was working out what the affected transcripts had
+in common, by hand and on another host. So triage is a report that carries
+that evidence, with every disposition made in the repository.
 
-Verified when a fixture catalog entry past its review age, and one whose
-record share has grown severalfold, both appear in the report, and a
-recently reviewed, steady one does not.
+- **`amon drift report`** reads the local store and prints the open findings
+  with what explains each, the loss signals that were accepted, and the
+  known-unused kinds whose share of records has grown. `--json` gives the
+  same content. It reads only; the header notice, `/api/health` and
+  `amon doctor` keep reporting the open findings as before.
+- **An explanation is built from the stored counts.** For an unknown kind:
+  how many records and sources hold it, the paths of the newest sources, the
+  other kinds those sources hold, and the key names and value types of one
+  record of that kind, read from the newest source still on disk. For a loss
+  signal: how many of the sources judged in the flagged versions miss it, the
+  kinds the missing sources hold beside the kinds the others hold, and the
+  paths of the newest missing sources. No record value is ever printed.
+- **A loss signal that is the new normal is accepted in code.** An entry in
+  `src/drift/dispositions.ts` names the harness, the signal, the version the
+  drop began at, the reason and the date. The pool that holds that version is
+  then not flagged, and later pools are compared with it and what follows,
+  not with what came before, so a further fall is still flagged. The report
+  lists each entry and says when one no longer matches a drop and can go.
+  Unknown kinds keep their existing exit, a catalog entry. A dismissal stored
+  in the database was not chosen: stores are per host, so it would be made on
+  each one and reviewed on none.
+- **Known-unused kinds are resurfaced on change, not on age.** Each catalog
+  records the date its entries were last checked against real transcripts,
+  and a kind checked later records its own. A known-unused kind is listed
+  when its share of the harness's records in sources that began after that
+  date is at least three times its share before it, on enough records to
+  mean something (the numbers are set from the stores, as for D2). Entries
+  not checked for six months are counted in the report, not listed as due.
+- D6 adds no finding to the header notice and no dismissal to the app.
+
+Verified when, on a fixture store: an unknown kind's explanation names its
+source path, the kinds beside it and its record's key names, and holds no
+value from the record; a flagged loss signal's explanation separates the
+kinds the missing sources hold from the kinds the others hold; an accepted
+entry at the drop's version removes the finding from the summary and is
+listed as applied, a fall past the margin after it is flagged again, and an
+entry that matches no drop is listed as unused; and a known-unused kind whose
+share tripled after its review date is listed, while a steady one and one
+reviewed after the growth are not.
 
 ### D7. Canary session
 
@@ -370,13 +405,6 @@ unverified; the first step is to establish it.
 - **The coverage band (D3).** Set from the per-version spread measured on a
   real store. D2's margins and pool sizes were set the same way and are
   stated under D2.
-- **Dismissing a finding.** Unknown-kind findings clear when the kind is
-  catalogued, as the unpriced notice clears when a rate is added. A yield
-  finding clears when the share recovers: upstream restores the field, or the
-  parser and its check are changed to read the new shape and the transcripts
-  are counted again. A harness that drops a field for good, with nothing to
-  read instead, has no such exit. None has been seen; whether findings need a
-  stored dismissal is decided when one is.
 - **Who schedules triage (D6).** This repository provides the report. Whether
   a weekly task consumes it, and where that task lives, is the maintainer's
   decision.
