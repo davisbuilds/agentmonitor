@@ -380,6 +380,17 @@ describe('Claude Code log discovery', () => {
     assert.ok(!files.some(f => f.endsWith('.txt')));
   });
 
+  test('leaves out a workflow run journal and keeps the subagent transcript beside it', () => {
+    const subagents = path.join(tmpDir, 'projects', 'project-c', 'sess-5', 'subagents');
+    fs.mkdirSync(path.join(subagents, 'workflows', 'wf_1'), { recursive: true });
+    fs.writeFileSync(path.join(subagents, 'workflows', 'wf_1', 'journal.jsonl'), '{"type":"launched"}\n');
+    fs.writeFileSync(path.join(subagents, 'agent-a1.jsonl'), '');
+
+    const files = discoverClaudeCodeLogs(tmpDir).filter(f => f.includes('project-c'));
+
+    assert.deepEqual(files, [path.join(subagents, 'agent-a1.jsonl')]);
+  });
+
   test('returns empty array for nonexistent directory', () => {
     const files = discoverClaudeCodeLogs('/nonexistent/path/that/does/not/exist');
     assert.deepEqual(files, []);

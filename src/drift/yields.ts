@@ -8,7 +8,9 @@ export const YIELD_HIT_KIND_PREFIX = 'yield_hit/';
 /**
  * How a yield is counted. `field`: records of a kind that carry what a parser
  * takes from them, counted while a source is tallied. `presence`: sources that
- * hold at least one record of a kind. `typed`: records that name a type.
+ * hold at least one record of a kind, out of every source or, for a yield the
+ * tally counts itself, out of the sources expected to hold it. `typed`:
+ * records that name a type.
  */
 export type YieldBasis = 'field' | 'presence' | 'typed';
 
@@ -18,7 +20,7 @@ export interface YieldDefinition {
   basis: YieldBasis;
   /** What is counted, worded to follow "share of": "assistant turns that carry token usage". */
   label: string;
-  /** For `presence`, the record kind a source should hold. */
+  /** For `presence` out of every source, the record kind a source should hold. Unset when the tally counts the yield. */
   recordKind?: string;
 }
 
@@ -46,6 +48,9 @@ const field = (harness: HarnessId, id: string, label: string): YieldDefinition =
 const presence = (harness: HarnessId, recordKind: string, label: string): YieldDefinition => ({
   id: `presence.${recordKind}`, harness, basis: 'presence', label, recordKind,
 });
+const answered = (harness: HarnessId, recordKind: string, label: string): YieldDefinition => ({
+  id: `presence.${recordKind}`, harness, basis: 'presence', label,
+});
 const typed = (harness: HarnessId): YieldDefinition => ({ id: 'typed', harness, basis: 'typed', label: 'lines that name a record type' });
 
 export const YIELDS: readonly YieldDefinition[] = [
@@ -66,8 +71,8 @@ export const YIELDS: readonly YieldDefinition[] = [
   field('codex', 'record.timestamp', 'records with a usable time'),
   field('codex', 'session_meta.cwd', 'session headers that name their working directory'),
   presence('codex', 'session_meta', 'rollouts with a session header'),
-  presence('codex', 'event_msg/token_count', 'rollouts with a token count'),
-  presence('codex', 'turn_context', 'rollouts with a turn context'),
+  answered('codex', 'event_msg/token_count', 'rollouts the model answered in that hold a token count'),
+  answered('codex', 'turn_context', 'rollouts the model answered in that hold a turn context'),
   typed('codex'),
   field('antigravity', 'transcript.created_at', 'transcript entries with a usable time'),
   field('antigravity', 'planner.model', 'planner responses that name their model'),

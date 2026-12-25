@@ -281,3 +281,28 @@ test('insertEvent dispatches onEventIngested through the harness registry while 
     undefined,
   );
 });
+
+test('the Claude watcher reports a changed transcript and not the workflow run journal beside it', async () => {
+  const root = path.join(tempDir, 'claude-watch');
+  const subagents = path.join(root, 'projects', 'p', 'session-a', 'subagents');
+  const journal = path.join(subagents, 'workflows', 'wf_1', 'journal.jsonl');
+  const transcript = path.join(subagents, 'agent-a1.jsonl');
+  fs.mkdirSync(path.dirname(journal), { recursive: true });
+  const changed: string[] = [];
+  const claude = getHarnessAdapter('claude');
+  assert.ok(claude);
+  const handle = claude.createWatchers({ rootDir: root, excludePatterns: [], onFileChange: filePath => { changed.push(filePath); }, isActive: () => true });
+
+  try {
+    await handle.waitForReady(new AbortController().signal);
+    fs.writeFileSync(journal, '{"type":"launched"}\n');
+    fs.writeFileSync(transcript, '{"type":"user"}\n');
+    const deadline = Date.now() + 8000;
+    while (!changed.includes(transcript) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    await new Promise(resolve => setTimeout(resolve, 600));
+
+    assert.deepEqual([...new Set(changed)], [transcript]);
+  } finally {
+    await handle.close();
+  }
+});

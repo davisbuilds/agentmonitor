@@ -34,6 +34,8 @@ export interface ObservationRow {
   lastAt: string | null;
 }
 
+type SourceYieldNote = 'expected' | 'found' | 'exempt';
+
 interface Row extends ObservationRow {
   /** Whether the row holds records seen before any line in the source gave a time. */
   untimed: boolean;
@@ -68,6 +70,7 @@ export class SourceTally {
   private at: string | null = null;
   private recordCount = 0;
   private readonly openYields = new Map<string, { id: string; version: string; countUnclosed: boolean }>();
+  private readonly sourceYields = new Map<string, Set<SourceYieldNote>>();
   private firstVersion: string | null = null;
 
   /** Records and untyped lines added so far; field kinds are not records. */
@@ -132,12 +135,29 @@ export class SourceTally {
     this.openYields.delete(`${id}\n${key}`);
   }
 
-  /** The source's rows. Ends the source: a yield still open is settled as its `countUnclosed` says. */
+  /**
+   * Note what one record says about a yield counted once for the whole source:
+   * that the source should hold it, that it does, or that this source is not one to judge.
+   */
+  noteSourceYield(id: string, note: SourceYieldNote): void {
+    const notes = this.sourceYields.get(id);
+    if (notes) notes.add(note);
+    else this.sourceYields.set(id, new Set([note]));
+  }
+
+  /**
+   * The source's rows. Ends the source: a yield still open is settled as its
+   * `countUnclosed` says, and each source yield is counted at the source's first version.
+   */
   rows(): ObservationRow[] {
     for (const open of this.openYields.values()) {
       if (open.countUnclosed) this.countYield(open.id, false, open.version);
     }
     this.openYields.clear();
+    for (const [id, notes] of this.sourceYields) {
+      if (notes.has('expected') && !notes.has('exempt')) this.countYield(id, notes.has('found'), this.firstVersion ?? this.version);
+    }
+    this.sourceYields.clear();
     return [...this.table.values()].map(row => ({
       harnessVersion: row.harnessVersion === PENDING_VERSION ? UNATTRIBUTED_VERSION : row.harnessVersion,
       kind: row.kind,
@@ -264,6 +284,28 @@ function addClaudeYields(tally: SourceTally, line: unknown): void {
   }
 }
 
+const CODEX_TOKEN_COUNT_PRESENCE = 'presence.event_msg/token_count';
+const CODEX_TURN_CONTEXT_PRESENCE = 'presence.turn_context';
+const CODEX_ANSWERED_YIELDS = [CODEX_TOKEN_COUNT_PRESENCE, CODEX_TURN_CONTEXT_PRESENCE];
+
+function isCodexModelOutput(payload: unknown): boolean {
+  const payloadType = field(payload, 'type');
+  return field(payload, 'role') === 'assistant' || payloadType === 'reasoning' || (typeof payloadType === 'string' && payloadType.endsWith('_call'));
+}
+
+// WHY: Codex writes a rollout for conversations that run no turn of their own: a stub for each
+// guardian thread, and a review whose turns run in a thread that keeps no rollout. Their share
+// follows how Codex is used, so only a rollout the model answered in is expected to hold a turn's records.
+function noteCodexAnswered(tally: SourceTally, type: string, payload: unknown): void {
+  const payloadType = field(payload, 'type');
+  if (type === 'turn_context') tally.noteSourceYield(CODEX_TURN_CONTEXT_PRESENCE, 'found');
+  if (type === 'event_msg' && payloadType === 'token_count') tally.noteSourceYield(CODEX_TOKEN_COUNT_PRESENCE, 'found');
+  const note = type === 'response_item' && isCodexModelOutput(payload)
+    ? 'expected'
+    : type === 'event_msg' && payloadType === 'item_completed' && field(field(payload, 'item'), 'type') === 'EnteredReviewMode' ? 'exempt' : null;
+  if (note) for (const id of CODEX_ANSWERED_YIELDS) tally.noteSourceYield(id, note);
+}
+
 function addCodexYields(tally: SourceTally, line: unknown): void {
   const type = field(line, 'type');
   if (typeof type !== 'string') return;
@@ -275,6 +317,7 @@ function addCodexYields(tally: SourceTally, line: unknown): void {
   if (type === 'event_msg' && payloadType === 'token_count') {
     tally.addYield('token_count.usage', isCount(field(field(field(payload, 'info'), 'total_token_usage'), 'input_tokens')));
   }
+  noteCodexAnswered(tally, type, payload);
   const callId = field(payload, 'call_id');
   if (type !== 'response_item' || typeof callId !== 'string' || !callId) return;
   if (payloadType === 'function_call' || payloadType === 'custom_tool_call') {

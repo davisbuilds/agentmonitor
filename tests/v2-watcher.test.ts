@@ -377,6 +377,17 @@ describe('discoverSessionFiles', () => {
     const files = discoverSessionFiles(parentDir, { excludePatterns: ['vercel-plugin'] });
     assert.ok(!files.some(f => f.endsWith(path.join('vercel-plugin', 'skill-injections.jsonl'))));
   });
+
+  test('leaves out a workflow run journal and keeps the subagent transcript beside it', () => {
+    const subagents = path.join(watchDir, 'p', 'discover-004', 'subagents');
+    fs.mkdirSync(path.join(subagents, 'workflows', 'wf_1'), { recursive: true });
+    fs.writeFileSync(path.join(subagents, 'workflows', 'wf_1', 'journal.jsonl'), '{"type":"launched"}\n');
+    fs.writeFileSync(path.join(subagents, 'agent-a1.jsonl'), makeSession('discover-004-agent'));
+
+    const files = discoverSessionFiles(path.join(tempDir, 'watch')).filter(f => f.includes('discover-004'));
+
+    assert.deepEqual(files, [path.join(subagents, 'agent-a1.jsonl')]);
+  });
 });
 
 describe('syncAllFiles', () => {

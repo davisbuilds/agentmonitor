@@ -178,8 +178,8 @@ function judgeYield(
   countOf: (version: string, kind: string) => KindCount,
 ): HarnessYield {
   const pointAt = (version: VersionRow): YieldPoint => {
-    if (definition.basis === 'presence') {
-      return { version: version.version, opportunities: version.sources, hits: countOf(version.version, definition.recordKind ?? '')?.sources ?? 0 };
+    if (definition.recordKind !== undefined) {
+      return { version: version.version, opportunities: version.sources, hits: countOf(version.version, definition.recordKind)?.sources ?? 0 };
     }
     if (definition.basis === 'typed') {
       return { version: version.version, opportunities: version.records, hits: version.records - (countOf(version.version, UNTYPED_KIND)?.records ?? 0) };

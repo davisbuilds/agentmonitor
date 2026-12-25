@@ -8,7 +8,7 @@ import { resolveAntigravityDirs } from '../history-roots.js';
 import { resolveWinningAntigravityDbForSession } from '../import/antigravity/roots.js';
 import { LIVE_SQLITE_READ_OPTIONS } from '../import/antigravity/sqlite.js';
 import { resolveAntigravityTranscriptPath } from '../parser/antigravity-transcript.js';
-import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
+import { discoverCodexRolloutFilesRecursive, discoverClaudeTranscriptFiles } from '../util/file-discovery.js';
 import { shouldExcludePath } from '../util/path-excludes.js';
 import { transcriptBaseName } from '../util/transcript-file.js';
 import { readToolTiming } from './tool-timing.js';
@@ -81,7 +81,7 @@ function sessionFiles(session: NonNullable<ReturnType<typeof getToolTimingSessio
   if (session.agent === 'claude') {
     if (session.file_path && fs.existsSync(session.file_path)) return { selection: 'monitor_index' as const, files: [session.file_path] };
     try {
-      const files = discoverJsonlFilesRecursive(path.join(config.claudeDir, 'projects'), { excludePatterns: config.sync.excludePatterns })
+      const files = discoverClaudeTranscriptFiles(path.join(config.claudeDir, 'projects'), { excludePatterns: config.sync.excludePatterns })
         .filter(file => transcriptBaseName(file) === session.session_id);
       return { selection: 'filename' as const, files };
     } catch {

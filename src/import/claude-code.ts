@@ -3,7 +3,7 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import type { NormalizedIngestEvent, EventType } from '../contracts/event-contract.js';
-import { discoverJsonlFilesRecursive } from '../util/file-discovery.js';
+import { discoverClaudeTranscriptFiles } from '../util/file-discovery.js';
 import {
   decodeClaudeChildAgent,
   decodeClaudeSessionMode,
@@ -73,7 +73,7 @@ export function discoverClaudeCodeLogs(
 ): string[] {
   const claudeDir = baseDir ?? path.join(os.homedir(), '.claude');
   const projectsDir = path.join(claudeDir, 'projects');
-  return discoverJsonlFilesRecursive(projectsDir, { excludePatterns: options.excludePatterns });
+  return discoverClaudeTranscriptFiles(projectsDir, { excludePatterns: options.excludePatterns });
 }
 
 /**

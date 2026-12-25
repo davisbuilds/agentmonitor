@@ -41,8 +41,20 @@ function discoverFilesRecursive(
   return files.sort();
 }
 
-export function discoverJsonlFilesRecursive(rootDir: string, options: DiscoveryOptions = {}): string[] {
-  return discoverFilesRecursive(rootDir, entry => entry.isFile() && entry.name.endsWith('.jsonl'), options);
+const WORKFLOW_JOURNAL = /[\\/]subagents[\\/]workflows[\\/](?:.*[\\/])?journal\.jsonl$/;
+
+/**
+ * Whether a file under Claude Code's projects directory is a conversation
+ * transcript. A workflow run's journal sits beside its subagents' transcripts
+ * and records the run, not a conversation.
+ */
+export function isClaudeTranscriptFile(filePath: string): boolean {
+  return filePath.endsWith('.jsonl') && !WORKFLOW_JOURNAL.test(filePath);
+}
+
+/** Every transcript under Claude Code's projects directory. */
+export function discoverClaudeTranscriptFiles(projectsDir: string, options: DiscoveryOptions = {}): string[] {
+  return discoverFilesRecursive(projectsDir, (entry, fullPath) => entry.isFile() && isClaudeTranscriptFile(fullPath), options);
 }
 
 /**
