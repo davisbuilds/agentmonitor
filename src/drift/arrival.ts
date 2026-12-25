@@ -78,6 +78,7 @@ export function hiddenBySyncExcludes(options: HarnessDiscoveryOptions): HiddenTr
 interface Candidate {
   id: string;
   first_at: string;
+  last_at: string;
   has_transcript: number;
 }
 
@@ -85,8 +86,26 @@ function sqlTimeToIso(value: string): string {
   return new Date(`${value.replace(' ', 'T')}Z`).toISOString();
 }
 
+/** A live session with no transcript in the store. */
+export interface MissingTranscriptSession {
+  session_id: string;
+  began_at: string;
+  last_event_at: string;
+}
+
 /** One entry per harness that reports live sessions; Antigravity reports none and has no entry. */
 export function readArrivals(db: Database, options: ArrivalOptions = {}): HarnessArrival[] {
+  return judgeArrivals(db, options).map(entry => entry.arrival);
+}
+
+/** The judged sessions of one harness and live source that have no transcript, newest first. */
+export function readMissingTranscriptSessions(
+  db: Database, harness: HarnessId, liveSource: LiveSource, options: ArrivalOptions = {},
+): MissingTranscriptSession[] {
+  return judgeArrivals(db, options).find(entry => entry.arrival.harness === harness && entry.arrival.live_source === liveSource)?.missing ?? [];
+}
+
+function judgeArrivals(db: Database, options: ArrivalOptions): Array<{ arrival: HarnessArrival; missing: MissingTranscriptSession[] }> {
   const nowMs = options.nowMs ?? Date.now();
   const hidden = options.hidden ?? hiddenBySyncExcludes({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config });
   // WHY: A session's first minutes have no transcript yet, and a session of a few events may never
@@ -104,7 +123,7 @@ export function readArrivals(db: Database, options: ArrivalOptions = {}): Harnes
     HAVING COUNT(*) >= ? AND last_at <= datetime(?)
     ORDER BY last_at DESC, session_id
   `);
-  return LIVE_SOURCES.flatMap(({ harness, source, judged: isJudged }): HarnessArrival[] => {
+  return LIVE_SOURCES.flatMap(({ harness, source, judged: isJudged }): Array<{ arrival: HarnessArrival; missing: MissingTranscriptSession[] }> => {
     const adapter = getHarnessAdapter(harness);
     if (!adapter) return [];
     const found = candidates.all(
@@ -116,7 +135,9 @@ export function readArrivals(db: Database, options: ArrivalOptions = {}): Harnes
     const judged = found.filter(session => !skipped.has(session.id)).slice(0, ARRIVAL_SESSIONS);
     const missing = judged.filter(session => !session.has_transcript);
     const withTranscript = judged.length - missing.length;
-    return [{
+    return [{ missing: missing.map(session => ({
+      session_id: session.id, began_at: sqlTimeToIso(session.first_at), last_event_at: sqlTimeToIso(session.last_at),
+    })), arrival: {
       harness,
       live_source: source,
       status: !isJudged ? 'not_judged'
@@ -124,6 +145,6 @@ export function readArrivals(db: Database, options: ArrivalOptions = {}): Harnes
       sessions: judged.length,
       with_transcript: withTranscript,
       missing_since_at: missing.length === 0 ? null : sqlTimeToIso(missing.map(session => session.first_at).sort()[0]),
-    }];
+    } }];
   });
 }

@@ -22,6 +22,8 @@ export interface YieldDefinition {
   label: string;
   /** For `presence` out of every source, the record kind a source should hold. Unset when the tally counts the yield. */
   recordKind?: string;
+  /** For `field`, where in the record the parser reads from. Only used to show a record's structure. */
+  path?: readonly string[];
 }
 
 export interface YieldRule {
@@ -42,9 +44,11 @@ export const YIELD_RULES: Record<YieldBasis, YieldRule> = {
 };
 
 /** A pool is compared with this many of the most recent pools that were not flagged. */
-const BASELINE_POOLS = 3;
+export const BASELINE_POOLS = 3;
 
-const field = (harness: HarnessId, id: string, label: string): YieldDefinition => ({ id, harness, basis: 'field', label });
+const field = (harness: HarnessId, id: string, label: string, path?: string): YieldDefinition => ({
+  id, harness, basis: 'field', label, ...(path ? { path: path.split('.') } : {}),
+});
 const presence = (harness: HarnessId, recordKind: string, label: string): YieldDefinition => ({
   id: `presence.${recordKind}`, harness, basis: 'presence', label, recordKind,
 });
@@ -54,28 +58,28 @@ const answered = (harness: HarnessId, recordKind: string, label: string): YieldD
 const typed = (harness: HarnessId): YieldDefinition => ({ id: 'typed', harness, basis: 'typed', label: 'lines that name a record type' });
 
 export const YIELDS: readonly YieldDefinition[] = [
-  field('claude', 'assistant.usage', 'assistant turns that carry token usage'),
-  field('claude', 'assistant.message_id', 'assistant turns that carry the message id billing is deduplicated by'),
-  field('claude', 'assistant.model', 'assistant turns that name their model'),
-  field('claude', 'cache_write.split', 'cache writes that say how long they are kept'),
+  field('claude', 'assistant.usage', 'assistant turns that carry token usage', 'message.usage.input_tokens'),
+  field('claude', 'assistant.message_id', 'assistant turns that carry the message id billing is deduplicated by', 'message.id'),
+  field('claude', 'assistant.model', 'assistant turns that name their model', 'message.model'),
+  field('claude', 'cache_write.split', 'cache writes that say how long they are kept', 'message.usage.cache_creation.ephemeral_5m_input_tokens'),
   field('claude', 'tool_use.result', 'tool calls with a result'),
-  field('claude', 'spawn.child', 'subagent spawns whose result names the child'),
-  field('claude', 'record.timestamp', 'conversation records with a usable time'),
-  field('claude', 'record.cwd', 'conversation records that name their working directory'),
+  field('claude', 'spawn.child', 'subagent spawns whose result names the child', 'toolUseResult.agentId'),
+  field('claude', 'record.timestamp', 'conversation records with a usable time', 'timestamp'),
+  field('claude', 'record.cwd', 'conversation records that name their working directory', 'cwd'),
   presence('claude', 'assistant', 'transcripts with an assistant turn'),
   typed('claude'),
-  field('codex', 'token_count.usage', 'token counts that carry totals'),
-  field('codex', 'turn_context.model', 'turn contexts that name their model'),
-  field('codex', 'tool_call.output', 'tool calls with an output'),
-  field('codex', 'spawn.child', 'subagent spawns whose output names the child'),
-  field('codex', 'record.timestamp', 'records with a usable time'),
-  field('codex', 'session_meta.cwd', 'session headers that name their working directory'),
+  field('codex', 'token_count.usage', 'token counts that carry totals', 'payload.info.total_token_usage.input_tokens'),
+  field('codex', 'turn_context.model', 'turn contexts that name their model', 'payload.model'),
+  field('codex', 'tool_call.output', 'tool calls with an output', 'payload.output'),
+  field('codex', 'spawn.child', 'subagent spawns whose output names the child', 'payload.output'),
+  field('codex', 'record.timestamp', 'records with a usable time', 'timestamp'),
+  field('codex', 'session_meta.cwd', 'session headers that name their working directory', 'payload.cwd'),
   presence('codex', 'session_meta', 'rollouts with a session header'),
   answered('codex', 'event_msg/token_count', 'rollouts the model answered in that hold a token count'),
   answered('codex', 'turn_context', 'rollouts the model answered in that hold a turn context'),
   typed('codex'),
-  field('antigravity', 'transcript.created_at', 'transcript entries with a usable time'),
-  field('antigravity', 'planner.model', 'planner responses that name their model'),
+  field('antigravity', 'transcript.created_at', 'transcript entries with a usable time', 'created_at'),
+  field('antigravity', 'planner.model', 'planner responses that name their model', 'model'),
   typed('antigravity'),
 ];
 
@@ -155,6 +159,11 @@ export function compareHarnessVersions(a: string, b: string): number {
 
 const RATE_TOLERANCE = 1e-9;
 
+/** Whether a rate is below a baseline by more than a rule's margin. */
+export function fallsShort(rate: number, baseline: number, rule: YieldRule): boolean {
+  return baseline - rate > rule.margin + RATE_TOLERANCE;
+}
+
 interface Counts { opportunities: number; hits: number }
 
 function pooled(points: readonly YieldPoint[], rule: YieldRule, accepted: boolean): { pools: YieldPool[]; baseline: number | null; open: Counts | null } {
@@ -172,7 +181,7 @@ function pooled(points: readonly YieldPoint[], rule: YieldRule, accepted: boolea
     if (open.opportunities < rule.minOpportunities) continue;
     const baseline = baselineNow();
     const rate = open.hits / open.opportunities;
-    const dropped = baseline !== null && baseline - rate > rule.margin + RATE_TOLERANCE;
+    const dropped = baseline !== null && fallsShort(rate, baseline, rule);
     pools.push({
       from_version: open.from, to_version: open.to, opportunities: open.opportunities, rate, baseline_rate: baseline, dropped,
       accepted: accepted && pools.length === 0,
@@ -201,7 +210,7 @@ export function evaluateYield(points: readonly YieldPoint[], rule: YieldRule, ac
       const before = pooled(seen.slice(starts.at(-1) ?? 0, at), rule, false).baseline;
       const after = pooled(seen.slice(at), rule, false);
       const first = after.pools[0]?.rate ?? (after.open ? after.open.hits / after.open.opportunities : null);
-      const fell = before !== null && first !== null && before - first > rule.margin + RATE_TOLERANCE;
+      const fell = before !== null && first !== null && fallsShort(first, before, rule);
       if (fell) state = 'in_effect';
       else if (before !== null && after.pools.length > 0) state = 'no_fall';
       if (state === 'in_effect') starts.push(at);

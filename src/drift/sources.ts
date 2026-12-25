@@ -34,7 +34,7 @@ export interface DriftSource {
 }
 
 const MAX_TRANSCRIPT_BYTES = 1024 * 1024 * 1024;
-const STEP_PAGE_ROWS = 256;
+export const STEP_PAGE_ROWS = 256;
 const NEWLINE = 0x0a;
 
 interface FileStamp {
@@ -91,14 +91,18 @@ function jsonlSource(
   };
 }
 
-interface StepRow {
+export interface StepRow {
   position: number;
   step_type: number;
   step_payload: Buffer;
 }
 
+/**
+ * Up to a page of an Antigravity conversation store's steps after a position, oldest first.
+ * Throws when the store cannot be read.
+ */
 // WHY: A busy store fails at once and is read on the next sweep; the default retries sleep on the event loop.
-function readStepPage(dbPath: string, after: number): StepRow[] {
+export function readStepPage(dbPath: string, after: number): StepRow[] {
   const page = openReadOnlySqliteWithRetry(dbPath, conversation => {
     if (!conversation.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get()) return [];
     return conversation.prepare(`

@@ -6,6 +6,10 @@ import { decodeMessage, getVarint } from '../import/antigravity/proto.js';
 export interface RecordTypeCatalog {
   read: Readonly<Record<string, string>>;
   knownUnused: Readonly<Record<string, string>>;
+  /** The day the known-unused entries were last checked against real transcripts, as YYYY-MM-DD. */
+  reviewed: string;
+  /** Known-unused kinds checked on a later day than `reviewed`. Set one after looking at a kind `amon drift report` lists as grown. */
+  reviewedKinds?: Readonly<Record<string, string>>;
 }
 
 /** Claude Code transcripts, by the line's top-level `type`. */
@@ -49,6 +53,7 @@ export const CLAUDE_RECORD_TYPES: RecordTypeCatalog = {
     'data-flow-records': 'harness data-flow bookkeeping',
     'data-flow-incomplete': 'harness data-flow bookkeeping',
   },
+  reviewed: '2026-12-24',
 };
 
 /**
@@ -91,6 +96,7 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'response_item/compaction': 'encrypted compaction item; compactions come from compacted records',
     'response_item/configuration_update': 'mid-session reasoning effort change; effort is not recorded',
   },
+  reviewed: '2026-12-24',
 };
 
 export function claudeRecordKind(line: unknown): string | null {
@@ -255,7 +261,7 @@ function buildAntigravityRecordTypes(): RecordTypeCatalog {
     knownUnused[`sqlite/step_type:${type}`] = reason;
   }
 
-  return { read, knownUnused };
+  return { read, knownUnused, reviewed: '2026-12-24' };
 }
 
 /**

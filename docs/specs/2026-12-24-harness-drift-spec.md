@@ -367,12 +367,13 @@ that evidence, with every disposition made in the repository.
   when its share of the harness's records after that date is at least three
   times its share between its own first appearance and that date, with a
   minimum number of its records on both sides and of sources after; without
-  those it has no baseline and is not judged. Counts are stored per source, version and kind
-  with the time of the first such record, and a count is placed by that
-  time: a count that includes history Codex copied into a new rollout is placed
-  at the copied time, and counts with no time are left out. Field kinds are left out. Entries not
-  checked for six months are counted in the report, not listed as due. The
-  numbers are set from the stores, as for D2.
+  those it has no baseline and is not judged. A source's counts for one
+  version are placed together, at the time of the earliest record among
+  them, so a session that runs across the review date is not split kind from
+  kind. A rollout that begins with history Codex copied into it is placed at
+  the copied time, and counts with no time are left out. Field kinds are
+  left out. Entries not checked for six months are counted in the report,
+  not listed as due. The numbers are set from the stores, as for D2.
 - D6 adds no finding to the header notice and no dismissal to the app.
 
 Verified when, on a fixture store: an unknown kind's explanation names its

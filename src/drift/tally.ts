@@ -69,7 +69,13 @@ export class SourceTally {
   private versionFixed = false;
   private at: string | null = null;
   private recordCount = 0;
-  private readonly openYields = new Map<string, { id: string; version: string; countUnclosed: boolean }>();
+  private readonly openYields = new Map<string, { id: string; version: string; countUnclosed: boolean; record: number }>();
+  /**
+   * Called as a yield is counted on a record, with that record's position in
+   * the source from 1: the record itself, the later one that decided it, or
+   * the one left waiting when the source ended. Not called for a yield counted once for the whole source.
+   */
+  onYield: ((id: string, hit: boolean, record: number) => void) | null = null;
   private readonly sourceYields = new Map<string, Set<SourceYieldNote>>();
   private firstVersion: string | null = null;
 
@@ -102,6 +108,7 @@ export class SourceTally {
   /** Count one record a yield could have been read from, at that record's version, and whether it was. */
   addYield(id: string, hit: boolean): void {
     this.countYield(id, hit, this.version);
+    this.onYield?.(id, hit, this.recordCount);
   }
 
   /**
@@ -118,7 +125,7 @@ export class SourceTally {
         break;
       }
     }
-    this.openYields.set(openKey, { id, version: this.version, countUnclosed });
+    this.openYields.set(openKey, { id, version: this.version, countUnclosed, record: this.recordCount });
   }
 
   /** Decide an open yield, counted at the version of the record that opened it. No-op when not open. */
@@ -128,6 +135,7 @@ export class SourceTally {
     if (!open) return;
     this.openYields.delete(openKey);
     this.countYield(id, hit, open.version);
+    this.onYield?.(id, hit, this.recordCount);
   }
 
   /** Forget an open yield without counting it. */
@@ -151,7 +159,9 @@ export class SourceTally {
    */
   rows(): ObservationRow[] {
     for (const open of this.openYields.values()) {
-      if (open.countUnclosed) this.countYield(open.id, false, open.version);
+      if (!open.countUnclosed) continue;
+      this.countYield(open.id, false, open.version);
+      this.onYield?.(open.id, false, open.record);
     }
     this.openYields.clear();
     for (const [id, notes] of this.sourceYields) {

@@ -30,7 +30,8 @@ export interface SourceStamp {
 
 export type HarnessCatalogs = Record<HarnessId, RecordTypeCatalog>;
 
-const CATALOGS: HarnessCatalogs = {
+/** The record catalogs a report classifies against unless given others. */
+export const HARNESS_CATALOGS: HarnessCatalogs = {
   claude: CLAUDE_RECORD_TYPES,
   codex: CODEX_RECORD_TYPES,
   antigravity: ANTIGRAVITY_RECORD_TYPES,
@@ -238,7 +239,7 @@ function judgeYield(
 /** What the stored observations say about each harness, classified against the current catalogs. */
 export function readHarnessDrift(
   db: Database,
-  catalogs: HarnessCatalogs = CATALOGS,
+  catalogs: HarnessCatalogs = HARNESS_CATALOGS,
   arrival: ArrivalOptions = {},
   accepted: readonly AcceptedDrop[] = ACCEPTED_DROPS,
 ): HarnessDriftReport {
