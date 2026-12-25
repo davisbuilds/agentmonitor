@@ -35,15 +35,31 @@ export interface Stats {
   harness_drift?: HarnessDriftSummary;
 }
 
-export interface HarnessDriftFinding {
+interface HarnessDriftFindingBase {
   harness: string;
-  signal: 'unknown_record_kind';
-  record_kind: string;
   first_seen_version: string | null;
   first_seen_at: string | null;
+}
+
+/** A record kind no parser knows. */
+export interface UnknownKindFinding extends HarnessDriftFindingBase {
+  signal: 'unknown_record_kind';
+  record_kind: string;
   records: number;
   sources: number;
 }
+
+/** Records the parsers read carry something less often than they did, as shares from 0 to 1. */
+export interface YieldDropFinding extends HarnessDriftFindingBase {
+  signal: 'yield_drop';
+  yield: string;
+  label: string;
+  rate: number;
+  baseline_rate: number;
+  opportunities: number;
+}
+
+export type HarnessDriftFinding = UnknownKindFinding | YieldDropFinding;
 
 export interface HarnessDriftSummary {
   collected: boolean;

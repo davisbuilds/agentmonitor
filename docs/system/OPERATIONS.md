@@ -762,6 +762,21 @@ as read, with the parser change that reads it, or as known unused with a note
 saying what it holds. The catalog loads from the build, so the notice clears
 after a rebuild and `amon service restart`.
 
+### A record the parsers read changes shape
+
+The notice can also say a share fell, for example "Fewer assistant turns that
+carry token usage: 0%, was 100%", with the version the fall began. The record
+kind is still arriving, but something the parsers take from it is not, so
+views built on it are wrong from that version on. `GET /api/v2/harness-drift`
+lists every share under `yields`, with its recent rate by version.
+
+Compare a transcript from that version with the parser. When the parser is
+changed to read the new shape, change the matching check in
+`src/drift/tally.ts` to accept it too and raise `TALLY_VERSION` in
+`src/drift/sweep.ts`, so every transcript is counted again. The finding
+closes when the share is back within its margin. Shares and margins are
+defined in `src/drift/yields.ts`.
+
 Check the current state at any time; this is read-only and safe while the server
 runs (from a checkout, `pnpm --silent verify probe reclaim --json` also projects
 what a compaction would free, without stopping anything; see
@@ -1518,7 +1533,8 @@ detail, nested subagent lineage, search, Usage, and Live/Monitor views, then
 commits a live WAL-only step and generation update and observes both the Live
 browser stream (without reload) and updated Usage totals.
 Harness-drift verification plants a known record with a new key, then a record
-kind no parser knows, in one transcript per harness. It runs the compiled
+kind no parser knows, in one transcript per harness, then a Claude Code
+version whose assistant turns carry no token usage. It runs the compiled
 tally after each and checks `/api/health`, `/api/v2/harness-drift` and the
 header notice in the open page. The host starts the tally and the stats
 message itself, so the server's own schedule for them is not covered.

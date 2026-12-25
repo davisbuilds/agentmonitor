@@ -289,10 +289,27 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
           }).toPass({ timeout: 12_000 });
         });
       }
+      await check('claude-yield-drop', async () => {
+        observations.yield = await control(session!, 'drift', { step: 'yield' });
+        const current = await summary('yield-api') as unknown as { total: number; findings: Array<Record<string, unknown>> };
+        assert.equal(current.total, planted.length + 1, 'The lossy version adds exactly one finding');
+        const { first_seen_at: _since, ...finding } = current.findings.find(entry => entry.signal === 'yield_drop') ?? {};
+        assert.deepEqual(finding, {
+          harness: 'claude', signal: 'yield_drop', yield: 'assistant.usage', label: 'assistant turns that carry token usage',
+          first_seen_version: '9.9.2', rate: 0, baseline_rate: 1, opportunities: 60,
+        });
+        await expect(async () => {
+          await control(session!, 'drift', { step: 'broadcast' });
+          await expect(notice).toHaveText(`${planted.length + 1} harness changes`, { timeout: 1_000 });
+        }).toPass({ timeout: 12_000 });
+      });
       await check('notice-details', async () => {
         await notice.click();
         const rows = page!.getByRole('dialog', { name: 'Harness changes' }).getByTestId('harness-drift-finding');
-        await expect(rows).toHaveCount(planted.length);
+        await expect(rows).toHaveCount(planted.length + 1);
+        const drop = rows.filter({ hasText: 'Fewer assistant turns that carry token usage' });
+        await expect(drop).toContainText('0%, was 100%');
+        await expect(drop).toContainText('Claude Code 9.9.2');
         for (const plant of planted) {
           const row = rows.filter({ hasText: plant.kind });
           await expect(row).toContainText(plant.label);

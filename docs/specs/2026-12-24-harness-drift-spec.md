@@ -181,6 +181,24 @@ that were not themselves flagged, by more than a stated margin. Consecutive
 versions with too few records are pooled until there are enough; a pool that
 is still too small reports insufficient data.
 
+The numbers were set from one host's transcripts, about six months and more
+than sixty versions of each of Claude Code and Codex. Field yields and the
+typed share stayed between 97% and 100% in every version; presence yields
+ranged from 74% to 100%. So a pool holds at least 50 opportunities (20
+transcripts for a presence yield), is compared with the last three pools that
+were not flagged, and is flagged when it is more than 10 points below them
+(50 for presence). On that history no yield is flagged. A fall smaller than
+the margin is not detected.
+
+Versions are ordered by their numbers, not by first-seen time: Codex copies
+older records into a rollout written by a newer version.
+
+D2 lands in parts. Field, presence and typed yields with their findings come
+first. The arrival signal follows on its own. Antigravity yields are counted
+and reported but not compared, because its records name no version (see Open
+Questions); the creation-time incident is therefore reproduced on a harness
+that does.
+
 Verified when a fixture in which the second version omits a field is flagged
 at that version and stays flagged over later versions that also omit it; the
 same fixture with only new, unread keys added is not flagged, for each
@@ -301,14 +319,19 @@ unverified; the first step is to establish it.
 ## Open Questions
 
 - **Antigravity version source.** Whether the status line's reported version,
-  joined by time, is accurate enough to attribute conversation rows. Blocks
-  per-version yields for Antigravity in D2, not D1.
-- **Yield margins and pool size (D2), and the coverage band (D3).** Set from
-  the per-version spread measured on a real store once D1 has history.
+  joined by time, is accurate enough to attribute conversation rows. Until it
+  is settled, Antigravity yields have a rate and no comparison, so a loss
+  there raises no finding.
+- **The coverage band (D3).** Set from the per-version spread measured on a
+  real store. D2's margins and pool sizes were set the same way and are
+  stated under D2.
 - **Dismissing a finding.** Unknown-kind findings clear when the kind is
-  catalogued, as the unpriced notice clears when a rate is added. A loss
-  signal that is a false positive has no such exit. Whether findings need a
-  stored dismissal is decided when D2's first findings are seen.
+  catalogued, as the unpriced notice clears when a rate is added. A yield
+  finding clears when the share recovers: upstream restores the field, or the
+  parser and its check are changed to read the new shape and the transcripts
+  are counted again. A harness that drops a field for good, with nothing to
+  read instead, has no such exit. None has been seen; whether findings need a
+  stored dismissal is decided when one is.
 - **Who schedules triage (D6).** This repository provides the report. Whether
   a weekly task consumes it, and where that task lives, is the maintainer's
   decision.
@@ -322,6 +345,9 @@ D0, then D1, then the D5 notice for unknown kinds, then D2 and D3, then D4,
 D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
 
-Done: D0, D1, and D5 for unknown record kinds. D5's scenario runs the tally
-from the fixture host, so D1's schedule is covered by its own tests only.
-Each later signal adds its finding to the same summary.
+Done: D0, D1, D5 for unknown record kinds, and D2's field, presence and typed
+yields for Claude Code and Codex. D5's scenario runs the tally from the
+fixture host, so D1's schedule is covered by its own tests only. Each later
+signal adds its finding to the same summary.
+
+Left in D2: the arrival signal, and comparing Antigravity yields.

@@ -1,10 +1,22 @@
 <script lang="ts">
   import { getHarnessDrift } from '../../stores/monitor.svelte';
+  import type { HarnessDriftFinding } from '../../api/client';
   import { agentName, formatDateOnly, formatNumber } from '../../format';
   import { Popover } from '../ui';
 
   const drift = $derived(getHarnessDrift());
   const unlisted = $derived(drift.total - drift.findings.length);
+  const hasUnknownKind = $derived(drift.findings.some(finding => finding.signal === 'unknown_record_kind'));
+  const hasYieldDrop = $derived(drift.findings.some(finding => finding.signal === 'yield_drop'));
+
+  const percent = (share: number) => `${Math.round(share * 100)}%`;
+  const findingKey = (finding: HarnessDriftFinding) => (
+    `${finding.harness}/${finding.signal}/${finding.signal === 'yield_drop' ? finding.yield : finding.record_kind}`
+  );
+  const since = (finding: HarnessDriftFinding) => (
+    `${agentName(finding.harness)}${finding.first_seen_version ? ` ${finding.first_seen_version}` : ''}`
+    + (finding.first_seen_at ? `, first seen ${formatDateOnly(finding.first_seen_at.slice(0, 10))}` : '')
+  );
 </script>
 
 {#if drift.total > 0}
@@ -24,30 +36,44 @@
     {/snippet}
     <div class="space-y-2 text-meta">
       <p class="text-text">
-        Transcripts hold record kinds no parser knows. They are skipped, so whatever they carry is
-        missing from every view.
+        A harness changed what it writes to its transcripts. Until the parsers catch up, what these
+        records carry is missing from every view.
       </p>
       <ul class="space-y-1.5">
-        {#each drift.findings as finding (`${finding.harness}/${finding.record_kind}`)}
+        {#each drift.findings as finding (findingKey(finding))}
           <li data-testid="harness-drift-finding">
-            <div class="flex justify-between gap-3">
-              <span class="font-mono text-text break-all">{finding.record_kind}</span>
-              <span class="shrink-0 text-text-muted">{formatNumber(finding.records)} record{finding.records === 1 ? '' : 's'}</span>
-            </div>
-            <div class="text-text-muted">
-              {agentName(finding.harness)}{finding.first_seen_version ? ` ${finding.first_seen_version}` : ''}{finding.first_seen_at ? `, first seen ${formatDateOnly(finding.first_seen_at.slice(0, 10))}` : ''}
-            </div>
+            {#if finding.signal === 'yield_drop'}
+              <div class="flex justify-between gap-3">
+                <span class="text-text">Fewer {finding.label}</span>
+                <span class="shrink-0 text-text-muted">{percent(finding.rate)}, was {percent(finding.baseline_rate)}</span>
+              </div>
+            {:else}
+              <div class="flex justify-between gap-3">
+                <span class="font-mono text-text break-all">{finding.record_kind}</span>
+                <span class="shrink-0 text-text-muted">{formatNumber(finding.records)} record{finding.records === 1 ? '' : 's'}</span>
+              </div>
+            {/if}
+            <div class="text-text-muted">{since(finding)}</div>
           </li>
         {/each}
       </ul>
       {#if unlisted > 0}
         <p class="text-text-muted">and {formatNumber(unlisted)} more.</p>
       {/if}
-      <p class="text-text-muted">
-        Check what each kind holds, then list it in
-        <code class="font-mono">src/parser/record-types.ts</code> as read or known unused. The notice
-        clears once <code class="font-mono">amon serve</code> restarts on that build.
-      </p>
+      {#if hasUnknownKind}
+        <p class="text-text-muted">
+          A new record kind is skipped. Check what it holds, then list it in
+          <code class="font-mono">src/parser/record-types.ts</code> as read or known unused. It
+          clears once <code class="font-mono">amon serve</code> restarts on that build.
+        </p>
+      {/if}
+      {#if hasYieldDrop}
+        <p class="text-text-muted">
+          A falling share means records the parsers read have changed shape. Compare a recent
+          transcript with what the parser takes; the shares are defined in
+          <code class="font-mono">src/drift/yields.ts</code>. It clears when the share recovers.
+        </p>
+      {/if}
     </div>
   </Popover>
 {/if}
