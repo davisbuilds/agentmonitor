@@ -39,7 +39,6 @@ const ARRIVAL_MIN_LIVE_EVENTS = 5;
 const ARRIVAL_QUIET_MS = 60 * 60_000;
 const ARRIVAL_WINDOW_MS = 14 * 24 * 60 * 60_000;
 
-const CANDIDATE_SESSIONS = ARRIVAL_SESSIONS * 4;
 // WHY: Codex reports every conversation over OTEL, including one-shot runs and its own review
 // conversations, and keeps no rollout for those. On one host that was 44% of recent sessions while
 // every session Codex kept a thread for had its rollout, so a missing transcript says nothing there.
@@ -48,16 +47,31 @@ const LIVE_SOURCES: ReadonlyArray<{ harness: HarnessId; source: LiveSource; judg
   { harness: 'codex', source: 'otel', judged: false },
 ];
 
-/** Sessions whose transcript exists on disk but matches the sync exclude patterns. */
+let discoveryFailure = '';
+
+/**
+ * Sessions whose transcript exists on disk but matches the sync exclude patterns. When the
+ * skipped transcripts cannot be listed, every session asked about is returned, so none is judged.
+ */
 export function hiddenBySyncExcludes(options: HarnessDiscoveryOptions): HiddenTranscripts {
   return (harness, sessionIds) => {
     const adapter = getHarnessAdapter(harness);
     if (!adapter || !options.excludePatterns?.length || sessionIds.length === 0) return new Set();
-    const synced = new Set(adapter.discoverSessionFiles(options));
-    const skipped = adapter.discoverSessionFiles({ ...options, excludePatterns: [] })
-      .filter(file => !synced.has(file))
-      .map(file => path.basename(file));
-    return new Set(sessionIds.filter(id => skipped.some(name => name.includes(id))));
+    try {
+      const synced = new Set(adapter.discoverSessionFiles(options));
+      const skipped = adapter.discoverSessionFiles({ ...options, excludePatterns: [] })
+        .filter(file => !synced.has(file))
+        .map(file => path.basename(file));
+      return new Set(sessionIds.filter(id => skipped.some(name => name.includes(id))));
+    } catch (err) {
+      // WHY: This runs on the health and stats paths, and it reads directories sync was told to skip.
+      const failure = err instanceof Error ? err.message : String(err);
+      if (failure !== discoveryFailure) {
+        discoveryFailure = failure;
+        console.warn(`[drift] could not list the transcripts sync skips, so live sessions with no transcript are not judged: ${failure}`);
+      }
+      return new Set(sessionIds);
+    }
   };
 }
 
@@ -89,14 +103,13 @@ export function readArrivals(db: Database, options: ArrivalOptions = {}): Harnes
     GROUP BY session_id
     HAVING COUNT(*) >= ? AND last_at <= datetime(?)
     ORDER BY last_at DESC, session_id
-    LIMIT ?
   `);
   return LIVE_SOURCES.flatMap(({ harness, source, judged: isJudged }): HarnessArrival[] => {
     const adapter = getHarnessAdapter(harness);
     if (!adapter) return [];
     const found = candidates.all(
       adapter.eventAgentType, new Date(nowMs - ARRIVAL_WINDOW_MS).toISOString(), source,
-      ARRIVAL_MIN_LIVE_EVENTS, new Date(nowMs - ARRIVAL_QUIET_MS).toISOString(), CANDIDATE_SESSIONS,
+      ARRIVAL_MIN_LIVE_EVENTS, new Date(nowMs - ARRIVAL_QUIET_MS).toISOString(),
     ) as Candidate[];
     const without = found.filter(session => !session.has_transcript).map(session => session.id);
     const skipped = isJudged && without.length > 0 ? hidden(harness, without) : new Set<string>();

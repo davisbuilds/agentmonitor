@@ -795,7 +795,8 @@ location or file name changed, change the harness adapter's discovery to
 match; the watcher then imports the sessions it missed and the finding
 closes once half or more of the recent sessions have a transcript. A
 transcript that is on disk but matches `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS`
-is left out on purpose and is not counted. Sessions of fewer than five live
+is left out on purpose and is not counted; if the skipped directories cannot
+be read, the server logs that once and judges no session. Sessions of fewer than five live
 events are not counted either, since a session that never ran a turn writes
 no transcript. The rule is in `src/drift/arrival.ts`.
 

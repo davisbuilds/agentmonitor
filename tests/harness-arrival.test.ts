@@ -217,6 +217,15 @@ test('a session whose transcript sync was told to skip is not counted, and older
   assert.deepEqual(asked, [[...skipped].sort()]);
 });
 
+test('however many recent sessions sync skips, older ones in the window are still judged', () => {
+  for (let i = 0; i < 6; i++) live({ quietMs: 5 * DAY + i * HOUR, transcript: false });
+  const skipped = new Set(Array.from({ length: 45 }, (_, i) => live({ quietMs: 2 * HOUR + i * 10 * MINUTE, ranMs: 5 * MINUTE, transcript: false })));
+
+  const claude = of(read(harness => (harness === 'claude' ? skipped : new Set())), 'claude');
+
+  assert.deepEqual([claude.status, claude.sessions, claude.with_transcript], ['missing', 6, 0]);
+});
+
 test('nothing is asked about skipped transcripts while every session has one', () => {
   for (let i = 0; i < 6; i++) live();
   let asked = 0;
@@ -244,6 +253,24 @@ test('the sync exclude patterns hide a transcript that is on disk, and only that
   const hidden = arrival.hiddenBySyncExcludes({ ...roots, excludePatterns: ['-work-private-*', '2026/12/19'] });
   assert.deepEqual([...hidden('claude', ids)], [hiddenClaude]);
   assert.deepEqual([...hidden('codex', ids)], [hiddenCodex]);
+
+  const locked = path.join(claudeDir, 'projects', '-work-private-locked');
+  fs.mkdirSync(locked);
+  fs.chmodSync(locked, 0o000);
+  const warn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')); };
+  try {
+    assert.deepEqual([...hidden('claude', ids)], ids, 'when the skipped transcripts cannot be listed, no session is judged');
+    hidden('claude', ids);
+    assert.equal(warnings.length, 1, 'the failure is logged once, not on every read');
+    assert.match(warnings[0], /\[drift\].*-work-private-locked/);
+  } finally {
+    console.warn = warn;
+    fs.chmodSync(locked, 0o700);
+    fs.rmdirSync(locked);
+  }
+  assert.deepEqual([...hidden('claude', ids)], [hiddenClaude]);
 
   const none = arrival.hiddenBySyncExcludes({ ...roots, excludePatterns: [] });
   assert.deepEqual([...none('claude', ids), ...none('codex', ids)], []);
