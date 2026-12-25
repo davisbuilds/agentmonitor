@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, before, beforeEach } from 'node:test';
 import type { Database } from 'better-sqlite3';
+import type * as QueriesModule from '../src/db/queries.js';
 import type * as ArrivalModule from '../src/drift/arrival.js';
 import type * as FindingsModule from '../src/drift/findings.js';
 import type * as StoreModule from '../src/drift/store.js';
@@ -15,6 +16,7 @@ process.env.AGENTMONITOR_DB_PATH = dbPath;
 let db: Database;
 let closeDb: (() => void) | undefined;
 let arrival: typeof ArrivalModule;
+let queries: typeof QueriesModule;
 let findings: typeof FindingsModule;
 let store: typeof StoreModule;
 
@@ -37,19 +39,31 @@ interface Live {
 }
 
 let sessions = 0;
+/** A session reported through the real ingestion path, which also gives it a live-only session row. */
 function live(options: Live = {}): string {
   const { agentType = 'claude_code', source = 'hook', events = 6, quietMs = 2 * HOUR, ranMs = 30 * MINUTE, transcript = true, sqlTime = false } = options;
   const id = `00000000-0000-4000-8000-${String(sessions++).padStart(12, '0')}`;
   const end = NOW - quietMs;
-  const insert = db.prepare('INSERT INTO events (session_id, agent_type, event_type, source, created_at) VALUES (?, ?, ?, ?, ?)');
+  const backdate = db.prepare('UPDATE events SET created_at = ? WHERE id = ?');
   for (let i = 0; i < events; i++) {
     const at = iso(events === 1 ? end : end - ranMs + (ranMs * i) / (events - 1));
-    insert.run(id, agentType, 'tool_use', source, sqlTime ? at.slice(0, 19).replace('T', ' ') : at);
+    const row = queries.insertEvent({
+      session_id: id, agent_type: agentType, event_type: 'tool_use', tool_name: 'Bash', status: 'success',
+      tokens_in: 0, tokens_out: 0, metadata: null, source, client_timestamp: at,
+    });
+    assert.ok(row, 'the event was stored');
+    backdate.run(sqlTime ? at.slice(0, 19).replace('T', ' ') : at, row.id);
   }
-  if (transcript) {
-    db.prepare('INSERT INTO browsing_sessions (id, agent) VALUES (?, ?)').run(id, agentType === 'claude_code' ? 'claude' : agentType);
-  }
+  if (transcript) imported(id, agentType === 'claude_code' ? 'claude' : agentType);
   return id;
+}
+
+/** What the transcript importer leaves for a session: a row that names its file. */
+function imported(id: string, agent: string): void {
+  db.prepare(`
+    INSERT INTO browsing_sessions (id, agent, integration_mode, fidelity, file_path) VALUES (@id, @agent, @mode, 'full', @file)
+    ON CONFLICT(id) DO UPDATE SET integration_mode = excluded.integration_mode, fidelity = 'full', file_path = excluded.file_path
+  `).run({ id, agent, mode: `${agent}-jsonl`, file: `/transcripts/${id}.jsonl` });
 }
 
 function read(hidden: ArrivalModule.HiddenTranscripts = nothingHidden): ArrivalModule.HarnessArrival[] {
@@ -65,6 +79,7 @@ before(async () => {
   const connection = await import('../src/db/connection.js');
   closeDb = connection.closeDb;
   const { initSchema } = await import('../src/db/schema.js');
+  queries = await import('../src/db/queries.js');
   arrival = await import('../src/drift/arrival.js');
   findings = await import('../src/drift/findings.js');
   store = await import('../src/drift/store.js');
@@ -90,8 +105,36 @@ test('live sessions that each left a transcript read ok, per harness and live so
 
   assert.deepEqual(read(), [
     { harness: 'claude', live_source: 'hook', status: 'ok', sessions: 6, with_transcript: 6, missing_since_at: null },
-    { harness: 'codex', live_source: 'otel', status: 'ok', sessions: 7, with_transcript: 7, missing_since_at: null },
+    { harness: 'codex', live_source: 'otel', status: 'not_judged', sessions: 7, with_transcript: 7, missing_since_at: null },
   ]);
+});
+
+test('the session row that live events create is not a transcript', () => {
+  const ids = Array.from({ length: 6 }, () => live({ transcript: false }));
+  const rows = db.prepare(`SELECT COUNT(*) AS n FROM browsing_sessions WHERE id IN (${ids.map(() => '?').join(', ')}) AND file_path IS NULL`).get(...ids) as { n: number };
+  assert.equal(rows.n, 6, 'ingestion gave every live session a row of its own');
+
+  assert.deepEqual([of(read(), 'claude').status, of(read(), 'claude').with_transcript], ['missing', 0]);
+
+  for (const id of ids.slice(0, 3)) imported(id, 'claude');
+  assert.deepEqual([of(read(), 'claude').status, of(read(), 'claude').with_transcript], ['ok', 3]);
+});
+
+test('Codex sessions are counted but never judged, because Codex keeps no rollout for many of them', () => {
+  for (let i = 0; i < 2; i++) live({ agentType: 'codex', source: 'otel', quietMs: (8 + i) * HOUR });
+  for (let i = 0; i < 6; i++) live({ agentType: 'codex', source: 'otel', quietMs: (2 + i) * HOUR, transcript: false });
+
+  const report = store.readHarnessDrift(db, undefined, { nowMs: NOW, hidden: nothingHidden });
+
+  assert.deepEqual(of(report.arrivals, 'codex'), {
+    harness: 'codex', live_source: 'otel', status: 'not_judged', sessions: 8, with_transcript: 2,
+    missing_since_at: iso(NOW - 7 * HOUR - 30 * MINUTE),
+  });
+  assert.deepEqual(findings.harnessDriftFindings(report), []);
+
+  const asked: string[] = [];
+  read(harness => { asked.push(harness); return new Set(); });
+  assert.deepEqual(asked, [], 'the disk is not searched for a harness that is not judged');
 });
 
 test('fewer than half of the recent live sessions with a transcript is missing, since the oldest one without', () => {
@@ -107,13 +150,13 @@ test('fewer than half of the recent live sessions with a transcript is missing, 
 });
 
 test('exactly half with a transcript is still ok', () => {
-  for (let i = 0; i < 3; i++) live({ agentType: 'codex', source: 'otel' });
-  for (let i = 0; i < 3; i++) live({ agentType: 'codex', source: 'otel', transcript: false, quietMs: 3 * HOUR });
+  for (let i = 0; i < 3; i++) live();
+  for (let i = 0; i < 3; i++) live({ transcript: false, quietMs: 3 * HOUR });
 
-  const codex = of(read(), 'codex');
+  const claude = of(read(), 'claude');
 
-  assert.deepEqual([codex.status, codex.sessions, codex.with_transcript], ['ok', 6, 3]);
-  assert.equal(codex.missing_since_at, iso(NOW - 3 * HOUR - 30 * MINUTE));
+  assert.deepEqual([claude.status, claude.sessions, claude.with_transcript], ['ok', 6, 3]);
+  assert.equal(claude.missing_since_at, iso(NOW - 3 * HOUR - 30 * MINUTE));
 });
 
 test('four sessions are too few to judge, even with no transcript among them', () => {
@@ -124,7 +167,7 @@ test('four sessions are too few to judge, even with no transcript among them', (
     missing_since_at: iso(NOW - 2 * HOUR - 30 * MINUTE),
   });
   assert.deepEqual(of(read(), 'codex'), {
-    harness: 'codex', live_source: 'otel', status: 'insufficient_data', sessions: 0, with_transcript: 0, missing_since_at: null,
+    harness: 'codex', live_source: 'otel', status: 'not_judged', sessions: 0, with_transcript: 0, missing_since_at: null,
   });
 });
 
@@ -207,14 +250,14 @@ test('the sync exclude patterns hide a transcript that is on disk, and only that
 });
 
 test('missing transcripts are a finding, raised even before anything has been tallied', () => {
-  for (let i = 0; i < 2; i++) live({ agentType: 'codex', source: 'otel', quietMs: (8 + i) * HOUR });
-  for (let i = 0; i < 5; i++) live({ agentType: 'codex', source: 'otel', quietMs: (2 + i) * HOUR, transcript: false });
-  for (let i = 0; i < 6; i++) live();
+  for (let i = 0; i < 2; i++) live({ quietMs: (8 + i) * HOUR });
+  for (let i = 0; i < 5; i++) live({ quietMs: (2 + i) * HOUR, transcript: false });
+  for (let i = 0; i < 6; i++) live({ agentType: 'codex', source: 'otel' });
 
   const report = store.readHarnessDrift(db, undefined, { nowMs: NOW, hidden: nothingHidden });
   assert.equal(report.collected, false);
   assert.deepEqual(findings.harnessDriftFindings(report), [{
-    harness: 'codex', signal: 'transcripts_missing', live_source: 'otel', first_seen_version: null,
+    harness: 'claude', signal: 'transcripts_missing', live_source: 'hook', first_seen_version: null,
     first_seen_at: iso(NOW - 6 * HOUR - 30 * MINUTE), sessions: 7, with_transcript: 2,
   }]);
 

@@ -35,13 +35,15 @@ compared between versions; Antigravity records name no version, so its
 shares are reported by `GET /api/v2/harness-drift` but raise no notice. These two follow the background tally,
 so they appear 15 to 30 minutes after the transcript was last written, or
 within about 6 hours for one written without a pause. A known record that
-only gains keys does not raise it. The third is sessions that reported
-activity while they ran, through Claude Code hooks or Codex OpenTelemetry,
-and left no transcript: the notice says how many of the recent sessions have
-one. It appears once fewer than half of the last ten finished sessions do,
-which is how a harness that moved or renamed its transcript files shows up.
-Sessions the sync exclude patterns hide are not counted, and neither is a
-harness with no hooks or OpenTelemetry configured.
+only gains keys does not raise it. The third is Claude Code sessions that
+reported activity through hooks while they ran and left no transcript: the
+notice says how many of the recent sessions have one. It appears once fewer
+than half of the last ten finished sessions do, which is how a harness that
+moved or renamed its transcript files shows up. Sessions the sync exclude
+patterns hide are not counted, and without hooks installed there is nothing
+to compare. Codex is not covered: it reports conversations over OpenTelemetry
+that it keeps no rollout for, so a Codex session with no transcript is
+normal.
 
 The app can open while the server is still processing history and rebuilding
 trace summaries. Sessions, Analytics Overview, and Trace Quality can show partial

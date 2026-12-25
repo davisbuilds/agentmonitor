@@ -780,12 +780,14 @@ defined in `src/drift/yields.ts`.
 ### Live sessions leave no transcript
 
 The notice can also say "Live sessions with no transcript: 2 of the last 8
-have one". Claude Code hooks or Codex OpenTelemetry reported those sessions
-while they ran, but no transcript for them reached the store, so their
-messages, tools and costs are missing from Sessions and Usage. The likely
-cause is a harness version that writes its transcripts somewhere else or
-under another name. `GET /api/v2/harness-drift` lists the counts under
-`arrivals`.
+have one". Claude Code hooks reported those sessions while they ran, but no
+transcript for them was imported, so their messages, tools and costs are
+missing from Sessions and Usage. The likely cause is a harness version that
+writes its transcripts somewhere else or under another name.
+`GET /api/v2/harness-drift` lists the counts under `arrivals`. Codex counts
+are listed there too but never raise the notice: Codex reports one-shot runs
+and its own review conversations over OpenTelemetry and keeps no rollout for
+them.
 
 Find where the harness writes a current session's transcript and compare it
 with the directories the watcher reads (`amon doctor` lists them). When the

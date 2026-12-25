@@ -96,15 +96,18 @@ version and time it first appeared.
   when no pool is full yet; and `unversioned` when the harness's records name
   no version, as Antigravity's do, so there is a rate but nothing to compare.
 - `arrivals` says, for each harness that reports sessions while they run
-  (Claude Code through hooks, Codex through OpenTelemetry), whether those
-  sessions also left a transcript in the store. It judges the 10 most recent
+  (Claude Code through hooks, Codex through OpenTelemetry), how many of those
+  sessions also have an imported transcript. It counts the 10 most recent
   sessions of the last 14 days that reported at least 5 live events and have
-  been quiet for an hour. `status` is `missing` when at least 5 are judged and
-  fewer than half have a transcript, and `insufficient_data` below 5. A
-  session whose transcript is on disk but matches the sync exclude patterns
-  is not judged. Antigravity reports no live sessions and has no entry.
-  `arrivals` is read from live activity, so it is filled when `collected` is
-  false.
+  been quiet for an hour. A session row that live events created on their own
+  is not a transcript. For Claude Code, `status` is `missing` when at least 5
+  are counted and fewer than half have a transcript, and `insufficient_data`
+  below 5; a session whose transcript is on disk but matches the sync exclude
+  patterns is left out. Codex is `not_judged`: it reports one-shot runs and
+  its own review conversations over OpenTelemetry and keeps no rollout for
+  them, so its counts are given and nothing is concluded from them.
+  Antigravity reports no live sessions and has no entry. `arrivals` is read
+  from live activity, so it is filled when `collected` is false.
 - The response carries no transcript content, path or session id.
 
 `GET /api/health` and the shared SSE `stats` message carry a `harness_drift`

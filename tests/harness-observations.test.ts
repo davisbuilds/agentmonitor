@@ -507,7 +507,7 @@ test('the sweep pauses a tally that has held the event loop past the slice limit
 
 const NO_LIVE_SESSIONS = [
   { harness: 'claude', live_source: 'hook', status: 'insufficient_data', sessions: 0, with_transcript: 0, missing_since_at: null },
-  { harness: 'codex', live_source: 'otel', status: 'insufficient_data', sessions: 0, with_transcript: 0, missing_since_at: null },
+  { harness: 'codex', live_source: 'otel', status: 'not_judged', sessions: 0, with_transcript: 0, missing_since_at: null },
 ];
 
 test('GET /api/v2/harness-drift serves the report, and says when nothing has been collected', async () => {

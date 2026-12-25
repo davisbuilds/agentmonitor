@@ -183,7 +183,8 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   the parsers take, and how many did (`src/drift/yields.ts`). They are judged
   between harness versions when read. Whether live sessions also left a
   transcript is not stored: `src/drift/arrival.ts` reads it from `events` and
-  `browsing_sessions` when the report is built. Unlike the other derived tables,
+  `browsing_sessions` when the report is built. Live events give a session a
+  row of their own, so only a row with a `file_path` counts as a transcript. Unlike the other derived tables,
   these rows outlive the transcript they came from, so they cannot be rebuilt
   once a harness deletes it. Adding the two tables did not raise the schema
   version: a build from before them still opens the store.

@@ -313,7 +313,7 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
         });
         assert.ok(typeof since === 'string' && Date.now() - Date.parse(since) > 60 * 60_000, 'The finding dates from the oldest session with no transcript');
         const report = await api('/api/v2/harness-drift', 'arrival-report') as { arrivals: Array<{ harness: string; status: string }> };
-        assert.deepEqual(report.arrivals.map(entry => [entry.harness, entry.status]), [['claude', 'missing'], ['codex', 'insufficient_data']]);
+        assert.deepEqual(report.arrivals.map(entry => [entry.harness, entry.status]), [['claude', 'missing'], ['codex', 'not_judged']]);
         await expect(async () => {
           await control(session!, 'drift', { step: 'broadcast' });
           await expect(notice).toHaveText(`${planted.length + 2} harness changes`, { timeout: 1_000 });

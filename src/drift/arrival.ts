@@ -7,13 +7,16 @@ import type { HarnessDiscoveryOptions, HarnessId } from '../harnesses/types.js';
 /** What reports a harness's activity while it runs, apart from its transcript. */
 export type LiveSource = 'hook' | 'otel';
 
-export type ArrivalStatus = 'ok' | 'missing' | 'insufficient_data';
+export type ArrivalStatus = 'ok' | 'missing' | 'insufficient_data' | 'not_judged';
 
 /** Whether the sessions a harness reported live also left a transcript in the store. */
 export interface HarnessArrival {
   harness: HarnessId;
   live_source: LiveSource;
-  /** `missing` when fewer than half of the sessions considered have a transcript. */
+  /**
+   * `missing` when fewer than half of the sessions considered have a transcript; `not_judged` for a
+   * harness whose live reporting includes sessions it keeps no transcript for.
+   */
   status: ArrivalStatus;
   /** The most recent finished live sessions considered, at most ten. */
   sessions: number;
@@ -37,9 +40,12 @@ const ARRIVAL_QUIET_MS = 60 * 60_000;
 const ARRIVAL_WINDOW_MS = 14 * 24 * 60 * 60_000;
 
 const CANDIDATE_SESSIONS = ARRIVAL_SESSIONS * 4;
-const LIVE_SOURCES: ReadonlyArray<{ harness: HarnessId; source: LiveSource }> = [
-  { harness: 'claude', source: 'hook' },
-  { harness: 'codex', source: 'otel' },
+// WHY: Codex reports every conversation over OTEL, including one-shot runs and its own review
+// conversations, and keeps no rollout for those. On one host that was 44% of recent sessions while
+// every session Codex kept a thread for had its rollout, so a missing transcript says nothing there.
+const LIVE_SOURCES: ReadonlyArray<{ harness: HarnessId; source: LiveSource; judged: boolean }> = [
+  { harness: 'claude', source: 'hook', judged: true },
+  { harness: 'codex', source: 'otel', judged: false },
 ];
 
 /** Sessions whose transcript exists on disk but matches the sync exclude patterns. */
@@ -65,15 +71,19 @@ function sqlTimeToIso(value: string): string {
   return new Date(`${value.replace(' ', 'T')}Z`).toISOString();
 }
 
-/** One entry per harness that reports live activity; Antigravity reports none and has no entry. */
+/** One entry per harness that reports live sessions; Antigravity reports none and has no entry. */
 export function readArrivals(db: Database, options: ArrivalOptions = {}): HarnessArrival[] {
   const nowMs = options.nowMs ?? Date.now();
   const hidden = options.hidden ?? hiddenBySyncExcludes({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config });
   // WHY: A session's first minutes have no transcript yet, and a session of a few events may never
-  // write one, so only sessions that are quiet and did real work are judged.
+  // write one, so only sessions that are quiet and did real work are judged. Live events give a
+  // session a row of its own, so a row counts only once a transcript import has claimed it.
   const candidates = db.prepare(`
     SELECT session_id AS id, MIN(datetime(created_at)) AS first_at, MAX(datetime(created_at)) AS last_at,
-      EXISTS (SELECT 1 FROM browsing_sessions WHERE browsing_sessions.id = events.session_id) AS has_transcript
+      EXISTS (
+        SELECT 1 FROM browsing_sessions
+        WHERE browsing_sessions.id = events.session_id AND browsing_sessions.file_path IS NOT NULL
+      ) AS has_transcript
     FROM events
     WHERE agent_type = ? AND datetime(created_at) >= datetime(?) AND source = ?
     GROUP BY session_id
@@ -81,7 +91,7 @@ export function readArrivals(db: Database, options: ArrivalOptions = {}): Harnes
     ORDER BY last_at DESC, session_id
     LIMIT ?
   `);
-  return LIVE_SOURCES.flatMap(({ harness, source }): HarnessArrival[] => {
+  return LIVE_SOURCES.flatMap(({ harness, source, judged: isJudged }): HarnessArrival[] => {
     const adapter = getHarnessAdapter(harness);
     if (!adapter) return [];
     const found = candidates.all(
@@ -89,14 +99,15 @@ export function readArrivals(db: Database, options: ArrivalOptions = {}): Harnes
       ARRIVAL_MIN_LIVE_EVENTS, new Date(nowMs - ARRIVAL_QUIET_MS).toISOString(), CANDIDATE_SESSIONS,
     ) as Candidate[];
     const without = found.filter(session => !session.has_transcript).map(session => session.id);
-    const skipped = without.length > 0 ? hidden(harness, without) : new Set<string>();
+    const skipped = isJudged && without.length > 0 ? hidden(harness, without) : new Set<string>();
     const judged = found.filter(session => !skipped.has(session.id)).slice(0, ARRIVAL_SESSIONS);
     const missing = judged.filter(session => !session.has_transcript);
     const withTranscript = judged.length - missing.length;
     return [{
       harness,
       live_source: source,
-      status: judged.length < ARRIVAL_MIN_SESSIONS ? 'insufficient_data' : withTranscript * 2 < judged.length ? 'missing' : 'ok',
+      status: !isJudged ? 'not_judged'
+        : judged.length < ARRIVAL_MIN_SESSIONS ? 'insufficient_data' : withTranscript * 2 < judged.length ? 'missing' : 'ok',
       sessions: judged.length,
       with_transcript: withTranscript,
       missing_since_at: missing.length === 0 ? null : sqlTimeToIso(missing.map(session => session.first_at).sort()[0]),
