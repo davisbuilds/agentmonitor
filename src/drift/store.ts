@@ -3,7 +3,9 @@ import type { HarnessId } from '../harnesses/types.js';
 import {
   ANTIGRAVITY_RECORD_TYPES, CLAUDE_RECORD_TYPES, CODEX_RECORD_TYPES, type RecordTypeCatalog,
 } from '../parser/record-types.js';
-import { FIELD_KIND_PREFIX, OVERFLOW_KIND, UNATTRIBUTED_VERSION, UNTYPED_KIND, type ObservationRow } from './tally.js';
+import {
+  FIELD_KIND_PREFIX, FIELD_OVERFLOW_KIND, OVERFLOW_KIND, UNATTRIBUTED_VERSION, UNTYPED_KIND, type ObservationRow,
+} from './tally.js';
 
 export interface SourceState {
   fingerprint: string;
@@ -117,7 +119,7 @@ export interface HarnessDriftReport {
 
 function classify(catalog: RecordTypeCatalog, kind: string): { class: RecordKindClass; note: string | null } {
   if (kind === UNTYPED_KIND) return { class: 'untyped', note: null };
-  if (kind === OVERFLOW_KIND) return { class: 'overflow', note: null };
+  if (kind === OVERFLOW_KIND || kind === FIELD_OVERFLOW_KIND) return { class: 'overflow', note: null };
   if (Object.hasOwn(catalog.read, kind)) return { class: 'read', note: catalog.read[kind] };
   if (Object.hasOwn(catalog.knownUnused, kind)) return { class: 'known_unused', note: catalog.knownUnused[kind] };
   return { class: 'unknown', note: null };

@@ -229,6 +229,33 @@ test('kinds and versions are bounded: oversized or unbounded input lands in one 
   assert.equal(upgraded.rows().find(row => row.harnessVersion === '')?.count, 24);
 });
 
+test('an oversized or surplus field kind stays a field and is not counted as a record', async () => {
+  const source = new tally.SourceTally();
+  tally.addAntigravityTranscriptLine(source, JSON.stringify({ type: 'USER_INPUT', created_at: '2026-11-26T04:00:00Z', ['k'.repeat(100)]: 1 }));
+  assert.deepEqual(source.rows().map(row => [row.kind, row.count]).sort(), [
+    ['transcript/USER_INPUT', 1], ['transcript_field/(other)', 1], ['transcript_field/created_at', 1], ['transcript_field/type', 1],
+  ]);
+
+  const crowded = new tally.SourceTally();
+  const keys = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`key_${i}`, 1]));
+  tally.addAntigravityTranscriptLine(crowded, JSON.stringify({ type: 'USER_INPUT', ...keys }));
+  const rows = crowded.rows();
+  assert.ok(rows.length <= 256);
+  assert.equal(rows.find(row => row.kind === '(other)'), undefined);
+  assert.ok((rows.find(row => row.kind === 'transcript_field/(other)')?.count ?? 0) > 100);
+
+  store.replaceSourceObservations(db, {
+    key: 'crowded', harness: 'antigravity', fingerprint: 'f', tallyVersion: 1, talliedAt: '2026-12-24T00:00:00.000Z',
+  }, rows);
+  const report = store.readHarnessDrift(db);
+  assert.deepEqual(report.harnesses[0].versions.map(entry => entry.records), [1]);
+  assert.deepEqual(
+    { ...kind(report, 'antigravity', 'transcript_field/(other)'), records: 0, sources: 0 },
+    { kind: 'transcript_field/(other)', class: 'overflow', note: null, field: true, records: 0, sources: 0, first_seen_at: null, first_seen_version: null, last_seen_at: null },
+  );
+  assert.deepEqual(report.harnesses[0].unknown_kinds, []);
+});
+
 test('a kind seen more than once spans its first and last record time', () => {
   const source = new tally.SourceTally();
   for (const timestamp of ['2026-12-16T09:00:05.000Z', '2026-12-16T09:00:00.000Z', '2026-12-16T09:00:09.000Z']) {

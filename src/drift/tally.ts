@@ -14,6 +14,8 @@ export const UNTYPED_KIND = '(untyped)';
 export const OVERFLOW_KIND = '(other)';
 /** Antigravity top-level transcript keys, tallied beside its record kinds. */
 export const FIELD_KIND_PREFIX = 'transcript_field/';
+/** `OVERFLOW_KIND` for field kinds, so a field that cannot be named is still not counted as a record. */
+export const FIELD_OVERFLOW_KIND = `${FIELD_KIND_PREFIX}${OVERFLOW_KIND}`;
 
 const MAX_KINDS_PER_SOURCE = 256;
 const MAX_VERSIONS_PER_SOURCE = 16;
@@ -55,7 +57,7 @@ function recordTime(value: unknown): string | null {
  */
 export class SourceTally {
   private readonly table = new Map<string, Row>();
-  private readonly kinds = new Set<string>([UNTYPED_KIND, OVERFLOW_KIND]);
+  private readonly kinds = new Set<string>([UNTYPED_KIND, OVERFLOW_KIND, FIELD_OVERFLOW_KIND]);
   private readonly versions = new Set<string>();
   private version = PENDING_VERSION;
   private versionFixed = false;
@@ -79,13 +81,13 @@ export class SourceTally {
     if (ownVersion !== null) this.resolveVersion(ownVersion);
     const ownTime = recordTime(at);
     if (ownTime !== null) this.resolveTime(ownTime);
-    this.count(kind ?? UNTYPED_KIND);
+    this.count(kind ?? UNTYPED_KIND, OVERFLOW_KIND);
     this.recordCount++;
   }
 
   /** A kind counted beside the record it was read from, at that record's version and time. */
   addField(kind: string): void {
-    this.count(kind);
+    this.count(kind, FIELD_OVERFLOW_KIND);
   }
 
   rows(): ObservationRow[] {
@@ -126,10 +128,10 @@ export class SourceTally {
     this.at = at;
   }
 
-  private count(rawKind: string): void {
-    let kind = rawKind === UNTYPED_KIND || KIND_PATTERN.test(rawKind) ? rawKind : OVERFLOW_KIND;
+  private count(rawKind: string, overflowKind: string): void {
+    let kind = rawKind === UNTYPED_KIND || KIND_PATTERN.test(rawKind) ? rawKind : overflowKind;
     if (!this.kinds.has(kind)) {
-      if (this.kinds.size >= MAX_KINDS_PER_SOURCE) kind = OVERFLOW_KIND;
+      if (this.kinds.size >= MAX_KINDS_PER_SOURCE) kind = overflowKind;
       else this.kinds.add(kind);
     }
     const key = `${this.version}\n${kind}`;
