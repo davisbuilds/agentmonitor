@@ -193,6 +193,24 @@ the margin is not detected.
 Versions are ordered by their numbers, not by first-seen time: Codex copies
 older records into a rollout written by a newer version.
 
+Two Codex presence yields, for token counts and for turn contexts, are
+counted out of the rollouts the model answered in and not out of every
+rollout. Codex also writes a rollout for conversations that run no turn of
+their own: a three-line stub for each guardian thread, and a review, whose
+turns run in a thread that keeps no rollout. Counted over every rollout the
+two yields followed how Codex was used. On a second host, whose first tally
+this was, a version in which four rollouts in five were stubs read 20%
+against a 78% baseline and was flagged; on the first host the most recent
+pool had fallen to 74% through reviews alone. Counted over answered rollouts
+with reviews left out, both yields read 100% in every pool on both hosts. A
+review's token use is therefore still not read from its rollout; it reaches
+amon only over OTEL.
+
+The same first tally reported one unknown Claude Code record kind that was
+not drift either: a workflow run's journal, which Claude Code keeps under the
+session's subagents directory, had been discovered as a transcript. It is
+left out of discovery.
+
 The arrival signal is not compared between versions, because hook and OTEL
 events are matched to a transcript by session and name no version reliably.
 It judges the ten most recent sessions of the last 14 days that reported at
