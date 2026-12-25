@@ -41,11 +41,27 @@ export interface HarnessDriftSummary {
   findings: HarnessDriftFinding[];
 }
 
-/** A finding in a few words, for a log line. */
-export function describeFinding(finding: HarnessDriftFinding): string {
-  return finding.signal === 'yield_drop'
-    ? `${finding.harness} ${finding.yield}`
-    : `${finding.harness} ${finding.record_kind}`;
+/** What makes a finding the same finding from one reading to the next, whatever its counts are now. */
+export function findingKey(finding: HarnessDriftFinding): string {
+  return [
+    finding.harness, finding.signal, finding.signal === 'yield_drop' ? finding.yield : finding.record_kind, finding.first_seen_version ?? '',
+  ].join(' ');
+}
+
+/** The findings as log lines: one for each kind of finding present, each with what to do about it. */
+export function findingLogLines(findings: readonly HarnessDriftFinding[]): string[] {
+  const kinds = findings.flatMap(finding => (finding.signal === 'unknown_record_kind' ? [`${finding.harness} ${finding.record_kind}`] : []));
+  const shares = findings.flatMap(finding => (finding.signal === 'yield_drop'
+    ? [`${finding.harness} ${finding.label} (${percent(finding.rate)}, was ${percent(finding.baseline_rate)}, since ${finding.first_seen_version ?? 'an unnamed version'})`]
+    : []));
+  return [
+    ...(kinds.length ? [`transcripts hold record kinds no parser knows: ${kinds.join(', ')}. Check what each holds, then list it in src/parser/record-types.ts as read or known unused.`] : []),
+    ...(shares.length ? [`fewer records carry what the parsers take: ${shares.join(', ')}. Compare a transcript from that version with the parser that reads the record, then fix the parser and its check in src/drift/yields.ts.`] : []),
+  ];
+}
+
+function percent(share: number): string {
+  return `${Math.round(share * 100)}%`;
 }
 
 export const MAX_LISTED_FINDINGS = 20;

@@ -512,3 +512,43 @@ test('a store tallied before yields were counted is tallied again', async () => 
 
   assert.deepEqual([current.tallied, current.unchanged], [1, 0]);
 });
+
+test('a Codex spawn that reports failure is left out of the child yield, like a failed Claude spawn', () => {
+  const v = '0.180.0';
+  const spawn = (id: string) => ({ type: 'response_item', payload: { type: 'function_call', name: 'spawn_agent', call_id: id } });
+  const output = (id: string, extra: Record<string, unknown>) => ({ type: 'response_item', payload: { type: 'function_call_output', call_id: id, ...extra } });
+  const source = tallied(tally.addCodexLine, [
+    { type: 'session_meta', payload: { id: 'own', cli_version: v } },
+    spawn('ok'), output('ok', { output: '{"task_name":"/root/research"}' }),
+    spawn('refused'), output('refused', { output: 'agent limit reached', success: false }),
+    spawn('errored'), output('errored', { output: [{ type: 'text', text: 'collab spawn failed' }], is_error: true }),
+    spawn('reshaped'), output('reshaped', { output: '{"agent":{"path":"/root/research"}}' }),
+  ]);
+
+  assert.deepEqual(counts(source.rows())[`${v} spawn.child`], [2, 1]);
+  assert.deepEqual(counts(source.rows())[`${v} tool_call.output`], [4, 4]);
+});
+
+test('the log says what to do for each kind of finding, and never sends a falling share to the record catalog', () => {
+  const unknownKind: FindingsModule.HarnessDriftFinding = {
+    harness: 'claude', signal: 'unknown_record_kind', record_kind: 'brand-new-record', first_seen_version: '2.1.349', first_seen_at: null, records: 2, sources: 1,
+  };
+  const drop: FindingsModule.HarnessDriftFinding = {
+    harness: 'codex', signal: 'yield_drop', yield: 'token_count.usage', label: 'token counts that carry totals',
+    first_seen_version: '0.181.0', first_seen_at: null, rate: 0.124, baseline_rate: 0.998, opportunities: 640,
+  };
+
+  assert.deepEqual(findings.findingLogLines([]), []);
+  const [kinds, shares, ...rest] = findings.findingLogLines([drop, unknownKind]);
+  assert.deepEqual(rest, []);
+  assert.match(kinds, /record kinds no parser knows: claude brand-new-record\./);
+  assert.match(kinds, /src\/parser\/record-types\.ts/);
+  assert.match(shares, /codex token counts that carry totals \(12%, was 100%, since 0\.181\.0\)/);
+  assert.match(shares, /src\/drift\/yields\.ts/);
+  assert.doesNotMatch(shares, /record-types/);
+  assert.deepEqual(findings.findingLogLines([drop]).length, 1);
+
+  assert.equal(findings.findingKey(drop), findings.findingKey({ ...drop, rate: 0.05, opportunities: 900 }));
+  assert.notEqual(findings.findingKey(drop), findings.findingKey({ ...drop, first_seen_version: '0.182.0' }));
+  assert.notEqual(findings.findingKey(unknownKind), findings.findingKey({ ...unknownKind, harness: 'codex' }));
+});

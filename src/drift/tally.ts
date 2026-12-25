@@ -6,6 +6,7 @@ import {
   codexRecordKind,
 } from '../parser/record-types.js';
 import { SUBAGENT_SPAWN_TOOLS, claudeSpawnedAgentId, codexSpawnedAgent, codexToolOutputText } from '../parser/subagent-spawn-tools.js';
+import { isFailedCodexToolResult } from '../util/codex-tool-result.js';
 import { YIELD_HIT_KIND_PREFIX, YIELD_KIND_PREFIX } from './yields.js';
 
 /** The harness version of a record no line in its source attributes. */
@@ -282,7 +283,8 @@ function addCodexYields(tally: SourceTally, line: unknown): void {
     if (typeof name === 'string' && SUBAGENT_SPAWN_TOOLS.includes(name)) tally.openYield('spawn.child', callId, false);
   } else if (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output') {
     tally.closeYield('tool_call.output', callId, true);
-    tally.closeYield('spawn.child', callId, codexSpawnedAgent(codexToolOutputText(field(payload, 'output'))) !== null);
+    if (isFailedCodexToolResult(payload as Record<string, unknown>)) tally.dropYield('spawn.child', callId);
+    else tally.closeYield('spawn.child', callId, codexSpawnedAgent(codexToolOutputText(field(payload, 'output'))) !== null);
   }
 }
 
