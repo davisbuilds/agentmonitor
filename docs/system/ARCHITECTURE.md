@@ -174,13 +174,19 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   record time of each (`harness_observations`, one row set per source in
   `harness_observation_sources`; `src/drift/`). A source is one transcript
   however it is stored: a Codex rollout and its compressed form, or an
-  Antigravity conversation store and its transcript file. The server tallies a
+  Antigravity conversation store and its transcript file. A Claude Code
+  workflow run's `journal.jsonl`, kept under a session's `subagents/workflows/`,
+  is not a transcript: sync, import, the file watcher and the tally all leave
+  it out (`isClaudeTranscriptFile`), and each sweep drops what an earlier
+  build stored for one. The server tallies a
   source in the background once it has changed and gone idle, replacing that
   source's rows whole, so nothing is counted twice. A kind is classified as
   read, known but unused, or unknown when the rows are read, against the
   catalog in `src/parser/record-types.ts`. The same rows hold yield counts
   under their own kind prefixes: how many records could have carried a value
-  the parsers take, and how many did (`src/drift/yields.ts`). They are judged
+  the parsers take, and how many did (`src/drift/yields.ts`). A yield counted
+  once for a whole source, such as whether a Codex rollout the model answered
+  in holds a token count, is stored the same way. They are judged
   between harness versions when read. Whether live sessions also left a
   transcript is not stored: `src/drift/arrival.ts` reads it from `events` and
   `browsing_sessions` when the report is built. Live events give a session a

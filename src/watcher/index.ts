@@ -35,7 +35,7 @@ import {
 } from '../import/shared.js';
 import { CODEX_LINEAGE_VERSION, type CodexRolloutRead } from '../import/codex-rollout.js';
 import { decodeCodexSessionId, isCodexPaginatedFamily } from '../parser/shared-decoders.js';
-import { discoverCodexRolloutFilesRecursive, discoverJsonlFilesRecursive } from '../util/file-discovery.js';
+import { discoverCodexRolloutFilesRecursive, discoverClaudeTranscriptFiles } from '../util/file-discovery.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFile } from '../util/transcript-file.js';
 import { safelyMaintainTraceSummaryForSession } from '../trace-quality/service.js';
 import { setSessionMode, type EventRow } from '../db/queries.js';
@@ -176,7 +176,7 @@ function settleCheckpoint<State>(
 
 export function discoverSessionFiles(claudeDir: string, options: SyncOptions = {}): string[] {
   const projectsDir = path.join(claudeDir, 'projects');
-  return discoverJsonlFilesRecursive(projectsDir, { excludePatterns: options.excludePatterns });
+  return discoverClaudeTranscriptFiles(projectsDir, { excludePatterns: options.excludePatterns });
 }
 
 export type SyncResult = 'parsed' | 'skipped' | 'error';

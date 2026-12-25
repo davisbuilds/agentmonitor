@@ -23,6 +23,7 @@ import {
   type DiskStamp,
   type ImportFileResult,
 } from '../import/shared.js';
+import { isClaudeTranscriptFile } from '../util/file-discovery.js';
 import { transcriptBaseName } from '../util/transcript-file.js';
 import {
   discoverSessionFiles,
@@ -305,7 +306,7 @@ export const claudeHarnessAdapter: HarnessAdapter = {
       watchDir: projectsDir,
       label: 'Claude',
       excludePatterns: ctx.excludePatterns,
-      acceptFile: filePath => filePath.endsWith('.jsonl'),
+      acceptFile: isClaudeTranscriptFile,
       onFileChange: ctx.onFileChange,
     });
   },

@@ -3,6 +3,7 @@ import { getHarnessAdapter } from '../harnesses/registry.js';
 import type { HarnessDiscoveryOptions, HarnessId } from '../harnesses/types.js';
 import { LIVE_SQLITE_READ_OPTIONS, openReadOnlySqliteWithRetry } from '../import/antigravity/sqlite.js';
 import { resolveAntigravityTranscriptPaths } from '../parser/antigravity-transcript.js';
+import { isClaudeTranscriptFile } from '../util/file-discovery.js';
 import { COMPRESSED_ROLLOUT_SUFFIX, readTranscriptFileAsync } from '../util/transcript-file.js';
 import {
   SourceTally, addAntigravityStep, addAntigravityTranscriptLine, addClaudeLine, addCodexLine,
@@ -147,6 +148,15 @@ function codexSourceKey(filePath: string): string {
 
 function discover(harness: HarnessId, options: HarnessDiscoveryOptions): string[] {
   return getHarnessAdapter(harness)?.discoverSessionFiles(options) ?? [];
+}
+
+/**
+ * Whether a stored source key still names something discovery would call a
+ * transcript, on disk or not. False for a key stored before its kind of file
+ * was left out of discovery.
+ */
+export function isDriftSourceKey(harness: HarnessId, key: string): boolean {
+  return harness !== 'claude' || isClaudeTranscriptFile(key);
 }
 
 /** Every transcript source the harness adapters discover, under the same exclude patterns as sync. */

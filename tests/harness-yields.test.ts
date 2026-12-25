@@ -52,6 +52,7 @@ function tallied(add: (source: TallyModule.SourceTally, raw: string) => void, li
 let corpus = 0;
 interface Corpus {
   claude(name: string, lines: unknown[]): void;
+  claudeFile(relativePath: string, lines: unknown[]): void;
   codex(name: string, lines: unknown[]): void;
   antigravity(name: string, lines: unknown[]): void;
   report(): Promise<StoreModule.HarnessDriftReport>;
@@ -69,6 +70,7 @@ function makeCorpus(): Corpus {
   };
   return {
     claude: (name, lines) => write(path.join(claudeDir, 'projects', 'p', `${name}.jsonl`), lines),
+    claudeFile: (relativePath, lines) => write(path.join(claudeDir, 'projects', 'p', relativePath), lines),
     codex: (name, lines) => write(path.join(codexHome, 'sessions', '2026', '12', '01', `rollout-2026-12-01T10-00-00-${name}.jsonl`), lines),
     antigravity: (name, lines) => {
       const store = path.join(antigravityDir, 'conversations', `${name}.db`);
@@ -311,7 +313,64 @@ test('a Codex rollout counts what its token counts, turn contexts and tool calls
     [`${v} tool_call.output`]: [4, 3],
     [`${v} spawn.child`]: [2, 1],
     [`${v} record.timestamp`]: [12, 11],
+    [`${v} ${TOKEN_COUNT_PRESENCE}`]: [1, 1],
+    [`${v} ${TURN_CONTEXT_PRESENCE}`]: [1, 1],
   });
+});
+
+const TOKEN_COUNT_PRESENCE = 'presence.event_msg/token_count';
+const TURN_CONTEXT_PRESENCE = 'presence.turn_context';
+const codexHeader = (version: string, id: string, at: string) => ({ type: 'session_meta', timestamp: at, payload: { id, cli_version: version, cwd: '/work' } });
+const codexAnswer = (at: string) => ({ type: 'response_item', timestamp: at, payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] } });
+const codexTurn = (at: string) => [
+  { type: 'turn_context', timestamp: at, payload: { model: 'gpt-test' } },
+  codexAnswer(at),
+  { type: 'event_msg', timestamp: at, payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 9 } } } },
+];
+const codexStub = (at: string) => [
+  { type: 'response_item', timestamp: at, payload: { type: 'compaction', encrypted_content: 'x' } },
+  { type: 'event_msg', timestamp: at, payload: { type: 'thread_settings_applied' } },
+];
+const codexReview = (at: string) => [
+  { type: 'event_msg', timestamp: at, payload: { type: 'task_started', turn_id: 't' } },
+  { type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'EnteredReviewMode', id: 'r' } } },
+  { type: 'response_item', timestamp: at, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'review' }] } },
+  codexAnswer(at),
+  { type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'ExitedReviewMode', id: 'r' } } },
+  { type: 'event_msg', timestamp: at, payload: { type: 'task_complete', turn_id: 't' } },
+];
+
+test('a Codex rollout is expected to hold a token count and a turn context once the model has answered in it, and only then', () => {
+  const v = '0.180.0';
+  const at = '2026-12-01T10:00:00.000Z';
+  const item = (payload: Record<string, unknown>) => ({ type: 'response_item', timestamp: at, payload });
+  const presence = (lines: unknown[]) => {
+    const found = counts(tallied(tally.addCodexLine, [codexHeader(v, 'own', at), ...lines]).rows());
+    return [found[`${v} ${TOKEN_COUNT_PRESENCE}`], found[`${v} ${TURN_CONTEXT_PRESENCE}`]];
+  };
+  const userOnly = [{ type: 'turn_context', timestamp: at, payload: { model: 'gpt-test' } }, item({ type: 'message', role: 'user', content: [] })];
+
+  assert.deepEqual(presence(codexStub(at)), [undefined, undefined], 'a stub holds no answer');
+  assert.deepEqual(presence(userOnly), [undefined, undefined], 'neither does a prompt the model never answered');
+  assert.deepEqual(presence(codexTurn(at)), [[1, 1], [1, 1]]);
+  assert.deepEqual(presence([...codexTurn(at), ...codexTurn(at), ...codexTurn(at)]), [[1, 1], [1, 1]], 'a rollout is counted once, however many turns it holds');
+  assert.deepEqual(presence([codexAnswer(at)]), [[1, 0], [1, 0]]);
+  assert.deepEqual(presence([item({ type: 'reasoning', summary: [] })]), [[1, 0], [1, 0]]);
+  assert.deepEqual(presence([item({ type: 'function_call', name: 'shell', call_id: 'c1' })]), [[1, 0], [1, 0]]);
+  assert.deepEqual(presence([item({ type: 'function_call_output', call_id: 'c1', output: 'ok' })]), [undefined, undefined], 'a tool output is not the model answering');
+  assert.deepEqual(presence([codexAnswer(at), { type: 'turn_context', timestamp: at, payload: {} }]), [[1, 0], [1, 1]], 'each is looked for on its own');
+  assert.deepEqual(presence(codexReview(at)), [undefined, undefined], 'a review runs its turns elsewhere');
+  assert.deepEqual(presence([codexAnswer(at), ...codexReview(at)]), [undefined, undefined], 'wherever in the rollout the review is');
+  const read = tallied(tally.addCodexLine, [codexHeader(v, 'own', at), ...codexTurn(at)]);
+  assert.deepEqual(counts(read.rows()), counts(read.rows()), 'reading the rows twice counts the rollout once');
+});
+
+test('a Codex rollout that names no version still counts its answer, under no version', () => {
+  const at = '2026-12-01T10:00:00.000Z';
+
+  const found = counts(tallied(tally.addCodexLine, [codexAnswer(at)]).rows());
+
+  assert.deepEqual(found[` ${TOKEN_COUNT_PRESENCE}`], [1, 0]);
 });
 
 test('an Antigravity transcript counts entry times and planner models, with no version to compare by', async () => {
@@ -394,6 +453,7 @@ test('a renamed usage record kind is flagged by how few rollouts still hold it',
     const day = renamed ? '2026-12-08' : '2026-12-01';
     fixture.codex(uuid(i), [
       { type: 'session_meta', timestamp: `${day}T10:00:00.000Z`, payload: { id: uuid(i), cli_version: renamed ? '0.181.0' : '0.180.0', cwd: '/work' } },
+      codexAnswer(`${day}T10:00:00.000Z`),
       ...['01', '02', '03'].map(second => (
         { type: 'event_msg', timestamp: `${day}T10:00:${second}.000Z`, payload: { type: renamed ? 'token_usage' : 'token_count', info: { total_token_usage: { input_tokens: 9 } } } }
       )),
@@ -406,6 +466,67 @@ test('a renamed usage record kind is flagged by how few rollouts still hold it',
   assert.deepEqual([presence.status, presence.rate, presence.baseline_rate, presence.opportunities, presence.dropped_since_version], ['dropped', 0, 1, 20, '0.181.0']);
   assert.equal(yieldOf(report, 'codex', 'presence.session_meta').status, 'ok');
   assert.deepEqual(dropped(report), ['codex presence.event_msg/token_count since 0.181.0']);
+});
+
+test('a version whose rollouts are mostly stubs or reviews is not flagged, and one whose answers lose their token counts still is', async () => {
+  const fixture = makeCorpus();
+  let n = 0;
+  const rollout = (version: string, day: string, lines: (at: string) => unknown[]) => {
+    const at = `${day}T10:00:00.000Z`;
+    fixture.codex(uuid(n), [codexHeader(version, uuid(n), at), ...lines(at)]);
+    n++;
+  };
+  for (let i = 0; i < 20; i++) rollout('0.180.0', '2026-12-01', codexTurn);
+  for (let i = 0; i < 20; i++) rollout('0.181.0', '2026-12-08', codexTurn);
+  for (let i = 0; i < 80; i++) rollout('0.181.0', '2026-12-08', codexStub);
+  for (let i = 0; i < 20; i++) rollout('0.182.0', '2026-12-15', codexTurn);
+  for (let i = 0; i < 60; i++) rollout('0.182.0', '2026-12-15', codexReview);
+
+  const mixed = await fixture.report();
+
+  for (const id of [TOKEN_COUNT_PRESENCE, TURN_CONTEXT_PRESENCE]) {
+    const presence = yieldOf(mixed, 'codex', id);
+    assert.deepEqual([presence.status, presence.rate, presence.opportunities], ['ok', 1, 20], id);
+    assert.deepEqual(presence.pools.map(pool => [pool.from_version, pool.opportunities, pool.rate]), [['0.180.0', 20, 1], ['0.181.0', 20, 1], ['0.182.0', 20, 1]], id);
+  }
+  assert.deepEqual(dropped(mixed), []);
+
+  for (let i = 0; i < 20; i++) rollout('0.183.0', '2026-12-22', at => [{ type: 'turn_context', timestamp: at, payload: { model: 'gpt-test' } }, codexAnswer(at)]);
+
+  assert.deepEqual(dropped(await fixture.report()), ['codex presence.event_msg/token_count since 0.183.0']);
+});
+
+test('a workflow run journal under a Claude session is not tallied as a transcript', async () => {
+  const fixture = makeCorpus();
+  fixture.claude(uuid(1), stamps('2026-12-01', 3).map(at => claudeTurn('2.1.300', at)));
+  fixture.claudeFile(path.join(uuid(1), 'subagents', 'agent-a1.jsonl'), stamps('2026-12-01', 2).map(at => claudeTurn('2.1.300', at)));
+  fixture.claudeFile(path.join(uuid(1), 'subagents', 'workflows', 'wf_1', 'journal.jsonl'), [{ type: 'launched' }]);
+
+  const claude = (await fixture.report()).harnesses.find(entry => entry.harness === 'claude');
+
+  assert.deepEqual([claude?.sources, claude?.unknown_kinds], [2, []]);
+});
+
+test('counts stored for a workflow run journal are dropped at the next sweep; a deleted transcript keeps its counts', async () => {
+  const fixture = makeCorpus();
+  fixture.claude(uuid(1), stamps('2026-12-01', 3).map(at => claudeTurn('2.1.300', at)));
+  const projects = path.join(dir, `corpus-${corpus - 1}`, 'claude', 'projects', 'p');
+  const stored = (key: string, kind: string) => store.replaceSourceObservations(
+    db,
+    { key, harness: 'claude', fingerprint: 'earlier', tallyVersion: 2, talliedAt: '2026-12-01T00:00:00.000Z' },
+    [{ harnessVersion: '2.1.300', kind, count: 1, firstAt: null, lastAt: null }],
+  );
+  stored(path.join(projects, uuid(1), 'subagents', 'workflows', 'wf_1', 'journal.jsonl'), 'launched');
+  stored(path.join(projects, `${uuid(2)}.jsonl`), 'kind_of_a_deleted_transcript');
+  const claudeOf = (report: StoreModule.HarnessDriftReport) => report.harnesses.find(entry => entry.harness === 'claude');
+  assert.deepEqual(claudeOf(store.readHarnessDrift(db))?.unknown_kinds, ['kind_of_a_deleted_transcript', 'launched']);
+  const stamp = store.harnessObservationStamp(db);
+
+  const claude = claudeOf(await fixture.report());
+
+  assert.deepEqual([claude?.sources, claude?.unknown_kinds], [2, ['kind_of_a_deleted_transcript']]);
+  assert.equal(db.prepare("SELECT COUNT(*) FROM harness_observations WHERE kind = 'launched'").pluck().get(), 0);
+  assert.notEqual(store.harnessObservationStamp(db), stamp);
 });
 
 test('a renamed type key is flagged by the share of lines that name no type', async () => {
@@ -501,16 +622,19 @@ test('the report lists a yield\'s twelve most recent pools', async () => {
   assert.equal(usage.status, 'ok');
 });
 
-test('a store tallied before yields were counted is tallied again', async () => {
-  const fixture = makeCorpus();
-  fixture.claude(uuid(1), stamps('2026-10-23', 3).map(at => claudeTurn('2.1.300', at)));
-  const discover = () => sources.discoverDriftSources({ claudeDir: path.join(dir, `corpus-${corpus - 1}`, 'claude'), codexHome: path.join(dir, 'none'), antigravityDir: path.join(dir, 'none'), excludePatterns: [] });
-  const old = await sweep.runObservationSweep(db, discover(), { tallyVersion: 1 });
-  assert.deepEqual([old.tallied, old.unchanged], [1, 0]);
+test('a store tallied before yields were counted, or before they were counted this way, is tallied again', async () => {
+  for (const earlier of [1, 2]) {
+    db.exec('DELETE FROM harness_observations; DELETE FROM harness_observation_sources;');
+    const fixture = makeCorpus();
+    fixture.claude(uuid(1), stamps('2026-10-23', 3).map(at => claudeTurn('2.1.300', at)));
+    const discover = () => sources.discoverDriftSources({ claudeDir: path.join(dir, `corpus-${corpus - 1}`, 'claude'), codexHome: path.join(dir, 'none'), antigravityDir: path.join(dir, 'none'), excludePatterns: [] });
+    const old = await sweep.runObservationSweep(db, discover(), { tallyVersion: earlier });
+    assert.deepEqual([old.tallied, old.unchanged], [1, 0]);
 
-  const current = await sweep.runObservationSweep(db, discover());
+    const current = await sweep.runObservationSweep(db, discover());
 
-  assert.deepEqual([current.tallied, current.unchanged], [1, 0]);
+    assert.deepEqual([current.tallied, current.unchanged], [1, 0], `tally version ${earlier}`);
+  }
 });
 
 test('a Codex spawn that reports failure is left out of the child yield, like a failed Claude spawn', () => {

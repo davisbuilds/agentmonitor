@@ -86,6 +86,9 @@ version and time it first appeared.
   a share from 0 to 1. `field` yields count records of a kind that carry a
   value the parsers read, `presence` yields count transcripts that hold a
   record kind at all, and `typed` is the share of lines that name a type.
+  Codex token counts and turn contexts are looked for only in rollouts the
+  model answered in, reviews left out: Codex also writes rollouts for
+  conversations that run no turn of their own.
 - Versions are compared in pools. Consecutive versions are pooled until they
   hold enough opportunities (50 records, or 20 transcripts for a presence
   yield), and a pool is flagged when its rate is more than 10 points (50 for

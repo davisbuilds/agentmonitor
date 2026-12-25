@@ -13,6 +13,7 @@ import {
 } from './yields.js';
 
 export interface SourceState {
+  harness: HarnessId;
   fingerprint: string;
   tallyVersion: number;
   talliedAt: string;
@@ -44,12 +45,25 @@ export function hasHarnessObservationTables(db: Database): boolean {
 }
 
 export function loadSourceStates(db: Database): Map<string, SourceState> {
-  const rows = db.prepare('SELECT source_key, fingerprint, tally_version, tallied_at FROM harness_observation_sources').all() as Array<{
-    source_key: string; fingerprint: string; tally_version: number; tallied_at: string;
+  const rows = db.prepare('SELECT source_key, harness, fingerprint, tally_version, tallied_at FROM harness_observation_sources').all() as Array<{
+    source_key: string; harness: HarnessId; fingerprint: string; tally_version: number; tallied_at: string;
   }>;
   return new Map(rows.map(row => [row.source_key, {
-    fingerprint: row.fingerprint, tallyVersion: row.tally_version, talliedAt: row.tallied_at,
+    harness: row.harness, fingerprint: row.fingerprint, tallyVersion: row.tally_version, talliedAt: row.tallied_at,
   }]));
+}
+
+/** Drop stored sources and their counts. For a source that was never a transcript, not one whose transcript is gone. */
+export function forgetSources(db: Database, keys: readonly string[]): void {
+  if (keys.length === 0) return;
+  db.transaction(() => {
+    const observations = db.prepare('DELETE FROM harness_observations WHERE source_id = (SELECT id FROM harness_observation_sources WHERE source_key = ?)');
+    const source = db.prepare('DELETE FROM harness_observation_sources WHERE source_key = ?');
+    for (const key of keys) {
+      observations.run(key);
+      source.run(key);
+    }
+  }).immediate();
 }
 
 function stampSource(db: Database, source: SourceStamp): number {
@@ -178,8 +192,8 @@ function judgeYield(
   countOf: (version: string, kind: string) => KindCount,
 ): HarnessYield {
   const pointAt = (version: VersionRow): YieldPoint => {
-    if (definition.basis === 'presence') {
-      return { version: version.version, opportunities: version.sources, hits: countOf(version.version, definition.recordKind ?? '')?.sources ?? 0 };
+    if (definition.recordKind !== undefined) {
+      return { version: version.version, opportunities: version.sources, hits: countOf(version.version, definition.recordKind)?.sources ?? 0 };
     }
     if (definition.basis === 'typed') {
       return { version: version.version, opportunities: version.records, hits: version.records - (countOf(version.version, UNTYPED_KIND)?.records ?? 0) };
