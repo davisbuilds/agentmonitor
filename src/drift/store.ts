@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import type { HarnessId } from '../harnesses/types.js';
+import { readArrivals, type ArrivalOptions, type HarnessArrival } from './arrival.js';
 import {
   ANTIGRAVITY_RECORD_TYPES, CLAUDE_RECORD_TYPES, CODEX_RECORD_TYPES, type RecordTypeCatalog,
 } from '../parser/record-types.js';
@@ -147,6 +148,8 @@ export interface HarnessDriftReport {
   /** False until a server has tallied at least one source; the lists are then empty, not zero. */
   collected: boolean;
   harnesses: HarnessDrift[];
+  /** Read from live activity, not from the tally, so it is filled whether or not `collected` is true. */
+  arrivals: HarnessArrival[];
 }
 
 function classify(catalog: RecordTypeCatalog, kind: string): { class: RecordKindClass; note: string | null } {
@@ -214,13 +217,14 @@ function judgeYield(
 }
 
 /** What the stored observations say about each harness, classified against the current catalogs. */
-export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATALOGS): HarnessDriftReport {
-  if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [] };
+export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATALOGS, arrival: ArrivalOptions = {}): HarnessDriftReport {
+  if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [], arrivals: [] };
+  const arrivals = readArrivals(db, arrival);
   const sources = db.prepare(`
     SELECT harness, COUNT(*) AS sources, MAX(tallied_at) AS last_tallied_at
     FROM harness_observation_sources GROUP BY harness
   `).all() as Array<{ harness: HarnessId; sources: number; last_tallied_at: string | null }>;
-  if (sources.length === 0) return { collected: false, harnesses: [] };
+  if (sources.length === 0) return { collected: false, harnesses: [], arrivals };
 
   const versions = db.prepare(`
     SELECT harness, harness_version AS version, MIN(first_at) AS first_seen_at, MAX(last_at) AS last_seen_at,
@@ -291,5 +295,5 @@ export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATAL
       unknown_kinds: record_kinds.filter(kind => kind.class === 'unknown' && !kind.field).map(kind => kind.kind),
     }];
   });
-  return { collected: true, harnesses };
+  return { collected: true, harnesses, arrivals };
 }

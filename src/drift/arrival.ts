@@ -1,0 +1,105 @@
+import path from 'node:path';
+import type { Database } from 'better-sqlite3';
+import { config } from '../config.js';
+import { getHarnessAdapter } from '../harnesses/registry.js';
+import type { HarnessDiscoveryOptions, HarnessId } from '../harnesses/types.js';
+
+/** What reports a harness's activity while it runs, apart from its transcript. */
+export type LiveSource = 'hook' | 'otel';
+
+export type ArrivalStatus = 'ok' | 'missing' | 'insufficient_data';
+
+/** Whether the sessions a harness reported live also left a transcript in the store. */
+export interface HarnessArrival {
+  harness: HarnessId;
+  live_source: LiveSource;
+  /** `missing` when fewer than half of the sessions considered have a transcript. */
+  status: ArrivalStatus;
+  /** The most recent finished live sessions considered, at most ten. */
+  sessions: number;
+  with_transcript: number;
+  /** When the oldest considered session with no transcript began; null when none is missing. */
+  missing_since_at: string | null;
+}
+
+/** Of these live sessions with no stored transcript, the ones whose transcript sync was told to skip. */
+export type HiddenTranscripts = (harness: HarnessId, sessionIds: readonly string[]) => ReadonlySet<string>;
+
+export interface ArrivalOptions {
+  nowMs?: number;
+  hidden?: HiddenTranscripts;
+}
+
+const ARRIVAL_SESSIONS = 10;
+const ARRIVAL_MIN_SESSIONS = 5;
+const ARRIVAL_MIN_LIVE_EVENTS = 5;
+const ARRIVAL_QUIET_MS = 60 * 60_000;
+const ARRIVAL_WINDOW_MS = 14 * 24 * 60 * 60_000;
+
+const CANDIDATE_SESSIONS = ARRIVAL_SESSIONS * 4;
+const LIVE_SOURCES: ReadonlyArray<{ harness: HarnessId; source: LiveSource }> = [
+  { harness: 'claude', source: 'hook' },
+  { harness: 'codex', source: 'otel' },
+];
+
+/** Sessions whose transcript exists on disk but matches the sync exclude patterns. */
+export function hiddenBySyncExcludes(options: HarnessDiscoveryOptions): HiddenTranscripts {
+  return (harness, sessionIds) => {
+    const adapter = getHarnessAdapter(harness);
+    if (!adapter || !options.excludePatterns?.length || sessionIds.length === 0) return new Set();
+    const synced = new Set(adapter.discoverSessionFiles(options));
+    const skipped = adapter.discoverSessionFiles({ ...options, excludePatterns: [] })
+      .filter(file => !synced.has(file))
+      .map(file => path.basename(file));
+    return new Set(sessionIds.filter(id => skipped.some(name => name.includes(id))));
+  };
+}
+
+interface Candidate {
+  id: string;
+  first_at: string;
+  has_transcript: number;
+}
+
+function sqlTimeToIso(value: string): string {
+  return new Date(`${value.replace(' ', 'T')}Z`).toISOString();
+}
+
+/** One entry per harness that reports live activity; Antigravity reports none and has no entry. */
+export function readArrivals(db: Database, options: ArrivalOptions = {}): HarnessArrival[] {
+  const nowMs = options.nowMs ?? Date.now();
+  const hidden = options.hidden ?? hiddenBySyncExcludes({ excludePatterns: config.sync.excludePatterns, runtimeConfig: config });
+  // WHY: A session's first minutes have no transcript yet, and a session of a few events may never
+  // write one, so only sessions that are quiet and did real work are judged.
+  const candidates = db.prepare(`
+    SELECT session_id AS id, MIN(datetime(created_at)) AS first_at, MAX(datetime(created_at)) AS last_at,
+      EXISTS (SELECT 1 FROM browsing_sessions WHERE browsing_sessions.id = events.session_id) AS has_transcript
+    FROM events
+    WHERE agent_type = ? AND datetime(created_at) >= datetime(?) AND source = ?
+    GROUP BY session_id
+    HAVING COUNT(*) >= ? AND last_at <= datetime(?)
+    ORDER BY last_at DESC, session_id
+    LIMIT ?
+  `);
+  return LIVE_SOURCES.flatMap(({ harness, source }): HarnessArrival[] => {
+    const adapter = getHarnessAdapter(harness);
+    if (!adapter) return [];
+    const found = candidates.all(
+      adapter.eventAgentType, new Date(nowMs - ARRIVAL_WINDOW_MS).toISOString(), source,
+      ARRIVAL_MIN_LIVE_EVENTS, new Date(nowMs - ARRIVAL_QUIET_MS).toISOString(), CANDIDATE_SESSIONS,
+    ) as Candidate[];
+    const without = found.filter(session => !session.has_transcript).map(session => session.id);
+    const skipped = without.length > 0 ? hidden(harness, without) : new Set<string>();
+    const judged = found.filter(session => !skipped.has(session.id)).slice(0, ARRIVAL_SESSIONS);
+    const missing = judged.filter(session => !session.has_transcript);
+    const withTranscript = judged.length - missing.length;
+    return [{
+      harness,
+      live_source: source,
+      status: judged.length < ARRIVAL_MIN_SESSIONS ? 'insufficient_data' : withTranscript * 2 < judged.length ? 'missing' : 'ok',
+      sessions: judged.length,
+      with_transcript: withTranscript,
+      missing_since_at: missing.length === 0 ? null : sqlTimeToIso(missing.map(session => session.first_at).sort()[0]),
+    }];
+  });
+}
