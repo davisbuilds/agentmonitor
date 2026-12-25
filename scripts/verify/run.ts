@@ -242,6 +242,65 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
         await cards(['$0.90', '200.0K', '20.0K', '2']);
         await screenshot('usage-after.png');
       });
+    } else if (id === 'harness-drift') {
+      interface DriftFinding { harness: string; record_kind: string; first_seen_version: string | null; first_seen_at: string | null; records: number }
+      interface DriftSummary { collected: boolean; total: number; findings: DriftFinding[] }
+      const summary = async (label: string) => (await api('/api/health', label)).harness_drift as DriftSummary;
+      const notice = page.getByTestId('harness-drift-notice');
+      await page.goto(session.url + scenario.route);
+      await expect(page.getByRole('heading', { name: 'Active Agents' })).toBeVisible();
+      const documentId = await page.evaluate(() => performance.timeOrigin);
+      await check('no-finding-for-new-keys', async () => {
+        assert.deepEqual(await summary('initial-api'), { collected: false, total: 0, findings: [] }, 'harness-drift needs a session it has not already run in');
+        observations['new-keys'] = await control(session!, 'drift', { step: 'new-keys' });
+        assert.deepEqual(await summary('new-keys-api'), { collected: true, total: 0, findings: [] });
+        const report = await api('/api/v2/harness-drift', 'new-keys-report') as {
+          harnesses: Array<{ harness: string; unknown_kinds: string[]; record_kinds: Array<{ kind: string; class: string; field: boolean }> }>;
+        };
+        assert.deepEqual(report.harnesses.map(entry => [entry.harness, entry.unknown_kinds]), [['claude', []], ['codex', []], ['antigravity', []]]);
+        assert.deepEqual(
+          report.harnesses[2].record_kinds.find(entry => entry.kind === 'transcript_field/verification_new_field'),
+          { ...report.harnesses[2].record_kinds.find(entry => entry.kind === 'transcript_field/verification_new_field'), class: 'unknown', field: true },
+          'The planted key was tallied as a field, so its absence from the findings is a decision and not a miss',
+        );
+        await expect(notice).toHaveCount(0);
+        await screenshot('before.png');
+      });
+      const planted = [
+        { step: 'claude', kind: 'verification-unknown-kind', version: '9.9.9', label: 'Claude Code 9.9.9' },
+        { step: 'codex', kind: 'response_item/verification_unknown_item', version: '9.9.9', label: 'Codex 9.9.9' },
+        { step: 'antigravity', kind: 'transcript/VERIFICATION_UNKNOWN_STEP', version: null, label: 'Antigravity' },
+      ] as const;
+      for (const [index, plant] of planted.entries()) {
+        await check(`${plant.step}-unknown-kind`, async () => {
+          observations[plant.step] = await control(session!, 'drift', { step: plant.step });
+          const current = await summary(`${plant.step}-api`);
+          assert.equal(current.total, index + 1, 'Each planted kind adds exactly one finding');
+          const finding = current.findings.find(entry => entry.harness === plant.step);
+          assert.deepEqual(
+            { record_kind: finding?.record_kind, first_seen_version: finding?.first_seen_version, records: finding?.records },
+            { record_kind: plant.kind, first_seen_version: plant.version, records: 1 },
+          );
+          assert.ok(finding?.first_seen_at, 'The finding says when the kind first appeared');
+          const text = index === 0 ? 'Harness change' : `${index + 1} harness changes`;
+          await expect(async () => {
+            await control(session!, 'drift', { step: 'broadcast' });
+            await expect(notice).toHaveText(text, { timeout: 1_000 });
+          }).toPass({ timeout: 12_000 });
+        });
+      }
+      await check('notice-details', async () => {
+        await notice.click();
+        const rows = page!.getByRole('dialog', { name: 'Harness changes' }).getByTestId('harness-drift-finding');
+        await expect(rows).toHaveCount(planted.length);
+        for (const plant of planted) {
+          const row = rows.filter({ hasText: plant.kind });
+          await expect(row).toContainText(plant.label);
+          await expect(row).toContainText('1 record');
+        }
+        assert.equal(await page!.evaluate(() => performance.timeOrigin), documentId, 'Browser document must not reload');
+        await screenshot('after.png');
+      });
     } else {
       const route = '/api/v2/usage/overview?date_from=2026-07-01&date_to=2026-07-31';
       observations.expected = usageExpected;
