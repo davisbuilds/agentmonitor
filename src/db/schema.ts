@@ -1111,6 +1111,18 @@ function initSchemaLocked(db: Database, target: number): void {
       last_at TEXT,
       PRIMARY KEY (source_id, harness_version, kind)
     ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS harness_ingest_outcomes (
+      day TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      harness_version TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      name TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      PRIMARY KEY (day, revision, harness, harness_version, channel, name, outcome)
+    ) WITHOUT ROWID;
   `);
 
   runDataMigrations(db, target);

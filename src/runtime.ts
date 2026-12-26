@@ -1,3 +1,4 @@
+import { flushIngestOutcomes } from './drift/ingest-outcomes.js';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { config } from './config.js';
@@ -263,6 +264,7 @@ export async function startAgentMonitorRuntime(options: RuntimeOptions = {}): Pr
       await attempt(() => observationSweep?.stop());
       if (serverClosePromise) await attempt(() => serverClosePromise);
       await attempt(stopReadPool);
+      await attempt(() => flushIngestOutcomes());
       await attempt(() => closeDb());
       await attempt(() => ownership.release());
 

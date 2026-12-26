@@ -10,6 +10,7 @@
  * server's to consume: each is removed once stored, or set aside in `rejected/`
  * when it is not a valid event.
  */
+import { UNREADABLE_NAME, countIngestOutcomes, eventPostOutcome } from '../drift/ingest-outcomes.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
@@ -104,6 +105,9 @@ export function drainHookSpool(directory: string): HookSpoolDrain {
         value = undefined;
       }
       const parsed = value === undefined ? null : normalizeIngestEvent(value);
+      countIngestOutcomes([parsed === null
+        ? { agentType: undefined, channel: 'event_post', name: UNREADABLE_NAME, outcome: 'refused' }
+        : eventPostOutcome(value, parsed.ok ? null : parsed.errors)]);
       if (!parsed?.ok) {
         setAside(directory, name);
         drain.rejected += 1;

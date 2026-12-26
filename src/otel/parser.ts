@@ -73,10 +73,31 @@ interface OtelGauge {
   dataPoints?: OtelNumberDataPoint[];
 }
 
+interface OtelUnreadPoints {
+  dataPoints?: unknown[];
+}
+
 interface OtelMetric {
   name?: string;
   sum?: OtelSum;
   gauge?: OtelGauge;
+  histogram?: OtelUnreadPoints;
+  exponentialHistogram?: OtelUnreadPoints;
+  summary?: OtelUnreadPoints;
+}
+
+/**
+ * What became of the records of one name in a payload. `skipped` is a drop on
+ * purpose; `unmapped`, `no_session`, `untyped` and `refused` are drops or
+ * losses nothing chose.
+ */
+export interface OtelRecordOutcome {
+  agentType: string;
+  /** The harness version the resource names. */
+  version: string | undefined;
+  name: string | undefined;
+  outcome: 'mapped' | 'skipped' | 'unmapped' | 'no_session' | 'untyped' | 'refused';
+  count: number;
 }
 
 interface OtelScopeMetrics {
@@ -450,6 +471,23 @@ function hasCodexTransportFailure(
   );
 }
 
+const EVENT_TYPE_SUFFIXES: Record<string, EventType> = {
+  tool_result: 'tool_use',
+  tool_use: 'tool_use',
+  api_request: 'llm_request',
+  api_response: 'llm_response',
+  session_start: 'session_start',
+  turn_end: 'turn_end',
+  session_end: 'session_end',
+  file_change: 'file_change',
+  git_commit: 'git_commit',
+  plan_step: 'plan_step',
+  error: 'error',
+  user_prompt: 'user_prompt',
+  user_prompt_submit: 'user_prompt',
+  user_message: 'user_prompt',
+};
+
 function resolveServiceName(resourceAttrs: OtelKeyValue[] | undefined): string {
   const svc = getAttr(resourceAttrs, 'service.name') ?? '';
   const sdk = getAttr(resourceAttrs, 'telemetry.sdk.name') ?? '';
@@ -505,22 +543,6 @@ function resolveEventType(
     }
 
     const suffix = eventName.split('.').pop() ?? '';
-    const EVENT_TYPE_SUFFIXES: Record<string, EventType> = {
-      tool_result: 'tool_use',
-      tool_use: 'tool_use',
-      api_request: 'llm_request',
-      api_response: 'llm_response',
-      session_start: 'session_start',
-      turn_end: 'turn_end',
-      session_end: 'session_end',
-      file_change: 'file_change',
-      git_commit: 'git_commit',
-      plan_step: 'plan_step',
-      error: 'error',
-      user_prompt: 'user_prompt',
-      user_prompt_submit: 'user_prompt',
-      user_message: 'user_prompt',
-    };
     if (EVENT_TYPE_SUFFIXES[suffix]) return EVENT_TYPE_SUFFIXES[suffix];
   }
 
@@ -539,18 +561,35 @@ function resolveEventType(
   return null;
 }
 
+const VARIANT_PATTERN = /^[A-Za-z0-9_.-]{1,48}$/;
+
+function variantName(name: string | undefined, variant: string | undefined): string | undefined {
+  if (name === undefined || variant === undefined) return name;
+  return `${name}:${VARIANT_PATTERN.test(variant) ? variant : 'other'}`;
+}
+
+function harnessVersion(resourceAttrs: OtelKeyValue[] | undefined, attrs?: OtelKeyValue[]): string | undefined {
+  return getAttr(resourceAttrs, 'service.version') ?? getAttr(attrs, 'app.version');
+}
+
+/** One log record: what became of it, under what name, and the event when it was mapped. */
+export interface ParsedLogRecord extends OtelRecordOutcome {
+  event?: NormalizedIngestEvent;
+}
+
 function parseLogRecord(
   logRecord: OtelLogRecord,
   resourceAttrs: OtelKeyValue[] | undefined,
   scope?: OtelScope,
-): NormalizedIngestEvent | null {
+): ParsedLogRecord {
   const bodyJson = getBodyJson(logRecord.body);
   const payload = getCodexPayload(bodyJson);
 
   const eventName = getAttr(logRecord.attributes, 'event.name');
-  if (eventName && SKIP_EVENTS.has(eventName)) return null;
-
   const agentType = resolveServiceName(resourceAttrs);
+  const resolvedEventName = eventName ?? getAttr(logRecord.attributes, 'name');
+  const counted = { agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName, count: 1 };
+  if (eventName && SKIP_EVENTS.has(eventName)) return { ...counted, outcome: 'skipped' };
 
   const rawSessionId =
     getAttr(logRecord.attributes, 'gen_ai.session.id')
@@ -561,12 +600,21 @@ function parseLogRecord(
     ?? getAttr(resourceAttrs, 'conversation.id')
     ?? (bodyJson?.session_id as string | undefined);
 
-  if (!rawSessionId) return null;
-  const sessionId = agentType === 'codex' ? normalizeCodexSessionId(rawSessionId) : rawSessionId;
-
-  const resolvedEventName = eventName ?? getAttr(logRecord.attributes, 'name');
   const eventType = resolveEventType(logRecord, agentType, resolvedEventName, bodyJson);
-  if (!eventType) return null;
+  if (!eventType) {
+    if (agentType !== 'codex' || resolvedEventName === undefined) return { ...counted, outcome: 'unmapped' };
+    if (CODEX_STREAM_EVENT_NAMES.has(resolvedEventName)) {
+      const kind = getCodexEventKind(logRecord, bodyJson);
+      return isCodexStreamFragmentKind(kind)
+        ? { ...counted, outcome: 'skipped' }
+        : { ...counted, name: variantName(resolvedEventName, kind), outcome: 'unmapped' };
+    }
+    const itemType = resolvedEventName === 'codex.response' || resolvedEventName === 'codex.event_msg'
+      ? getCodexPayloadType(logRecord, bodyJson) : undefined;
+    return { ...counted, name: variantName(resolvedEventName, itemType), outcome: 'unmapped' };
+  }
+  if (!rawSessionId) return { ...counted, outcome: 'no_session' };
+  const sessionId = agentType === 'codex' ? normalizeCodexSessionId(rawSessionId) : rawSessionId;
 
   const toolName =
     getAttr(logRecord.attributes, 'gen_ai.tool.name')
@@ -881,7 +929,7 @@ function parseLogRecord(
     || asBoolean(payload?.success) === false
   ) ? 'error' : 'success';
 
-  return {
+  const event: NormalizedIngestEvent = {
     event_id: logRecordHasTime(logRecord)
       ? retryKey('log', { resource: resourceAttrs ?? [], scope: scope ?? {}, record: logRecord })
       : undefined,
@@ -903,12 +951,14 @@ function parseLogRecord(
     metadata,
     source: 'otel',
   };
+  return { ...counted, outcome: 'mapped', event };
 }
 
-export function parseOtelLogs(payload: OtelLogsPayload): NormalizedIngestEvent[] {
-  const events: NormalizedIngestEvent[] = [];
+/** Every log record of a payload with what became of it. */
+export function parseOtelLogRecords(payload: OtelLogsPayload): ParsedLogRecord[] {
+  const records: ParsedLogRecord[] = [];
 
-  if (!payload.resourceLogs) return events;
+  if (!payload.resourceLogs) return records;
 
   for (const rl of payload.resourceLogs) {
     const resourceAttrs = rl.resource?.attributes;
@@ -917,14 +967,15 @@ export function parseOtelLogs(payload: OtelLogsPayload): NormalizedIngestEvent[]
     for (const sl of rl.scopeLogs) {
       if (!sl.logRecords) continue;
 
-      for (const lr of sl.logRecords) {
-        const event = parseLogRecord(lr, resourceAttrs, sl.scope);
-        if (event) events.push(event);
-      }
+      for (const lr of sl.logRecords) records.push(parseLogRecord(lr, resourceAttrs, sl.scope));
     }
   }
 
-  return events;
+  return records;
+}
+
+export function parseOtelLogs(payload: OtelLogsPayload): NormalizedIngestEvent[] {
+  return parseOtelLogRecords(payload).flatMap(record => (record.event ? [record.event] : []));
 }
 
 const cumulativeState = new Map<string, number>();
@@ -947,6 +998,8 @@ export interface ParsedMetricDelta {
    * else its own time. Absent when the point has no time.
    */
   client_timestamp?: string;
+  /** What this point counts as once the ingest contract admits it, and under what name. */
+  counted: OtelRecordOutcome;
 }
 
 /**
@@ -984,6 +1037,8 @@ export interface ParsedMetrics {
    * skipped silently nor become the baseline the next sample diffs against.
    */
   refused: { count: number; metrics: string[] };
+  /** What became of every data point that is not in `usage`, added up by name. */
+  outcomes: OtelRecordOutcome[];
 }
 
 function getDataPointValue(dp: OtelNumberDataPoint): number {
@@ -1012,6 +1067,8 @@ const TOKEN_METRICS = new Set([
   'gen_ai.client.token.usage',
 ]);
 
+const TOKEN_TYPES = new Set(['input', 'output', 'cacheRead', 'cache_read', 'cacheCreation', 'cache_creation', 'cache_write']);
+
 const COST_METRICS = new Set([
   'claude_code.cost.usage',
   'codex_cli_rs.cost.usage',
@@ -1020,14 +1077,15 @@ const COST_METRICS = new Set([
 
 // WHY: Codex usage already arrives through completion logs; storing its corresponding usage metrics
 // would double-count.
+const RECOGNIZED_TOKEN_COST = /token_usage|cost_microusd|_tokens$|^codex\.usage\./;
+const NOISE_METRIC = /\.duration_ms$|_ms$|_bytes$|\.bytes$/;
+
 function isRecognizedTokenCostMetric(name: string): boolean {
-  return /token_usage|cost_microusd/.test(name)
-    || /_tokens$/.test(name)
-    || name.startsWith('codex.usage.');
+  return RECOGNIZED_TOKEN_COST.test(name);
 }
 
 function isNoiseMetric(name: string): boolean {
-  return /\.duration_ms$|_ms$|_bytes$|\.bytes$/.test(name);
+  return NOISE_METRIC.test(name);
 }
 
 const OPERATIONAL_PREFIXES = ['codex.memory.', 'codex.memories.'];
@@ -1081,12 +1139,22 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
   const dropped: Record<string, number> = {};
   const drop = (name: string) => { dropped[name] = (dropped[name] ?? 0) + 1; };
   const refused = { count: 0, metrics: [] as string[] };
+  const tally = new Map<string, OtelRecordOutcome>();
+  const count = (entry: OtelRecordOutcome) => {
+    if (entry.count === 0) return;
+    const key = [entry.agentType, entry.version ?? '', entry.name ?? '', entry.outcome].join('\n');
+    const held = tally.get(key);
+    if (held) held.count += entry.count;
+    else tally.set(key, { ...entry });
+  };
+  const result = (): ParsedMetrics => ({ usage, operational, dropped, refused, outcomes: [...tally.values()] });
 
-  if (!payload.resourceMetrics) return { usage, operational, dropped, refused };
+  if (!payload.resourceMetrics) return result();
 
   for (const rm of payload.resourceMetrics) {
     const resourceAttrs = rm.resource?.attributes;
     const agentType = resolveServiceName(resourceAttrs);
+    const version = harnessVersion(resourceAttrs);
     const resourceSessionId =
       getAttr(resourceAttrs, 'gen_ai.session.id')
       ?? getAttr(resourceAttrs, 'session.id')
@@ -1104,6 +1172,13 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
         const isCumulative = metric.sum?.aggregationTemporality === 2;
         const isGauge = !metric.sum && !!metric.gauge;
         const isUsage = TOKEN_METRICS.has(metricName) || COST_METRICS.has(metricName);
+        const counted = { agentType, version, name: metricName === '' ? undefined : metricName };
+        const purposeful = !isUsage && (isRecognizedTokenCostMetric(metricName) || isNoiseMetric(metricName));
+        // WHY: Only sums and gauges are read. A histogram is lost whatever its name, unless the
+        // name is one dropped on purpose.
+        const unread = (metric.histogram?.dataPoints?.length ?? 0) + (metric.exponentialHistogram?.dataPoints?.length ?? 0)
+          + (metric.summary?.dataPoints?.length ?? 0);
+        count({ ...counted, outcome: purposeful ? 'skipped' : 'unmapped', count: unread });
 
         for (const dp of dataPoints) {
           const rawSessionId = getAttr(dp.attributes, 'session.id') ?? resourceSessionId;
@@ -1125,8 +1200,14 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
             if (!Number.isFinite(rawValue) || rawValue < 0) {
               refused.count++;
               if (!refused.metrics.includes(metricName)) refused.metrics.push(metricName);
+              count({ ...counted, outcome: 'refused', count: 1 });
               continue;
             }
+            const untyped = TOKEN_METRICS.has(metricName) && (tokenType === undefined || !TOKEN_TYPES.has(tokenType));
+            const pointOutcome: OtelRecordOutcome = rawSessionId === 'unknown'
+              ? { ...counted, outcome: 'no_session', count: 1 }
+              : untyped ? { ...counted, name: variantName(metricName, tokenType), outcome: 'untyped', count: 1 }
+                : { ...counted, outcome: 'mapped', count: 1 };
             const cacheKey = `${sessionId}|${agentType}|${metricName}|${model ?? ''}|${tokenType ?? ''}|${seriesStart}`;
             const delta = isCumulative ? computeDelta(cacheKey, rawValue) : rawValue;
             const pointTime = nanoToIso(dp.timeUnixNano);
@@ -1134,7 +1215,10 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
             // cumulative growth occurred.
             const intervalStart = isCumulative ? cumulativeTimes.get(cacheKey) : nanoToIso(dp.startTimeUnixNano);
             if (isCumulative) cumulativeTimes.set(cacheKey, pointTime);
-            if (delta <= 0) continue;
+            if (delta <= 0) {
+              count(pointOutcome);
+              continue;
+            }
 
             const entry: ParsedMetricDelta = {
               event_id: pointKey(),
@@ -1147,6 +1231,7 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
               cache_write_delta: 0,
               cost_usd_delta: 0,
               client_timestamp: intervalStart ?? pointTime,
+              counted: pointOutcome,
             };
             if (COST_METRICS.has(metricName)) {
               entry.cost_usd_delta = delta;
@@ -1166,11 +1251,23 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
             continue;
           }
 
-          if (isRecognizedTokenCostMetric(metricName)) continue;
+          if (isRecognizedTokenCostMetric(metricName)) {
+            count({ ...counted, outcome: 'skipped', count: 1 });
+            continue;
+          }
 
-          if (isNoiseMetric(metricName)) { drop(metricName); continue; }
+          if (isNoiseMetric(metricName)) {
+            drop(metricName);
+            count({ ...counted, outcome: 'skipped', count: 1 });
+            continue;
+          }
 
-          if (!isOperationalMetric(metricName)) { drop(metricName); continue; }
+          if (!isOperationalMetric(metricName)) {
+            drop(metricName);
+            count({ ...counted, outcome: 'unmapped', count: 1 });
+            continue;
+          }
+          count({ ...counted, outcome: 'mapped', count: 1 });
           const fullAttrs = attributesToObject(dp.attributes);
           const attrs = projectAttrs(fullAttrs);
 
@@ -1195,7 +1292,19 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
     }
   }
 
-  return { usage, operational, dropped, refused };
+  return result();
+}
+
+/**
+ * Changes whenever the names these parsers map, skip or type change, so counts
+ * made under an older mapping can be told from current ones.
+ */
+export function otelMappingSignature(): string {
+  return JSON.stringify([
+    CLAUDE_EVENT_MAP, CODEX_EVENT_MAP, [...SKIP_EVENTS], [...CODEX_STREAM_FRAGMENT_KINDS], [...CODEX_STREAM_EVENT_NAMES],
+    [...CODEX_RESPONSE_ITEM_TYPES], [...TOKEN_METRICS], [...COST_METRICS], [...TOKEN_TYPES], OPERATIONAL_PREFIXES,
+    OPERATIONAL_NAME_SIGNAL.source, RECOGNIZED_TOKEN_COST.source, NOISE_METRIC.source, EVENT_TYPE_SUFFIXES,
+  ]);
 }
 
 export function resetCumulativeState(): void {
