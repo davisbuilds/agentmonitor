@@ -256,13 +256,17 @@ test('a prefix covers a histogram of a name that was never stored as a counter, 
   record([
     metric('codex.internal.retry:histogram', 'unmapped', 60), metric('codex.internal.request.error.duration:histogram', 'unmapped', 60),
     metric('codex.internal.retry:other_form', 'unmapped', 60), metric('codex.internal.count', 'mapped', 300),
-    log('codex.internal.request.error.duration', 'mapped', 300),
+    metric('codex.internal.request.error.duration', 'no_session', 3), log('codex.internal.request.error.duration', 'mapped', 300),
   ]);
 
   assert.deepEqual(names(discards()).filter(entry => entry[1] === 'otel_metric'), [
     ['codex', 'otel_metric', 'codex.internal.retry:histogram', 'unmapped', true],
     ['codex', 'otel_metric', 'codex.internal.retry:other_form', 'unmapped', true],
+    ['codex', 'otel_metric', 'codex.internal.request.error.duration', 'no_session', false],
     ['codex', 'otel_metric', 'codex.internal.request.error.duration:histogram', 'unmapped', false],
+  ]);
+  assert.deepEqual(discards().flatMap(group => group.discards.filter(entry => entry.name.endsWith(':histogram')).map(entry => [entry.name, entry.known])), [
+    ['codex.internal.retry:histogram', false], ['codex.internal.request.error.duration:histogram', true],
   ]);
 });
 
