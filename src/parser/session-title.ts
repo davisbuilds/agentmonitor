@@ -62,7 +62,7 @@ const CODEX_APP_JOB_PREFIXES = [
 
 /**
  * The model Codex reviews approvals with (`approvals_reviewer = "auto_review"`).
- * A review runs as a thread of its own with no prompt and no rollout file.
+ * A review runs as a thread of its own with no prompt, and often keeps no rollout file.
  */
 export const CODEX_AUTO_REVIEW_MODEL = 'codex-auto-review';
 
