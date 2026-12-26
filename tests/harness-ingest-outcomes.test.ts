@@ -189,7 +189,7 @@ const KNOWN: OutcomesModule.IngestCatalogs = {
     entries: [
       { channel: 'otel_log', outcome: 'unmapped', names: ['codex.startup_phase', 'codex.turn_ttft'], note: 'A timing.' },
       { channel: 'otel_metric', outcome: 'unmapped', prefix: 'codex.internal.', note: 'Internal counters.' },
-      { channel: 'otel_log', outcome: 'unmapped', names: ['(unnamed)'], maxShare: 0.25, note: 'No name.' },
+      { channel: 'otel_log', outcome: 'unmapped', names: ['(unnamed):codex_otel::auth_storage'], note: 'A warning.' },
     ],
   },
 };
@@ -316,12 +316,21 @@ test('a refused name stays a finding only while it is still being refused: today
   assert.deepEqual(names(discards()).filter(row => row[0] === 'codex'), [['codex', 'otel_log', 'codex.tool_outcome', 'unmapped', true]]);
 });
 
-test('a name known up to a share is raised once it is more of the channel than that', () => {
-  record([log(undefined, 'unmapped', 60), log('codex.tool_result', 'mapped', 300)]);
-  assert.deepEqual(discards()[0].discards.map(entry => [entry.name, entry.known, entry.material]), [['(unnamed)', true, false]]);
+test('a record with no name is counted under the component that sent it, so one component can be known and another raised', () => {
+  const from = (scope: unknown, count: number, extra: Partial<Entry> = {}): Entry => ({ agentType: 'codex', channel: 'otel_log', scope: scope as string, outcome: 'unmapped', count, ...extra });
+  record([
+    from('codex_otel::auth_storage', 60), from('codex_otel.log_only', 60), from(undefined, 2), from('a scope/with a path', 3), from(7, 1), from('x'.repeat(81), 1), from('y'.repeat(80), 6),
+    from('codex_otel::auth_storage', 4, { nameField: 'codex.moved_here' }), from('codex_otel::auth_storage', 5, { name: 'codex.named' }),
+    { agentType: 'some-other-app', channel: 'otel_log', scope: 'their.scope', outcome: 'unmapped', count: 9 },
+  ]);
 
-  record([log(undefined, 'unmapped', 61)]);
-  assert.deepEqual(discards()[0].discards.map(entry => [entry.name, entry.known, entry.material]), [['(unnamed)', false, true]]);
+  assert.deepEqual(stored().map(row => [row.harness, row.name, row.count]), [
+    ['codex', '(unnamed)', 7], ['codex', '(unnamed):codex_otel.log_only', 60], ['codex', '(unnamed):codex_otel::auth_storage', 60],
+    ['codex', `(unnamed):${'y'.repeat(80)}`, 6],
+    ['codex', 'codex.moved_here', 4], ['codex', 'codex.named', 5], ['other', '(other)', 9],
+  ]);
+  assert.deepEqual(names(discards()).filter(entry => entry[4]), [['codex', 'otel_log', '(unnamed):codex_otel.log_only', 'unmapped', true]]);
+  assert.deepEqual(discards()[0].discards.filter(entry => entry.known).map(entry => entry.name), ['(unnamed):codex_otel::auth_storage']);
 });
 
 test('a sender no harness matches raises only what was refused, and names that could not be stored are raised for a harness', () => {
@@ -507,7 +516,13 @@ test('a flush that fails keeps its counts for the next one, and neither counting
   const closed = new BetterSqlite3(':memory:');
   closed.close();
 
-  outcomes.countIngestOutcomes([log('codex.tool_result', 'mapped', 4)]);
+  outcomes.countIngestOutcomes([
+    log('codex.tool_result', 'mapped', 4),
+    { agentType: 'codex', version: '0.179.0', channel: 'otel_log', scope: 'codex_otel::auth_storage', outcome: 'unmapped', count: 3 },
+    log(undefined, 'unmapped', 2), log('a name/with a path', 'unmapped', 6), log(undefined, 'skipped', 7),
+    { agentType: 'some-other-app', channel: 'event_post', name: 'tokens_in', outcome: 'refused', count: 8 },
+  ]);
+  outcomes.flushIngestOutcomes(NOW, closed);
   outcomes.flushIngestOutcomes(NOW, closed);
   outcomes.countIngestOutcomes([log('codex.tool_result', 'mapped')]);
   outcomes.countIngestOutcomes([null as unknown as Entry]);
@@ -515,7 +530,10 @@ test('a flush that fails keeps its counts for the next one, and neither counting
 
   outcomes.flushIngestOutcomes(NOW, db);
 
-  assert.deepEqual(stored().map(row => [row.harness, row.version, row.name, row.count]), [['codex', '0.179.0', 'codex.tool_result', 5]]);
+  assert.deepEqual(stored().map(row => [row.harness, row.version, row.name, row.count]), [
+    ['codex', '0.179.0', '', 7], ['codex', '0.179.0', '(other)', 6], ['codex', '0.179.0', '(unnamed)', 2],
+    ['codex', '0.179.0', '(unnamed):codex_otel::auth_storage', 3], ['codex', '0.179.0', 'codex.tool_result', 5], ['other', '', 'tokens_in', 8],
+  ]);
   assert.equal(warned.mock.callCount(), 1);
   assert.match(String(warned.mock.calls[0].arguments[0]), /could not count ingest outcomes/);
 });

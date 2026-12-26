@@ -25,10 +25,13 @@ type Attrs = Record<string, string>;
 const attributes = (attrs: Attrs) => Object.entries(attrs).map(([key, stringValue]) => ({ key, value: { stringValue } }));
 const CODEX = { 'service.name': 'codex_exec', 'service.version': '0.179.0' };
 let stamp = 0;
-const logs = (resource: Attrs, records: Attrs[]) => ({
+const logs = (resource: Attrs, records: Attrs[], scope?: string, eventName?: string) => ({
   resourceLogs: [{
     resource: { attributes: attributes(resource) },
-    scopeLogs: [{ logRecords: records.map(attrs => ({ timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: attributes(attrs) })) }],
+    scopeLogs: [{
+      ...(scope === undefined ? {} : { scope: { name: scope } }),
+      logRecords: records.map(attrs => ({ timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), eventName, attributes: attributes(attrs) })),
+    }],
   }],
 });
 const repeated = (count: number, attrs: Attrs) => Array.from({ length: count }, () => attrs);
@@ -93,8 +96,8 @@ test('an OTEL log batch stores its mapped records as before and counts every rec
   assert.deepEqual(stored(), [
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: '', outcome: 'skipped', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: '(unnamed)', outcome: 'unmapped', count: 1 },
-    { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.api_request', outcome: 'no_session', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.api_request', outcome: 'refused', count: 1 },
+    { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.api_request:models', outcome: 'no_session', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.startup_phase', outcome: 'unmapped', count: 2 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.tool_result', outcome: 'mapped', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.user_prompt', outcome: 'mapped', count: 1 },
@@ -334,7 +337,7 @@ test('the triage report explains a dropped name, and its finding keeps one ident
   assert.deepEqual(later.map(findingKey), open.map(findingKey));
   assert.deepEqual(open.map(findingKey), ['claude discarded_input event_post/refused/tool_use:tokens_in', 'codex discarded_input otel_log/unmapped/codex.tool_outcome']);
   assert.deepEqual(findingLogLines(open), [
-    'input a harness sends is being dropped or misread: claude event post tool_use:tokens_in (refused, 70 in 14 days), codex OTEL log event codex.tool_outcome (no parser maps it, 90 in 14 days). `amon drift report` shows what arrives beside each and says what to change.',
+    'input a harness sends is being dropped or misread: claude event post tool_use:tokens_in (refused, 70 in 14 days), codex OTEL log event codex.tool_outcome (not mapped, 90 in 14 days). `amon drift report` shows what arrives beside each and says what to change.',
   ]);
 });
 
@@ -369,30 +372,12 @@ test('the list shipped covers what a Codex run drops, and not a mapped name that
   const judged = readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.map(entry => [group.channel, entry.name, entry.outcome, entry.material]));
 
   assert.deepEqual(judged.filter(entry => entry[3]), [
-    ['otel_log', 'codex.api_request', 'no_session', true],
+    ['otel_log', '(unnamed)', 'unmapped', true],
+    ['otel_log', 'codex.api_request:responses', 'no_session', true],
     ['otel_log', 'codex.sse_event:keepalive', 'unmapped', true],
     ['otel_metric', 'process.runtime.heap', 'unmapped', true],
   ]);
 
-  const located = (count: number) => ({
-    resourceLogs: [{
-      resource: { attributes: attributes(CODEX) },
-      scopeLogs: [{
-        logRecords: Array.from({ length: count }, () => ({
-          timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), severityText: 'WARN', eventName: 'event core/src/auth_storage.rs:214', attributes: attributes({ operation: 'load' }),
-        })),
-      }],
-    }],
-  });
-  await post('/api/otel/v1/logs', located(60));
-  outcomes.flushIngestOutcomes();
-  assert.deepEqual(
-    readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.filter(entry => entry.name.startsWith('(')).map(entry => [entry.name, entry.known, entry.material])),
-    [['(unnamed)', true, false]],
-    'A record whose event name field holds a source location is unnamed, which the list knows up to a quarter of the channel',
-  );
-
-  await post('/api/otel/v1/logs', logs(CODEX, repeated(200, { operation: 'load' })));
   await post('/api/otel/v1/metrics', {
     resourceMetrics: [{
       resource: { attributes: attributes(CODEX) },
@@ -407,9 +392,71 @@ test('the list shipped covers what a Codex run drops, and not a mapped name that
   });
   outcomes.flushIngestOutcomes();
   const raised = readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.filter(entry => entry.material).map(entry => entry.name));
-  assert.deepEqual(raised.filter(name => name === '(unnamed)' || name.endsWith(':histogram')), ['(unnamed)', 'codex.memory.startup:histogram']);
+  assert.deepEqual(raised.filter(name => name.endsWith(':histogram')), ['codex.memory.startup:histogram']);
   assert.deepEqual(judged.filter(entry => !entry[3]).map(entry => entry[1]).sort(), [
-    '(unnamed)', 'codex.auth_storage.duration', 'codex.guardian_probe_comparison', 'codex.sqlite.init.count',
+    'codex.auth_storage.duration', 'codex.guardian_probe_comparison', 'codex.sqlite.init.count',
     'codex.startup_phase', 'codex.turn_ttft', 'codex.websocket_connect', 'exec_server_requests',
   ]);
+});
+
+test('what Codex sends when it is only launched raises nothing, and the same records from the component its events come from do', async () => {
+  const { readIngestDiscards } = outcomes;
+  const { KNOWN_UNUSED_INGEST } = await import('../src/otel/known-unused.js');
+  const judged = () => {
+    outcomes.flushIngestOutcomes();
+    return readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.map(entry => [entry.name, entry.outcome, entry.known, entry.material]));
+  };
+  const lookup = { 'event.name': 'codex.api_request', endpoint: '/models', attempt: '0' };
+  await post('/api/otel/v1/logs', logs(CODEX, repeated(60, lookup), 'codex_otel.log_only'));
+  await post('/api/otel/v1/logs', logs(CODEX, repeated(60, {}), 'codex_otel::metrics::client', 'event otel/src/metrics/client.rs:214'));
+  await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { operation: 'load' }), 'codex_otel::auth_storage', 'event core/src/auth_storage.rs:88'));
+
+  const failed = (scope: string) => ({
+    resourceLogs: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeLogs: [{ scope: { name: scope }, logRecords: repeated(60, {}).map(() => ({ timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), severityText: 'ERROR', attributes: attributes({ operation: 'load' }) })) }],
+    }],
+  });
+  await post('/api/otel/v1/logs', failed('codex_otel::auth_storage'));
+  await post('/api/otel/v1/logs', failed('codex_otel::metrics::client'));
+
+  assert.equal(events(), 0);
+  assert.deepEqual(judged(), [
+    ['(unnamed):codex_otel::auth_storage', 'no_session', true, false],
+    ['(unnamed):codex_otel::auth_storage', 'unmapped', true, false],
+    ['(unnamed):codex_otel::metrics::client', 'no_session', true, false],
+    ['(unnamed):codex_otel::metrics::client', 'unmapped', true, false],
+    ['codex.api_request:models', 'no_session', true, false],
+  ]);
+
+  await post('/api/otel/v1/logs', failed('codex_otel.log_only'));
+
+  await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { tool_name: 'shell' }), 'codex_otel.log_only', 'event otel/src/events.rs:40'));
+  await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { 'event.name': 'codex.api_request', endpoint: '/responses/resp_0a1b2c3d' }), 'codex_otel.log_only'));
+  await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { 'event.name': 'codex.api_request' }), 'codex_otel.log_only'));
+  assert.deepEqual(judged().filter(entry => entry[3]), [
+    ['(unnamed):codex_otel.log_only', 'no_session', false, true],
+    ['(unnamed):codex_otel.log_only', 'unmapped', false, true],
+    ['codex.api_request', 'no_session', false, true],
+    ['codex.api_request:other', 'no_session', false, true],
+  ]);
+});
+
+test('a request whose endpoint is not text is answered as before and its other records are stored', async () => {
+  const before = events();
+  const response = await post('/api/otel/v1/logs', {
+    resourceLogs: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeLogs: [{
+        logRecords: [
+          { timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: [{ key: 'event.name', value: { stringValue: 'codex.api_request' } }, { key: 'endpoint', value: { stringValue: 5 } }] },
+          { timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: [{ key: 'event.name', value: { stringValue: 'codex.api_request' } }, { key: 'endpoint', value: { stringValue: null } }] },
+          { timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: attributes({ 'event.name': 'codex.tool_result', 'conversation.id': 'endpoint-c1', tool_name: 'shell' }) },
+        ],
+      }],
+    }],
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(events(), before + 1);
 });

@@ -298,11 +298,25 @@ rejected event post is answered and not remembered.
     reads as a name, so an event name that moved there is counted by name;
     mapping is unchanged. Codex fills that field with a source location on
     the records it gives no name, a tenth of the measured run, and those
-    stay `(unnamed)`: counted as names that cannot be stored they would
-    raise a finding on ordinary traffic.
+    stay unnamed: counted as names that cannot be stored they would
+    raise a finding on ordinary traffic. An unnamed record is counted
+    under the instrumentation scope it came under, as
+    `(unnamed):codex_otel::auth_storage`, and as plain `(unnamed)` when it
+    has none or the scope does not read as a name. Codex sends its events
+    under one scope and its log lines under others, so the scope tells a
+    warning that never had a name from an event that lost one.
   - `no_session`: a mapped log record that names no session and is dropped,
     or a usage data point stored under the session `unknown`. Operational
-    counters are not judged this way: Codex sends none with a session.
+    counters are not judged this way: Codex sends none with a session. A
+    log record is counted under its name and the endpoint it names, as
+    `codex.api_request:models`, because a request is a loss only when it
+    belongs to a conversation. The endpoint is kept only when it is one of
+    the routes listed beside the parser, `/models` and `/responses`; any
+    other value, which could hold an id or a name, is counted as `other`,
+    and a record that names no endpoint keeps its plain name. A record
+    nothing else maps is read as an error when its severity is error, and
+    a Codex record as an item when it carries an item type, so an unnamed
+    one with no session is counted here, under its scope.
   - `untyped`: a token count whose type is absent or not one the parser
     knows, counted under the metric and the type. It is stored as input
     tokens, as before.
@@ -315,8 +329,10 @@ rejected event post is answered and not remembered.
   `service.version`, else the record's; event posts name none.
 - **Only names are stored, and only a known harness's.** What is kept from a
   record is its event or metric name, the form it came in (an event kind, a
-  token type, the word `histogram`), an event post's type and the name of
-  the field the contract refused, and the version. Each is kept only as text
+  token type, the word `histogram`, or one of the listed endpoints), an
+  event post's type and the name of the field the contract refused, the
+  instrumentation scope of a log record with no name, at most 80 long, and
+  the version. Each is kept only as text
   made of letters, digits, `.`, `_`, `-` and `:` (a version: letters, digits,
   `.`, `_`, `+`, `-`) and at most 96 long (a version: 40); any other name is
   counted as `(other)` and any other version as none. A slash is left out on
@@ -381,18 +397,27 @@ rejected event post is answered and not remembered.
   input. A finding is closed by mapping the name or by listing it. The list
   starts from what was measured: the log event names one real Codex run
   dropped, and Codex's metric names as a whole, by prefix. An entry must not
-  be able to hide a loss, so an entry can carry a ceiling on its share above
-  which it is no longer known, and a prefix never covers a name in a form,
+  be able to hide a loss, so a prefix never covers a name in a form,
   with one exception: a `:histogram` name is covered when no retained count
   shows that name stored as a counter. The parser tells a stored counter by
   patterns in its name, and a name that fits one can be a timing the harness
   only ever sends as a histogram, which is not a change of shape. The
   measured run holds no such name; the rule keeps the first one from raising
   a finding.
-  Records with no name are listed with a ceiling of a quarter of the
-  channel: they were a tenth of the measured run, and an event name that
-  moved somewhere the parser does not look would make them nearly all of
-  it.
+  Records with no name are listed by the scope that sends them: the two
+  scopes Codex writes log lines under, and not the one its events come
+  under, so an event name that moved somewhere the parser does not look is
+  raised on the ordinary rule. The same two scopes are listed for records
+  dropped for having no session, which is what the parser makes of a log
+  line of error severity or one that carries an item type; no such line was
+  in the measured input, so that entry follows from how the parser reads
+  an unnamed record. A lookup of the
+  model list is listed too. An
+  earlier list knew unnamed records up to a quarter of the channel and did
+  not know the lookup. Both were raised on a host that only launches Codex:
+  the quota poll launches it every minute, each launch sends a lookup and
+  log lines and no event, and with nothing mapped beside them they were all
+  of the channel.
 - **The report shows what is close to a finding, and what it left out.**
   For each harness and channel it gives the totals, how much of what was
   dropped is under known names (added up before the list is cut), and the
@@ -444,18 +469,26 @@ Limits. A mapped name that is renamed is caught only when it carries a
 material share: on one host's store, the events that open a Codex session
 and those that carry a prompt are each under 1% of its stored OTEL events,
 so their loss raises nothing here. A rename spread over many names, each
-under the share, raises nothing; nor does a mapped name that just stops, or
+under the share, raises nothing, and so does a lost session id spread over
+endpoints or a lost event name spread over scopes, since each form is
+judged alone; nor does a mapped name that just stops, or
 one that still maps while a value inside it is gone. Codex's metric names
 are listed as a whole, so a new one worth reading raises nothing. The run
 measured is a one-shot command-line run, so log event names only the desktop
 app sends are not on the list and may raise a finding once counted. Neither
 host exports Claude Code OTEL, so its list starts empty and is unmeasured. A
-known name is not resurfaced when its share grows, except one listed with
-a ceiling. The ceiling on unnamed records delays a total loss and hides a
-partial one: with unnamed records at a tenth of the channel and the same
-volume each day, losing every event name is raised on the third day, when the window's share passes a
-quarter, and one mapped name of up to about a seventh of the channel losing
-its name attribute never passes it. A counter that turns into a histogram
+known name is not resurfaced when its share grows. An unnamed record is
+told apart only by its scope: one from a scope the list knows is never
+raised, so an event Codex began to send under one of those two scopes with
+no name would be hidden. A request to an endpoint the list
+knows is never raised either, so a model-list lookup that ought to carry a
+session would not be. A sessionless request to a route the parser does not
+list is raised as `other`, without saying which. A scoped unnamed name
+counts toward the 512 names of its day, so on a day a harness sends more
+names than that the listed ones are counted as `(other)` and can be raised.
+The scopes and the endpoint were measured on the
+command-line client and on the launch the quota poll makes, not on the
+desktop app. A counter that turns into a histogram
 is told from a name that was always one by a retained count of the counter,
 so one that changes shape more than 90 days after it was last stored, or
 before this build first counted it, is covered by its prefix. Trace spans are not counted. After 90 days the day a name was
@@ -486,8 +519,15 @@ Verified when, through the HTTP routes on a fixture store:
 - a material unmapped name appears in `/api/health` and in
   `GET /api/v2/harness-drift` on a store with no transcript tallied, and a
   listed name sent with it does not;
-- with the list as shipped, records with no name past a quarter of the
-  channel, and a stored counter arriving as a histogram, are each raised.
+- with the list as shipped, what a launch of Codex sends with no turn (a
+  model-list lookup and unnamed log lines from the two listed scopes,
+  whichever way the parser drops them) raises nothing when it is all of the channel, while unnamed
+  records from the scope Codex's events come under, a sessionless request
+  to another endpoint or to none, and a stored counter arriving as a
+  histogram are each raised;
+- an endpoint that is not text, or is a path the parser does not list, is
+  counted as `other`, and the request it came in is answered as before with
+  its other records stored.
 
 On a real server process: counts posted to it are in the store after it is
 stopped with a signal. With the clock mocked: counts are written 15 seconds
@@ -501,8 +541,10 @@ hold across a restart; counts older than 90 days are deleted; a write that
 fails keeps its counts and throws nothing; an unmapped name is a finding at
 the count and the share and is none when it is listed, just under the
 share, under the count, or sent by an unknown sender; `(other)` is a
-finding for a known harness on the same rule; a listed name past its
-ceiling is a finding; a prefix does not cover a name in a form, except a
+finding for a known harness on the same rule; an unnamed record is counted
+under its scope, and under none when the scope is absent, not text or not
+a name; counts held after a write that fails are stored later under the
+names they had; a prefix does not cover a name in a form, except a
 histogram of a name never stored as a counter; an unknown sender's refused
 post is counted under the field alone; a refused
 name is a finding on its count while it was last counted today or

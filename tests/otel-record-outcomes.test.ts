@@ -10,11 +10,12 @@ const attributes = (attrs: Attrs) => Object.entries(attrs).map(([key, stringValu
 const CODEX = { 'service.name': 'codex_exec', 'service.version': '0.179.0' };
 const CLAUDE = { 'service.name': 'claude-code', 'service.version': '2.1.350' };
 
-function logs(resource: Attrs, records: Array<{ attrs: Attrs; severityText?: string; eventName?: string }>): OtelLogsPayload {
+function logs(resource: Attrs, records: Array<{ attrs: Attrs; severityText?: string; eventName?: string }>, scope?: string): OtelLogsPayload {
   return {
     resourceLogs: [{
       resource: { attributes: attributes(resource) },
       scopeLogs: [{
+        ...(scope === undefined ? {} : { scope: { name: scope } }),
         logRecords: records.map(record => ({
           timeUnixNano: '1798000000000000000', severityText: record.severityText, eventName: record.eventName, attributes: attributes(record.attrs),
         })),
@@ -40,7 +41,7 @@ test('each log record is given one outcome: mapped with its event, skipped on pu
     ['codex.tool_result', 'mapped', 'tool_use'],
     ['codex.startup_phase', 'unmapped', null],
     ['codex.sse_event', 'skipped', null],
-    ['codex.api_request', 'no_session', null],
+    ['codex.api_request:models', 'no_session', null],
     ['codex.guardian_probe_comparison', 'unmapped', null],
     [undefined, 'unmapped', null],
   ]);
@@ -80,6 +81,54 @@ test('the field OTLP gives events is passed on beside the name, and a record nam
     [undefined, 'codex.api_request', 'unmapped', null],
     ['codex.tool_result', 'something.else', 'mapped', 'tool_use'],
     [undefined, undefined, 'unmapped', null],
+  ]);
+});
+
+test('a mapped record with no session is counted under the endpoint it names when that is a listed route, and every record carries the component that sent it', () => {
+  const request = (endpoint?: string, session = false, name = 'codex.api_request') => ({
+    attrs: { 'event.name': name, ...(endpoint === undefined ? {} : { endpoint }), ...(session ? { 'conversation.id': 'c1' } : {}) },
+  });
+  const payload = logs(CODEX, [
+    request('/models'), request('/responses'), request(), request('/models', true),
+    request('/responses/compact'), request('/responses/resp_0a1b2c3d'), request('/home/someone/taxes'), request('/users/jane_doe'), request('/deadbeefcafe'),
+    request('models'), request('/Models'), request('/models/'), request('/'), request(''),
+    { attrs: { operation: 'load' } }, { attrs: { operation: 'load' }, severityText: 'ERROR' },
+  ], 'codex_otel.log_only');
+
+  assert.deepEqual(parseOtelLogRecords(payload).map(record => [record.name, record.outcome, record.scope]), [
+    ['codex.api_request:models', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request:responses', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request', 'mapped', 'codex_otel.log_only'],
+    ...Array.from({ length: 10 }, () => ['codex.api_request:other', 'no_session', 'codex_otel.log_only']),
+    [undefined, 'unmapped', 'codex_otel.log_only'],
+    [undefined, 'no_session', 'codex_otel.log_only'],
+  ]);
+  assert.equal(parseOtelLogRecords(logs(CODEX, [request('/models')]))[0].scope, undefined);
+  assert.deepEqual(
+    parseOtelLogRecords(logs({ 'service.name': 'claude-code' }, [request('/models', false, 'claude_code.api_request')])).map(record => [record.name, record.outcome]),
+    [['claude_code.api_request:models', 'no_session']],
+  );
+});
+
+test('an endpoint that is not text is counted as other and loses nothing beside it', () => {
+  const valued = (value: unknown) => ({ attributes: [{ key: 'event.name', value: { stringValue: 'codex.api_request' } }, { key: 'endpoint', value }] });
+  const payload = {
+    resourceLogs: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeLogs: [{
+        logRecords: [
+          valued({ stringValue: 5 }), valued({ stringValue: null }), valued({ intValue: '7' }), valued({ arrayValue: { values: [] } }), valued({}), valued(undefined),
+          { attributes: attributes({ 'event.name': 'codex.tool_result', 'conversation.id': 'c1', tool_name: 'shell' }) },
+        ],
+      }],
+    }],
+  } as unknown as OtelLogsPayload;
+
+  assert.deepEqual(parseOtelLogRecords(payload).map(record => [record.name, record.outcome]), [
+    ['codex.api_request:other', 'no_session'], ['codex.api_request', 'no_session'], ['codex.api_request:other', 'no_session'],
+    ['codex.api_request', 'no_session'], ['codex.api_request', 'no_session'], ['codex.api_request', 'no_session'],
+    ['codex.tool_result', 'mapped'],
   ]);
 });
 
@@ -248,12 +297,12 @@ test('the mapping revision is a digest of the read revision and everything the p
   const maps = (key: string, value: string) => holds(table => typeof table === 'object' && table !== null && (table as Record<string, unknown>)[key] === value);
   const lists = (value: string) => holds(table => Array.isArray(table) && table.includes(value));
 
-  assert.equal(INGEST_MAPPING_REVISION, createHash('sha256').update(`1\n${signature}`).digest('hex').slice(0, 12));
+  assert.equal(INGEST_MAPPING_REVISION, createHash('sha256').update(`2\n${signature}`).digest('hex').slice(0, 12));
   assert.deepEqual([
     maps('codex.tool_result', 'tool_use'), maps('claude_code.api_request', 'llm_request'), maps('user_prompt_submit', 'user_prompt'),
     lists('claude_code.response'), lists('response.output_item.added'), lists('codex.sse_event'), lists('claude_code.token.usage'),
-    lists('claude_code.cost.usage'), lists('cacheCreation'), lists('codex.memory.'),
-  ], Array(10).fill(true));
+    lists('claude_code.cost.usage'), lists('cacheCreation'), lists('codex.memory.'), maps('/models', 'models'),
+  ], Array(11).fill(true));
 
   for (const part of ['codex.tool_result', 'claude_code.api_request', 'claude_code.response', 'response.output_item.added', 'cacheCreation', '_ms$', 'codex\\\\.usage', 'retry|error|fallback', 'user_prompt_submit']) {
     assert.ok(signature.includes(part), part);

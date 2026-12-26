@@ -46,9 +46,17 @@ function discardNext(channel: IngestChannel, outcome: IngestOutcome, name: strin
       : 'a value it carries is one the ingest contract refuses, and the server log names the field. Fix how src/otel/parser.ts reads it.';
   }
   if (outcome === 'untyped') return 'the name ends in the type it carries. Map the type in src/otel/parser.ts, or list the name in src/otel/known-unused.ts.';
-  if (outcome === 'no_session') return 'the parser maps it but found none of the session attributes it reads. Check in src/otel/parser.ts whether one was renamed.';
+  if (outcome === 'no_session') {
+    if (name === '(unnamed)') return 'these records carry no event name and no session, and the parser read them as an error by their severity or as an item by the type they carry. Nothing names the component that sent them, so capture a request to see what they are.';
+    if (name.startsWith('(unnamed):')) return 'these records carry no event name and no session, and the parser read them as an error by their severity or as an item by the type they carry. What follows the colon is the component that sent them. If it only writes log lines there, list the name in src/otel/known-unused.ts. If the harness sends its events from it, check src/otel/parser.ts for the attribute that names an event and the ones that name a session.';
+    if (name.endsWith(':other')) return 'the parser maps it but found none of the session attributes it reads. The endpoint the request went to is not one src/otel/parser.ts lists, so it is not stored: capture a request to see it. If requests to it belong to a conversation, check whether a session attribute was renamed. If they never do, list the endpoint in src/otel/parser.ts and the name in src/otel/known-unused.ts.';
+    return name.includes(':')
+      ? 'the parser maps it but found none of the session attributes it reads. What follows the colon is the endpoint the request went to. If requests to it belong to a conversation, check in src/otel/parser.ts whether a session attribute was renamed. If they never do, list the name in src/otel/known-unused.ts.'
+      : 'the parser maps it but found none of the session attributes it reads. Check in src/otel/parser.ts whether one was renamed.';
+  }
   if (name === '(other)') return 'these names could not be stored: they hold a character outside letters, digits, . _ - and :, or the harness sent more than 512 names in a day. Capture a request to see them.';
-  if (name === '(unnamed)') return 'these records carry no event name. If most of what arrives has none, the attribute that names an event moved: check src/otel/parser.ts.';
+  if (name === '(unnamed)') return 'these records carry no event name, and nothing names the component that sent them. If most of what arrives has none, the attribute that names an event moved: check src/otel/parser.ts.';
+  if (name.startsWith('(unnamed):')) return 'these records carry no event name. What follows the colon is the component that sent them. If the harness sends its events from it, the attribute that names an event moved: check src/otel/parser.ts. If it only writes log lines there, list the name in src/otel/known-unused.ts.';
   if (name.endsWith(':histogram')) return 'the parser stores this name when it comes as a counter. As a histogram it is not read. Read that shape in src/otel/parser.ts, or list the name in src/otel/known-unused.ts.';
   return 'if a mapped name beside it stopped as this one began, it was renamed: map it in src/otel/parser.ts. If nothing uses it, list it in src/otel/known-unused.ts.';
 }

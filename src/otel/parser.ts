@@ -100,6 +100,8 @@ export interface OtelRecordOutcome {
   name: string | undefined;
   /** OTLP's own event name field on a log record, which names it when the attributes do not. */
   nameField?: string | undefined;
+  /** The instrumentation scope a log record came under, which tells one unnamed record from another. */
+  scope?: string | undefined;
   outcome: 'mapped' | 'skipped' | 'unmapped' | 'no_session' | 'untyped' | 'refused';
   count: number;
 }
@@ -573,6 +575,16 @@ function variantName(name: string | undefined, variant: string | undefined): str
   return `${name}:${VARIANT_PATTERN.test(variant) ? variant : 'other'}`;
 }
 
+// WHY: A request with no session is a loss only when it belongs to a conversation, and the endpoint
+// is what tells a model-list lookup from one that does. Only a listed route is kept, because a path
+// can hold an id or a name.
+const ENDPOINT_FORMS: Record<string, string> = { '/models': 'models', '/responses': 'responses' };
+
+function endpointForm(endpoint: unknown): string | undefined {
+  if (endpoint === undefined || endpoint === null) return undefined;
+  return typeof endpoint === 'string' && Object.hasOwn(ENDPOINT_FORMS, endpoint) ? ENDPOINT_FORMS[endpoint] : 'other';
+}
+
 function harnessVersion(resourceAttrs: OtelKeyValue[] | undefined, attrs?: OtelKeyValue[]): string | undefined {
   return getAttr(resourceAttrs, 'service.version') ?? getAttr(attrs, 'app.version');
 }
@@ -594,7 +606,8 @@ function parseLogRecord(
   const agentType = resolveServiceName(resourceAttrs);
   const resolvedEventName = eventName ?? getAttr(logRecord.attributes, 'name');
   const counted = {
-    agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName, nameField: logRecord.eventName, count: 1,
+    agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName, nameField: logRecord.eventName,
+    scope: scope?.name, count: 1,
   };
   if (eventName && SKIP_EVENTS.has(eventName)) return { ...counted, outcome: 'skipped' };
 
@@ -620,7 +633,9 @@ function parseLogRecord(
       ? getCodexPayloadType(logRecord, bodyJson) : undefined;
     return { ...counted, name: variantName(resolvedEventName, itemType), outcome: 'unmapped' };
   }
-  if (!rawSessionId) return { ...counted, outcome: 'no_session' };
+  if (!rawSessionId) {
+    return { ...counted, name: variantName(resolvedEventName, endpointForm(getAttr(logRecord.attributes, 'endpoint'))), outcome: 'no_session' };
+  }
   const sessionId = agentType === 'codex' ? normalizeCodexSessionId(rawSessionId) : rawSessionId;
 
   const toolName =
@@ -1319,7 +1334,7 @@ export function otelMappingSignature(): string {
   return JSON.stringify([
     CLAUDE_EVENT_MAP, CODEX_EVENT_MAP, [...SKIP_EVENTS], [...CODEX_STREAM_FRAGMENT_KINDS], [...CODEX_STREAM_EVENT_NAMES],
     [...CODEX_RESPONSE_ITEM_TYPES], [...TOKEN_METRICS], [...COST_METRICS], [...TOKEN_TYPES], OPERATIONAL_PREFIXES,
-    OPERATIONAL_NAME_SIGNAL.source, RECOGNIZED_TOKEN_COST.source, NOISE_METRIC.source, EVENT_TYPE_SUFFIXES,
+    OPERATIONAL_NAME_SIGNAL.source, RECOGNIZED_TOKEN_COST.source, NOISE_METRIC.source, EVENT_TYPE_SUFFIXES, ENDPOINT_FORMS,
   ]);
 }
 
