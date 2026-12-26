@@ -12,7 +12,7 @@
   const hasDiscardedInput = $derived(drift.findings.some(finding => finding.signal === 'discarded_input'));
 
   const CHANNELS = { otel_log: 'OTEL log event', otel_metric: 'OTEL metric', event_post: 'event post' };
-  const OUTCOMES = { unmapped: 'not mapped', no_session: 'no session', untyped: 'unknown token type', refused: 'refused' };
+  const OUTCOMES = { unmapped: 'dropped, not mapped', no_session: 'with no session', untyped: 'stored as input tokens', refused: 'refused' };
 
   const percent = (share: number) => `${Math.round(share * 100)}%`;
   const subject = (finding: HarnessDriftFinding) => {
@@ -22,7 +22,7 @@
   };
   const findingKey = (finding: HarnessDriftFinding) => `${finding.harness}/${finding.signal}/${subject(finding)}`;
   const since = (finding: HarnessDriftFinding) => (
-    `${agentName(finding.harness)}${finding.first_seen_version ? ` ${finding.first_seen_version}` : ''}`
+    `${finding.harness === 'other' ? 'A sender that names no harness' : agentName(finding.harness)}${finding.first_seen_version ? ` ${finding.first_seen_version}` : ''}`
     + (finding.first_seen_at ? `, first seen ${formatDateOnly(finding.first_seen_at.slice(0, 10))}` : '')
   );
 </script>
@@ -58,9 +58,9 @@
             {:else if finding.signal === 'discarded_input'}
               <div class="flex justify-between gap-3">
                 <span class="font-mono text-text break-all">{finding.name}</span>
-                <span class="shrink-0 text-text-muted">{formatNumber(finding.records)} dropped, {OUTCOMES[finding.outcome]}</span>
+                <span class="shrink-0 text-text-muted">{formatNumber(finding.records)} {OUTCOMES[finding.outcome]}</span>
               </div>
-              <div class="text-text-muted">{CHANNELS[finding.channel]}, {percent(finding.share)} of {finding.window_days} days</div>
+              <div class="text-text-muted">{CHANNELS[finding.channel]}, {percent(finding.share)} of what it sent in {finding.window_days} days</div>
             {:else if finding.signal === 'transcripts_missing'}
               <div class="flex justify-between gap-3">
                 <span class="text-text">Live sessions with no transcript</span>
@@ -98,11 +98,11 @@
       {/if}
       {#if hasDiscardedInput}
         <p class="text-text-muted">
-          Input sent over OpenTelemetry or by a hook is being dropped under a name nothing lists.
-          <code class="font-mono">amon drift report</code> shows what arrives beside it. Map it in
-          <code class="font-mono">src/otel/parser.ts</code>, or list it in
-          <code class="font-mono">src/otel/known-unused.ts</code>. It clears once
-          <code class="font-mono">amon serve</code> restarts on that build.
+          Input sent over OpenTelemetry or by a hook is being dropped or misread.
+          <code class="font-mono">amon drift report</code> shows what arrives beside each one and
+          says what to change. A refused one clears within two days of the sender being fixed; any
+          other once <code class="font-mono">amon serve</code> restarts on a build that maps or
+          lists it.
         </p>
       {/if}
       {#if hasMissingTranscripts}
