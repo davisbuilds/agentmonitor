@@ -516,6 +516,27 @@ Queue: ready (verified 42845f7, 2026-12-22)
   an accepted fall). Each host has its own store, so the task runs on every
   host. Until it is decided the header notice is the only prompt.
 
+#### What the dropped-input counts left open
+- **What**: three things the drift spec's D4 slice counts or found and does
+  not fix.
+  1. **Claude Code's OpenTelemetry mapping is unmeasured.** No host measured
+     exports Claude Code telemetry, so `src/otel/known-unused.ts` has no
+     Claude entries and the Claude name tables were checked against fixtures
+     only. The first host that turns the export on may raise findings for
+     names that are expected.
+  2. **A token count of unknown type is still stored as input tokens.** It is
+     now counted and raised as a finding, and the stored value is unchanged.
+     Whether to drop it, store it untyped, or keep adding it to input is a
+     product decision about what the totals mean.
+  3. **Trace spans are not counted.** `/api/otel/v1/traces` stores spans for
+     trace quality and gives no outcome to a span it does not use.
+- **Why or evidence**: measured 2026-12-25 on one real Codex run and both
+  hosts' server logs. Every dropped metric name in those logs was Codex's.
+- **Next**: for 1, turn the export on for one session on a test store and
+  run `amon drift report`; list what is expected. For 3, count spans by name
+  the way log records are, once a view depends on a span name.
+- **Decision needed**: 2.
+
 #### Coverage gaps found while measuring harness drift
 - **What**: five things the 2026-12-24 to 2026-12-25 drift measurements
   turned up that no slice of the drift spec owns.

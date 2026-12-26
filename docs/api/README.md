@@ -128,6 +128,40 @@ version and time it first appeared.
   them, so its counts are given and nothing is concluded from them.
   Antigravity reports no live sessions and has no entry. `arrivals` is read
   from live activity, so it is filled when `collected` is false.
+- `discards` says, for each harness and each channel input reaches the server
+  on (`otel_log`, `otel_metric`, `event_post`), what became of the records it
+  sent in the last 14 days: `records`, of which `mapped`, `skipped` on purpose
+  and `discarded`, and how much of `discarded` falls under names listed as
+  known (`known_discarded`). Each entry of its own `discards` list is one name
+  with one outcome: `unmapped` (no parser maps the name, so the record is
+  dropped), `no_session` (mapped, but it names no session), `untyped` (a token
+  count whose type no parser knows, stored as input tokens) or `refused` (the
+  ingest contract or the route rejected it). `share` is the name's records over
+  the channel's records apart from the skipped ones.
+- A name is the OTEL event or metric name, or an event post's type. A name
+  followed by `:` and a second part is a form of it: an event the parser maps
+  only in other forms, a token type, the field the contract refused, or
+  `histogram` for a metric that is stored when it comes as a counter.
+  `(unnamed)` is a record with no name, `(other)` is every name that could not
+  be stored (a character outside letters, digits and `. _ - :`, more than 96
+  characters, or past 512 names for the harness and channel in a day), and
+  `(protobuf)`, `(unreadable)` and `(too_large)` are whole requests nothing
+  could be read from. Nothing else from a record is stored: no attribute
+  value and no body.
+- The harness is read from what the sender says it is. `other` is a sender
+  that names no known harness; its names are kept as `(other)`, except for a
+  refusal.
+- An entry is `known` when `src/otel/known-unused.ts` lists it, and `material`
+  when it is not known and at least 50 records carry it and, for an outcome
+  other than `refused`, they are at least 5% of the channel and the harness is
+  a known one. A refused name is material only while it was last counted
+  today or yesterday (UTC). The list holds up to 50 names, material first,
+  then those not known, then the known; `unlisted_discards` counts the rest.
+- Counts are held in memory and stored every 15 seconds and at shutdown, so
+  they lag by that much and a process that is killed loses up to that much.
+  Only counts made under the mapping the running server was built with are
+  read, so a build that maps a name stops reporting what earlier builds
+  dropped under it. `discards` is filled when `collected` is false.
 - The response carries no transcript content, path or session id.
 
 `GET /api/health` and the shared SSE `stats` message carry a `harness_drift`
@@ -144,13 +178,19 @@ summary of the same data, which the app's header notice shows.
   live source, how many recent sessions were judged and how many have a
   transcript; it names no version, and its time is when the oldest judged
   session with no transcript began. It can be listed while `collected` is
-  false.
+  false. `discarded_input` is a material entry of `discards`, with its
+  `channel`, `name`, `outcome`, `records`, `share` and `window_days`; its
+  version is the one that first sent it, null when none was named, and its
+  time is the first day it was counted. It can be listed while `collected`
+  is false too.
 - A finding closes when its cause does. For an unknown kind, that is a server
   running a build whose catalog lists it. For a yield, that is a pool back
   within its margin. For missing transcripts, that is half or more of the
-  recent sessions having one again.
-- The summary follows a new tally at once, live sessions within a minute, and
-  the catalog only at startup.
+  recent sessions having one again. For dropped input, that is a server
+  running a build that maps the name or lists it as known, or for a refused
+  name, two days without a refusal.
+- The summary follows a new tally at once, live sessions and dropped input
+  within a minute, and the catalog and the known list only at startup.
 
 Response-shape compatibility is enforced by the API and CLI test suites. Add
 durable semantics here or in a focused contract document when an external client

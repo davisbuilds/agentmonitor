@@ -199,6 +199,23 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   these rows outlive the transcript they came from, so they cannot be rebuilt
   once a harness deletes it. Adding the two tables did not raise the schema
   version: a build from before them still opens the store.
+- **What the ingest routes drop** is counted in a third table,
+  `harness_ingest_outcomes`: one row per day, harness, harness version,
+  channel (OTEL logs, OTEL metrics, event posts), name and outcome. The OTEL
+  parsers and the event routes give every record one outcome as they handle
+  it (`src/otel/parser.ts`, `src/api/otel.ts`, `src/api/events.ts`, the hook
+  spool drain); the counts are held in memory and written every 15 seconds
+  and at shutdown (`src/drift/ingest-outcomes.ts`), so ingestion never waits
+  on them and a failed write loses no request. Only names are kept, each
+  checked against a fixed pattern, with caps on names and versions per day.
+  Rows carry a revision: a digest of the parsers' name tables
+  (`src/drift/ingest-revision.ts`). An outcome is decided when a record
+  arrives and cannot be decided again, so only rows under the running build's
+  revision are judged, and a build that maps a name starts a clean count.
+  Which dropped names are expected is a reviewed list in
+  `src/otel/known-unused.ts`. Rows older than 90 days are deleted. Like the
+  tally tables this one cannot be rebuilt, and adding it did not raise the
+  schema version; an existing store gains it at the next start.
 
 Source events and parsed session rows remain authoritative. Derived summaries must
 be rebuildable and must never silently replace their inputs.

@@ -24,7 +24,7 @@ the v2 route/query source and [API index](../api/README.md).
 Every page's header carries the notices that mean a view is quietly wrong:
 models with no rate card (see [Usage And Cost](#usage-and-cost)), a server that
 needs a restart to load a rebuilt artifact, and harness changes. The
-**harness changes** notice appears for three things. One is a record kind no
+**harness changes** notice appears for four things. One is a record kind no
 parser knows: the notice names the kind, the harness and version it first
 appeared in, the date, and how many records hold it. The other is a record
 the parsers do read that carries something less often than it did in earlier
@@ -43,11 +43,22 @@ moved or renamed its transcript files shows up. Sessions the sync exclude
 patterns hide are not counted, and without hooks installed there is nothing
 to compare. Codex is not covered: it reports conversations over OpenTelemetry
 that it keeps no rollout for, so a Codex session with no transcript is
-normal.
+normal. The fourth is input a harness sends to the server that is dropped or
+misread on the way in: an OpenTelemetry event or metric name no parser maps,
+a token count of a type no parser knows (stored as input tokens), or a hook
+post the ingest contract refuses. The notice names it, says what became of it
+and how much of what the harness sent over that route it is. It appears once
+a name not listed as known makes up at least 5% of two weeks of that route's
+records, or for a refusal, once 50 were refused and one was in the last two
+days. Only names are counted, so the notice cannot show what a record held.
+Trace spans are not counted.
 
 `amon drift report` explains each finding: the transcripts involved, the
 record kinds that set them apart, and the key names of a record that lost a
-value beside one that carried it. It prints no value from a transcript. A
+value beside one that carried it. For dropped input it gives the versions that
+sent the name and what else arrives on the same route, which is how a renamed
+event shows. It also lists the harness versions the store has seen whose
+release notes nobody has read yet. It prints no value from a transcript. A
 fall that is the harness's new normal is accepted in the repository, not
 dismissed in the app, so the notice has no dismiss control.
 

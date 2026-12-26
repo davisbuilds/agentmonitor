@@ -250,6 +250,14 @@ test('each dropped outcome can be material, a known entry covers only its own ou
   ]);
 });
 
+test('a name just under 5% of its channel is not material however many records carry it', () => {
+  record([log('codex.tool_result', 'mapped', 970), log('codex.tool_outcome', 'unmapped', 50)]);
+  assert.deepEqual(names(discards()), [['codex', 'otel_log', 'codex.tool_outcome', 'unmapped', false]]);
+
+  record([log('codex.tool_outcome', 'unmapped', 2)]);
+  assert.deepEqual(names(discards()), [['codex', 'otel_log', 'codex.tool_outcome', 'unmapped', true]]);
+});
+
 test('a refused name is material on its count alone, since a working sender is never refused', () => {
   record([
     { agentType: 'claude_code', channel: 'event_post', name: 'tool_use', outcome: 'mapped', count: 100_000 },
@@ -271,6 +279,7 @@ test('a refused name stays a finding only while it is still being refused: today
 
   record([refused(1)], NOW - DAY);
   assert.deepEqual(names(discards()), [['claude', 'event_post', 'tool_use:tokens_in', 'refused', true]]);
+  assert.deepEqual([discards()[0].discards[0].first_seen_day, discards()[0].discards[0].last_seen_day], ['2026-12-23', '2026-12-24']);
   assert.deepEqual(names(discards(NOW + DAY)), [['claude', 'event_post', 'tool_use:tokens_in', 'refused', false]]);
 
   record([log('codex.tool_outcome', 'unmapped', 60)], NOW - 9 * DAY);
