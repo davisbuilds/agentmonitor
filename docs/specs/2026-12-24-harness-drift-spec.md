@@ -276,9 +276,13 @@ rejected event post is answered and not remembered.
   more than one outcome fits, the first in this order is the one counted:
   - `refused`: the ingest contract refused it. The name is the OTEL name,
     or for a post its event type and the first field it failed on, as
-    `tool_use:tokens_in`. A request refused whole is one record: protobuf
-    as `(protobuf)`, a body that is not the JSON the route reads as
-    `(unreadable)`.
+    `tool_use:tokens_in`; a post whose type is not a plain word is counted
+    under the field alone. A request nothing could be read from is one
+    record: protobuf as `(protobuf)`; a body that is not JSON, a post that
+    is not an object, and JSON that holds none of the lists the route reads
+    while holding something else, as `(unreadable)`; and a body over the
+    route's size limit as `(too_large)`. An empty object posted to an OTEL
+    route is a valid empty batch and is not counted. The response to each is unchanged.
   - `skipped`: dropped on purpose, such as a streaming fragment, a metric
     that would double-count usage the logs already carry, or a duration or
     size. These are counted as one total with no name.
@@ -286,7 +290,12 @@ rejected event post is answered and not remembered.
     record with no event name (`(unnamed)`), a metric shape the parser does
     not read, whatever its name, and a mapped name in a form nothing maps,
     counted under the name and the form as `codex.sse_event:keepalive`, so
-    listing one form as known does not hide the next.
+    listing one form as known does not hide the next. A metric the parser
+    stores when it comes as a counter and that comes in a shape it does not
+    read is counted under the name and `histogram`, for the same reason. A
+    log record is counted under the attribute the parser reads its name
+    from, else under the event name field OTLP itself defines, so an event
+    name that moved there is counted by name; mapping is unchanged.
   - `no_session`: a mapped log record that names no session and is dropped,
     or a usage data point stored under the session `unknown`. Operational
     counters are not judged this way: Codex sends none with a session.
@@ -300,31 +309,51 @@ rejected event post is answered and not remembered.
   by the service or agent type a record names; any other sender, and a post
   that names none, is `other`. The version is the resource's
   `service.version`, else the record's; event posts name none.
-- **Only names are stored.** A name is kept when it is made of letters,
-  digits, `.`, `_`, `-` and `:` and is at most 96 long; any other is counted
-  as `(other)`. A slash is left out on purpose: it would let a path through.
-  A harness may add at most 512 names to a channel in a day and 16 versions;
-  the rest are counted as `(other)` and as no version. Counts older than 90
-  days are deleted. No attribute value or body is stored: the records carry
+- **Only names are stored, and only a known harness's.** What is kept from a
+  record is its event or metric name, the form it came in (an event kind, a
+  token type, the word `histogram`), an event post's type and the name of
+  the field the contract refused, and the version. Each is kept only as text
+  made of letters, digits, `.`, `_`, `-` and `:` (a version: letters, digits,
+  `.`, `_`, `+`, `-`) and at most 96 long (a version: 40); any other name is
+  counted as `(other)` and any other version as none. A slash is left out on
+  purpose: it would let a path through. The pattern does not make a name
+  safe by itself, since a sender can put anything that fits it where a name
+  goes, so a sender that is no known harness has its names counted as
+  `(other)`, a refusal apart: a refusal's name comes from the contract's own
+  field names or from the fixed names above. A harness may add at most 512
+  names to a channel in a day and 16 versions; the rest are counted as
+  `(other)` and as no version. Counts older than 90 days are deleted. No
+  attribute value other than these and no body is stored: the records carry
   account identifiers and prompts.
-- **Counting cannot fail or slow ingestion.** Outcomes are added up in
-  memory, bounded, and written by a timer every 15 seconds and at shutdown,
-  so no request takes a write lock for them and a crash loses at most that
-  interval. An error while counting or writing is logged, the counts are
-  kept for the next attempt, and the response and what is stored do not
-  change. A retried batch is counted again; that barely moves a share.
+- **Counting cannot fail ingestion.** Outcomes are added up in memory,
+  bounded, and written by a timer every 15 seconds and at shutdown, so no
+  request waits on the write and a crash loses at most that interval. The
+  write is one short transaction and holds the store's write lock like any
+  other. A name, version or count of the wrong type is counted as `(other)`,
+  as no version, or not at all, so one malformed record cannot block the
+  writes behind it. An attribute with no value reads as absent: before D4 a
+  record carrying one failed the whole batch with a server error, and it is
+  now handled like any other record. An error while writing is logged, the
+  counts are kept for the next attempt, and the response and what is stored
+  do not change. A retried batch is counted again; that barely moves a
+  share.
 - **A dropped name is a finding when it is material and not known.** Over
   the last 14 days:
-  - a `refused` name is a finding when at least 50 records carry it, since
-    a working sender is never refused;
+  - a `refused` name is a finding when at least 50 records carry it and it
+    was last counted today or yesterday, by UTC day. A working sender is
+    never refused, so no share is asked for; and a refusal is closed by
+    fixing the sender, which changes no mapping, so without the two days
+    the finding would stay for the whole window after the fix;
   - an `unmapped`, `no_session` or `untyped` name is a finding when at
     least 50 records carry it and they are at least 5% of what that harness
     sent on that channel, with what is skipped on purpose left out of the
     total, so chatter that is dropped deliberately cannot hide it.
-  Neither applies to a name listed as known, or to `(other)`. A sender
-  that is no known harness raises only what was refused: another program
-  exporting to this port is not drift, a hook post that lost its agent type
-  is. The finding joins the summary the header notice, `/api/health` and
+  Neither applies to a name listed as known. `(other)` is judged like any
+  name for a known harness: names that cannot be stored arriving in bulk
+  mean the harness changed how it names things. A sender that is no known
+  harness raises only what was refused, which covers a hook post that lost
+  its agent type and an exporter left on protobuf, whichever program it is.
+  The finding joins the summary the header notice, `/api/health` and
   `amon doctor` share, whether or not a transcript has been tallied, and
   `GET /api/v2/harness-drift` gives the counts for each harness and channel.
   `amon drift report` explains it with its counts by version, the day it was
@@ -344,21 +373,41 @@ rejected event post is answered and not remembered.
   name with a prefix, with the date the list was last checked against real
   input. A finding is closed by mapping the name or by listing it. The list
   starts from what was measured: the log event names one real Codex run
-  dropped, and Codex's metric names as a whole, by prefix.
+  dropped, and Codex's metric names as a whole, by prefix. An entry must not
+  be able to hide a loss, so a prefix never covers a name in a form, and an
+  entry can carry a ceiling on its share above which it is no longer known.
+  Records with no name are listed with a ceiling of a quarter of the
+  channel: they were a tenth of the measured run, and an event name that
+  moved somewhere the parser does not look would make them nearly all of
+  it.
+- **The report shows what is close to a finding, and what it left out.**
+  For each harness and channel it gives the totals, how much of what was
+  dropped is under known names (added up before the list is cut), and the
+  names in the order material, not known, known. It says how many names it
+  did not list, and how many records in the window were counted under
+  another build's mapping and so are not judged, which is what a server that
+  was rebuilt and not restarted looks like.
 - **Rejected event posts are counted in the server.** The hook scripts keep
   treating a rejection as delivered: spooling a payload the server will
   reject again would fill the spool's `rejected/` directory without bound if
-  a harness changed its hook payload.
+  a harness changed its hook payload. A spooled post is counted once it has
+  been stored or set aside, not each time a drain meets a file it cannot
+  move.
 - **An untyped token count keeps its storage.** Counting it apart from
   `mapped` is the measurement: storing it elsewhere changes totals, and no
   host here sends a token metric to measure that on. The change waits for a
   store that shows such a count.
 - **The table is additive.** It is created if missing and no schema version
   changes, as in D1, so an older build opens the store and ignores it, and a
-  store without it reports no discards.
+  store without it reports no discards. It is one of the tables the schema
+  check requires, so a store that already holds the current schema gains it
+  at the next start.
 
 Measured on one real one-shot Codex command-line run captured to disk, and
-on both hosts' server logs. A third of the run's log records were mapped.
+on both hosts' server logs. The capture holds account identifiers and prompt
+text and is not kept in the repository, so these figures cannot be rerun
+from it; `amon drift report` on a store that has received Codex telemetry is
+the surface that reproduces them. A third of the run's log records were mapped.
 One name, a startup timing, was 40% of them and unmapped. One mapped name
 arrived once with no session and was a model-list lookup, not a
 conversation request; it is under both thresholds and is not listed, so a
@@ -387,9 +436,12 @@ are listed as a whole, so a new one worth reading raises nothing. The run
 measured is a one-shot command-line run, so log event names only the desktop
 app sends are not on the list and may raise a finding once counted. Neither
 host exports Claude Code OTEL, so its list starts empty and is unmeasured. A
-known name is not resurfaced when its share grows. Trace spans are refused
-whole and logged, not counted. After 90 days the day a name was first
-counted is the oldest day retained.
+known name is not resurfaced when its share grows, except one listed with
+a ceiling. Trace spans are not counted. After 90 days the day a name was
+first counted is the oldest day retained. A refusal that recurs less often
+than every two days, however many records it loses each time, is a finding
+only on the days it happens. A process that is killed loses up to 15
+seconds of counts.
 
 Verified when, through the HTTP routes on a fixture store:
 
@@ -401,20 +453,43 @@ Verified when, through the HTTP routes on a fixture store:
   untyped under its type, and a point the contract refuses as refused and
   not as mapped;
 - a rejected event post is counted under its event type and the field it
-  failed on, alone, in a batch and from the spool, and a protobuf request
-  and an unreadable body are each counted as one refused record;
+  failed on, alone, in a batch and from the spool, and a spooled post that
+  cannot be set aside is counted once, when it is;
+- a protobuf request, a body that is not JSON, JSON with none of the lists
+  the route reads, and a body over the size limit are each counted as one
+  refused record on every route that takes them, an empty object is not
+  counted, and each response is what it was;
+- a batch holding an attribute with no value, or a version that is not
+  text, is answered as a success, stores its well-formed records, and does
+  not stop a later batch's counts from being written;
 - a material unmapped name appears in `/api/health` and in
   `GET /api/v2/harness-drift` on a store with no transcript tallied, and a
-  listed name sent with it does not.
+  listed name sent with it does not;
+- with the list as shipped, records with no name past a quarter of the
+  channel, and a stored counter arriving as a histogram, are each raised.
 
-And on the stored counts: a name with a character outside the pattern is
-counted as `(other)`; the limits on names and versions hold across a
-restart; counts older than 90 days are deleted; a write that fails keeps
-its counts and throws nothing; an unmapped name is a finding at the count
-and the share and is none when it is listed, under the share, under the
-count, sent by an unknown sender, or `(other)`; a refused name is a finding
-on its count alone; a cumulative point that adds nothing is still counted;
-and counts made under another revision are not judged.
+On a real server process: counts posted to it are in the store after it is
+stopped with a signal. With the clock mocked: counts are written 15 seconds
+after they are made and not before, with no request in between.
+
+And on the stored counts: a store that already holds the current schema
+and lacks the table gains it when the schema is checked; a name with a
+character outside the pattern is counted as `(other)`, as is one that is
+not text, and an unknown sender's names; the limits on names and versions
+hold across a restart; counts older than 90 days are deleted; a write that
+fails keeps its counts and throws nothing; an unmapped name is a finding at
+the count and the share and is none when it is listed, just under the
+share, under the count, or sent by an unknown sender; `(other)` is a
+finding for a known harness on the same rule; a listed name past its
+ceiling is a finding; a prefix does not cover a name in a form; a refused
+name is a finding on its count while it was last counted today or
+yesterday and is none the day after; a cumulative point that adds nothing
+is still counted; counts made under another revision are not judged and
+are reported as a number; the revision is the digest of the hand-raised
+number and the parser's tables, and those tables hold the event maps, the
+skip lists and the usage and cost metric names; and with more names than
+the report lists, the known total covers all of them and an unlisted name
+is not pushed out by known ones.
 
 ### D5. Surface
 
@@ -544,6 +619,8 @@ that evidence, with every disposition made in the repository.
   telemetry is a judgment. Instead `src/drift/dispositions.ts` records, for
   each harness, the newest version whose release notes were read, and the
   report lists the versions the store has seen above it, by version number.
+  The versions are those transcripts name: a version seen only over
+  OpenTelemetry, with no transcript yet tallied, is not listed.
   Whoever runs triage reads the notes for that range, looking for changes to
   hooks, telemetry, token accounting, sessions and subagents, then raises
   the version. The marker is its own value: the date a record catalog was
