@@ -313,9 +313,10 @@ rejected event post is answered and not remembered.
     belongs to a conversation. The endpoint is kept only when it is one of
     the routes listed beside the parser, `/models` and `/responses`; any
     other value, which could hold an id or a name, is counted as `other`,
-    and a record that names no endpoint keeps its plain name. A record of
-    error severity is read as an error whatever its name, so an unnamed one
-    with no session is counted here, under its scope.
+    and a record that names no endpoint keeps its plain name. A record
+    nothing else maps is read as an error when its severity is error, and
+    a Codex record as an item when it carries an item type, so an unnamed
+    one with no session is counted here, under its scope.
   - `untyped`: a token count whose type is absent or not one the parser
     knows, counted under the metric and the type. It is stored as input
     tokens, as before.
@@ -407,9 +408,10 @@ rejected event post is answered and not remembered.
   scopes Codex writes log lines under, and not the one its events come
   under, so an event name that moved somewhere the parser does not look is
   raised on the ordinary rule. The same two scopes are listed for records
-  dropped for having no session, which is what the parser makes of their
-  log lines at error severity; no such line was in the measured input, so
-  that entry follows from how the parser reads severity. A lookup of the
+  dropped for having no session, which is what the parser makes of a log
+  line of error severity or one that carries an item type; no such line was
+  in the measured input, so that entry follows from how the parser reads
+  an unnamed record. A lookup of the
   model list is listed too. An
   earlier list knew unnamed records up to a quarter of the channel and did
   not know the lookup. Both were raised on a host that only launches Codex:
@@ -518,8 +520,8 @@ Verified when, through the HTTP routes on a fixture store:
   `GET /api/v2/harness-drift` on a store with no transcript tallied, and a
   listed name sent with it does not;
 - with the list as shipped, what a launch of Codex sends with no turn (a
-  model-list lookup and unnamed log lines from the two listed scopes, at
-  any severity) raises nothing when it is all of the channel, while unnamed
+  model-list lookup and unnamed log lines from the two listed scopes,
+  whichever way the parser drops them) raises nothing when it is all of the channel, while unnamed
   records from the scope Codex's events come under, a sessionless request
   to another endpoint or to none, and a stored counter arriving as a
   histogram are each raised;

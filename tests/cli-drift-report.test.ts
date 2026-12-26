@@ -243,11 +243,11 @@ test('each way input is lost says what happened to it and what to change', () =>
   ]);
   assert.deepEqual(said(13), [
     'OTEL log event "(unnamed):codex_otel.log_only" is dropped: it names no session',
-    'Next: these records carry no event name and no session, and are read as errors by their severity. What follows the colon is the component that sent them. If it only writes log lines there, list the name in src/otel/known-unused.ts. If the harness sends its events from it, check src/otel/parser.ts for the attribute that names an event and the ones that name a session.',
+    'Next: these records carry no event name and no session, and the parser read them as an error by their severity or as an item by the type they carry. What follows the colon is the component that sent them. If it only writes log lines there, list the name in src/otel/known-unused.ts. If the harness sends its events from it, check src/otel/parser.ts for the attribute that names an event and the ones that name a session.',
   ]);
   assert.deepEqual(said(14), [
     'OTEL log event "(unnamed)" is dropped: it names no session',
-    'Next: these records carry no event name and no session, and are read as errors by their severity. Nothing names the component that sent them, so capture a request to see what they are.',
+    'Next: these records carry no event name and no session, and the parser read them as an error by their severity or as an item by the type they carry. Nothing names the component that sent them, so capture a request to see what they are.',
   ]);
   assert.deepEqual(said(15), [
     'OTEL log event "codex.api_request:other" is dropped: it names no session',

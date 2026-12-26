@@ -830,8 +830,9 @@ arrived on the same route, and says what to change for each case:
   the records came under, not an endpoint. If the harness sends its events
   from that scope, the attribute that names an event moved: check
   `src/otel/parser.ts`. If it only writes log lines there, list the name.
-  Such a record is dropped as unmapped, or for naming no session when its
-  severity is error, and each outcome is listed separately.
+  Such a record is dropped as unmapped, or for naming no session when the
+  parser reads it as an error by its severity or as an item by the type it
+  carries, and each outcome is listed separately.
 - **Its token type is not known.** The count is stored as input tokens, so
   totals are wrong until the type is mapped in `src/otel/parser.ts`. The name
   ends in the type.
