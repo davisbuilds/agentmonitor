@@ -1173,7 +1173,7 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
         const isGauge = !metric.sum && !!metric.gauge;
         const isUsage = TOKEN_METRICS.has(metricName) || COST_METRICS.has(metricName);
         const counted = { agentType, version, name: metricName === '' ? undefined : metricName };
-        const purposeful = !isUsage && (isRecognizedTokenCostMetric(metricName) || isNoiseMetric(metricName));
+        const purposeful = isRecognizedTokenCostMetric(metricName) || isNoiseMetric(metricName);
         // WHY: Only sums and gauges are read. A histogram is lost whatever its name, unless the
         // name is one dropped on purpose.
         const unread = (metric.histogram?.dataPoints?.length ?? 0) + (metric.exponentialHistogram?.dataPoints?.length ?? 0)

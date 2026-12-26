@@ -176,12 +176,14 @@ test('a cumulative point that adds nothing is still counted, so the count does n
   const point = { value: 40, attrs: { 'session.id': 's1', type: 'input' } };
   const first = tally(metrics(CLAUDE, [{ name: 'claude_code.token.usage', cumulative: true, points: [point] }]));
   const repeated = tally(metrics(CLAUDE, [
-    { name: 'claude_code.token.usage', cumulative: true, points: [point] },
+    { name: 'claude_code.token.usage', cumulative: true, points: [point, { value: -2, attrs: point.attrs, time: '1798000000000000009' }] },
     { name: 'codex.memory.startup', cumulative: true, points: [{ value: 0, attrs: { state: 'succeeded' } }] },
   ]));
 
   assert.deepEqual([first.usage, first.outcomes], [[['claude_code.token.usage', 'mapped', 1]], []]);
-  assert.deepEqual([repeated.usage, repeated.outcomes], [[], [['claude_code.token.usage', 'mapped', 1], ['codex.memory.startup', 'mapped', 1]]]);
+  assert.deepEqual([repeated.usage, repeated.outcomes], [[], [
+    ['claude_code.token.usage', 'mapped', 1], ['claude_code.token.usage', 'refused', 1], ['codex.memory.startup', 'mapped', 1],
+  ]]);
 });
 
 test('the mapping signature holds the names and patterns the parsers decide by', () => {

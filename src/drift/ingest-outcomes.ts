@@ -169,14 +169,14 @@ function bounded(seen: Set<string>, value: string, limit: number, exempt: boolea
 
 const EVENT_TYPE_PATTERN = /^[a-z_]{1,32}$/;
 
-/** What one event post counts as: its event type when the contract took it, else the first field it failed on. */
+/** What one event post counts as: its event type when the contract took it, else the type and the first field it failed on. */
 export function eventPostOutcome(body: unknown, errors: readonly { field: string }[] | null): IngestOutcomeEntry {
   const post = typeof body === 'object' && body !== null ? body as Record<string, unknown> : {};
   const agentType = typeof post.agent_type === 'string' ? post.agent_type : undefined;
   const eventType = typeof post.event_type === 'string' && EVENT_TYPE_PATTERN.test(post.event_type) ? post.event_type : undefined;
   if (errors === null) return { agentType, channel: 'event_post', name: eventType, outcome: 'mapped' };
   const field = errors[0]?.field;
-  return { agentType, channel: 'event_post', name: eventType === undefined || field === 'event_type' ? field : `${eventType}:${field}`, outcome: 'refused' };
+  return { agentType, channel: 'event_post', name: eventType === undefined ? field : `${eventType}:${field}`, outcome: 'refused' };
 }
 
 let pending = new IngestOutcomeBatch();

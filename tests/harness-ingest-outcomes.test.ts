@@ -114,12 +114,14 @@ test('a harness adds at most 512 names to a channel in a day, also across a rest
     record([log('codex.metric_3', 'unmapped', 5), log('codex.late_9', 'mapped')], NOW, restarted);
     record([{ agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'codex.late_9', outcome: 'unmapped' }], NOW, restarted);
     record([log('codex.late_9', 'unmapped')], NOW + DAY, restarted);
+    record([log(undefined, 'unmapped'), log(outcomes.PROTOBUF_NAME, 'refused')], NOW, restarted);
   } finally {
     restarted.close();
   }
 
   const today = stored().filter(row => row.day === '2026-12-25' && row.channel === 'otel_log');
-  assert.equal(new Set(today.map(row => row.name)).size, 512 + 3);
+  assert.equal(new Set(today.map(row => row.name)).size, 512 + 4);
+  assert.deepEqual(today.filter(row => row.name.startsWith('(') && row.name !== '(other)').map(row => [row.name, row.count]), [['(protobuf)', 1], ['(unnamed)', 2]]);
   assert.deepEqual(today.filter(row => row.name === '(other)').map(row => [row.outcome, row.count]), [['mapped', 1], ['unmapped', 8]]);
   assert.equal(today.find(row => row.name === 'codex.late_5')?.count, 2);
   assert.equal(today.find(row => row.name === 'codex.metric_3')?.count, 6);
@@ -137,6 +139,23 @@ test('a harness adds at most 16 versions in a day; the rest are counted under no
   assert.deepEqual(codex.filter(row => row.version === '').map(row => row.count), [2]);
   assert.equal(codex.find(row => row.version === '0.101.0')?.count, 2);
   assert.deepEqual(stored().filter(row => row.harness === 'claude').map(row => row.version), ['2.1.1']);
+
+  const restarted = new BetterSqlite3(dbPath);
+  try {
+    record([log('codex.tool_result', 'mapped', 4, '0.999.0'), log('codex.tool_result', 'mapped', 1, '0.115.0')], NOW, restarted);
+  } finally {
+    restarted.close();
+  }
+  const after = stored().filter(row => row.harness === 'codex');
+  assert.equal(after.length, 17);
+  assert.deepEqual(after.filter(row => row.version === '').map(row => row.count), [6]);
+  assert.equal(after.find(row => row.version === '0.115.0')?.count, 2);
+});
+
+test('a name is stored up to 96 characters and no longer', () => {
+  record([log('a'.repeat(96), 'unmapped'), log('b'.repeat(97), 'unmapped')]);
+
+  assert.deepEqual(stored().map(row => row.name), ['(other)', 'a'.repeat(96)]);
 });
 
 test('counts older than 90 days are deleted when a new day is first written', () => {
@@ -203,12 +222,14 @@ test('each dropped outcome can be material, a known entry covers only its own ou
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'codex.startup_phase', outcome: 'unmapped', count: 60 },
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'codex.internal.sqlite.init', outcome: 'unmapped', count: 600 },
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'codex.internal.sqlite.init', outcome: 'no_session', count: 60 },
+    { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'app.codex.internal.count', outcome: 'unmapped', count: 60 },
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'gen_ai.client.token.usage:reasoning', outcome: 'untyped', count: 60 },
   ]);
 
   assert.deepEqual(names(discards()), [
     ['codex', 'otel_log', 'codex.api_request', 'no_session', true],
     ['codex', 'otel_log', 'codex.startup_phase', 'no_session', true],
+    ['codex', 'otel_metric', 'app.codex.internal.count', 'unmapped', true],
     ['codex', 'otel_metric', 'codex.internal.sqlite.init', 'no_session', true],
     ['codex', 'otel_metric', 'codex.startup_phase', 'unmapped', true],
     ['codex', 'otel_metric', 'gen_ai.client.token.usage:reasoning', 'untyped', true],
@@ -254,6 +275,7 @@ test('counts made under another mapping are not judged, so a finding closes when
   assert.deepEqual(names(discards(NOW, 'rev-b')), [['codex', 'otel_log', 'codex.new_thing', 'unmapped', true]]);
   assert.deepEqual(discards(NOW, 'rev-b').map(report => [report.records, report.mapped]), [[90, 30]]);
   assert.deepEqual(names(discards()), [['codex', 'otel_log', 'codex.tool_outcome', 'unmapped', true]]);
+  assert.deepEqual(outcomes.explainDiscard(db, 'codex', 'otel_log', 'codex.tool_outcome', 'unmapped', NOW, 'rev-b').versions, []);
   assert.deepEqual(outcomes.explainDiscard(db, 'codex', 'otel_log', 'codex.new_thing', 'unmapped', NOW, 'rev-b'), {
     versions: [{ version: '0.179.0', records: 60 }],
     beside: [{ name: 'codex.tool_outcome', outcome: 'mapped', records: 30, share: 30 / 90, first_seen_day: '2026-12-25' }],
@@ -334,6 +356,7 @@ test('an event post counts as its event type when taken, else as the type and th
     outcomes.eventPostOutcome({ agent_type: 'claude_code', event_type: 'tool_use' }, null),
     outcomes.eventPostOutcome({ agent_type: 'codex', event_type: 'tool_use', tokens_in: -1 }, failed('tokens_in')),
     outcomes.eventPostOutcome({ agent_type: 'codex', event_type: 'Not An Event' }, failed('event_type')),
+    outcomes.eventPostOutcome({ agent_type: 'codex', event_type: 'made_up_type' }, failed('event_type')),
     outcomes.eventPostOutcome({ agent_type: 7, event_type: 'x'.repeat(40) }, failed('agent_type')),
     outcomes.eventPostOutcome('not an object', failed('session_id')),
     outcomes.eventPostOutcome(null, []),
@@ -341,6 +364,7 @@ test('an event post counts as its event type when taken, else as the type and th
     { agentType: 'claude_code', channel: 'event_post', name: 'tool_use', outcome: 'mapped' },
     { agentType: 'codex', channel: 'event_post', name: 'tool_use:tokens_in', outcome: 'refused' },
     { agentType: 'codex', channel: 'event_post', name: 'event_type', outcome: 'refused' },
+    { agentType: 'codex', channel: 'event_post', name: 'made_up_type:event_type', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: 'agent_type', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: 'session_id', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: undefined, outcome: 'refused' },

@@ -84,14 +84,17 @@ test('an OTEL log batch stores its mapped records as before and counts every rec
     { 'event.name': 'codex.sse_event', 'event.kind': 'response.output_text.delta', 'conversation.id': 'c1' },
     { 'event.name': 'codex.api_request', endpoint: '/models' },
     { operation: 'load' },
+    { 'event.name': 'codex.api_request', 'conversation.id': 'c1', input_token_count: '-5' },
   ]));
 
-  assert.deepEqual([response.status, await response.json()], [200, {}]);
+  const body = await response.json() as { partialSuccess?: { rejectedLogRecords: number } };
+  assert.deepEqual([response.status, body.partialSuccess?.rejectedLogRecords], [200, 1]);
   assert.equal(events(), 2);
   assert.deepEqual(stored(), [
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: '', outcome: 'skipped', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: '(unnamed)', outcome: 'unmapped', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.api_request', outcome: 'no_session', count: 1 },
+    { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.api_request', outcome: 'refused', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.startup_phase', outcome: 'unmapped', count: 2 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.tool_result', outcome: 'mapped', count: 1 },
     { harness: 'codex', version: '0.179.0', channel: 'otel_log', name: 'codex.user_prompt', outcome: 'mapped', count: 1 },
@@ -221,7 +224,7 @@ test('the triage report explains a dropped name, and its finding keeps one ident
   const { readDriftTriage } = await import('../src/drift/triage.js');
   const { findingKey, findingLogLines, harnessDriftFindings } = await import('../src/drift/findings.js');
   const { readHarnessDrift } = await import('../src/drift/store.js');
-  const NOW = Date.UTC(2026, 11, 25, 12);
+  const NOW = Date.UTC(2026, 5, 15, 12);
   const DAY = 24 * 60 * 60_000;
   const seed = (nowMs: number, entries: OutcomesModule.IngestOutcomeEntry[]) => {
     const batch = new outcomes.IngestOutcomeBatch();
@@ -241,14 +244,14 @@ test('the triage report explains a dropped name, and its finding keeps one ident
 
   assert.deepEqual(triage.findings, [{
     harness: 'claude', signal: 'discarded_input', channel: 'event_post', name: 'tool_use:tokens_in', outcome: 'refused',
-    first_seen_version: null, first_seen_at: '2026-12-25', records: 70, share: 1, window_days: 14,
+    first_seen_version: null, first_seen_at: '2026-06-15', records: 70, share: 1, window_days: 14,
     explanation: { versions: [{ version: null, records: 70 }], beside: [] },
   }, {
     harness: 'codex', signal: 'discarded_input', channel: 'otel_log', name: 'codex.tool_outcome', outcome: 'unmapped',
-    first_seen_version: '0.178.0', first_seen_at: '2026-12-05', records: 90, share: 0.9, window_days: 14,
+    first_seen_version: '0.178.0', first_seen_at: '2026-05-26', records: 90, share: 0.9, window_days: 14,
     explanation: {
       versions: [{ version: '0.180.0', records: 90 }],
-      beside: [{ name: 'codex.tool_result', outcome: 'mapped', records: 10, share: 0.1, first_seen_day: '2026-12-25' }],
+      beside: [{ name: 'codex.tool_result', outcome: 'mapped', records: 10, share: 0.1, first_seen_day: '2026-06-15' }],
     },
   }]);
   assert.deepEqual(triage.discards.map(group => [group.harness, group.channel, group.records]), [['claude', 'event_post', 70], ['codex', 'otel_log', 100]]);
@@ -256,19 +259,60 @@ test('the triage report explains a dropped name, and its finding keeps one ident
   const listed = readDriftTriage(db, {
     nowMs: NOW,
     ingest: {
-      codex: { reviewed: '2026-12-25', entries: [{ channel: 'otel_log', outcome: 'unmapped', names: ['codex.tool_outcome'], note: 'Listed.' }] },
-      claude: { reviewed: '2026-12-25', entries: [{ channel: 'event_post', outcome: 'refused', prefix: 'tool_use:', note: 'Listed.' }] },
+      codex: { reviewed: '2026-06-15', entries: [{ channel: 'otel_log', outcome: 'unmapped', names: ['codex.tool_outcome'], note: 'Listed.' }] },
+      claude: { reviewed: '2026-06-15', entries: [{ channel: 'event_post', outcome: 'refused', prefix: 'tool_use:', note: 'Listed.' }] },
     },
   });
   assert.deepEqual(listed.findings, []);
 
   const open = harnessDriftFindings(readHarnessDrift(db, undefined, { nowMs: NOW }, undefined, {}));
-  db.prepare("DELETE FROM harness_ingest_outcomes WHERE day < '2026-12-20'").run();
+  db.prepare("DELETE FROM harness_ingest_outcomes WHERE day < '2026-06-10'").run();
   const later = harnessDriftFindings(readHarnessDrift(db, undefined, { nowMs: NOW }, undefined, {}));
   assert.deepEqual(later.map(finding => finding.first_seen_version), [null, '0.180.0']);
   assert.deepEqual(later.map(findingKey), open.map(findingKey));
   assert.deepEqual(open.map(findingKey), ['claude discarded_input event_post/refused/tool_use:tokens_in', 'codex discarded_input otel_log/unmapped/codex.tool_outcome']);
   assert.deepEqual(findingLogLines(open), [
     'input a harness sends is being dropped: claude event post tool_use:tokens_in (refused by the ingest contract, 70 in 14 days), codex OTEL log event codex.tool_outcome (no parser maps it, 90 in 14 days). `amon drift report` shows what arrives beside each; map the name in src/otel/parser.ts or the hook that posts it, or list it in src/otel/known-unused.ts.',
+  ]);
+});
+
+test('the list shipped covers what a Codex run drops, and not a mapped name that arrives with no session', async () => {
+  const point = () => ({ asInt: '1', timeUnixNano: String(1798000000000000000n + BigInt(stamp++)) });
+  await post('/api/otel/v1/metrics', {
+    resourceMetrics: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeMetrics: [{
+        metrics: [
+          { name: 'codex.sqlite.init.count', sum: { aggregationTemporality: 1, dataPoints: Array.from({ length: 60 }, point) } },
+          { name: 'exec_server_requests', sum: { aggregationTemporality: 1, dataPoints: Array.from({ length: 60 }, point) } },
+          { name: 'codex.auth_storage.duration', histogram: { dataPoints: Array.from({ length: 60 }, () => ({})) } },
+          { name: 'process.runtime.heap', sum: { aggregationTemporality: 1, dataPoints: Array.from({ length: 60 }, point) } },
+        ],
+      }],
+    }],
+  });
+  await post('/api/otel/v1/logs', logs(CODEX, [
+    ...repeated(60, { 'event.name': 'codex.startup_phase' }),
+    ...repeated(60, { 'event.name': 'codex.turn_ttft' }),
+    ...repeated(60, { 'event.name': 'codex.websocket_connect' }),
+    ...repeated(60, { 'event.name': 'codex.guardian_probe_comparison', thread_id: 't1' }),
+    ...repeated(60, { operation: 'load' }),
+    ...repeated(60, { 'event.name': 'codex.api_request', endpoint: '/responses' }),
+    ...repeated(60, { 'event.name': 'codex.sse_event', 'event.kind': 'keepalive', 'conversation.id': 'c1' }),
+  ]));
+  outcomes.flushIngestOutcomes();
+  const { readIngestDiscards } = outcomes;
+  const { KNOWN_UNUSED_INGEST } = await import('../src/otel/known-unused.js');
+
+  const judged = readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.map(entry => [group.channel, entry.name, entry.outcome, entry.material]));
+
+  assert.deepEqual(judged.filter(entry => entry[3]), [
+    ['otel_log', 'codex.api_request', 'no_session', true],
+    ['otel_log', 'codex.sse_event:keepalive', 'unmapped', true],
+    ['otel_metric', 'process.runtime.heap', 'unmapped', true],
+  ]);
+  assert.deepEqual(judged.filter(entry => !entry[3]).map(entry => entry[1]).sort(), [
+    '(unnamed)', 'codex.auth_storage.duration', 'codex.guardian_probe_comparison', 'codex.sqlite.init.count',
+    'codex.startup_phase', 'codex.turn_ttft', 'codex.websocket_connect', 'exec_server_requests',
   ]);
 });
