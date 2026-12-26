@@ -517,7 +517,7 @@ Queue: ready (verified 42845f7, 2026-12-22)
   host. Until it is decided the header notice is the only prompt.
 
 #### What the dropped-input counts left open
-- **What**: three things the drift spec's D4 slice counts or found and does
+- **What**: four things the drift spec's D4 slice counts or found and does
   not fix.
   1. **Claude Code's OpenTelemetry mapping is unmeasured.** No host measured
      exports Claude Code telemetry, so `src/otel/known-unused.ts` has no
@@ -530,11 +530,19 @@ Queue: ready (verified 42845f7, 2026-12-22)
      product decision about what the totals mean.
   3. **Trace spans are not counted.** `/api/otel/v1/traces` stores spans for
      trace quality and gives no outcome to a span it does not use.
+  4. **The quota poll's own Codex launch sends telemetry back to the server.**
+     `src/provider-quotas/codex.ts` starts `codex app-server` every minute
+     under the user's Codex configuration, so each launch exports a model-list
+     lookup, log lines and operational metrics to the OTEL routes. None of it
+     is stored and the known list covers it, but on a host that rarely runs a
+     turn it is nearly all the Codex input the counts see.
 - **Why or evidence**: measured 2026-12-25 on one real Codex run and both
   hosts' server logs. Every dropped metric name in those logs was Codex's.
 - **Next**: for 1, turn the export on for one session on a test store and
   run `amon drift report`; list what is expected. For 3, count spans by name
-  the way log records are, once a view depends on a span name.
+  the way log records are, once a view depends on a span name. For 4, start
+  the poll's process with telemetry export off, after checking which
+  configuration override the installed Codex honours.
 - **Decision needed**: 2.
 
 #### Coverage gaps found while measuring harness drift
