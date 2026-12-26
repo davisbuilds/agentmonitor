@@ -246,27 +246,6 @@ provider's poll now and answers `refreshed` or `skipped` with a reason code
 (`credential-expired`, `credential-missing`, `provider-error`, `timeout`), never
 credential fields.
 
-### Antigravity hash cache settled check untested for WAL writes
-
-- **What**: The settled-mtime guard on the Antigravity import hash cache is
-  tested only for the main conversation database and the transcript, not for
-  the conversation WAL or `conversation_summaries.db`.
-- **Why or evidence**: Mutation probes on 2026-12-22 at `42845f7`. Reducing
-  `importSettled` in `src/import/antigravity/snapshot.ts` to the main database's
-  mtime, or only dropping its WAL term, passes `pnpm test`; so does making
-  `newestMtimeNs` in `src/import/antigravity/summary.ts` ignore the WAL. A test
-  that writes in WAL mode with autocheckpoint off, pins the main file's mtime 60
-  seconds back and the WAL's to now, hashes, then checkpoints and makes a
-  same-size update with both mtimes restored, gets a stale cached hash under the
-  WAL mutant and the correct one on base. This is the same-tick case the
-  existing same-size rewrite test covers for the main file.
-- **Next**: Add that WAL test and a matching `conversation_summaries.db` WAL case
-  beside "a same-size in-place rewrite that keeps the cached modification time
-  changes both hashes" in `tests/antigravity-watcher-fast-skip.test.ts`. Confirm
-  each fails on its mutant. Tests only; no product change.
-
-Queue: ready (verified 42845f7, 2026-12-22)
-
 ### Quota burn rate
 
 - **What**: project when each provider's 5-hour and weekly windows run out at
