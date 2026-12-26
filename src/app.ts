@@ -4,9 +4,16 @@ import { fileURLToPath } from 'url';
 import { apiRouter } from './api/router.js';
 import { apiErrorHandler, localOriginGuard } from './api/local-origin.js';
 import { config } from './config.js';
+import { TOO_LARGE_NAME, countIngestOutcomes, type IngestChannel } from './drift/ingest-outcomes.js';
 import { gitAuthorEmails } from './git/author-identity.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function oversizeChannel(requestPath: string): IngestChannel | null {
+  if (requestPath === '/api/otel/v1/logs') return 'otel_log';
+  if (requestPath === '/api/otel/v1/metrics') return 'otel_metric';
+  return requestPath === '/api/events' || requestPath === '/api/events/batch' ? 'event_post' : null;
+}
 
 export function createApp({ bindHost = config.host }: { bindHost?: string } = {}): Express {
   const app = express();
@@ -24,7 +31,11 @@ export function createApp({ bindHost = config.host }: { bindHost?: string } = {}
   app.use(express.json({ limit: '1mb', strict: false }));
   app.use('/api', apiRouter);
 
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (typeof err === 'object' && err !== null && (err as { type?: unknown }).type === 'entity.too.large') {
+      const channel = oversizeChannel(req.path);
+      if (channel) countIngestOutcomes([{ agentType: undefined, channel, name: TOO_LARGE_NAME, outcome: 'refused' }]);
+    }
     if (
       err instanceof SyntaxError
       && 'status' in err

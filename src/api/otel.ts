@@ -78,6 +78,12 @@ class OtlpAdmission {
 
 const refusedWhole = (channel: IngestChannel, name: string): IngestOutcomeEntry => ({ agentType: undefined, channel, name, outcome: 'refused' });
 
+// WHY: A body that is JSON but holds no list under the key the parser reads is answered as an empty
+// export and nothing is taken from it. An empty object is what an idle exporter sends.
+function holdsNoEnvelope(payload: object, key: string): boolean {
+  return (payload as Record<string, unknown>)[key] === undefined && (Array.isArray(payload) || Object.keys(payload).length > 0);
+}
+
 function requireJson(req: Request, res: Response, channel?: IngestChannel): boolean {
   const ct = req.headers['content-type'] ?? '';
   if (ct.includes('application/x-protobuf') || ct.includes('application/protobuf')) {
@@ -100,6 +106,7 @@ otelRouter.post('/v1/logs', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Invalid OTEL JSON payload' });
     return;
   }
+  if (holdsNoEnvelope(payload, 'resourceLogs')) countIngestOutcomes([refusedWhole('otel_log', UNREADABLE_NAME)]);
   const records = parseOtelLogRecords(payload as OtelLogsPayload);
   const admission = new OtlpAdmission();
   const outcomes: IngestOutcomeEntry[] = [];
@@ -128,6 +135,7 @@ otelRouter.post('/v1/metrics', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Invalid OTEL JSON payload' });
     return;
   }
+  if (holdsNoEnvelope(payload, 'resourceMetrics')) countIngestOutcomes([refusedWhole('otel_metric', UNREADABLE_NAME)]);
   const { usage, operational, dropped, refused, outcomes: counted } = parseOtelMetrics(payload as OtelMetricsPayload);
   const outcomes: IngestOutcomeEntry[] = counted.map(entry => ({ ...entry, channel: 'otel_metric' }));
 
@@ -153,7 +161,9 @@ otelRouter.post('/v1/metrics', (req: Request, res: Response) => {
       metadata: { _synthetic: true, _source: 'otel_metric' },
       source: 'otel',
     });
-    outcomes.push({ ...delta.counted, channel: 'otel_metric', outcome: event ? delta.counted.outcome : 'refused' });
+    outcomes.push(event
+      ? { ...delta.counted, channel: 'otel_metric' }
+      : { ...delta.counted, channel: 'otel_metric', name: delta.metric_name, outcome: 'refused' });
     if (!event) continue;
     const row = insertEvent(event, { onLiveProjection: broadcastLiveProjection });
 

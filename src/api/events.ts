@@ -12,8 +12,8 @@ export const eventsRouter = Router();
 eventsRouter.post('/', (req: Request, res: Response) => {
   const body = coerceJsonLikeBody(req.body);
   const parsed = normalizeIngestEvent(body);
-  countIngestOutcomes([eventPostOutcome(body, parsed.ok ? null : parsed.errors)]);
   if (!parsed.ok) {
+    countIngestOutcomes([eventPostOutcome(body, parsed.errors)]);
     res.status(400).json({
       error: 'Invalid event payload',
       details: parsed.errors,
@@ -22,6 +22,7 @@ eventsRouter.post('/', (req: Request, res: Response) => {
   }
 
   const event = insertEvent(parsed.event, { onLiveProjection: broadcastLiveProjection });
+  countIngestOutcomes([eventPostOutcome(body, null)]);
 
   if (!event) {
     res.status(200).json({ received: 0, ids: [], duplicates: 1 });

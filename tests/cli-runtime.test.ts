@@ -418,6 +418,44 @@ test('SIGTERM stops accepting SSE reconnects and permits immediate same-DB resta
   }
 });
 
+test('serve stores the ingest outcomes it holds in memory when it stops', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-runtime-outcomes-'));
+  const dbPath = path.join(tempDir, 'runtime.db');
+  const port = await allocatePort();
+  const child = spawnDirectServe({ ...process.env, AGENTMONITOR_DB_PATH: dbPath, AGENTMONITOR_AUTO_IMPORT_MINUTES: '0' }, port);
+
+  try {
+    await waitForHealth(`http://127.0.0.1:${port}`, child);
+    const posted = await fetch(`http://127.0.0.1:${port}/api/otel/v1/logs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceLogs: [{
+          resource: { attributes: [{ key: 'service.name', value: { stringValue: 'codex_exec' } }] },
+          scopeLogs: [{ logRecords: [{ timeUnixNano: '1798000000000000000', attributes: [{ key: 'event.name', value: { stringValue: 'codex.startup_phase' } }] }] }],
+        }],
+      }),
+      signal: AbortSignal.timeout(HANG_GUARD_MS),
+    });
+    assert.equal(posted.status, 200);
+
+    child.kill('SIGTERM');
+    assert.equal((await waitForChildExit(child)).code, 0);
+
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      assert.deepEqual(db.prepare('SELECT harness, channel, name, outcome, count FROM harness_ingest_outcomes').all(), [
+        { harness: 'codex', channel: 'otel_log', name: 'codex.startup_phase', outcome: 'unmapped', count: 1 },
+      ]);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await stopChild(child);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test('different databases can run concurrently', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-runtime-independent-db-'));
   const firstPort = await allocatePort();

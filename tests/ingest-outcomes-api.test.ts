@@ -111,6 +111,7 @@ test('an OTEL metric batch counts each point, and a point the ingest contract re
         metrics: [
           { name: 'claude_code.token.usage', sum: { aggregationTemporality: 1, dataPoints: [
             point(10, { ...session, type: 'input' }), point(12.5, { ...session, type: 'output' }), point(7, { ...session, type: 'reasoning' }), point(-3, { ...session, type: 'input' }),
+            point(2.5, { ...session, type: 'reasoning' }),
           ] } },
           { name: 'claude_code.session.count', sum: { aggregationTemporality: 1, dataPoints: [point(1, session), point(1, session)] } },
           { name: 'claude_code.request.latency', histogram: { dataPoints: [{}, {}, {}] } },
@@ -121,19 +122,19 @@ test('an OTEL metric batch counts each point, and a point the ingest contract re
   });
 
   const body = await response.json() as { partialSuccess?: { rejectedDataPoints: number } };
-  assert.deepEqual([response.status, body.partialSuccess?.rejectedDataPoints], [200, 2]);
+  assert.deepEqual([response.status, body.partialSuccess?.rejectedDataPoints], [200, 3]);
   assert.equal(events(), 2);
   assert.deepEqual(rows(), [
     ['claude', 'otel_metric', '', 'skipped', 1],
     ['claude', 'otel_metric', 'claude_code.request.latency', 'unmapped', 3],
     ['claude', 'otel_metric', 'claude_code.session.count', 'unmapped', 2],
     ['claude', 'otel_metric', 'claude_code.token.usage', 'mapped', 1],
-    ['claude', 'otel_metric', 'claude_code.token.usage', 'refused', 2],
+    ['claude', 'otel_metric', 'claude_code.token.usage', 'refused', 3],
     ['claude', 'otel_metric', 'claude_code.token.usage:reasoning', 'untyped', 1],
   ]);
 });
 
-test('a request refused whole is counted: protobuf, and a body that is not the JSON the route reads', async () => {
+test('a request nothing could be read from is counted: protobuf, a body that is not JSON, JSON without the list the route reads, and one over the size limit', async () => {
   const responses = [
     await post('/api/otel/v1/logs', 'binary', 'application/x-protobuf'),
     await post('/api/otel/v1/metrics', 'binary', 'application/x-protobuf'),
@@ -141,15 +142,56 @@ test('a request refused whole is counted: protobuf, and a body that is not the J
     await post('/api/otel/v1/metrics', 'not json at all'),
     await post('/api/otel/v1/traces', 'binary', 'application/x-protobuf'),
     await post('/api/events/batch', { events: 'not a list' }),
+    await post('/api/events', 'not json at all'),
+    await post('/api/events', [event()]),
+    await post('/api/otel/v1/logs', { resource_logs: [] }),
+    await post('/api/otel/v1/logs', [{ resourceLogs: [] }]),
+    await post('/api/otel/v1/metrics', { resourceMetric: [] }),
+    await post('/api/otel/v1/logs', {}),
+    await post('/api/otel/v1/logs', { resourceLogs: [] }),
+    await post('/api/otel/v1/metrics', {}),
+    await post('/api/events', JSON.stringify({ ...event(), padding: 'x'.repeat(1024 * 1024) })),
+    await post('/api/events/batch', JSON.stringify({ events: [], padding: 'x'.repeat(1024 * 1024) })),
+    await post('/api/otel/v1/logs', JSON.stringify({ resourceLogs: [], padding: 'x'.repeat(5 * 1024 * 1024) })),
+    await post('/api/otel/v1/metrics', JSON.stringify({ resourceMetrics: [], padding: 'x'.repeat(5 * 1024 * 1024) })),
+    await post('/api/otel/v1/traces', JSON.stringify({ resourceSpans: [], padding: 'x'.repeat(5 * 1024 * 1024) })),
   ];
 
-  assert.deepEqual(responses.map(response => response.status), [415, 415, 400, 400, 415, 400]);
+  assert.deepEqual(responses.map(response => response.status), [415, 415, 400, 400, 415, 400, 400, 400, 200, 200, 200, 200, 200, 200, 413, 413, 413, 413, 413]);
   assert.deepEqual(rows(), [
-    ['other', 'event_post', '(unreadable)', 'refused', 1],
+    ['other', 'event_post', '(too_large)', 'refused', 2],
+    ['other', 'event_post', '(unreadable)', 'refused', 3],
     ['other', 'otel_log', '(protobuf)', 'refused', 1],
-    ['other', 'otel_log', '(unreadable)', 'refused', 1],
+    ['other', 'otel_log', '(too_large)', 'refused', 1],
+    ['other', 'otel_log', '(unreadable)', 'refused', 3],
     ['other', 'otel_metric', '(protobuf)', 'refused', 1],
-    ['other', 'otel_metric', '(unreadable)', 'refused', 1],
+    ['other', 'otel_metric', '(too_large)', 'refused', 1],
+    ['other', 'otel_metric', '(unreadable)', 'refused', 2],
+  ]);
+});
+
+test('a malformed attribute or a version that is not text neither fails the request nor blocks the counts behind it', async () => {
+  const record = (attrs: unknown[]) => ({ timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: attrs });
+  const text = (key: string, stringValue: unknown) => ({ key, value: { stringValue } });
+  const send = (resource: unknown[], records: unknown[]) => post('/api/otel/v1/logs', { resourceLogs: [{ resource: { attributes: resource }, scopeLogs: [{ logRecords: records }] }] });
+  const responses = [
+    await send([text('service.name', 'codex_exec'), { key: 'service.version' }], [
+      record([text('event.name', 'codex.tool_result'), text('conversation.id', 'c1'), text('tool_name', 'shell'), { key: 'app.version', value: null }]),
+      record([text('event.name', 'codex.event_msg'), { key: 'type' }]),
+    ]),
+    await send([text('service.name', 'codex_exec'), text('service.version', true)], [record([text('event.name', 'codex.startup_phase')])]),
+    await send([text('service.name', 'codex_exec'), text('service.version', null)], [record([text('name', null), text('app.version', null)])]),
+    await send([text('service.name', 'codex_exec'), text('service.version', '0.179.0')], [record([text('event.name', 'codex.startup_phase')])]),
+  ];
+
+  assert.deepEqual(responses.map(response => response.status), [200, 200, 200, 200]);
+  assert.equal(events(), 1);
+  assert.deepEqual(stored().map(row => [row.version, row.name, row.outcome, row.count]), [
+    ['', '(unnamed)', 'unmapped', 1],
+    ['', 'codex.event_msg', 'unmapped', 1],
+    ['', 'codex.startup_phase', 'unmapped', 1],
+    ['0.179.0', 'codex.startup_phase', 'unmapped', 1],
+    ['', 'codex.tool_result', 'mapped', 1],
   ]);
 });
 
@@ -190,6 +232,21 @@ test('a spooled event post is counted when it is drained, as a post is', () => {
     ['claude', 'event_post', 'tool_use:duration_ms', 'refused', 1],
     ['other', 'event_post', '(unreadable)', 'refused', 1],
   ]);
+});
+
+test('a spooled post that cannot be set aside is counted once it is handled, not on every drain that meets it', () => {
+  const spool = path.join(dir, 'spool-stuck');
+  fs.mkdirSync(spool, { mode: 0o700 });
+  fs.writeFileSync(path.join(spool, '1762839000-a.json'), JSON.stringify(event({ duration_ms: 'soon' })), { mode: 0o600 });
+  fs.writeFileSync(path.join(spool, 'rejected'), 'a file where the directory goes');
+
+  assert.deepEqual(drainHookSpool(spool), { ingested: 0, duplicates: 0, rejected: 0, errors: 1 });
+  assert.deepEqual(drainHookSpool(spool), { ingested: 0, duplicates: 0, rejected: 0, errors: 1 });
+  assert.deepEqual(rows(), []);
+
+  fs.rmSync(path.join(spool, 'rejected'));
+  assert.deepEqual(drainHookSpool(spool), { ingested: 0, duplicates: 0, rejected: 1, errors: 0 });
+  assert.deepEqual(rows(), [['claude', 'event_post', 'tool_use:duration_ms', 'refused', 1]]);
 });
 
 test('a material dropped name reaches /api/health and the drift read on a store with no transcript tallied, and a listed one does not', async () => {
@@ -255,12 +312,16 @@ test('the triage report explains a dropped name, and its finding keeps one ident
     },
   }]);
   assert.deepEqual(triage.discards.map(group => [group.harness, group.channel, group.records]), [['claude', 'event_post', 70], ['codex', 'otel_log', 100]]);
+  assert.equal(triage.discards_unjudged, 0);
+  db.prepare("UPDATE harness_ingest_outcomes SET revision = 'an-older-build' WHERE name = 'codex.tool_result'").run();
+  assert.equal(readDriftTriage(db, { nowMs: NOW, ingest: {} }).discards_unjudged, 10);
+  db.prepare("UPDATE harness_ingest_outcomes SET revision = ? WHERE name = 'codex.tool_result'").run(INGEST_MAPPING_REVISION);
 
   const listed = readDriftTriage(db, {
     nowMs: NOW,
     ingest: {
       codex: { reviewed: '2026-06-15', entries: [{ channel: 'otel_log', outcome: 'unmapped', names: ['codex.tool_outcome'], note: 'Listed.' }] },
-      claude: { reviewed: '2026-06-15', entries: [{ channel: 'event_post', outcome: 'refused', prefix: 'tool_use:', note: 'Listed.' }] },
+      claude: { reviewed: '2026-06-15', entries: [{ channel: 'event_post', outcome: 'refused', names: ['tool_use:tokens_in'], note: 'Listed.' }] },
     },
   });
   assert.deepEqual(listed.findings, []);
@@ -272,7 +333,7 @@ test('the triage report explains a dropped name, and its finding keeps one ident
   assert.deepEqual(later.map(findingKey), open.map(findingKey));
   assert.deepEqual(open.map(findingKey), ['claude discarded_input event_post/refused/tool_use:tokens_in', 'codex discarded_input otel_log/unmapped/codex.tool_outcome']);
   assert.deepEqual(findingLogLines(open), [
-    'input a harness sends is being dropped: claude event post tool_use:tokens_in (refused by the ingest contract, 70 in 14 days), codex OTEL log event codex.tool_outcome (no parser maps it, 90 in 14 days). `amon drift report` shows what arrives beside each; map the name in src/otel/parser.ts or the hook that posts it, or list it in src/otel/known-unused.ts.',
+    'input a harness sends is being dropped or misread: claude event post tool_use:tokens_in (refused, 70 in 14 days), codex OTEL log event codex.tool_outcome (no parser maps it, 90 in 14 days). `amon drift report` shows what arrives beside each and says what to change.',
   ]);
 });
 
@@ -311,6 +372,17 @@ test('the list shipped covers what a Codex run drops, and not a mapped name that
     ['otel_log', 'codex.sse_event:keepalive', 'unmapped', true],
     ['otel_metric', 'process.runtime.heap', 'unmapped', true],
   ]);
+
+  await post('/api/otel/v1/logs', logs(CODEX, repeated(200, { operation: 'load' })));
+  await post('/api/otel/v1/metrics', {
+    resourceMetrics: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeMetrics: [{ metrics: [{ name: 'codex.memory.startup', histogram: { dataPoints: Array.from({ length: 60 }, () => ({})) } }] }],
+    }],
+  });
+  outcomes.flushIngestOutcomes();
+  const raised = readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.filter(entry => entry.material).map(entry => entry.name));
+  assert.deepEqual(raised.filter(name => name === '(unnamed)' || name.startsWith('codex.memory')), ['(unnamed)', 'codex.memory.startup:histogram']);
   assert.deepEqual(judged.filter(entry => !entry[3]).map(entry => entry[1]).sort(), [
     '(unnamed)', 'codex.auth_storage.duration', 'codex.guardian_probe_comparison', 'codex.sqlite.init.count',
     'codex.startup_phase', 'codex.turn_ttft', 'codex.websocket_connect', 'exec_server_requests',

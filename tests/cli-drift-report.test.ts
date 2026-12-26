@@ -129,6 +129,7 @@ const fallen: DriftTriageReport = {
     grown: [{ kind: 'attachment', note: 'harness context attachments', reviewed: '2026-06-30', share_before: 0.037, share_after: 0.12, records_before: 20, records_after: 120, sources_after: 3 }],
   }],
   discards: [],
+  discards_unjudged: 0,
   new_versions: [
     { harness: 'claude', read_through: '2.1.340', versions: ['2.1.341', '2.1.345', '2.1.352'] },
     { harness: 'codex', read_through: null, versions: ['0.179.0'] },
@@ -136,10 +137,18 @@ const fallen: DriftTriageReport = {
 };
 
 const dropped = (name: string, outcome: 'unmapped' | 'refused', records: number, share: number, known = false) => ({
-  name, outcome, records, share, first_seen_day: '2026-12-20', first_seen_version: '0.180.0', known, note: known ? 'A timing.' : null, material: false,
+  name, outcome, records, share, first_seen_day: '2026-12-20', first_seen_version: '0.180.0', last_seen_day: '2026-12-25',
+  known, note: known ? 'A timing.' : null, material: false,
+});
+const discarded = (
+  harness: 'codex' | 'claude' | 'other', channel: 'otel_log' | 'otel_metric' | 'event_post', name: string,
+  outcome: 'unmapped' | 'refused' | 'no_session' | 'untyped',
+) => ({
+  harness, signal: 'discarded_input' as const, channel, name, outcome,
+  first_seen_version: null, first_seen_at: '2026-12-24', records: 60, share: 0.5, window_days: 14, explanation: { versions: [], beside: [] },
 });
 
-test('dropped input is printed with what arrives beside it, where to map or list it, and the totals of each channel', () => {
+test('dropped input is printed with what arrives beside it, what to change, and the totals of each channel', () => {
   const text = formatter.formatDriftTriage({
     collected: false, accepted: [], known_unused: [], new_versions: [{ harness: 'claude', read_through: '2.1.352', versions: [] }],
     findings: [{
@@ -152,25 +161,48 @@ test('dropped input is printed with what arrives beside it, where to map or list
           { name: 'codex.sse_event:keep\nalive', outcome: 'unmapped', records: 9, share: 0.006, first_seen_day: '2026-12-22' },
         ],
       },
-    }, {
-      harness: 'other', signal: 'discarded_input', channel: 'event_post', name: 'tool_use:tokens_in', outcome: 'refused',
-      first_seen_version: null, first_seen_at: '2026-12-24', records: 60, share: 0.5, window_days: 14,
-      explanation: { versions: [], beside: [] },
-    }],
+    }, discarded('other', 'event_post', 'tool_use:tokens_in', 'refused')],
     discards: [{
-      harness: 'codex', channel: 'otel_log', window_days: 14, records: 2400, mapped: 700, skipped: 1000, discarded: 700, unlisted_discards: 0,
+      harness: 'codex', channel: 'otel_log', window_days: 14, records: 2400, mapped: 700, skipped: 1000, discarded: 700, known_discarded: 380, unlisted_discards: 71,
       discards: [
         { ...dropped('codex.tool_outcome', 'unmapped', 300, 0.214), material: true },
-        dropped('codex.startup_phase', 'unmapped', 380, 0.271, true),
-        dropped('codex.rare', 'unmapped', 20, 0.014),
+        ...Array.from({ length: 7 }, (_, index) => dropped(`codex.rare_${index}`, 'unmapped', 20 - index, 0.014)),
+        dropped('codex.startup_phase', 'unmapped', 80, 0.057, true),
       ],
     }],
+    discards_unjudged: 12,
   });
 
   assert.match(text, /^Harness drift: 2 open findings/);
-  assert.match(text, /1\. codex: OTEL log event "codex\.tool_outcome" is dropped: no parser maps it\n {3}300 records in the last 14 days, 21\.4% of what codex sent there apart from what is skipped on purpose; counted since 0\.180\.0, first seen 2026-12-20 or earlier\n {3}By version: none named 5, 0\.180\.0 295\n {3}Beside it on the same channel:\n {5}codex\.tool_result: 40 mapped \(3%\), since 2026-10-01\n {5}codex\.sse_event:keep alive: 9 no parser maps it \(0\.6%\), since 2026-12-22\n {3}Next: if a mapped name beside it stopped as this one began, it was renamed: map it in src\/otel\/parser\.ts\. If nothing uses it, list it in src\/otel\/known-unused\.ts\.\n {3}Only names are stored/);
-  assert.match(text, /2\. other: event post "tool_use:tokens_in" is dropped: refused by the ingest contract\n {3}60 records in the last 14 days.*counted since a version no record names, first seen 2026-12-24 or earlier\n {3}Nothing else arrived on the channel\.\n {3}Next: the name is the event type and the field the contract refused\. Fix the hook that posts it, or the contract in src\/contracts\/event-contract\.ts\./);
-  assert.match(text, /DROPPED INPUT \(known names: src\/otel\/known-unused\.ts\)\n {2}codex OTEL log events: 2400 records in 14 days, 700 mapped, 1000 skipped on purpose, 700 dropped \(380 under known names\)\n {4}codex\.rare: 20 no parser maps it \(1\.4%\), not material\n\nNEW VERSIONS \(release notes read: src\/drift\/dispositions\.ts\)\n {2}claude: release notes read through 2\.1\.352, and no newer version seen\n\nThis report names/);
+  assert.match(text, /1\. codex: OTEL log event "codex\.tool_outcome" is dropped: no parser maps it\n {3}300 records in the last 14 days, 21\.4% of what codex sent there apart from what is skipped on purpose; counted since 0\.180\.0, first seen 2026-12-20 or earlier\n {3}By version: none named 5, 0\.180\.0 295\n {3}Beside it on the same channel:\n {5}codex\.tool_result: 40 mapped \(3%\), since 2026-10-01\n {5}codex\.sse_event:keep alive: 9 no parser maps it \(0\.6%\), since 2026-12-22\n {3}Next: if a mapped name beside it stopped as this one began, it was renamed: map it in src\/otel\/parser\.ts\. If nothing uses it, list it in src\/otel\/known-unused\.ts\.\n {3}Only names are stored, so there is no record to show\. It clears when the server restarts on a build that maps or lists it\./);
+  assert.match(text, /2\. other: event post "tool_use:tokens_in" is refused by the ingest contract\n {3}60 records in the last 14 days.*counted since a version no record names, first seen 2026-12-24 or earlier\n {3}Nothing else arrived on the channel\.\n {3}Next: the name is the event type and the field the contract refused\. Fix the hook that posts it, or the contract in src\/contracts\/event-contract\.ts\.\n {3}Only names are stored, so there is no record to show\. It clears within two days of the last refusal\./);
+  assert.match(text, /DROPPED INPUT \(known names: src\/otel\/known-unused\.ts\)\n {2}codex OTEL log events: 2400 records in 14 days, 700 mapped, 1000 skipped on purpose, 700 dropped or misread \(380 under known names\)\n {4}codex\.rare_0: 20 no parser maps it \(1\.4%\), not material\n(?: {4}codex\.rare_[1-4]: .*\n){4} {4}73 more names not shown; `--json` lists up to 50 for each channel\n {2}12 records in the window were counted by a server running another build's mapping and are not judged\. If the server has not restarted since the last build, restart it\.\n\nNEW VERSIONS \(release notes read: src\/drift\/dispositions\.ts\)\n {2}claude: release notes read through 2\.1\.352, and no newer version seen\n\nThis report names/);
+});
+
+test('each way input is lost says what happened to it and what to change', () => {
+  const text = formatter.formatDriftTriage({
+    collected: true, accepted: [], known_unused: [], new_versions: [], discards: [], discards_unjudged: 0,
+    findings: [
+      discarded('other', 'otel_log', '(protobuf)', 'refused'), discarded('other', 'otel_metric', '(unreadable)', 'refused'),
+      discarded('other', 'event_post', '(too_large)', 'refused'), discarded('claude', 'otel_log', 'claude_code.api_request', 'refused'),
+      discarded('claude', 'otel_metric', 'claude_code.token.usage:reasoning', 'untyped'), discarded('claude', 'otel_metric', 'claude_code.token.usage', 'no_session'),
+      discarded('codex', 'otel_log', 'codex.api_request', 'no_session'), discarded('codex', 'otel_log', '(other)', 'unmapped'),
+      discarded('codex', 'otel_log', '(unnamed)', 'unmapped'), discarded('codex', 'otel_metric', 'codex.memory.startup:histogram', 'unmapped'),
+    ],
+  });
+  const lines = text.split('\n');
+  const said = (index: number) => [lines.find(line => line.startsWith(`${index}. `))?.replace(/^\d+\. \w+: /, ''), lines[lines.findIndex(line => line.startsWith(`${index}. `)) + 3]?.trim()];
+
+  assert.deepEqual(said(1), ['OTEL log event "(protobuf)" is refused: protobuf is not read', 'Next: set OTEL_EXPORTER_OTLP_PROTOCOL=http/json where the sender is configured.']);
+  assert.deepEqual(said(2), ['OTEL metric "(unreadable)" is refused: nothing in the body could be read', 'Next: compare what the sender posts with what the route reads: JSON holding a resourceLogs, resourceMetrics or events list.']);
+  assert.deepEqual(said(3), ['event post "(too_large)" is refused: the body is over the size limit', 'Next: lower the batch size where the sender is configured.']);
+  assert.deepEqual(said(4), ['OTEL log event "claude_code.api_request" is refused by the ingest contract', 'Next: a value it carries is one the ingest contract refuses, and the server log names the field. Fix how src/otel/parser.ts reads it.']);
+  assert.deepEqual(said(5), ['OTEL metric "claude_code.token.usage:reasoning" is stored as input tokens: its token type is not known', 'Next: the name ends in the type it carries. Map the type in src/otel/parser.ts, or list the name in src/otel/known-unused.ts.']);
+  assert.deepEqual(said(6), ['OTEL metric "claude_code.token.usage" is stored under no session', 'Next: the parser maps it but found none of the session attributes it reads. Check in src/otel/parser.ts whether one was renamed.']);
+  assert.deepEqual(said(7)[0], 'OTEL log event "codex.api_request" is dropped: it names no session');
+  assert.match(said(8)[1] ?? '', /^Next: these names could not be stored: they hold a character outside letters, digits, \. _ - and :, or the harness sent more than 512 names in a day\./);
+  assert.match(said(9)[1] ?? '', /^Next: these records carry no event name\. If most of what arrives has none, the attribute that names an event moved/);
+  assert.match(said(10)[1] ?? '', /^Next: it is stored when it comes as a counter and now comes as a histogram, which is not read\./);
 });
 
 test('a fallen signal is printed with its versions, the kinds that set the short sources apart, both records and how to accept it', () => {
@@ -210,7 +242,7 @@ test('each accepted fall says what it came to here, and a grown kind says how fa
 
 test('a store with nothing tallied says so, and control characters from a transcript are not printed', () => {
   const text = formatter.formatDriftTriage({
-    collected: false, accepted: [], known_unused: [], discards: [], new_versions: [],
+    collected: false, accepted: [], known_unused: [], discards: [], discards_unjudged: 0, new_versions: [],
     findings: [{
       harness: 'claude', signal: 'unknown_record_kind', record_kind: 'odd\u001b[31mkind', first_seen_version: null, first_seen_at: null, records: 1, sources: 1,
       explanation: { recent_sources: [], beside: [], record: null, record_note: 'the sources that held it are no longer on disk' },
@@ -225,7 +257,7 @@ test('a store with nothing tallied says so, and control characters from a transc
 
 test('text from a transcript cannot start a line of its own or colour the report', () => {
   const text = formatter.formatDriftTriage({
-    collected: true, accepted: [], known_unused: [], discards: [], new_versions: [],
+    collected: true, accepted: [], known_unused: [], discards: [], discards_unjudged: 0, new_versions: [],
     findings: [{
       harness: 'claude', signal: 'unknown_record_kind', record_kind: 'odd', first_seen_version: '2.1.400', first_seen_at: null, records: 1, sources: 1,
       explanation: {

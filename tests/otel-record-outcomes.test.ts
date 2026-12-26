@@ -10,11 +10,15 @@ const attributes = (attrs: Attrs) => Object.entries(attrs).map(([key, stringValu
 const CODEX = { 'service.name': 'codex_exec', 'service.version': '0.179.0' };
 const CLAUDE = { 'service.name': 'claude-code', 'service.version': '2.1.350' };
 
-function logs(resource: Attrs, records: Array<{ attrs: Attrs; severityText?: string }>): OtelLogsPayload {
+function logs(resource: Attrs, records: Array<{ attrs: Attrs; severityText?: string; eventName?: string }>): OtelLogsPayload {
   return {
     resourceLogs: [{
       resource: { attributes: attributes(resource) },
-      scopeLogs: [{ logRecords: records.map(record => ({ timeUnixNano: '1798000000000000000', severityText: record.severityText, attributes: attributes(record.attrs) })) }],
+      scopeLogs: [{
+        logRecords: records.map(record => ({
+          timeUnixNano: '1798000000000000000', severityText: record.severityText, eventName: record.eventName, attributes: attributes(record.attrs),
+        })),
+      }],
     }],
   };
 }
@@ -63,6 +67,39 @@ test('a mapped name in a form nothing maps is counted under the name and the for
     ['codex.sse_event', 'mapped', 'llm_response'],
     ['codex.sse_event', 'mapped', 'response'],
   ]);
+});
+
+test('a record named only by the field OTLP gives events is counted under that name, and stays unmapped as before', () => {
+  const payload = logs(CODEX, [
+    { attrs: { 'conversation.id': 'c1' }, eventName: 'codex.api_request' },
+    { attrs: { 'event.name': 'codex.tool_result', 'conversation.id': 'c1' }, eventName: 'something.else' },
+  ]);
+
+  assert.deepEqual(counted(payload), [['codex.api_request', 'unmapped', null], ['codex.tool_result', 'mapped', 'tool_use']]);
+});
+
+test('an attribute with no value reads as absent, so one malformed attribute does not lose the batch', () => {
+  const bare = (keys: string[]) => keys.map(key => ({ key })) as unknown as ReturnType<typeof attributes>;
+  const payload: OtelLogsPayload = {
+    resourceLogs: [{
+      resource: { attributes: [...attributes({ 'service.name': 'codex_exec' }), ...bare(['service.version'])] },
+      scopeLogs: [{
+        logRecords: [
+          { timeUnixNano: '1798000000000000000', attributes: [...attributes({ 'event.name': 'codex.tool_result', 'conversation.id': 'c1' }), ...bare(['app.version', 'tool_name'])] },
+          { timeUnixNano: '1798000000000000001', attributes: [...attributes({ 'event.name': 'codex.event_msg' }), ...bare(['type', 'conversation.id'])] },
+          { timeUnixNano: '1798000000000000002', attributes: bare(['event.name', 'name']) },
+        ],
+      }],
+    }],
+  };
+
+  assert.deepEqual(parseOtelLogRecords(payload).map(record => [record.name, record.outcome, record.version]), [
+    ['codex.tool_result', 'mapped', undefined], ['codex.event_msg', 'unmapped', undefined], [undefined, 'unmapped', undefined],
+  ]);
+  const metricPayload = metrics({ 'service.name': 'claude-code' }, [{ name: 'claude_code.token.usage', points: [{ value: 5, attrs: { 'session.id': 's1', type: 'input' } }] }]);
+  metricPayload.resourceMetrics![0].resource!.attributes!.push(...bare(['service.version', 'session.id']));
+  (metricPayload.resourceMetrics![0].scopeMetrics![0].metrics![0].sum!.dataPoints[0].attributes as unknown[]).push(...bare(['model']));
+  assert.deepEqual(tally(metricPayload).usage, [['claude_code.token.usage', 'mapped', 1]]);
 });
 
 test('Claude Code log records are counted the same way, with the version the record names when the resource names none', () => {
@@ -121,13 +158,15 @@ test('each metric data point is given one outcome, and a histogram is counted on
     { name: 'codex.startup.phase.duration_ms', shape: 'histogram', points: [{}, {}, {}] },
     { name: 'codex.turn.token_usage', shape: 'histogram', points: [{}] },
     { name: 'codex.retry.count', shape: 'histogram', points: [{}, {}] },
+    { name: 'codex.memory.startup', shape: 'exponentialHistogram', points: [{}, {}, {}] },
     { name: 'codex.empty', points: [] },
   ]));
 
   assert.deepEqual(outcomes, [
     ['codex.auth_storage.duration', 'unmapped', 4],
     ['codex.memory.startup', 'mapped', 1],
-    ['codex.retry.count', 'unmapped', 2],
+    ['codex.memory.startup:histogram', 'unmapped', 3],
+    ['codex.retry.count:histogram', 'unmapped', 2],
     ['codex.sqlite.init.count', 'unmapped', 3],
     ['codex.startup.phase.duration_ms', 'skipped', 3],
     ['codex.thread.started', 'unmapped', 1],
@@ -137,7 +176,7 @@ test('each metric data point is given one outcome, and a histogram is counted on
     ['codex.usage.total', 'skipped', 2],
   ]);
   assert.deepEqual(usage, []);
-  assert.deepEqual(parsed.outcomes.map(entry => [entry.agentType, entry.version]), Array(10).fill(['codex', '0.179.0']));
+  assert.deepEqual(parsed.outcomes.map(entry => [entry.agentType, entry.version]), Array(11).fill(['codex', '0.179.0']));
   assert.deepEqual(parsed.dropped, { 'codex.sqlite.init.count': 3, 'codex.turn.e2e_duration_ms': 1 });
   assert.equal(parsed.operational.length, 1);
 });
@@ -167,7 +206,8 @@ test('a usage point counts as mapped, as untyped under its type, as sessionless,
     ['claude_code.token.usage', 'no_session', 1],
     ['claude_code.cost.usage', 'mapped', 1],
   ]);
-  assert.deepEqual(outcomes, [['claude_code.token.usage', 'refused', 1], ['gen_ai.client.token.usage', 'unmapped', 2]]);
+  assert.deepEqual(outcomes, [['claude_code.token.usage', 'refused', 1], ['gen_ai.client.token.usage:histogram', 'unmapped', 2]]);
+  assert.deepEqual([...new Set(parsed.usage.map(delta => delta.metric_name))], ['claude_code.token.usage', 'claude_code.cost.usage']);
   assert.deepEqual(parsed.usage.map(delta => delta.tokens_in_delta), [10, 0, 12, 13, 14, 15, 0]);
   assert.deepEqual(parsed.refused, { count: 1, metrics: ['claude_code.token.usage'] });
 });
@@ -186,8 +226,21 @@ test('a cumulative point that adds nothing is still counted, so the count does n
   ]]);
 });
 
-test('the mapping signature holds the names and patterns the parsers decide by', () => {
+test('the mapping revision is a digest of the read revision and everything the parsers decide by', async () => {
+  const { createHash } = await import('node:crypto');
+  const { INGEST_MAPPING_REVISION } = await import('../src/drift/ingest-revision.js');
   const signature = otelMappingSignature();
+  const tables = JSON.parse(signature) as unknown[];
+  const holds = (check: (table: unknown) => boolean) => tables.some(check);
+  const maps = (key: string, value: string) => holds(table => typeof table === 'object' && table !== null && (table as Record<string, unknown>)[key] === value);
+  const lists = (value: string) => holds(table => Array.isArray(table) && table.includes(value));
+
+  assert.equal(INGEST_MAPPING_REVISION, createHash('sha256').update(`1\n${signature}`).digest('hex').slice(0, 12));
+  assert.deepEqual([
+    maps('codex.tool_result', 'tool_use'), maps('claude_code.api_request', 'llm_request'), maps('user_prompt_submit', 'user_prompt'),
+    lists('claude_code.response'), lists('response.output_item.added'), lists('codex.sse_event'), lists('claude_code.token.usage'),
+    lists('claude_code.cost.usage'), lists('cacheCreation'), lists('codex.memory.'),
+  ], Array(10).fill(true));
 
   for (const part of ['codex.tool_result', 'claude_code.api_request', 'claude_code.response', 'response.output_item.added', 'cacheCreation', '_ms$', 'codex\\\\.usage', 'retry|error|fallback', 'user_prompt_submit']) {
     assert.ok(signature.includes(part), part);

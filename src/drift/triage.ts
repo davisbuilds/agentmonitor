@@ -5,7 +5,7 @@ import { ACCEPTED_DROPS, RELEASE_NOTES_READ, type AcceptedDrop } from './disposi
 import {
   harnessDriftFindings, type DiscardedInputFinding, type TranscriptsMissingFinding, type UnknownKindFinding, type YieldDropFinding,
 } from './findings.js';
-import { explainDiscard, type DiscardExplanation, type HarnessDiscards, type IngestCatalogs } from './ingest-outcomes.js';
+import { countUnjudgedIngestRecords, explainDiscard, type DiscardExplanation, type HarnessDiscards, type IngestCatalogs } from './ingest-outcomes.js';
 import { shapeOfRecord, shapeOfStep, type RecordShape } from './record-shape.js';
 import { findAntigravityStep, findYieldLines, parseSourceLine, readSourceLines, sourceLineKind } from './source-records.js';
 import {
@@ -109,6 +109,8 @@ export interface DriftTriageReport {
   known_unused: KnownUnusedReview[];
   /** What each harness sent over OTEL and event posts and what was dropped from it. */
   discards: HarnessDiscards[];
+  /** Records counted in the window by a server running another build's mapping, which are not judged. */
+  discards_unjudged: number;
   /** For each harness that names versions, the ones this store has seen whose release notes are unread. */
   new_versions: NewVersions[];
 }
@@ -416,6 +418,7 @@ export function readDriftTriage(db: Database, options: DriftTriageOptions = {}):
     accepted: accepted.map(entry => acceptedStatus(report, entry)),
     known_unused: hasHarnessObservationTables(db) ? report.harnesses.map(harness => reviewKnownUnused(db, harness.harness, catalogs, nowMs)) : [],
     discards: report.discards,
+    discards_unjudged: countUnjudgedIngestRecords(db, nowMs),
     new_versions: report.harnesses.flatMap((harness): NewVersions[] => {
       const read = (options.releaseNotesRead ?? RELEASE_NOTES_READ)[harness.harness] ?? null;
       const seen = harness.versions.flatMap(entry => (entry.version === null ? [] : [entry.version]));

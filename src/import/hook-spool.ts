@@ -10,7 +10,7 @@
  * server's to consume: each is removed once stored, or set aside in `rejected/`
  * when it is not a valid event.
  */
-import { UNREADABLE_NAME, countIngestOutcomes, eventPostOutcome } from '../drift/ingest-outcomes.js';
+import { countIngestOutcomes, eventPostOutcome } from '../drift/ingest-outcomes.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
@@ -105,11 +105,11 @@ export function drainHookSpool(directory: string): HookSpoolDrain {
         value = undefined;
       }
       const parsed = value === undefined ? null : normalizeIngestEvent(value);
-      countIngestOutcomes([parsed === null
-        ? { agentType: undefined, channel: 'event_post', name: UNREADABLE_NAME, outcome: 'refused' }
-        : eventPostOutcome(value, parsed.ok ? null : parsed.errors)]);
       if (!parsed?.ok) {
         setAside(directory, name);
+        // WHY: A file that cannot be set aside is read again on the next drain, so it is counted
+        // only once it has been handled.
+        countIngestOutcomes([eventPostOutcome(value, parsed?.errors ?? [])]);
         drain.rejected += 1;
         continue;
       }
@@ -121,6 +121,7 @@ export function drainHookSpool(directory: string): HookSpoolDrain {
         drain.duplicates += 1;
       }
       fs.rmSync(file, { force: true });
+      countIngestOutcomes([eventPostOutcome(value, null)]);
     } catch {
       drain.errors += 1;
     }

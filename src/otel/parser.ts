@@ -27,6 +27,8 @@ interface OtelResource {
 }
 
 interface OtelLogRecord {
+  /** OTLP's own field for an event's name. No harness here sets it yet; it is read only to name what is dropped. */
+  eventName?: string;
   timeUnixNano?: string;
   observedTimeUnixNano?: string;
   body?: OtelAnyValue;
@@ -122,7 +124,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 function getAttr(attrs: OtelKeyValue[] | undefined, key: string): string | undefined {
   if (!attrs) return undefined;
   const kv = attrs.find(a => a.key === key);
-  if (!kv) return undefined;
+  if (!kv?.value) return undefined;
   if (kv.value.stringValue !== undefined) return kv.value.stringValue;
   if (kv.value.intValue !== undefined) return String(kv.value.intValue);
   if (kv.value.doubleValue !== undefined) return String(kv.value.doubleValue);
@@ -132,7 +134,7 @@ function getAttr(attrs: OtelKeyValue[] | undefined, key: string): string | undef
 function getAttrNumber(attrs: OtelKeyValue[] | undefined, key: string): number | undefined {
   if (!attrs) return undefined;
   const kv = attrs.find(a => a.key === key);
-  if (!kv) return undefined;
+  if (!kv?.value) return undefined;
   if (kv.value.intValue !== undefined) {
     const n = typeof kv.value.intValue === 'number' ? kv.value.intValue : parseInt(kv.value.intValue, 10);
     return Number.isNaN(n) ? undefined : n;
@@ -148,7 +150,7 @@ function getAttrNumber(attrs: OtelKeyValue[] | undefined, key: string): number |
 function getAttrBoolean(attrs: OtelKeyValue[] | undefined, key: string): boolean | undefined {
   if (!attrs) return undefined;
   const kv = attrs.find(a => a.key === key);
-  if (!kv) return undefined;
+  if (!kv?.value) return undefined;
   if (kv.value.boolValue !== undefined) return kv.value.boolValue;
   if (kv.value.stringValue === 'true') return true;
   if (kv.value.stringValue === 'false') return false;
@@ -588,7 +590,9 @@ function parseLogRecord(
   const eventName = getAttr(logRecord.attributes, 'event.name');
   const agentType = resolveServiceName(resourceAttrs);
   const resolvedEventName = eventName ?? getAttr(logRecord.attributes, 'name');
-  const counted = { agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName, count: 1 };
+  const counted = {
+    agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName ?? logRecord.eventName, count: 1,
+  };
   if (eventName && SKIP_EVENTS.has(eventName)) return { ...counted, outcome: 'skipped' };
 
   const rawSessionId =
@@ -1000,6 +1004,8 @@ export interface ParsedMetricDelta {
   client_timestamp?: string;
   /** What this point counts as once the ingest contract admits it, and under what name. */
   counted: OtelRecordOutcome;
+  /** The OTEL metric the point came from, which names it when the contract refuses it. */
+  metric_name: string;
 }
 
 /**
@@ -1175,10 +1181,15 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
         const counted = { agentType, version, name: metricName === '' ? undefined : metricName };
         const purposeful = isRecognizedTokenCostMetric(metricName) || isNoiseMetric(metricName);
         // WHY: Only sums and gauges are read. A histogram is lost whatever its name, unless the
-        // name is one dropped on purpose.
+        // name is one dropped on purpose. A name that is stored when it comes as a counter is
+        // counted under its shape, so a known prefix cannot hide a counter that changed shape.
         const unread = (metric.histogram?.dataPoints?.length ?? 0) + (metric.exponentialHistogram?.dataPoints?.length ?? 0)
           + (metric.summary?.dataPoints?.length ?? 0);
-        count({ ...counted, outcome: purposeful ? 'skipped' : 'unmapped', count: unread });
+        const reshaped = !purposeful && (isUsage || isOperationalMetric(metricName));
+        count({
+          ...counted, name: reshaped ? variantName(metricName, 'histogram') : counted.name,
+          outcome: purposeful ? 'skipped' : 'unmapped', count: unread,
+        });
 
         for (const dp of dataPoints) {
           const rawSessionId = getAttr(dp.attributes, 'session.id') ?? resourceSessionId;
@@ -1232,6 +1243,7 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
               cost_usd_delta: 0,
               client_timestamp: intervalStart ?? pointTime,
               counted: pointOutcome,
+              metric_name: metricName,
             };
             if (COST_METRICS.has(metricName)) {
               entry.cost_usd_delta = delta;

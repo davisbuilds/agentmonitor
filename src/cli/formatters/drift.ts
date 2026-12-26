@@ -1,6 +1,6 @@
 import type { RecordShape } from '../../drift/record-shape.js';
-import { CHANNEL_LABEL, OUTCOME_LABEL } from '../../drift/findings.js';
-import type { HarnessDiscards } from '../../drift/ingest-outcomes.js';
+import { CHANNEL_LABEL, OUTCOME_LABEL } from '../../drift/ingest-labels.js';
+import type { HarnessDiscards, IngestChannel, IngestOutcome } from '../../drift/ingest-outcomes.js';
 import type { AcceptedDropStatus, DriftTriageReport, KnownUnusedReview, NewVersions, TriagedFinding } from '../../drift/triage.js';
 import { sanitizeTerminal } from '../output.js';
 
@@ -25,22 +25,49 @@ function shapeLines(title: string, record: RecordShape | null): string[] {
 
 const named = (name: string) => (name === '' ? '(skipped)' : clean(name));
 
+const WHOLE_REQUEST: Record<string, [verdict: string, next: string]> = {
+  '(protobuf)': ['is refused: protobuf is not read', 'set OTEL_EXPORTER_OTLP_PROTOCOL=http/json where the sender is configured.'],
+  '(unreadable)': ['is refused: nothing in the body could be read', 'compare what the sender posts with what the route reads: JSON holding a resourceLogs, resourceMetrics or events list.'],
+  '(too_large)': ['is refused: the body is over the size limit', 'lower the batch size where the sender is configured.'],
+};
+
+function discardVerdict(channel: IngestChannel, outcome: IngestOutcome, name: string): string {
+  if (outcome === 'refused') return WHOLE_REQUEST[name]?.[0] ?? 'is refused by the ingest contract';
+  if (outcome === 'untyped') return 'is stored as input tokens: its token type is not known';
+  if (outcome === 'no_session') return channel === 'otel_metric' ? 'is stored under no session' : 'is dropped: it names no session';
+  return 'is dropped: no parser maps it';
+}
+
+function discardNext(channel: IngestChannel, outcome: IngestOutcome, name: string): string {
+  if (outcome === 'refused') {
+    if (WHOLE_REQUEST[name]) return WHOLE_REQUEST[name][1];
+    return channel === 'event_post'
+      ? 'the name is the event type and the field the contract refused. Fix the hook that posts it, or the contract in src/contracts/event-contract.ts.'
+      : 'a value it carries is one the ingest contract refuses, and the server log names the field. Fix how src/otel/parser.ts reads it.';
+  }
+  if (outcome === 'untyped') return 'the name ends in the type it carries. Map the type in src/otel/parser.ts, or list the name in src/otel/known-unused.ts.';
+  if (outcome === 'no_session') return 'the parser maps it but found none of the session attributes it reads. Check in src/otel/parser.ts whether one was renamed.';
+  if (name === '(other)') return 'these names could not be stored: they hold a character outside letters, digits, . _ - and :, or the harness sent more than 512 names in a day. Capture a request to see them.';
+  if (name === '(unnamed)') return 'these records carry no event name. If most of what arrives has none, the attribute that names an event moved: check src/otel/parser.ts.';
+  if (name.endsWith(':histogram')) return 'it is stored when it comes as a counter and now comes as a histogram, which is not read. Read that shape in src/otel/parser.ts, or list the name in src/otel/known-unused.ts.';
+  return 'if a mapped name beside it stopped as this one began, it was renamed: map it in src/otel/parser.ts. If nothing uses it, list it in src/otel/known-unused.ts.';
+}
+
 function findingLines(finding: TriagedFinding): string[] {
   if (finding.signal === 'discarded_input') {
     const explained = finding.explanation;
-    const post = finding.channel === 'event_post';
     return [
-      `${finding.harness}: ${CHANNEL_LABEL[finding.channel]} "${named(finding.name)}" is dropped: ${OUTCOME_LABEL[finding.outcome]}`,
+      `${finding.harness}: ${CHANNEL_LABEL[finding.channel]} "${named(finding.name)}" ${discardVerdict(finding.channel, finding.outcome, finding.name)}`,
       `   ${plural(finding.records, 'record')} in the last ${finding.window_days} days, ${percent(finding.share)} of what ${finding.harness} sent there apart from what is skipped on purpose; counted since ${since(finding.first_seen_version, finding.first_seen_at)} or earlier`,
       ...(explained.versions.length ? [`   By version: ${explained.versions.map(version => `${version.version === null ? 'none named' : clean(version.version)} ${version.records}`).join(', ')}`] : []),
       ...(explained.beside.length ? [
         '   Beside it on the same channel:',
         ...explained.beside.map(entry => `     ${named(entry.name)}: ${entry.records} ${OUTCOME_LABEL[entry.outcome]} (${percent(entry.share)}), since ${clean(entry.first_seen_day)}`),
       ] : ['   Nothing else arrived on the channel.']),
-      post
-        ? '   Next: the name is the event type and the field the contract refused. Fix the hook that posts it, or the contract in src/contracts/event-contract.ts.'
-        : '   Next: if a mapped name beside it stopped as this one began, it was renamed: map it in src/otel/parser.ts. If nothing uses it, list it in src/otel/known-unused.ts.',
-      '   Only names are stored, so there is no record to show. The counts restart when the mapping changes.',
+      `   Next: ${discardNext(finding.channel, finding.outcome, finding.name)}`,
+      finding.outcome === 'refused'
+        ? '   Only names are stored, so there is no record to show. It clears within two days of the last refusal.'
+        : '   Only names are stored, so there is no record to show. It clears when the server restarts on a build that maps or lists it.',
     ];
   }
   if (finding.signal === 'unknown_record_kind') {
@@ -116,12 +143,15 @@ function knownUnusedLines(review: KnownUnusedReview): string[] {
   ];
 }
 
+const SHOWN_UNLISTED = 5;
+
 function discardLines(group: HarnessDiscards): string[] {
-  const known = group.discards.filter(entry => entry.known).reduce((sum, entry) => sum + entry.records, 0);
-  const open = group.discards.filter(entry => !entry.known && !entry.material).slice(0, 5);
+  const open = group.discards.filter(entry => !entry.known && !entry.material);
+  const more = open.length - Math.min(open.length, SHOWN_UNLISTED) + group.unlisted_discards;
   return [
-    `  ${group.harness} ${CHANNEL_LABEL[group.channel]}s: ${plural(group.records, 'record')} in ${group.window_days} days, ${group.mapped} mapped, ${group.skipped} skipped on purpose, ${group.discarded} dropped (${known} under known names)`,
-    ...open.map(entry => `    ${named(entry.name)}: ${entry.records} ${OUTCOME_LABEL[entry.outcome]} (${percent(entry.share)}), not material`),
+    `  ${group.harness} ${CHANNEL_LABEL[group.channel]}s: ${plural(group.records, 'record')} in ${group.window_days} days, ${group.mapped} mapped, ${group.skipped} skipped on purpose, ${group.discarded} dropped or misread (${group.known_discarded} under known names)`,
+    ...open.slice(0, SHOWN_UNLISTED).map(entry => `    ${named(entry.name)}: ${entry.records} ${OUTCOME_LABEL[entry.outcome]} (${percent(entry.share)}), not material`),
+    ...(more > 0 ? [`    ${plural(more, 'more name')} not shown; \`--json\` lists up to 50 for each channel`] : []),
   ];
 }
 
@@ -154,6 +184,8 @@ export function formatDriftTriage(report: DriftTriageReport): string {
     '',
     'DROPPED INPUT (known names: src/otel/known-unused.ts)',
     ...(report.discards.length === 0 ? ['  none counted yet'] : report.discards.flatMap(discardLines)),
+    ...(report.discards_unjudged > 0
+      ? [`  ${plural(report.discards_unjudged, 'record')} in the window ${report.discards_unjudged === 1 ? 'was' : 'were'} counted by a server running another build's mapping and ${report.discards_unjudged === 1 ? 'is' : 'are'} not judged. If the server has not restarted since the last build, restart it.`] : []),
     '',
     'NEW VERSIONS (release notes read: src/drift/dispositions.ts)',
     ...(report.new_versions.length === 0 ? ['  none tallied'] : report.new_versions.map(newVersionLine)),

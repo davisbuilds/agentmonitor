@@ -2,6 +2,7 @@ import type { Database } from 'better-sqlite3';
 import { getDb } from '../db/connection.js';
 import type { HarnessId } from '../harnesses/types.js';
 import type { LiveSource } from './arrival.js';
+import { CHANNEL_LABEL, OUTCOME_LABEL } from './ingest-labels.js';
 import type { IngestChannel, IngestHarness, IngestOutcome } from './ingest-outcomes.js';
 import { harnessObservationStamp, readHarnessDrift, type HarnessDriftReport } from './store.js';
 
@@ -97,19 +98,12 @@ export function findingLogLines(findings: readonly HarnessDriftFinding[]): strin
     ? [`${finding.harness} ${CHANNEL_LABEL[finding.channel]} ${finding.name} (${OUTCOME_LABEL[finding.outcome]}, ${finding.records} in ${finding.window_days} days)`]
     : []));
   return [
-    ...(dropped.length ? [`input a harness sends is being dropped: ${dropped.join(', ')}. \`amon drift report\` shows what arrives beside each; map the name in src/otel/parser.ts or the hook that posts it, or list it in src/otel/known-unused.ts.`] : []),
+    ...(dropped.length ? [`input a harness sends is being dropped or misread: ${dropped.join(', ')}. \`amon drift report\` shows what arrives beside each and says what to change.`] : []),
     ...(kinds.length ? [`transcripts hold record kinds no parser knows: ${kinds.join(', ')}. \`amon drift report\` shows how a record of each is built; list each in src/parser/record-types.ts as read or known unused.`] : []),
     ...(shares.length ? [`fewer records carry what the parsers take: ${shares.join(', ')}. \`amon drift report\` shows a record that lost it beside one that carried it; fix the parser and its check in src/drift/yields.ts, or accept the fall in src/drift/dispositions.ts when nothing can be read instead.`] : []),
     ...(absent.length ? [`live sessions are leaving no transcript: ${absent.join('; ')}. \`amon drift report\` lists them. Check where the harness writes its transcripts now and that the watcher reads that directory.`] : []),
   ];
 }
-
-/** How each channel and each dropped outcome reads in a sentence. */
-export const CHANNEL_LABEL: Record<IngestChannel, string> = { otel_log: 'OTEL log event', otel_metric: 'OTEL metric', event_post: 'event post' };
-export const OUTCOME_LABEL: Record<IngestOutcome, string> = {
-  mapped: 'mapped', skipped: 'skipped on purpose', unmapped: 'no parser maps it', no_session: 'names no session',
-  untyped: 'token type not known, stored as input', refused: 'refused by the ingest contract',
-};
 
 function percent(share: number): string {
   return `${Math.round(share * 100)}%`;

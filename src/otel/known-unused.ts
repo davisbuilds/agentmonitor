@@ -19,15 +19,17 @@ export const KNOWN_UNUSED_INGEST: IngestCatalogs = {
         channel: 'otel_log', outcome: 'unmapped', names: ['codex.guardian_probe_comparison'],
         note: 'The guardian comparing two of its own verdicts. It names a thread, not a conversation, and carries no usage.',
       },
+      // WHY: Without the ceiling, an event name that moved to another attribute would turn every
+      // record into one of these and raise nothing.
       {
-        channel: 'otel_log', outcome: 'unmapped', names: ['(unnamed)'],
-        note: 'Warnings from credential storage, which carry no event name.',
+        channel: 'otel_log', outcome: 'unmapped', names: ['(unnamed)'], maxShare: 0.25,
+        note: 'Warnings from credential storage, which carry no event name. A tenth of one short run.',
       },
       // WHY: Codex usage is read from its log events, so nothing is taken from its metrics, and it
       // sends over a hundred counter and timing names that change with each release.
       {
         channel: 'otel_metric', outcome: 'unmapped', prefix: 'codex.',
-        note: 'Codex internal counters and timings. Its usage is read from log events.',
+        note: 'Codex internal counters and timings. Its usage is read from log events. A counter that is stored and changes shape is not covered.',
       },
       {
         channel: 'otel_metric', outcome: 'unmapped', prefix: 'exec_server_',

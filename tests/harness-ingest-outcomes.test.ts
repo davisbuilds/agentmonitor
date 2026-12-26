@@ -100,7 +100,16 @@ test('a version that does not read as one is stored as no version, and a sender 
     ['codex', '', 'event_post', 'tool_use', 'mapped'],
     ['codex', '', 'otel_log', 'codex.tool_result', 'mapped'],
     ['other', '', 'event_post', 'agent_type', 'refused'],
-    ['other', '1.0', 'event_post', 'tool_use', 'mapped'],
+    ['other', '1.0', 'event_post', '(other)', 'mapped'],
+  ]);
+});
+
+test('a name, version or count that is not what it should be is stored safely and never blocks the write', () => {
+  const odd = (name: unknown, version: unknown, count?: unknown) => ({ agentType: 'codex', channel: 'otel_log', outcome: 'unmapped', name, version, count }) as unknown as Entry;
+  record([odd(null, null), odd(true, true), odd(42, 7), odd({ a: 1 }, ['0.1.0']), odd('codex.kept', '0.179.0', Number.NaN), odd('codex.kept', '0.179.0', 1.5), odd('codex.kept', '0.179.0', -3), odd('codex.kept', '0.179.0', 2)]);
+
+  assert.deepEqual(stored().map(row => [row.version, row.name, row.count]), [
+    ['', '(other)', 3], ['', '(unnamed)', 1], ['0.179.0', 'codex.kept', 2],
   ]);
 });
 
@@ -180,6 +189,7 @@ const KNOWN: OutcomesModule.IngestCatalogs = {
     entries: [
       { channel: 'otel_log', outcome: 'unmapped', names: ['codex.startup_phase', 'codex.turn_ttft'], note: 'A timing.' },
       { channel: 'otel_metric', outcome: 'unmapped', prefix: 'codex.internal.', note: 'Internal counters.' },
+      { channel: 'otel_log', outcome: 'unmapped', names: ['(unnamed)'], maxShare: 0.25, note: 'No name.' },
     ],
   },
 };
@@ -200,11 +210,12 @@ test('a dropped name is material when it is not known, at least 50 records carry
   assert.deepEqual([report.harness, report.channel, report.window_days, report.records, report.mapped, report.skipped, report.discarded, report.unlisted_discards], [
     'codex', 'otel_log', 14, 6000, 700, 5000, 300, 0,
   ]);
+  assert.equal(report.known_discarded, 200);
   assert.deepEqual(report.discards, [
-    { name: 'codex.tool_outcome', outcome: 'unmapped', records: 50, share: 0.05, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', known: false, note: null, material: true },
-    { name: 'codex.startup_phase', outcome: 'unmapped', records: 200, share: 0.2, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', known: true, note: 'A timing.', material: false },
-    { name: 'codex.rare', outcome: 'unmapped', records: 49, share: 0.049, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', known: false, note: null, material: false },
-    { name: 'codex.api_request', outcome: 'no_session', records: 1, share: 0.001, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', known: false, note: null, material: false },
+    { name: 'codex.tool_outcome', outcome: 'unmapped', records: 50, share: 0.05, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', last_seen_day: '2026-12-25', known: false, note: null, material: true },
+    { name: 'codex.rare', outcome: 'unmapped', records: 49, share: 0.049, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', last_seen_day: '2026-12-25', known: false, note: null, material: false },
+    { name: 'codex.api_request', outcome: 'no_session', records: 1, share: 0.001, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', last_seen_day: '2026-12-25', known: false, note: null, material: false },
+    { name: 'codex.startup_phase', outcome: 'unmapped', records: 200, share: 0.2, first_seen_day: '2026-12-25', first_seen_version: '0.179.0', last_seen_day: '2026-12-25', known: true, note: 'A timing.', material: false },
   ]);
 });
 
@@ -223,6 +234,7 @@ test('each dropped outcome can be material, a known entry covers only its own ou
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'codex.internal.sqlite.init', outcome: 'unmapped', count: 600 },
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'codex.internal.sqlite.init', outcome: 'no_session', count: 60 },
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'app.codex.internal.count', outcome: 'unmapped', count: 60 },
+    { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'codex.internal.retry:histogram', outcome: 'unmapped', count: 60 },
     { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'gen_ai.client.token.usage:reasoning', outcome: 'untyped', count: 60 },
   ]);
 
@@ -230,6 +242,7 @@ test('each dropped outcome can be material, a known entry covers only its own ou
     ['codex', 'otel_log', 'codex.api_request', 'no_session', true],
     ['codex', 'otel_log', 'codex.startup_phase', 'no_session', true],
     ['codex', 'otel_metric', 'app.codex.internal.count', 'unmapped', true],
+    ['codex', 'otel_metric', 'codex.internal.retry:histogram', 'unmapped', true],
     ['codex', 'otel_metric', 'codex.internal.sqlite.init', 'no_session', true],
     ['codex', 'otel_metric', 'codex.startup_phase', 'unmapped', true],
     ['codex', 'otel_metric', 'gen_ai.client.token.usage:reasoning', 'untyped', true],
@@ -250,7 +263,29 @@ test('a refused name is material on its count alone, since a working sender is n
   ]);
 });
 
-test('a sender no harness matches raises only what was refused, and the overflow name raises nothing', () => {
+test('a refused name stays a finding only while it is still being refused: today or yesterday', () => {
+  const refused = (count: number): Entry => ({ agentType: 'claude_code', channel: 'event_post', name: 'tool_use:tokens_in', outcome: 'refused', count });
+  record([refused(60)], NOW - 2 * DAY);
+  assert.deepEqual(names(discards()), [['claude', 'event_post', 'tool_use:tokens_in', 'refused', false]]);
+  assert.equal(discards()[0].discards[0].last_seen_day, '2026-12-23');
+
+  record([refused(1)], NOW - DAY);
+  assert.deepEqual(names(discards()), [['claude', 'event_post', 'tool_use:tokens_in', 'refused', true]]);
+  assert.deepEqual(names(discards(NOW + DAY)), [['claude', 'event_post', 'tool_use:tokens_in', 'refused', false]]);
+
+  record([log('codex.tool_outcome', 'unmapped', 60)], NOW - 9 * DAY);
+  assert.deepEqual(names(discards()).filter(row => row[0] === 'codex'), [['codex', 'otel_log', 'codex.tool_outcome', 'unmapped', true]]);
+});
+
+test('a name known up to a share is raised once it is more of the channel than that', () => {
+  record([log(undefined, 'unmapped', 60), log('codex.tool_result', 'mapped', 300)]);
+  assert.deepEqual(discards()[0].discards.map(entry => [entry.name, entry.known, entry.material]), [['(unnamed)', true, false]]);
+
+  record([log(undefined, 'unmapped', 61)]);
+  assert.deepEqual(discards()[0].discards.map(entry => [entry.name, entry.known, entry.material]), [['(unnamed)', false, true]]);
+});
+
+test('a sender no harness matches raises only what was refused, and names that could not be stored are raised for a harness', () => {
   record([
     { agentType: 'some-other-app', channel: 'otel_log', name: 'app.request', outcome: 'unmapped', count: 5000 },
     { agentType: undefined, channel: 'otel_log', name: outcomes.PROTOBUF_NAME, outcome: 'refused', count: 80 },
@@ -259,11 +294,12 @@ test('a sender no harness matches raises only what was refused, and the overflow
   ]);
 
   assert.deepEqual(names(discards()), [
-    ['codex', 'otel_log', '(other)', 'unmapped', false],
+    ['codex', 'otel_log', '(other)', 'unmapped', true],
     ['other', 'event_post', 'agent_type', 'refused', true],
     ['other', 'otel_log', '(protobuf)', 'refused', true],
-    ['other', 'otel_log', 'app.request', 'unmapped', false],
+    ['other', 'otel_log', '(other)', 'unmapped', false],
   ]);
+  assert.deepEqual(stored().filter(row => row.harness === 'other').map(row => row.name).sort(), ['(other)', '(protobuf)', 'agent_type']);
 });
 
 test('counts made under another mapping are not judged, so a finding closes when the build that maps its name starts', () => {
@@ -275,6 +311,8 @@ test('counts made under another mapping are not judged, so a finding closes when
   assert.deepEqual(names(discards(NOW, 'rev-b')), [['codex', 'otel_log', 'codex.new_thing', 'unmapped', true]]);
   assert.deepEqual(discards(NOW, 'rev-b').map(report => [report.records, report.mapped]), [[90, 30]]);
   assert.deepEqual(names(discards()), [['codex', 'otel_log', 'codex.tool_outcome', 'unmapped', true]]);
+  assert.deepEqual([outcomes.countUnjudgedIngestRecords(db, NOW, 'rev-b'), outcomes.countUnjudgedIngestRecords(db, NOW, REVISION)], [500, 90]);
+  assert.equal(outcomes.countUnjudgedIngestRecords(db, NOW + 13 * DAY, 'rev-b'), 0);
   assert.deepEqual(outcomes.explainDiscard(db, 'codex', 'otel_log', 'codex.tool_outcome', 'unmapped', NOW, 'rev-b').versions, []);
   assert.deepEqual(outcomes.explainDiscard(db, 'codex', 'otel_log', 'codex.new_thing', 'unmapped', NOW, 'rev-b'), {
     versions: [{ version: '0.179.0', records: 60 }],
@@ -317,11 +355,38 @@ test('every material name is listed, and beyond the first 50 the rest are only c
   assert.deepEqual([report.discards[0].name, report.discards[0].material, report.discards[1].name], ['codex.tool_outcome', true, 'codex.small_00']);
 });
 
+test('known names do not push an unlisted one out of the list, and their total is not cut with it', () => {
+  record([
+    ...Array.from({ length: 120 }, (_, index): Entry => ({ agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: `codex.internal.n${index}`, outcome: 'unmapped', count: 10 })),
+    { agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name: 'process.heap', outcome: 'unmapped', count: 9 },
+  ]);
+
+  const [report] = discards();
+
+  assert.deepEqual([report.discarded, report.known_discarded, report.discards.length, report.unlisted_discards], [1209, 1200, 50, 71]);
+  assert.deepEqual([report.discards[0].name, report.discards[0].known, report.discards[1].known], ['process.heap', false, true]);
+});
+
+test('a store that already holds the current schema gains the table without a version change', async () => {
+  const { initSchema } = await import('../src/db/schema.js');
+  const version = db.pragma('user_version', { simple: true });
+  db.exec('DROP TABLE harness_ingest_outcomes');
+  assert.equal(outcomes.hasIngestOutcomeTable(db), false);
+
+  initSchema(db);
+
+  assert.equal(outcomes.hasIngestOutcomeTable(db), true);
+  assert.equal(db.pragma('user_version', { simple: true }), version);
+  record([log('codex.tool_result', 'mapped')]);
+  assert.equal(stored().length, 1);
+});
+
 test('a store with no outcomes table has no discards to report', () => {
   const bare = new BetterSqlite3(':memory:');
   try {
     assert.equal(outcomes.hasIngestOutcomeTable(bare), false);
     assert.deepEqual(outcomes.readIngestDiscards(bare, KNOWN, NOW, REVISION), []);
+    assert.equal(outcomes.countUnjudgedIngestRecords(bare, NOW, REVISION), 0);
   } finally {
     bare.close();
   }
@@ -358,16 +423,18 @@ test('an event post counts as its event type when taken, else as the type and th
     outcomes.eventPostOutcome({ agent_type: 'codex', event_type: 'Not An Event' }, failed('event_type')),
     outcomes.eventPostOutcome({ agent_type: 'codex', event_type: 'made_up_type' }, failed('event_type')),
     outcomes.eventPostOutcome({ agent_type: 7, event_type: 'x'.repeat(40) }, failed('agent_type')),
-    outcomes.eventPostOutcome('not an object', failed('session_id')),
-    outcomes.eventPostOutcome(null, []),
+    outcomes.eventPostOutcome('not an object', failed('body')),
+    outcomes.eventPostOutcome(null, failed('body')),
+    outcomes.eventPostOutcome([{ agent_type: 'codex' }], failed('body')),
   ], [
     { agentType: 'claude_code', channel: 'event_post', name: 'tool_use', outcome: 'mapped' },
     { agentType: 'codex', channel: 'event_post', name: 'tool_use:tokens_in', outcome: 'refused' },
     { agentType: 'codex', channel: 'event_post', name: 'event_type', outcome: 'refused' },
     { agentType: 'codex', channel: 'event_post', name: 'made_up_type:event_type', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: 'agent_type', outcome: 'refused' },
-    { agentType: undefined, channel: 'event_post', name: 'session_id', outcome: 'refused' },
-    { agentType: undefined, channel: 'event_post', name: undefined, outcome: 'refused' },
+    { agentType: undefined, channel: 'event_post', name: '(unreadable)', outcome: 'refused' },
+    { agentType: undefined, channel: 'event_post', name: '(unreadable)', outcome: 'refused' },
+    { agentType: undefined, channel: 'event_post', name: '(unreadable)', outcome: 'refused' },
   ]);
 });
 

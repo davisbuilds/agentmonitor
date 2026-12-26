@@ -17,14 +17,16 @@ const UNNAMED = '(unnamed)';
 const OTHER_NAME = '(other)';
 /** A request refused whole because it was protobuf, which is not read. */
 export const PROTOBUF_NAME = '(protobuf)';
-/** A request refused whole because its body was not the JSON the route reads. */
+/** A request or post the route could read nothing from: not JSON, or JSON without what the route reads. */
 export const UNREADABLE_NAME = '(unreadable)';
+/** A request refused whole because its body was over the route's size limit. */
+export const TOO_LARGE_NAME = '(too_large)';
 /** A record that names no version, or one past a day's limit of versions. */
 const NO_VERSION = '';
 
 const NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,96}$/;
 const VERSION_PATTERN = /^[A-Za-z0-9_.+-]{1,40}$/;
-const RESERVED_NAMES = new Set([SKIPPED_NAME, UNNAMED, OTHER_NAME, PROTOBUF_NAME, UNREADABLE_NAME]);
+const RESERVED_NAMES = new Set([SKIPPED_NAME, UNNAMED, OTHER_NAME, PROTOBUF_NAME, UNREADABLE_NAME, TOO_LARGE_NAME]);
 const MAX_NAMES_PER_DAY = 512;
 const MAX_PENDING_ROWS = 4096;
 const FLUSH_INTERVAL_MS = 15_000;
@@ -35,11 +37,12 @@ const DAY_MS = 24 * 60 * 60_000;
 
 /**
  * What the discard rule reads over `windowDays`. A refused name is a finding at
- * `minRecords`, since a working sender is never refused; any other at
+ * `minRecords` while it was last refused within `refusedWithinDays`, since a
+ * working sender is never refused and a fixed one stops; any other at
  * `minRecords` and `minShare` of what its harness sent on the channel, leaving
  * out what is skipped on purpose.
  */
-const DISCARD_RULE = { windowDays: 14, minRecords: 50, minShare: 0.05 };
+const DISCARD_RULE = { windowDays: 14, minRecords: 50, minShare: 0.05, refusedWithinDays: 2 };
 const LISTED_DISCARDS = 50;
 const DISCARDED: readonly IngestOutcome[] = ['unmapped', 'no_session', 'untyped', 'refused'];
 
@@ -75,12 +78,16 @@ export class IngestOutcomeBatch {
 
   add(entry: IngestOutcomeEntry): void {
     const count = entry.count ?? 1;
-    if (count <= 0) return;
+    if (!Number.isSafeInteger(count) || count <= 0) return;
+    const harness = ingestHarness(entry.agentType);
+    // WHY: A sender that is no known harness is judged only on what was refused, so its other
+    // names are not kept: they are whatever another program chose to send.
+    const named = harness !== 'other' || entry.outcome === 'refused';
     const row: IngestOutcomeRow = {
-      harness: ingestHarness(entry.agentType),
-      version: entry.version !== undefined && VERSION_PATTERN.test(entry.version) ? entry.version : NO_VERSION,
+      harness,
+      version: typeof entry.version === 'string' && VERSION_PATTERN.test(entry.version) ? entry.version : NO_VERSION,
       channel: entry.channel,
-      name: entry.outcome === 'skipped' ? SKIPPED_NAME : storedName(entry.name),
+      name: entry.outcome === 'skipped' ? SKIPPED_NAME : named ? storedName(entry.name) : OTHER_NAME,
       outcome: entry.outcome,
       count,
     };
@@ -106,8 +113,9 @@ export class IngestOutcomeBatch {
 
 const rowKey = (row: IngestOutcomeRow) => [row.harness, row.version, row.channel, row.name, row.outcome].join('\n');
 
-function storedName(name: string | undefined): string {
-  if (name === undefined || name === '') return UNNAMED;
+function storedName(name: unknown): string {
+  if (name === undefined || name === null || name === '') return UNNAMED;
+  if (typeof name !== 'string') return OTHER_NAME;
   return RESERVED_NAMES.has(name) || NAME_PATTERN.test(name) ? name : OTHER_NAME;
 }
 
@@ -171,7 +179,10 @@ const EVENT_TYPE_PATTERN = /^[a-z_]{1,32}$/;
 
 /** What one event post counts as: its event type when the contract took it, else the type and the first field it failed on. */
 export function eventPostOutcome(body: unknown, errors: readonly { field: string }[] | null): IngestOutcomeEntry {
-  const post = typeof body === 'object' && body !== null ? body as Record<string, unknown> : {};
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return { agentType: undefined, channel: 'event_post', name: UNREADABLE_NAME, outcome: 'refused' };
+  }
+  const post = body as Record<string, unknown>;
   const agentType = typeof post.agent_type === 'string' ? post.agent_type : undefined;
   const eventType = typeof post.event_type === 'string' && EVENT_TYPE_PATTERN.test(post.event_type) ? post.event_type : undefined;
   if (errors === null) return { agentType, channel: 'event_post', name: eventType, outcome: 'mapped' };
@@ -229,7 +240,10 @@ export interface KnownUnusedIngestEntry {
   channel: IngestChannel;
   outcome: IngestOutcome;
   names?: readonly string[];
+  /** Covers plain names only: a name in a form, `name:form`, is listed by name. */
   prefix?: string;
+  /** The share of the channel up to which it is known. Past it the name is raised again. */
+  maxShare?: number;
   note: string;
 }
 
@@ -250,6 +264,8 @@ export interface DiscardedName {
   first_seen_day: string;
   /** Null when no record that carried it named a version. */
   first_seen_version: string | null;
+  /** The last day in the window it was counted. */
+  last_seen_day: string;
   known: boolean;
   /** Why it is listed as known and unused. */
   note: string | null;
@@ -266,19 +282,21 @@ export interface HarnessDiscards {
   mapped: number;
   skipped: number;
   discarded: number;
-  /** The discarded names, most records first: every material one, and the rest up to a limit. */
+  /** How much of `discarded` is under names listed as known. */
+  known_discarded: number;
+  /** The discarded names: every material one, then those not known, then the known, most records first, up to a limit. */
   discards: DiscardedName[];
   unlisted_discards: number;
 }
 
-interface WindowRow { harness: IngestHarness; channel: IngestChannel; name: string; outcome: IngestOutcome; records: number }
+interface WindowRow { harness: IngestHarness; channel: IngestChannel; name: string; outcome: IngestOutcome; records: number; last_day: string }
 
 /** What each harness sent on each channel in the window and what was dropped from it. Empty without the table. */
 export function readIngestDiscards(db: Database, catalogs: IngestCatalogs, nowMs = Date.now(), revision = INGEST_MAPPING_REVISION): HarnessDiscards[] {
   if (!hasIngestOutcomeTable(db)) return [];
   const from = dayOf(nowMs - (DISCARD_RULE.windowDays - 1) * DAY_MS);
   const rows = db.prepare(`
-    SELECT harness, channel, name, outcome, SUM(count) AS records
+    SELECT harness, channel, name, outcome, SUM(count) AS records, MAX(day) AS last_day
     FROM harness_ingest_outcomes WHERE day >= ? AND day <= ? AND revision = ?
     GROUP BY harness, channel, name, outcome
   `).all(from, dayOf(nowMs), revision) as WindowRow[];
@@ -311,13 +329,17 @@ export function readIngestDiscards(db: Database, catalogs: IngestCatalogs, nowMs
     const records = group.reduce((sum, row) => sum + row.records, 0);
     const judged = records - total(['skipped']);
     const known = (catalogs[harness]?.entries ?? []).filter(entry => entry.channel === channel);
+    const stillRefused = dayOf(nowMs - (DISCARD_RULE.refusedWithinDays - 1) * DAY_MS);
     const discards = group.filter(row => DISCARDED.includes(row.outcome)).map((row): DiscardedName => {
-      const note = known.find(entry => entry.outcome === row.outcome
-        && (entry.names?.includes(row.name) || (entry.prefix !== undefined && row.name.startsWith(entry.prefix))))?.note ?? null;
-      const first = firstSeen.get([harness, channel, row.name, row.outcome].join('\n'));
       const share = row.records / judged;
-      const enough = row.records >= DISCARD_RULE.minRecords
-        && (row.outcome === 'refused' || (harness !== 'other' && share >= DISCARD_RULE.minShare));
+      const note = known.find(entry => entry.outcome === row.outcome
+        && (entry.maxShare === undefined || share <= entry.maxShare)
+        && (entry.names?.includes(row.name)
+          || (entry.prefix !== undefined && row.name.startsWith(entry.prefix) && !row.name.includes(':'))))?.note ?? null;
+      const first = firstSeen.get([harness, channel, row.name, row.outcome].join('\n'));
+      const enough = row.records >= DISCARD_RULE.minRecords && (row.outcome === 'refused'
+        ? row.last_day >= stillRefused
+        : harness !== 'other' && share >= DISCARD_RULE.minShare);
       return {
         name: row.name,
         outcome: row.outcome,
@@ -325,11 +347,13 @@ export function readIngestDiscards(db: Database, catalogs: IngestCatalogs, nowMs
         share,
         first_seen_day: first?.day ?? from,
         first_seen_version: first?.version ?? null,
+        last_seen_day: row.last_day,
         known: note !== null,
         note,
-        material: note === null && row.name !== OTHER_NAME && enough,
+        material: note === null && enough,
       };
-    }).sort((a, b) => Number(b.material) - Number(a.material) || b.records - a.records || a.name.localeCompare(b.name));
+    }).sort((a, b) => Number(b.material) - Number(a.material) || Number(a.known) - Number(b.known)
+      || b.records - a.records || a.name.localeCompare(b.name));
     const listed = discards.filter((entry, index) => entry.material || index < LISTED_DISCARDS);
     return {
       harness, channel,
@@ -338,10 +362,19 @@ export function readIngestDiscards(db: Database, catalogs: IngestCatalogs, nowMs
       mapped: total(['mapped']),
       skipped: total(['skipped']),
       discarded: total(DISCARDED),
+      known_discarded: discards.filter(entry => entry.known).reduce((sum, entry) => sum + entry.records, 0),
       discards: listed,
       unlisted_discards: discards.length - listed.length,
     };
   }).sort((a, b) => a.harness.localeCompare(b.harness) || a.channel.localeCompare(b.channel));
+}
+
+/** Records counted in the window under another build's mapping, which are not judged. */
+export function countUnjudgedIngestRecords(db: Database, nowMs = Date.now(), revision = INGEST_MAPPING_REVISION): number {
+  if (!hasIngestOutcomeTable(db)) return 0;
+  return db.prepare(`
+    SELECT COALESCE(SUM(count), 0) FROM harness_ingest_outcomes WHERE day >= ? AND day <= ? AND revision != ?
+  `).pluck().get(dayOf(nowMs - (DISCARD_RULE.windowDays - 1) * DAY_MS), dayOf(nowMs), revision) as number;
 }
 
 export interface DiscardExplanation {

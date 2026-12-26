@@ -1322,7 +1322,7 @@ const REQUIRED_SCHEMA_TABLES = [
   'session_catalog_observation_entries', 'skill_expected_realizations', 'session_expected_skill_realizations',
   'session_turns', 'session_items', 'trace_quality_export_state', 'session_trace_summary',
   'watched_files', 'skill_catalog_snapshots', 'retired_session_aliases',
-  'harness_observation_sources', 'harness_observations',
+  'harness_observation_sources', 'harness_observations', 'harness_ingest_outcomes',
 ];
 const REQUIRED_SCHEMA_NAMES = sqlStringList([
   ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,
