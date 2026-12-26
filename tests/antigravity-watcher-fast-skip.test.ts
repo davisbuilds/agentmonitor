@@ -366,6 +366,82 @@ describe('Wave 3.1: Antigravity hash split, stat-stamp fast-skip, batched summar
     assert.notEqual(hashWatcher(dbPath), watcherAfterRow, 'watcher hash reflects the rewritten transcript');
   });
 
+  test('a same-size rewrite through a freshly written conversation WAL changes the import hash', () => {
+    const home = path.join(tempDir, 'same-tick-conversation-wal');
+    const id = '10000000-0000-4000-8000-00000000000a';
+    const dbPath = createConversationDb(home, id, { wal: true });
+    const walPath = `${dbPath}-wal`;
+    writeTranscriptFile(home, id, 'transcript_full.jsonl', 'conversation wal session');
+    ageFixtureFiles(home);
+
+    const writer = new Database(dbPath);
+    try {
+      writer.pragma('wal_autocheckpoint = 0');
+      writer.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 0')
+        .run(genBlob('gemini-4-neon', 3000, 150, 1796100005, `msg-${id}-0`));
+      const aged = new Date(Date.now() - 60_000);
+      const tick = new Date();
+      fs.utimesSync(dbPath, aged, aged);
+      fs.utimesSync(walPath, tick, tick);
+      const dbBefore = fs.statSync(dbPath, { bigint: true });
+      const walBefore = fs.statSync(walPath, { bigint: true });
+      assert.ok(walBefore.size > 0n, 'the WAL holds uncheckpointed frames');
+      const importBefore = hashImport(dbPath);
+
+      writer.pragma('wal_checkpoint(PASSIVE)');
+      writer.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 0')
+        .run(genBlob('gemini-4-neon', 4000, 150, 1796100005, `msg-${id}-0`));
+      fs.utimesSync(dbPath, aged, aged);
+      fs.utimesSync(walPath, tick, tick);
+      const dbAfter = fs.statSync(dbPath, { bigint: true });
+      const walAfter = fs.statSync(walPath, { bigint: true });
+      assert.deepEqual([dbAfter.ino, dbAfter.size, dbAfter.mtimeNs], [dbBefore.ino, dbBefore.size, dbBefore.mtimeNs]);
+      assert.deepEqual([walAfter.ino, walAfter.size, walAfter.mtimeNs], [walBefore.ino, walBefore.size, walBefore.mtimeNs]);
+
+      assert.notEqual(hashImport(dbPath), importBefore, 'import hash reflects the row rewritten through the WAL');
+    } finally {
+      writer.close();
+    }
+  });
+
+  test('a same-size rewrite through a freshly written conversation_summaries.db WAL changes the import hash', () => {
+    const home = path.join(tempDir, 'same-tick-summary-wal');
+    const id = '10000000-0000-4000-8000-00000000000b';
+    const dbPath = createConversationDb(home, id);
+    writeTranscriptFile(home, id, 'transcript_full.jsonl', 'summary wal session');
+    const summaryPath = writeSummaryRows(home, [{ id, title: 'Title A' }], { wal: true, checkpoint: true });
+    const summaryWalPath = `${summaryPath}-wal`;
+    ageFixtureFiles(home);
+
+    const writer = new Database(summaryPath);
+    try {
+      writer.pragma('wal_autocheckpoint = 0');
+      writer.prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?').run('Title B', id);
+      const aged = new Date(Date.now() - 60_000);
+      const tick = new Date();
+      fs.utimesSync(summaryPath, aged, aged);
+      fs.utimesSync(summaryWalPath, tick, tick);
+      const summaryBefore = fs.statSync(summaryPath, { bigint: true });
+      const walBefore = fs.statSync(summaryWalPath, { bigint: true });
+      assert.ok(walBefore.size > 0n, 'the summary WAL holds uncheckpointed frames');
+      const importBefore = hashImport(dbPath);
+
+      writer.pragma('wal_checkpoint(PASSIVE)');
+      writer.prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?').run('Title C', id);
+      fs.utimesSync(summaryPath, aged, aged);
+      fs.utimesSync(summaryWalPath, tick, tick);
+      const summaryAfter = fs.statSync(summaryPath, { bigint: true });
+      const walAfter = fs.statSync(summaryWalPath, { bigint: true });
+      assert.deepEqual([summaryAfter.ino, summaryAfter.size, summaryAfter.mtimeNs],
+        [summaryBefore.ino, summaryBefore.size, summaryBefore.mtimeNs]);
+      assert.deepEqual([walAfter.ino, walAfter.size, walAfter.mtimeNs], [walBefore.ino, walBefore.size, walBefore.mtimeNs]);
+
+      assert.notEqual(hashImport(dbPath), importBefore, 'import hash reflects the summary rewritten through the WAL');
+    } finally {
+      writer.close();
+    }
+  });
+
   test('batched summary lookup opens conversation_summaries.db once and steady-state fast-skip avoids disk/SQLite reads', () => {
     const home = path.join(tempDir, 'batched-fast-skip');
     const count = 8;
