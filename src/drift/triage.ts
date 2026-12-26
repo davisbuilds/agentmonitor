@@ -1,10 +1,11 @@
 import type { Database } from 'better-sqlite3';
 import type { HarnessId } from '../harnesses/types.js';
 import { readMissingTranscriptSessions, type ArrivalOptions, type MissingTranscriptSession } from './arrival.js';
-import { ACCEPTED_DROPS, type AcceptedDrop } from './dispositions.js';
+import { ACCEPTED_DROPS, RELEASE_NOTES_READ, type AcceptedDrop } from './dispositions.js';
 import {
-  harnessDriftFindings, type TranscriptsMissingFinding, type UnknownKindFinding, type YieldDropFinding,
+  harnessDriftFindings, type DiscardedInputFinding, type TranscriptsMissingFinding, type UnknownKindFinding, type YieldDropFinding,
 } from './findings.js';
+import { explainDiscard, type DiscardExplanation, type HarnessDiscards, type IngestCatalogs } from './ingest-outcomes.js';
 import { shapeOfRecord, shapeOfStep, type RecordShape } from './record-shape.js';
 import { findAntigravityStep, findYieldLines, parseSourceLine, readSourceLines, sourceLineKind } from './source-records.js';
 import {
@@ -58,6 +59,7 @@ export interface TranscriptsMissingExplanation {
 }
 
 export type TriagedFinding =
+  | (DiscardedInputFinding & { explanation: DiscardExplanation })
   | (UnknownKindFinding & { explanation: UnknownKindExplanation })
   | (YieldDropFinding & { explanation: YieldDropExplanation })
   | (TranscriptsMissingFinding & { explanation: TranscriptsMissingExplanation });
@@ -105,12 +107,26 @@ export interface DriftTriageReport {
   findings: TriagedFinding[];
   accepted: AcceptedDropStatus[];
   known_unused: KnownUnusedReview[];
+  /** What each harness sent over OTEL and event posts and what was dropped from it. */
+  discards: HarnessDiscards[];
+  /** For each harness that names versions, the ones this store has seen whose release notes are unread. */
+  new_versions: NewVersions[];
+}
+
+export interface NewVersions {
+  harness: HarnessId;
+  /** The newest version whose release notes were read, or null when none were. */
+  read_through: string | null;
+  /** The versions seen above it, oldest first. */
+  versions: string[];
 }
 
 export interface DriftTriageOptions {
   catalogs?: HarnessCatalogs;
   arrival?: ArrivalOptions;
   accepted?: readonly AcceptedDrop[];
+  ingest?: IngestCatalogs;
+  releaseNotesRead?: Partial<Record<HarnessId, string>>;
   nowMs?: number;
 }
 
@@ -381,10 +397,13 @@ export function readDriftTriage(db: Database, options: DriftTriageOptions = {}):
   const accepted = options.accepted ?? ACCEPTED_DROPS;
   const nowMs = options.nowMs ?? Date.now();
   const arrival = { nowMs, ...options.arrival };
-  const report = readHarnessDrift(db, catalogs, arrival, accepted);
+  const report = readHarnessDrift(db, catalogs, arrival, accepted, options.ingest);
   const findings = harnessDriftFindings(report).map((finding): TriagedFinding => {
     if (finding.signal === 'transcripts_missing') {
       return { ...finding, explanation: { sessions: readMissingTranscriptSessions(db, finding.harness, finding.live_source, arrival) } };
+    }
+    if (finding.signal === 'discarded_input') {
+      return { ...finding, explanation: explainDiscard(db, finding.harness, finding.channel, finding.name, finding.outcome, nowMs) };
     }
     if (finding.signal === 'unknown_record_kind') return { ...finding, explanation: explainUnknownKind(db, finding) };
     const harness = report.harnesses.find(entry => entry.harness === finding.harness);
@@ -396,5 +415,13 @@ export function readDriftTriage(db: Database, options: DriftTriageOptions = {}):
     findings,
     accepted: accepted.map(entry => acceptedStatus(report, entry)),
     known_unused: hasHarnessObservationTables(db) ? report.harnesses.map(harness => reviewKnownUnused(db, harness.harness, catalogs, nowMs)) : [],
+    discards: report.discards,
+    new_versions: report.harnesses.flatMap((harness): NewVersions[] => {
+      const read = (options.releaseNotesRead ?? RELEASE_NOTES_READ)[harness.harness] ?? null;
+      const seen = harness.versions.flatMap(entry => (entry.version === null ? [] : [entry.version]));
+      if (seen.length === 0) return [];
+      const versions = seen.filter(version => read === null || compareHarnessVersions(version, read) > 0).sort(compareHarnessVersions);
+      return [{ harness: harness.harness, read_through: read, versions }];
+    }),
   };
 }

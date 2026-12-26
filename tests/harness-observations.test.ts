@@ -516,7 +516,7 @@ test('GET /api/v2/harness-drift serves the report, and says when nothing has bee
   await once(server, 'listening');
   try {
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v2/harness-drift`;
-    assert.deepEqual(await (await fetch(url)).json(), { collected: false, harnesses: [], arrivals: NO_LIVE_SESSIONS });
+    assert.deepEqual(await (await fetch(url)).json(), { collected: false, harnesses: [], arrivals: NO_LIVE_SESSIONS, discards: [] });
 
     const fixture = makeCorpus();
     await sweep.runObservationSweep(db, fixture.discover());
@@ -535,10 +535,10 @@ test('GET /api/v2/harness-drift serves the report, and says when nothing has bee
 });
 
 test('a store that has not been tallied reads as not collected', () => {
-  assert.deepEqual(store.readHarnessDrift(db), { collected: false, harnesses: [], arrivals: NO_LIVE_SESSIONS });
+  assert.deepEqual(store.readHarnessDrift(db), { collected: false, harnesses: [], arrivals: NO_LIVE_SESSIONS, discards: [] });
   const bare = new SqliteDatabase(':memory:');
   try {
-    assert.deepEqual(store.readHarnessDrift(bare), { collected: false, harnesses: [], arrivals: [] });
+    assert.deepEqual(store.readHarnessDrift(bare), { collected: false, harnesses: [], arrivals: [], discards: [] });
   } finally {
     bare.close();
   }

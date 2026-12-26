@@ -128,7 +128,50 @@ const fallen: DriftTriageReport = {
     harness: 'claude', known_unused: 30, not_reviewed_in_six_months: 2,
     grown: [{ kind: 'attachment', note: 'harness context attachments', reviewed: '2026-06-30', share_before: 0.037, share_after: 0.12, records_before: 20, records_after: 120, sources_after: 3 }],
   }],
+  discards: [],
+  new_versions: [
+    { harness: 'claude', read_through: '2.1.340', versions: ['2.1.341', '2.1.345', '2.1.352'] },
+    { harness: 'codex', read_through: null, versions: ['0.179.0'] },
+  ],
 };
+
+const dropped = (name: string, outcome: 'unmapped' | 'refused', records: number, share: number, known = false) => ({
+  name, outcome, records, share, first_seen_day: '2026-12-20', first_seen_version: '0.180.0', known, note: known ? 'A timing.' : null, material: false,
+});
+
+test('dropped input is printed with what arrives beside it, where to map or list it, and the totals of each channel', () => {
+  const text = formatter.formatDriftTriage({
+    collected: false, accepted: [], known_unused: [], new_versions: [{ harness: 'claude', read_through: '2.1.352', versions: [] }],
+    findings: [{
+      harness: 'codex', signal: 'discarded_input', channel: 'otel_log', name: 'codex.tool_outcome', outcome: 'unmapped',
+      first_seen_version: '0.180.0', first_seen_at: '2026-12-20', records: 300, share: 0.214, window_days: 14,
+      explanation: {
+        versions: [{ version: null, records: 5 }, { version: '0.180.0', records: 295 }],
+        beside: [
+          { name: 'codex.tool_result', outcome: 'mapped', records: 40, share: 0.03, first_seen_day: '2026-10-01' },
+          { name: 'codex.sse_event:keep\nalive', outcome: 'unmapped', records: 9, share: 0.006, first_seen_day: '2026-12-22' },
+        ],
+      },
+    }, {
+      harness: 'other', signal: 'discarded_input', channel: 'event_post', name: 'tool_use:tokens_in', outcome: 'refused',
+      first_seen_version: null, first_seen_at: '2026-12-24', records: 60, share: 0.5, window_days: 14,
+      explanation: { versions: [], beside: [] },
+    }],
+    discards: [{
+      harness: 'codex', channel: 'otel_log', window_days: 14, records: 2400, mapped: 700, skipped: 1000, discarded: 700, unlisted_discards: 0,
+      discards: [
+        { ...dropped('codex.tool_outcome', 'unmapped', 300, 0.214), material: true },
+        dropped('codex.startup_phase', 'unmapped', 380, 0.271, true),
+        dropped('codex.rare', 'unmapped', 20, 0.014),
+      ],
+    }],
+  });
+
+  assert.match(text, /^Harness drift: 2 open findings/);
+  assert.match(text, /1\. codex: OTEL log event "codex\.tool_outcome" is dropped: no parser maps it\n {3}300 records in the last 14 days, 21\.4% of what codex sent there apart from what is skipped on purpose; counted since 0\.180\.0, first seen 2026-12-20 or earlier\n {3}By version: none named 5, 0\.180\.0 295\n {3}Beside it on the same channel:\n {5}codex\.tool_result: 40 mapped \(3%\), since 2026-10-01\n {5}codex\.sse_event:keep alive: 9 no parser maps it \(0\.6%\), since 2026-12-22\n {3}Next: if a mapped name beside it stopped as this one began, it was renamed: map it in src\/otel\/parser\.ts\. If nothing uses it, list it in src\/otel\/known-unused\.ts\.\n {3}Only names are stored/);
+  assert.match(text, /2\. other: event post "tool_use:tokens_in" is dropped: refused by the ingest contract\n {3}60 records in the last 14 days.*counted since a version no record names, first seen 2026-12-24 or earlier\n {3}Nothing else arrived on the channel\.\n {3}Next: the name is the event type and the field the contract refused\. Fix the hook that posts it, or the contract in src\/contracts\/event-contract\.ts\./);
+  assert.match(text, /DROPPED INPUT \(known names: src\/otel\/known-unused\.ts\)\n {2}codex OTEL log events: 2400 records in 14 days, 700 mapped, 1000 skipped on purpose, 700 dropped \(380 under known names\)\n {4}codex\.rare: 20 no parser maps it \(1\.4%\), not material\n\nNEW VERSIONS \(release notes read: src\/drift\/dispositions\.ts\)\n {2}claude: release notes read through 2\.1\.352, and no newer version seen\n\nThis report names/);
+});
 
 test('a fallen signal is printed with its versions, the kinds that set the short sources apart, both records and how to accept it', () => {
   const text = formatter.formatDriftTriage(fallen);
@@ -162,11 +205,12 @@ test('each accepted fall says what it came to here, and a grown kind says how fa
   assert.match(text, / {2}codex nope \(not a signal this build counts\) since 0\.151\.0, accepted 2026-12-22: not judged here/);
   assert.match(text, / {2}claude: 30 entries, 2 not reviewed in six months, 1 grown\n {4}attachment: 3\.7% of records before 2026-06-30, 12% since \(20 then, 120 in 3 sources since\)\. Filed as: harness context attachments/);
   assert.match(text, /Next: look at what a grown kind now holds/);
+  assert.match(text, /NEW VERSIONS \(release notes read: src\/drift\/dispositions\.ts\)\n {2}claude: release notes read through 2\.1\.340; 3 versions seen since: 2\.1\.341 to 2\.1\.352\n {2}codex: no release notes read yet; 1 version seen since: 0\.179\.0\n {2}Next: read the release notes for that range/);
 });
 
 test('a store with nothing tallied says so, and control characters from a transcript are not printed', () => {
   const text = formatter.formatDriftTriage({
-    collected: false, accepted: [], known_unused: [],
+    collected: false, accepted: [], known_unused: [], discards: [], new_versions: [],
     findings: [{
       harness: 'claude', signal: 'unknown_record_kind', record_kind: 'odd\u001b[31mkind', first_seen_version: null, first_seen_at: null, records: 1, sources: 1,
       explanation: { recent_sources: [], beside: [], record: null, record_note: 'the sources that held it are no longer on disk' },
@@ -176,12 +220,12 @@ test('a store with nothing tallied says so, and control characters from a transc
   assert.match(text, /Nothing is tallied yet/);
   assert.match(text, /unknown record kind "oddkind"\n {3}1 record in 1 source, since a version no record names\n/);
   assert.match(text, /No record shown: the sources that held it are no longer on disk\./);
-  assert.match(text, /KNOWN-UNUSED KINDS \(src\/parser\/record-types\.ts\)\n {2}none tallied/);
+  assert.match(text, /KNOWN-UNUSED KINDS \(src\/parser\/record-types\.ts\)\n {2}none tallied\n\nDROPPED INPUT \(known names: src\/otel\/known-unused\.ts\)\n {2}none counted yet\n\nNEW VERSIONS \(release notes read: src\/drift\/dispositions\.ts\)\n {2}none tallied\n/);
 });
 
 test('text from a transcript cannot start a line of its own or colour the report', () => {
   const text = formatter.formatDriftTriage({
-    collected: true, accepted: [], known_unused: [],
+    collected: true, accepted: [], known_unused: [], discards: [], new_versions: [],
     findings: [{
       harness: 'claude', signal: 'unknown_record_kind', record_kind: 'odd', first_seen_version: '2.1.400', first_seen_at: null, records: 1, sources: 1,
       explanation: {

@@ -67,7 +67,19 @@ export interface TranscriptsMissingFinding extends HarnessDriftFindingBase {
   with_transcript: number;
 }
 
-export type HarnessDriftFinding = UnknownKindFinding | YieldDropFinding | TranscriptsMissingFinding;
+/** Input a harness sends over OTEL or event posts is being dropped under a name nothing lists as known. */
+export interface DiscardedInputFinding extends HarnessDriftFindingBase {
+  signal: 'discarded_input';
+  channel: 'otel_log' | 'otel_metric' | 'event_post';
+  name: string;
+  outcome: 'unmapped' | 'no_session' | 'untyped' | 'refused';
+  records: number;
+  /** Of what the harness sent on the channel, from 0 to 1. */
+  share: number;
+  window_days: number;
+}
+
+export type HarnessDriftFinding = UnknownKindFinding | YieldDropFinding | TranscriptsMissingFinding | DiscardedInputFinding;
 
 export interface HarnessDriftSummary {
   collected: boolean;

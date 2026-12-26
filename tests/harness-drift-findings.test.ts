@@ -179,3 +179,28 @@ test('amon doctor warns when the server reports a finding, and names how many', 
     await once(fake, 'close');
   }
 });
+
+test('the report lists the versions a store has seen above the one whose release notes were read', async () => {
+  const { readDriftTriage } = await import('../src/drift/triage.js');
+  const { RELEASE_NOTES_READ } = await import('../src/drift/dispositions.js');
+  store_('claude', 'c1', [row('user', '2.1.99', '2026-10-01T10:00:00.000Z'), row('user', '2.1.100', '2026-10-02T10:00:00.000Z')]);
+  store_('claude', 'c2', [row('user', '2.1.350', '2026-09-01T10:00:00.000Z'), row('user', '2.1.101', '2026-12-20T10:00:00.000Z'), row('user', '', '2026-12-20T10:00:00.000Z')]);
+  store_('codex', 'x1', [row('session_meta', '0.179.0', '2026-12-01T10:00:00.000Z')]);
+  store_('antigravity', 'a1', [row('transcript/USER_INPUT', '', '2026-11-26T04:00:00.000Z')]);
+
+  assert.deepEqual(readDriftTriage(db, { releaseNotesRead: { claude: '2.1.100', codex: '0.179.0' } }).new_versions, [
+    { harness: 'claude', read_through: '2.1.100', versions: ['2.1.101', '2.1.350'] },
+    { harness: 'codex', read_through: '0.179.0', versions: [] },
+  ]);
+  assert.deepEqual(readDriftTriage(db).new_versions, [
+    { harness: 'claude', read_through: null, versions: ['2.1.99', '2.1.100', '2.1.101', '2.1.350'] },
+    { harness: 'codex', read_through: null, versions: ['0.179.0'] },
+  ]);
+
+  RELEASE_NOTES_READ.codex = '0.178.0';
+  try {
+    assert.deepEqual(readDriftTriage(db).new_versions[1], { harness: 'codex', read_through: '0.178.0', versions: ['0.179.0'] });
+  } finally {
+    delete RELEASE_NOTES_READ.codex;
+  }
+});

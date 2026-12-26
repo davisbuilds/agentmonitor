@@ -9,9 +9,14 @@
   const hasUnknownKind = $derived(drift.findings.some(finding => finding.signal === 'unknown_record_kind'));
   const hasYieldDrop = $derived(drift.findings.some(finding => finding.signal === 'yield_drop'));
   const hasMissingTranscripts = $derived(drift.findings.some(finding => finding.signal === 'transcripts_missing'));
+  const hasDiscardedInput = $derived(drift.findings.some(finding => finding.signal === 'discarded_input'));
+
+  const CHANNELS = { otel_log: 'OTEL log event', otel_metric: 'OTEL metric', event_post: 'event post' };
+  const OUTCOMES = { unmapped: 'not mapped', no_session: 'no session', untyped: 'unknown token type', refused: 'refused' };
 
   const percent = (share: number) => `${Math.round(share * 100)}%`;
   const subject = (finding: HarnessDriftFinding) => {
+    if (finding.signal === 'discarded_input') return `${finding.channel}/${finding.outcome}/${finding.name}`;
     if (finding.signal === 'yield_drop') return finding.yield;
     return finding.signal === 'unknown_record_kind' ? finding.record_kind : finding.live_source;
   };
@@ -39,8 +44,8 @@
     {/snippet}
     <div class="space-y-2 text-meta">
       <p class="text-text">
-        A harness changed what it writes to its transcripts, or where. Until the parsers catch up,
-        what these records carry is missing from every view.
+        A harness changed what it writes or sends, or where. Until the parsers catch up, what
+        these records carry is missing from every view.
       </p>
       <ul class="space-y-1.5">
         {#each drift.findings as finding (findingKey(finding))}
@@ -50,6 +55,12 @@
                 <span class="text-text">Fewer {finding.label}</span>
                 <span class="shrink-0 text-text-muted">{percent(finding.rate)}, was {percent(finding.baseline_rate)}</span>
               </div>
+            {:else if finding.signal === 'discarded_input'}
+              <div class="flex justify-between gap-3">
+                <span class="font-mono text-text break-all">{finding.name}</span>
+                <span class="shrink-0 text-text-muted">{formatNumber(finding.records)} dropped, {OUTCOMES[finding.outcome]}</span>
+              </div>
+              <div class="text-text-muted">{CHANNELS[finding.channel]}, {percent(finding.share)} of {finding.window_days} days</div>
             {:else if finding.signal === 'transcripts_missing'}
               <div class="flex justify-between gap-3">
                 <span class="text-text">Live sessions with no transcript</span>
@@ -83,6 +94,15 @@
           that carried it; the shares are defined in
           <code class="font-mono">src/drift/yields.ts</code>. It clears when the share recovers,
           or when the fall is accepted in <code class="font-mono">src/drift/dispositions.ts</code>.
+        </p>
+      {/if}
+      {#if hasDiscardedInput}
+        <p class="text-text-muted">
+          Input sent over OpenTelemetry or by a hook is being dropped under a name nothing lists.
+          <code class="font-mono">amon drift report</code> shows what arrives beside it. Map it in
+          <code class="font-mono">src/otel/parser.ts</code>, or list it in
+          <code class="font-mono">src/otel/known-unused.ts</code>. It clears once
+          <code class="font-mono">amon serve</code> restarts on that build.
         </p>
       {/if}
       {#if hasMissingTranscripts}

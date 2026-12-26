@@ -2,6 +2,8 @@ import type { Database } from 'better-sqlite3';
 import type { HarnessId } from '../harnesses/types.js';
 import { readArrivals, type ArrivalOptions, type HarnessArrival } from './arrival.js';
 import { ACCEPTED_DROPS, type AcceptedDrop } from './dispositions.js';
+import { readIngestDiscards, type HarnessDiscards, type IngestCatalogs } from './ingest-outcomes.js';
+import { KNOWN_UNUSED_INGEST } from '../otel/known-unused.js';
 import {
   ANTIGRAVITY_RECORD_TYPES, CLAUDE_RECORD_TYPES, CODEX_RECORD_TYPES, type RecordTypeCatalog,
 } from '../parser/record-types.js';
@@ -172,6 +174,8 @@ export interface HarnessDriftReport {
   harnesses: HarnessDrift[];
   /** Read from live activity, not from the tally, so it is filled whether or not `collected` is true. */
   arrivals: HarnessArrival[];
+  /** What each harness sent over OTEL and event posts in the last days and what was dropped from it. Counted as it arrives, so it is filled whether or not `collected` is true. */
+  discards: HarnessDiscards[];
 }
 
 function classify(catalog: RecordTypeCatalog, kind: string): { class: RecordKindClass; note: string | null } {
@@ -249,14 +253,16 @@ export function readHarnessDrift(
   catalogs: HarnessCatalogs = HARNESS_CATALOGS,
   arrival: ArrivalOptions = {},
   accepted: readonly AcceptedDrop[] = ACCEPTED_DROPS,
+  ingest: IngestCatalogs = KNOWN_UNUSED_INGEST,
 ): HarnessDriftReport {
-  if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [], arrivals: [] };
+  const discards = readIngestDiscards(db, ingest, arrival.nowMs);
+  if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [], arrivals: [], discards };
   const arrivals = readArrivals(db, arrival);
   const sources = db.prepare(`
     SELECT harness, COUNT(*) AS sources, MAX(tallied_at) AS last_tallied_at
     FROM harness_observation_sources GROUP BY harness
   `).all() as Array<{ harness: HarnessId; sources: number; last_tallied_at: string | null }>;
-  if (sources.length === 0) return { collected: false, harnesses: [], arrivals };
+  if (sources.length === 0) return { collected: false, harnesses: [], arrivals, discards };
 
   const versions = db.prepare(`
     SELECT harness, harness_version AS version, MIN(first_at) AS first_seen_at, MAX(last_at) AS last_seen_at,
@@ -328,5 +334,5 @@ export function readHarnessDrift(
       unknown_kinds: record_kinds.filter(kind => kind.class === 'unknown' && !kind.field).map(kind => kind.kind),
     }];
   });
-  return { collected: true, harnesses, arrivals };
+  return { collected: true, harnesses, arrivals, discards };
 }

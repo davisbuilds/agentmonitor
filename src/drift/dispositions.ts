@@ -20,3 +20,11 @@ export interface AcceptedDrop {
 }
 
 export const ACCEPTED_DROPS: readonly AcceptedDrop[] = [];
+
+/**
+ * The newest version of each harness whose release notes were read at triage.
+ * `amon drift report` lists the versions a store has seen above it, which is
+ * the range to read next. Raise it after reading them. A harness left out has
+ * had none read.
+ */
+export const RELEASE_NOTES_READ: Partial<Record<HarnessId, string>> = {};

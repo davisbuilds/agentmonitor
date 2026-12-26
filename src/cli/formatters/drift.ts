@@ -1,5 +1,7 @@
 import type { RecordShape } from '../../drift/record-shape.js';
-import type { AcceptedDropStatus, DriftTriageReport, KnownUnusedReview, TriagedFinding } from '../../drift/triage.js';
+import { CHANNEL_LABEL, OUTCOME_LABEL } from '../../drift/findings.js';
+import type { HarnessDiscards } from '../../drift/ingest-outcomes.js';
+import type { AcceptedDropStatus, DriftTriageReport, KnownUnusedReview, NewVersions, TriagedFinding } from '../../drift/triage.js';
 import { sanitizeTerminal } from '../output.js';
 
 const clean = (value: unknown) => sanitizeTerminal(value).replace(/[^\S ]|[\u0080-\u009f]/g, ' ');
@@ -21,7 +23,26 @@ function shapeLines(title: string, record: RecordShape | null): string[] {
   ];
 }
 
+const named = (name: string) => (name === '' ? '(skipped)' : clean(name));
+
 function findingLines(finding: TriagedFinding): string[] {
+  if (finding.signal === 'discarded_input') {
+    const explained = finding.explanation;
+    const post = finding.channel === 'event_post';
+    return [
+      `${finding.harness}: ${CHANNEL_LABEL[finding.channel]} "${named(finding.name)}" is dropped: ${OUTCOME_LABEL[finding.outcome]}`,
+      `   ${plural(finding.records, 'record')} in the last ${finding.window_days} days, ${percent(finding.share)} of what ${finding.harness} sent there apart from what is skipped on purpose; counted since ${since(finding.first_seen_version, finding.first_seen_at)} or earlier`,
+      ...(explained.versions.length ? [`   By version: ${explained.versions.map(version => `${version.version === null ? 'none named' : clean(version.version)} ${version.records}`).join(', ')}`] : []),
+      ...(explained.beside.length ? [
+        '   Beside it on the same channel:',
+        ...explained.beside.map(entry => `     ${named(entry.name)}: ${entry.records} ${OUTCOME_LABEL[entry.outcome]} (${percent(entry.share)}), since ${clean(entry.first_seen_day)}`),
+      ] : ['   Nothing else arrived on the channel.']),
+      post
+        ? '   Next: the name is the event type and the field the contract refused. Fix the hook that posts it, or the contract in src/contracts/event-contract.ts.'
+        : '   Next: if a mapped name beside it stopped as this one began, it was renamed: map it in src/otel/parser.ts. If nothing uses it, list it in src/otel/known-unused.ts.',
+      '   Only names are stored, so there is no record to show. The counts restart when the mapping changes.',
+    ];
+  }
   if (finding.signal === 'unknown_record_kind') {
     const explained = finding.explanation;
     return [
@@ -95,6 +116,22 @@ function knownUnusedLines(review: KnownUnusedReview): string[] {
   ];
 }
 
+function discardLines(group: HarnessDiscards): string[] {
+  const known = group.discards.filter(entry => entry.known).reduce((sum, entry) => sum + entry.records, 0);
+  const open = group.discards.filter(entry => !entry.known && !entry.material).slice(0, 5);
+  return [
+    `  ${group.harness} ${CHANNEL_LABEL[group.channel]}s: ${plural(group.records, 'record')} in ${group.window_days} days, ${group.mapped} mapped, ${group.skipped} skipped on purpose, ${group.discarded} dropped (${known} under known names)`,
+    ...open.map(entry => `    ${named(entry.name)}: ${entry.records} ${OUTCOME_LABEL[entry.outcome]} (${percent(entry.share)}), not material`),
+  ];
+}
+
+function newVersionLine(entry: NewVersions): string {
+  const read = entry.read_through === null ? 'no release notes read yet' : `release notes read through ${clean(entry.read_through)}`;
+  if (entry.versions.length === 0) return `  ${entry.harness}: ${read}, and no newer version seen`;
+  const range = entry.versions.length === 1 ? clean(entry.versions[0]) : `${clean(entry.versions[0])} to ${clean(entry.versions[entry.versions.length - 1])}`;
+  return `  ${entry.harness}: ${read}; ${plural(entry.versions.length, 'version')} seen since: ${range}`;
+}
+
 /** The triage report as text for a terminal. */
 export function formatDriftTriage(report: DriftTriageReport): string {
   const grown = report.known_unused.reduce((sum, review) => sum + review.grown.length, 0);
@@ -114,6 +151,14 @@ export function formatDriftTriage(report: DriftTriageReport): string {
     'KNOWN-UNUSED KINDS (src/parser/record-types.ts)',
     ...(report.known_unused.length === 0 ? ['  none tallied'] : report.known_unused.flatMap(knownUnusedLines)),
     ...(grown > 0 ? ['  Next: look at what a grown kind now holds, then give it a date in reviewedKinds, or mark it read.'] : []),
+    '',
+    'DROPPED INPUT (known names: src/otel/known-unused.ts)',
+    ...(report.discards.length === 0 ? ['  none counted yet'] : report.discards.flatMap(discardLines)),
+    '',
+    'NEW VERSIONS (release notes read: src/drift/dispositions.ts)',
+    ...(report.new_versions.length === 0 ? ['  none tallied'] : report.new_versions.map(newVersionLine)),
+    ...(report.new_versions.some(entry => entry.versions.length > 0)
+      ? ['  Next: read the release notes for that range for changes to hooks, telemetry, token accounting, sessions and subagents, then raise the version read.'] : []),
     '',
     'This report names local transcript paths and session ids. Check it before pasting it anywhere public.',
   ].join('\n');
