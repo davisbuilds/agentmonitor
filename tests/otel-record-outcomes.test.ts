@@ -69,13 +69,18 @@ test('a mapped name in a form nothing maps is counted under the name and the for
   ]);
 });
 
-test('a record named only by the field OTLP gives events is counted under that name, and stays unmapped as before', () => {
+test('the field OTLP gives events is passed on beside the name, and a record named only there stays unmapped as before', () => {
   const payload = logs(CODEX, [
     { attrs: { 'conversation.id': 'c1' }, eventName: 'codex.api_request' },
     { attrs: { 'event.name': 'codex.tool_result', 'conversation.id': 'c1' }, eventName: 'something.else' },
+    { attrs: { operation: 'load' } },
   ]);
 
-  assert.deepEqual(counted(payload), [['codex.api_request', 'unmapped', null], ['codex.tool_result', 'mapped', 'tool_use']]);
+  assert.deepEqual(parseOtelLogRecords(payload).map(record => [record.name, record.nameField, record.outcome, record.event?.event_type ?? null]), [
+    [undefined, 'codex.api_request', 'unmapped', null],
+    ['codex.tool_result', 'something.else', 'mapped', 'tool_use'],
+    [undefined, undefined, 'unmapped', null],
+  ]);
 });
 
 test('an attribute with no value reads as absent, so one malformed attribute does not lose the batch', () => {

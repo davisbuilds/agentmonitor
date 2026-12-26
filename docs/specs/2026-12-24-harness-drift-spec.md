@@ -294,8 +294,12 @@ rejected event post is answered and not remembered.
     stores when it comes as a counter and that comes in a shape it does not
     read is counted under the name and `histogram`, for the same reason. A
     log record is counted under the attribute the parser reads its name
-    from, else under the event name field OTLP itself defines, so an event
-    name that moved there is counted by name; mapping is unchanged.
+    from, else under the event name field OTLP itself defines when that
+    reads as a name, so an event name that moved there is counted by name;
+    mapping is unchanged. Codex fills that field with a source location on
+    the records it gives no name, a tenth of the measured run, and those
+    stay `(unnamed)`: counted as names that cannot be stored they would
+    raise a finding on ordinary traffic.
   - `no_session`: a mapped log record that names no session and is dropped,
     or a usage data point stored under the session `unknown`. Operational
     counters are not judged this way: Codex sends none with a session.

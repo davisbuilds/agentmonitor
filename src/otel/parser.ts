@@ -98,6 +98,8 @@ export interface OtelRecordOutcome {
   /** The harness version the resource names. */
   version: string | undefined;
   name: string | undefined;
+  /** OTLP's own event name field on a log record, which names it when the attributes do not. */
+  nameField?: string | undefined;
   outcome: 'mapped' | 'skipped' | 'unmapped' | 'no_session' | 'untyped' | 'refused';
   count: number;
 }
@@ -591,7 +593,7 @@ function parseLogRecord(
   const agentType = resolveServiceName(resourceAttrs);
   const resolvedEventName = eventName ?? getAttr(logRecord.attributes, 'name');
   const counted = {
-    agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName ?? logRecord.eventName, count: 1,
+    agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName, nameField: logRecord.eventName, count: 1,
   };
   if (eventName && SKIP_EVENTS.has(eventName)) return { ...counted, outcome: 'skipped' };
 

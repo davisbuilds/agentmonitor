@@ -250,6 +250,16 @@ test('each dropped outcome can be material, a known entry covers only its own ou
   ]);
 });
 
+test('a record with no name is counted under the event name field only when that reads as a name', () => {
+  const unnamed = (nameField: string | undefined, name?: string): Entry => ({ agentType: 'codex', channel: 'otel_log', name, nameField, outcome: 'unmapped' });
+  record([
+    unnamed('codex.moved_here'), unnamed('event core/src/auth_storage.rs:214'), unnamed('event core/src/client.rs:88'), unnamed(undefined),
+    unnamed('codex.ignored', 'codex.named'), unnamed(7 as unknown as string),
+  ]);
+
+  assert.deepEqual(stored().map(row => [row.name, row.count]), [['(unnamed)', 4], ['codex.moved_here', 1], ['codex.named', 1]]);
+});
+
 test('a name just under 5% of its channel is not material however many records carry it', () => {
   record([log('codex.tool_result', 'mapped', 970), log('codex.tool_outcome', 'unmapped', 50)]);
   assert.deepEqual(names(discards()), [['codex', 'otel_log', 'codex.tool_outcome', 'unmapped', false]]);

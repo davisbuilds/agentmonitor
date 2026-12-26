@@ -53,6 +53,8 @@ export interface IngestOutcomeEntry {
   channel: IngestChannel;
   /** Ignored for `skipped`, which has no name. */
   name?: string | undefined;
+  /** What OTLP's own event name field holds. Counted in place of a missing `name` when it reads as a name. */
+  nameField?: string | undefined;
   outcome: IngestOutcome;
   count?: number;
 }
@@ -87,7 +89,7 @@ export class IngestOutcomeBatch {
       harness,
       version: typeof entry.version === 'string' && VERSION_PATTERN.test(entry.version) ? entry.version : NO_VERSION,
       channel: entry.channel,
-      name: entry.outcome === 'skipped' ? SKIPPED_NAME : named ? storedName(entry.name) : OTHER_NAME,
+      name: entry.outcome === 'skipped' ? SKIPPED_NAME : named ? storedName(entry.name, entry.nameField) : OTHER_NAME,
       outcome: entry.outcome,
       count,
     };
@@ -113,8 +115,10 @@ export class IngestOutcomeBatch {
 
 const rowKey = (row: IngestOutcomeRow) => [row.harness, row.version, row.channel, row.name, row.outcome].join('\n');
 
-function storedName(name: unknown): string {
-  if (name === undefined || name === null || name === '') return UNNAMED;
+function storedName(name: unknown, nameField?: unknown): string {
+  // WHY: Codex fills OTLP's event name field with a source location on records it gives no name,
+  // so the field stands in for a missing name only when it reads as one.
+  if (name === undefined || name === null || name === '') return typeof nameField === 'string' && NAME_PATTERN.test(nameField) ? nameField : UNNAMED;
   if (typeof name !== 'string') return OTHER_NAME;
   return RESERVED_NAMES.has(name) || NAME_PATTERN.test(name) ? name : OTHER_NAME;
 }

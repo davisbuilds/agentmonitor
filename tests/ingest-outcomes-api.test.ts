@@ -373,6 +373,24 @@ test('the list shipped covers what a Codex run drops, and not a mapped name that
     ['otel_metric', 'process.runtime.heap', 'unmapped', true],
   ]);
 
+  const located = (count: number) => ({
+    resourceLogs: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeLogs: [{
+        logRecords: Array.from({ length: count }, () => ({
+          timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), severityText: 'WARN', eventName: 'event core/src/auth_storage.rs:214', attributes: attributes({ operation: 'load' }),
+        })),
+      }],
+    }],
+  });
+  await post('/api/otel/v1/logs', located(60));
+  outcomes.flushIngestOutcomes();
+  assert.deepEqual(
+    readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.filter(entry => entry.name.startsWith('(')).map(entry => [entry.name, entry.known, entry.material])),
+    [['(unnamed)', true, false]],
+    'A record whose event name field holds a source location is unnamed, which the list knows up to a quarter of the channel',
+  );
+
   await post('/api/otel/v1/logs', logs(CODEX, repeated(200, { operation: 'load' })));
   await post('/api/otel/v1/metrics', {
     resourceMetrics: [{
