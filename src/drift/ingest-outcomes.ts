@@ -98,6 +98,15 @@ export class IngestOutcomeBatch {
       outcome: entry.outcome,
       count,
     };
+    this.put(row);
+  }
+
+  /** Put back rows this class made, as they are: a stored name is not input to be read again. */
+  restore(rows: readonly IngestOutcomeRow[]): void {
+    for (const row of rows) this.put(row);
+  }
+
+  private put(row: IngestOutcomeRow): void {
     let key = rowKey(row);
     if (!this.table.has(key) && this.table.size >= MAX_PENDING_ROWS) {
       if (row.outcome !== 'skipped') row.name = OTHER_NAME;
@@ -105,7 +114,7 @@ export class IngestOutcomeBatch {
       key = rowKey(row);
     }
     const held = this.table.get(key);
-    if (held) held.count += count;
+    if (held) held.count += row.count;
     else this.table.set(key, row);
   }
 
@@ -234,7 +243,7 @@ export function flushIngestOutcomes(nowMs = Date.now(), db?: Database): void {
   try {
     recordIngestOutcomes(db ?? getDb(), batch, INGEST_MAPPING_REVISION, nowMs);
   } catch (err) {
-    for (const row of batch.rows()) pending.add({ ...row, agentType: row.harness });
+    pending.restore(batch.rows());
     warn(err);
   }
 }

@@ -143,10 +143,10 @@ version and time it first appeared.
   only in other forms, a token type, the field the contract refused,
   `histogram` for a metric that is stored when it comes as a counter, or, on a
   mapped log record with no session, the endpoint the request went to
-  (`codex.api_request:models`; `other` when the path could hold an id).
-  `(unnamed)` is a record with no name, followed by `:` and the
-  instrumentation scope it came under when it has one
-  (`(unnamed):codex_otel::auth_storage`). `(other)` is every name that could not
+  (`codex.api_request:models`; `other` for any endpoint the parser does not
+  list). `(unnamed)` is a record with no name, followed by `:` and the
+  instrumentation scope it came under when that reads as a name of at most
+  80 characters (`(unnamed):codex_otel::auth_storage`). `(other)` is every name that could not
   be stored (a character outside letters, digits and `. _ - :`, more than 96
   characters, or past 512 names for the harness and channel in a day), and
   `(protobuf)`, `(unreadable)` and `(too_large)` are whole requests nothing

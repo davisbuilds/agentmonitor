@@ -84,30 +84,52 @@ test('the field OTLP gives events is passed on beside the name, and a record nam
   ]);
 });
 
-test('a mapped record with no session is counted under the endpoint it names, and every record carries the component that sent it', () => {
-  const request = (endpoint?: string, session = false) => ({
-    attrs: { 'event.name': 'codex.api_request', ...(endpoint === undefined ? {} : { endpoint }), ...(session ? { 'conversation.id': 'c1' } : {}) },
+test('a mapped record with no session is counted under the endpoint it names when that is a listed route, and every record carries the component that sent it', () => {
+  const request = (endpoint?: string, session = false, name = 'codex.api_request') => ({
+    attrs: { 'event.name': name, ...(endpoint === undefined ? {} : { endpoint }), ...(session ? { 'conversation.id': 'c1' } : {}) },
   });
   const payload = logs(CODEX, [
-    request('/models'), request('/responses'), request('/v1/responses/compact'), request(), request('/models', true),
-    request('/responses/resp_0a1b2c3d'), request('/a/b/c/d'), request('models'), request('/Users/someone/file'), request('/'),
-    { attrs: { operation: 'load' } },
+    request('/models'), request('/responses'), request(), request('/models', true),
+    request('/responses/compact'), request('/responses/resp_0a1b2c3d'), request('/home/someone/taxes'), request('/users/jane_doe'), request('/deadbeefcafe'),
+    request('models'), request('/Models'), request('/models/'), request('/'), request(''),
+    { attrs: { operation: 'load' } }, { attrs: { operation: 'load' }, severityText: 'ERROR' },
   ], 'codex_otel.log_only');
 
   assert.deepEqual(parseOtelLogRecords(payload).map(record => [record.name, record.outcome, record.scope]), [
     ['codex.api_request:models', 'no_session', 'codex_otel.log_only'],
     ['codex.api_request:responses', 'no_session', 'codex_otel.log_only'],
-    ['codex.api_request:v1.responses.compact', 'no_session', 'codex_otel.log_only'],
     ['codex.api_request', 'no_session', 'codex_otel.log_only'],
     ['codex.api_request', 'mapped', 'codex_otel.log_only'],
-    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
-    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
-    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
-    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
-    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
+    ...Array.from({ length: 10 }, () => ['codex.api_request:other', 'no_session', 'codex_otel.log_only']),
     [undefined, 'unmapped', 'codex_otel.log_only'],
+    [undefined, 'no_session', 'codex_otel.log_only'],
   ]);
   assert.equal(parseOtelLogRecords(logs(CODEX, [request('/models')]))[0].scope, undefined);
+  assert.deepEqual(
+    parseOtelLogRecords(logs({ 'service.name': 'claude-code' }, [request('/models', false, 'claude_code.api_request')])).map(record => [record.name, record.outcome]),
+    [['claude_code.api_request:models', 'no_session']],
+  );
+});
+
+test('an endpoint that is not text is counted as other and loses nothing beside it', () => {
+  const valued = (value: unknown) => ({ attributes: [{ key: 'event.name', value: { stringValue: 'codex.api_request' } }, { key: 'endpoint', value }] });
+  const payload = {
+    resourceLogs: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeLogs: [{
+        logRecords: [
+          valued({ stringValue: 5 }), valued({ stringValue: null }), valued({ intValue: '7' }), valued({ arrayValue: { values: [] } }), valued({}), valued(undefined),
+          { attributes: attributes({ 'event.name': 'codex.tool_result', 'conversation.id': 'c1', tool_name: 'shell' }) },
+        ],
+      }],
+    }],
+  } as unknown as OtelLogsPayload;
+
+  assert.deepEqual(parseOtelLogRecords(payload).map(record => [record.name, record.outcome]), [
+    ['codex.api_request:other', 'no_session'], ['codex.api_request', 'no_session'], ['codex.api_request:other', 'no_session'],
+    ['codex.api_request', 'no_session'], ['codex.api_request', 'no_session'], ['codex.api_request', 'no_session'],
+    ['codex.tool_result', 'mapped'],
+  ]);
 });
 
 test('an attribute with no value reads as absent, so one malformed attribute does not lose the batch', () => {
@@ -279,8 +301,8 @@ test('the mapping revision is a digest of the read revision and everything the p
   assert.deepEqual([
     maps('codex.tool_result', 'tool_use'), maps('claude_code.api_request', 'llm_request'), maps('user_prompt_submit', 'user_prompt'),
     lists('claude_code.response'), lists('response.output_item.added'), lists('codex.sse_event'), lists('claude_code.token.usage'),
-    lists('claude_code.cost.usage'), lists('cacheCreation'), lists('codex.memory.'),
-  ], Array(10).fill(true));
+    lists('claude_code.cost.usage'), lists('cacheCreation'), lists('codex.memory.'), maps('/models', 'models'),
+  ], Array(11).fill(true));
 
   for (const part of ['codex.tool_result', 'claude_code.api_request', 'claude_code.response', 'response.output_item.added', 'cacheCreation', '_ms$', 'codex\\\\.usage', 'retry|error|fallback', 'user_prompt_submit']) {
     assert.ok(signature.includes(part), part);

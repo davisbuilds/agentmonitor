@@ -411,19 +411,52 @@ test('what Codex sends when it is only launched raises nothing, and the same rec
   await post('/api/otel/v1/logs', logs(CODEX, repeated(60, {}), 'codex_otel::metrics::client', 'event otel/src/metrics/client.rs:214'));
   await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { operation: 'load' }), 'codex_otel::auth_storage', 'event core/src/auth_storage.rs:88'));
 
+  const failed = (scope: string) => ({
+    resourceLogs: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeLogs: [{ scope: { name: scope }, logRecords: repeated(60, {}).map(() => ({ timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), severityText: 'ERROR', attributes: attributes({ operation: 'load' }) })) }],
+    }],
+  });
+  await post('/api/otel/v1/logs', failed('codex_otel::auth_storage'));
+  await post('/api/otel/v1/logs', failed('codex_otel::metrics::client'));
+
   assert.equal(events(), 0);
   assert.deepEqual(judged(), [
+    ['(unnamed):codex_otel::auth_storage', 'no_session', true, false],
     ['(unnamed):codex_otel::auth_storage', 'unmapped', true, false],
+    ['(unnamed):codex_otel::metrics::client', 'no_session', true, false],
     ['(unnamed):codex_otel::metrics::client', 'unmapped', true, false],
     ['codex.api_request:models', 'no_session', true, false],
   ]);
+
+  await post('/api/otel/v1/logs', failed('codex_otel.log_only'));
 
   await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { tool_name: 'shell' }), 'codex_otel.log_only', 'event otel/src/events.rs:40'));
   await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { 'event.name': 'codex.api_request', endpoint: '/responses/resp_0a1b2c3d' }), 'codex_otel.log_only'));
   await post('/api/otel/v1/logs', logs(CODEX, repeated(60, { 'event.name': 'codex.api_request' }), 'codex_otel.log_only'));
   assert.deepEqual(judged().filter(entry => entry[3]), [
+    ['(unnamed):codex_otel.log_only', 'no_session', false, true],
     ['(unnamed):codex_otel.log_only', 'unmapped', false, true],
     ['codex.api_request', 'no_session', false, true],
     ['codex.api_request:other', 'no_session', false, true],
   ]);
+});
+
+test('a request whose endpoint is not text is answered as before and its other records are stored', async () => {
+  const before = events();
+  const response = await post('/api/otel/v1/logs', {
+    resourceLogs: [{
+      resource: { attributes: attributes(CODEX) },
+      scopeLogs: [{
+        logRecords: [
+          { timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: [{ key: 'event.name', value: { stringValue: 'codex.api_request' } }, { key: 'endpoint', value: { stringValue: 5 } }] },
+          { timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: [{ key: 'event.name', value: { stringValue: 'codex.api_request' } }, { key: 'endpoint', value: { stringValue: null } }] },
+          { timeUnixNano: String(1798000000000000000n + BigInt(stamp++)), attributes: attributes({ 'event.name': 'codex.tool_result', 'conversation.id': 'endpoint-c1', tool_name: 'shell' }) },
+        ],
+      }],
+    }],
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(events(), before + 1);
 });

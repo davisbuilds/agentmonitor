@@ -823,13 +823,15 @@ arrived on the same route, and says what to change for each case:
   `src/otel/known-unused.ts` with a note saying what it is.
 - **It names no session.** The parser maps it and found none of the session
   attributes it reads. What follows a colon is the endpoint the request went
-  to. If requests to it belong to a conversation, check whether the harness
-  renamed a session attribute; if they never do, as with a lookup of the
-  model list, list the name.
+  to, or `other` for one the parser does not list. If requests to it belong
+  to a conversation, check whether the harness renamed a session attribute;
+  if they never do, as with a lookup of the model list, list the name.
 - **It has no name.** `(unnamed):` is followed by the instrumentation scope
-  the records came under. If the harness sends its events from that scope,
-  the attribute that names an event moved: check `src/otel/parser.ts`. If it
-  only writes log lines there, list the name.
+  the records came under, not an endpoint. If the harness sends its events
+  from that scope, the attribute that names an event moved: check
+  `src/otel/parser.ts`. If it only writes log lines there, list the name.
+  Such a record is dropped as unmapped, or for naming no session when its
+  severity is error, and each outcome is listed separately.
 - **Its token type is not known.** The count is stored as input tokens, so
   totals are wrong until the type is mapped in `src/otel/parser.ts`. The name
   ends in the type.

@@ -575,14 +575,14 @@ function variantName(name: string | undefined, variant: string | undefined): str
   return `${name}:${VARIANT_PATTERN.test(variant) ? variant : 'other'}`;
 }
 
-const ENDPOINT_SEGMENT = /^(?:[a-z_]{1,32}|v[0-9])$/;
-
 // WHY: A request with no session is a loss only when it belongs to a conversation, and the endpoint
-// is what tells a model-list lookup from one that does. A segment that could be an id is not kept.
-function endpointForm(endpoint: string | undefined): string | undefined {
-  if (endpoint === undefined) return undefined;
-  const segments = endpoint.startsWith('/') ? endpoint.slice(1).split('/') : [];
-  return segments.length >= 1 && segments.length <= 3 && segments.every(segment => ENDPOINT_SEGMENT.test(segment)) ? segments.join('.') : 'other';
+// is what tells a model-list lookup from one that does. Only a listed route is kept, because a path
+// can hold an id or a name.
+const ENDPOINT_FORMS: Record<string, string> = { '/models': 'models', '/responses': 'responses' };
+
+function endpointForm(endpoint: unknown): string | undefined {
+  if (endpoint === undefined || endpoint === null) return undefined;
+  return typeof endpoint === 'string' && Object.hasOwn(ENDPOINT_FORMS, endpoint) ? ENDPOINT_FORMS[endpoint] : 'other';
 }
 
 function harnessVersion(resourceAttrs: OtelKeyValue[] | undefined, attrs?: OtelKeyValue[]): string | undefined {
@@ -1334,7 +1334,7 @@ export function otelMappingSignature(): string {
   return JSON.stringify([
     CLAUDE_EVENT_MAP, CODEX_EVENT_MAP, [...SKIP_EVENTS], [...CODEX_STREAM_FRAGMENT_KINDS], [...CODEX_STREAM_EVENT_NAMES],
     [...CODEX_RESPONSE_ITEM_TYPES], [...TOKEN_METRICS], [...COST_METRICS], [...TOKEN_TYPES], OPERATIONAL_PREFIXES,
-    OPERATIONAL_NAME_SIGNAL.source, RECOGNIZED_TOKEN_COST.source, NOISE_METRIC.source, EVENT_TYPE_SUFFIXES,
+    OPERATIONAL_NAME_SIGNAL.source, RECOGNIZED_TOKEN_COST.source, NOISE_METRIC.source, EVENT_TYPE_SUFFIXES, ENDPOINT_FORMS,
   ]);
 }
 

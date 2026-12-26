@@ -516,7 +516,13 @@ test('a flush that fails keeps its counts for the next one, and neither counting
   const closed = new BetterSqlite3(':memory:');
   closed.close();
 
-  outcomes.countIngestOutcomes([log('codex.tool_result', 'mapped', 4)]);
+  outcomes.countIngestOutcomes([
+    log('codex.tool_result', 'mapped', 4),
+    { agentType: 'codex', version: '0.179.0', channel: 'otel_log', scope: 'codex_otel::auth_storage', outcome: 'unmapped', count: 3 },
+    log(undefined, 'unmapped', 2), log('a name/with a path', 'unmapped', 6), log(undefined, 'skipped', 7),
+    { agentType: 'some-other-app', channel: 'event_post', name: 'tokens_in', outcome: 'refused', count: 8 },
+  ]);
+  outcomes.flushIngestOutcomes(NOW, closed);
   outcomes.flushIngestOutcomes(NOW, closed);
   outcomes.countIngestOutcomes([log('codex.tool_result', 'mapped')]);
   outcomes.countIngestOutcomes([null as unknown as Entry]);
@@ -524,7 +530,10 @@ test('a flush that fails keeps its counts for the next one, and neither counting
 
   outcomes.flushIngestOutcomes(NOW, db);
 
-  assert.deepEqual(stored().map(row => [row.harness, row.version, row.name, row.count]), [['codex', '0.179.0', 'codex.tool_result', 5]]);
+  assert.deepEqual(stored().map(row => [row.harness, row.version, row.name, row.count]), [
+    ['codex', '0.179.0', '', 7], ['codex', '0.179.0', '(other)', 6], ['codex', '0.179.0', '(unnamed)', 2],
+    ['codex', '0.179.0', '(unnamed):codex_otel::auth_storage', 3], ['codex', '0.179.0', 'codex.tool_result', 5], ['other', '', 'tokens_in', 8],
+  ]);
   assert.equal(warned.mock.callCount(), 1);
   assert.match(String(warned.mock.calls[0].arguments[0]), /could not count ingest outcomes/);
 });

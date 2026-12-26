@@ -25,6 +25,13 @@ export const KNOWN_UNUSED_INGEST: IngestCatalogs = {
         names: ['(unnamed):codex_otel::auth_storage', '(unnamed):codex_otel::metrics::client'],
         note: 'Log lines from credential storage and from the metrics client, which carry no event name. Every launch writes some.',
       },
+      // WHY: The parser reads any record of error severity as an error, so the same log lines at
+      // that severity are dropped for having no session, not for having no name.
+      {
+        channel: 'otel_log', outcome: 'no_session',
+        names: ['(unnamed):codex_otel::auth_storage', '(unnamed):codex_otel::metrics::client'],
+        note: 'The same log lines at error severity, which belong to no conversation.',
+      },
       // WHY: The quota poll launches Codex every minute and each launch looks the model list up,
       // so on a host that rarely runs a turn these are most of what arrives.
       {

@@ -216,6 +216,8 @@ test('each way input is lost says what happened to it and what to change', () =>
       discarded('codex', 'otel_log', 'codex.api_request', 'no_session'), discarded('codex', 'otel_log', '(other)', 'unmapped'),
       discarded('codex', 'otel_log', '(unnamed)', 'unmapped'), discarded('codex', 'otel_metric', 'codex.memory.startup:histogram', 'unmapped'),
       discarded('codex', 'otel_log', '(unnamed):codex_otel.log_only', 'unmapped'), discarded('codex', 'otel_log', 'codex.api_request:responses', 'no_session'),
+      discarded('codex', 'otel_log', '(unnamed):codex_otel.log_only', 'no_session'), discarded('codex', 'otel_log', '(unnamed)', 'no_session'),
+      discarded('codex', 'otel_log', 'codex.api_request:other', 'no_session'),
     ],
   });
   const lines = text.split('\n');
@@ -238,6 +240,18 @@ test('each way input is lost says what happened to it and what to change', () =>
   assert.deepEqual(said(12), [
     'OTEL log event "codex.api_request:responses" is dropped: it names no session',
     'Next: the parser maps it but found none of the session attributes it reads. What follows the colon is the endpoint the request went to. If requests to it belong to a conversation, check in src/otel/parser.ts whether a session attribute was renamed. If they never do, list the name in src/otel/known-unused.ts.',
+  ]);
+  assert.deepEqual(said(13), [
+    'OTEL log event "(unnamed):codex_otel.log_only" is dropped: it names no session',
+    'Next: these records carry no event name and no session, and are read as errors by their severity. What follows the colon is the component that sent them. If it only writes log lines there, list the name in src/otel/known-unused.ts. If the harness sends its events from it, check src/otel/parser.ts for the attribute that names an event and the ones that name a session.',
+  ]);
+  assert.deepEqual(said(14), [
+    'OTEL log event "(unnamed)" is dropped: it names no session',
+    'Next: these records carry no event name and no session, and are read as errors by their severity. Nothing names the component that sent them, so capture a request to see what they are.',
+  ]);
+  assert.deepEqual(said(15), [
+    'OTEL log event "codex.api_request:other" is dropped: it names no session',
+    'Next: the parser maps it but found none of the session attributes it reads. The endpoint the request went to is not one src/otel/parser.ts lists, so it is not stored: capture a request to see it. If requests to it belong to a conversation, check whether a session attribute was renamed. If they never do, list the endpoint in src/otel/parser.ts and the name in src/otel/known-unused.ts.',
   ]);
 });
 
