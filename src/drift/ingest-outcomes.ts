@@ -56,6 +56,8 @@ export interface IngestOutcomeEntry {
   name?: string | undefined;
   /** What OTLP's own event name field holds. Counted in place of a missing `name` when it reads as a name. */
   nameField?: string | undefined;
+  /** The instrumentation scope of an OTEL log record. A record with no name is counted under it. */
+  scope?: string | undefined;
   outcome: IngestOutcome;
   count?: number;
 }
@@ -92,7 +94,7 @@ export class IngestOutcomeBatch {
       harness,
       version: typeof entry.version === 'string' && VERSION_PATTERN.test(entry.version) ? entry.version : NO_VERSION,
       channel: entry.channel,
-      name: entry.outcome === 'skipped' ? SKIPPED_NAME : named ? storedName(entry.name, entry.nameField) : OTHER_NAME,
+      name: entry.outcome === 'skipped' ? SKIPPED_NAME : named ? storedName(entry.name, entry.nameField, entry.scope) : OTHER_NAME,
       outcome: entry.outcome,
       count,
     };
@@ -118,10 +120,15 @@ export class IngestOutcomeBatch {
 
 const rowKey = (row: IngestOutcomeRow) => [row.harness, row.version, row.channel, row.name, row.outcome].join('\n');
 
-function storedName(name: unknown, nameField?: unknown): string {
+const reads = (value: unknown): value is string => typeof value === 'string' && NAME_PATTERN.test(value);
+const SCOPE_PATTERN = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+function storedName(name: unknown, nameField?: unknown, scope?: unknown): string {
   // WHY: Codex fills OTLP's event name field with a source location on records it gives no name,
-  // so the field stands in for a missing name only when it reads as one.
-  if (name === undefined || name === null || name === '') return typeof nameField === 'string' && NAME_PATTERN.test(nameField) ? nameField : UNNAMED;
+  // so the field stands in for a missing name only when it reads as one. Without it the record is
+  // told apart by the component that sent it: a warning from one is expected, an event from
+  // another that lost its name is not.
+  if (name === undefined || name === null || name === '') return reads(nameField) ? nameField : typeof scope === 'string' && SCOPE_PATTERN.test(scope) ? `${UNNAMED}:${scope}` : UNNAMED;
   if (typeof name !== 'string') return OTHER_NAME;
   return RESERVED_NAMES.has(name) || NAME_PATTERN.test(name) ? name : OTHER_NAME;
 }
@@ -250,8 +257,6 @@ export interface KnownUnusedIngestEntry {
   names?: readonly string[];
   /** Covers plain names only: a name in a form, `name:form`, is listed by name. */
   prefix?: string;
-  /** The share of the channel up to which it is known. Past it the name is raised again. */
-  maxShare?: number;
   note: string;
 }
 
@@ -349,7 +354,6 @@ export function readIngestDiscards(db: Database, catalogs: IngestCatalogs, nowMs
     const discards = group.filter(row => DISCARDED.includes(row.outcome)).map((row): DiscardedName => {
       const share = row.records / judged;
       const note = known.find(entry => entry.outcome === row.outcome
-        && (entry.maxShare === undefined || share <= entry.maxShare)
         && (entry.names?.includes(row.name)
           || (entry.prefix !== undefined && row.name.startsWith(entry.prefix) && underPrefix(row.name))))?.note ?? null;
       const first = firstSeen.get([harness, channel, row.name, row.outcome].join('\n'));

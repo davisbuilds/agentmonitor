@@ -100,6 +100,8 @@ export interface OtelRecordOutcome {
   name: string | undefined;
   /** OTLP's own event name field on a log record, which names it when the attributes do not. */
   nameField?: string | undefined;
+  /** The instrumentation scope a log record came under, which tells one unnamed record from another. */
+  scope?: string | undefined;
   outcome: 'mapped' | 'skipped' | 'unmapped' | 'no_session' | 'untyped' | 'refused';
   count: number;
 }
@@ -573,6 +575,16 @@ function variantName(name: string | undefined, variant: string | undefined): str
   return `${name}:${VARIANT_PATTERN.test(variant) ? variant : 'other'}`;
 }
 
+const ENDPOINT_SEGMENT = /^(?:[a-z_]{1,32}|v[0-9])$/;
+
+// WHY: A request with no session is a loss only when it belongs to a conversation, and the endpoint
+// is what tells a model-list lookup from one that does. A segment that could be an id is not kept.
+function endpointForm(endpoint: string | undefined): string | undefined {
+  if (endpoint === undefined) return undefined;
+  const segments = endpoint.startsWith('/') ? endpoint.slice(1).split('/') : [];
+  return segments.length >= 1 && segments.length <= 3 && segments.every(segment => ENDPOINT_SEGMENT.test(segment)) ? segments.join('.') : 'other';
+}
+
 function harnessVersion(resourceAttrs: OtelKeyValue[] | undefined, attrs?: OtelKeyValue[]): string | undefined {
   return getAttr(resourceAttrs, 'service.version') ?? getAttr(attrs, 'app.version');
 }
@@ -594,7 +606,8 @@ function parseLogRecord(
   const agentType = resolveServiceName(resourceAttrs);
   const resolvedEventName = eventName ?? getAttr(logRecord.attributes, 'name');
   const counted = {
-    agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName, nameField: logRecord.eventName, count: 1,
+    agentType, version: harnessVersion(resourceAttrs, logRecord.attributes), name: resolvedEventName, nameField: logRecord.eventName,
+    scope: scope?.name, count: 1,
   };
   if (eventName && SKIP_EVENTS.has(eventName)) return { ...counted, outcome: 'skipped' };
 
@@ -620,7 +633,9 @@ function parseLogRecord(
       ? getCodexPayloadType(logRecord, bodyJson) : undefined;
     return { ...counted, name: variantName(resolvedEventName, itemType), outcome: 'unmapped' };
   }
-  if (!rawSessionId) return { ...counted, outcome: 'no_session' };
+  if (!rawSessionId) {
+    return { ...counted, name: variantName(resolvedEventName, endpointForm(getAttr(logRecord.attributes, 'endpoint'))), outcome: 'no_session' };
+  }
   const sessionId = agentType === 'codex' ? normalizeCodexSessionId(rawSessionId) : rawSessionId;
 
   const toolName =

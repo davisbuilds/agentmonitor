@@ -10,11 +10,12 @@ const attributes = (attrs: Attrs) => Object.entries(attrs).map(([key, stringValu
 const CODEX = { 'service.name': 'codex_exec', 'service.version': '0.179.0' };
 const CLAUDE = { 'service.name': 'claude-code', 'service.version': '2.1.350' };
 
-function logs(resource: Attrs, records: Array<{ attrs: Attrs; severityText?: string; eventName?: string }>): OtelLogsPayload {
+function logs(resource: Attrs, records: Array<{ attrs: Attrs; severityText?: string; eventName?: string }>, scope?: string): OtelLogsPayload {
   return {
     resourceLogs: [{
       resource: { attributes: attributes(resource) },
       scopeLogs: [{
+        ...(scope === undefined ? {} : { scope: { name: scope } }),
         logRecords: records.map(record => ({
           timeUnixNano: '1798000000000000000', severityText: record.severityText, eventName: record.eventName, attributes: attributes(record.attrs),
         })),
@@ -40,7 +41,7 @@ test('each log record is given one outcome: mapped with its event, skipped on pu
     ['codex.tool_result', 'mapped', 'tool_use'],
     ['codex.startup_phase', 'unmapped', null],
     ['codex.sse_event', 'skipped', null],
-    ['codex.api_request', 'no_session', null],
+    ['codex.api_request:models', 'no_session', null],
     ['codex.guardian_probe_comparison', 'unmapped', null],
     [undefined, 'unmapped', null],
   ]);
@@ -81,6 +82,32 @@ test('the field OTLP gives events is passed on beside the name, and a record nam
     ['codex.tool_result', 'something.else', 'mapped', 'tool_use'],
     [undefined, undefined, 'unmapped', null],
   ]);
+});
+
+test('a mapped record with no session is counted under the endpoint it names, and every record carries the component that sent it', () => {
+  const request = (endpoint?: string, session = false) => ({
+    attrs: { 'event.name': 'codex.api_request', ...(endpoint === undefined ? {} : { endpoint }), ...(session ? { 'conversation.id': 'c1' } : {}) },
+  });
+  const payload = logs(CODEX, [
+    request('/models'), request('/responses'), request('/v1/responses/compact'), request(), request('/models', true),
+    request('/responses/resp_0a1b2c3d'), request('/a/b/c/d'), request('models'), request('/Users/someone/file'), request('/'),
+    { attrs: { operation: 'load' } },
+  ], 'codex_otel.log_only');
+
+  assert.deepEqual(parseOtelLogRecords(payload).map(record => [record.name, record.outcome, record.scope]), [
+    ['codex.api_request:models', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request:responses', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request:v1.responses.compact', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request', 'mapped', 'codex_otel.log_only'],
+    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
+    ['codex.api_request:other', 'no_session', 'codex_otel.log_only'],
+    [undefined, 'unmapped', 'codex_otel.log_only'],
+  ]);
+  assert.equal(parseOtelLogRecords(logs(CODEX, [request('/models')]))[0].scope, undefined);
 });
 
 test('an attribute with no value reads as absent, so one malformed attribute does not lose the batch', () => {
@@ -248,7 +275,7 @@ test('the mapping revision is a digest of the read revision and everything the p
   const maps = (key: string, value: string) => holds(table => typeof table === 'object' && table !== null && (table as Record<string, unknown>)[key] === value);
   const lists = (value: string) => holds(table => Array.isArray(table) && table.includes(value));
 
-  assert.equal(INGEST_MAPPING_REVISION, createHash('sha256').update(`1\n${signature}`).digest('hex').slice(0, 12));
+  assert.equal(INGEST_MAPPING_REVISION, createHash('sha256').update(`2\n${signature}`).digest('hex').slice(0, 12));
   assert.deepEqual([
     maps('codex.tool_result', 'tool_use'), maps('claude_code.api_request', 'llm_request'), maps('user_prompt_submit', 'user_prompt'),
     lists('claude_code.response'), lists('response.output_item.added'), lists('codex.sse_event'), lists('claude_code.token.usage'),
