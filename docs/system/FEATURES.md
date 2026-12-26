@@ -45,6 +45,12 @@ to compare. Codex is not covered: it reports conversations over OpenTelemetry
 that it keeps no rollout for, so a Codex session with no transcript is
 normal.
 
+`amon drift report` explains each finding: the transcripts involved, the
+record kinds that set them apart, and the key names of a record that lost a
+value beside one that carried it. It prints no value from a transcript. A
+fall that is the harness's new normal is accepted in the repository, not
+dismissed in the app, so the notice has no dismiss control.
+
 The app can open while the server is still processing history and rebuilding
 trace summaries. Sessions, Analytics Overview, and Trace Quality can show partial
 results during startup. Each refreshes automatically if it is open when warmup

@@ -70,23 +70,27 @@
       {/if}
       {#if hasUnknownKind}
         <p class="text-text-muted">
-          A new record kind is skipped. Check what it holds, then list it in
+          A new record kind is skipped. <code class="font-mono">amon drift report</code> shows
+          how a record of it is built; list it in
           <code class="font-mono">src/parser/record-types.ts</code> as read or known unused. It
           clears once <code class="font-mono">amon serve</code> restarts on that build.
         </p>
       {/if}
       {#if hasYieldDrop}
         <p class="text-text-muted">
-          A falling share means records the parsers read have changed shape. Compare a recent
-          transcript with what the parser takes; the shares are defined in
-          <code class="font-mono">src/drift/yields.ts</code>. It clears when the share recovers.
+          A falling share means records the parsers read have changed shape.
+          <code class="font-mono">amon drift report</code> shows a record that lost it beside one
+          that carried it; the shares are defined in
+          <code class="font-mono">src/drift/yields.ts</code>. It clears when the share recovers,
+          or when the fall is accepted in <code class="font-mono">src/drift/dispositions.ts</code>.
         </p>
       {/if}
       {#if hasMissingTranscripts}
         <p class="text-text-muted">
           Sessions reported through hooks or OpenTelemetry left no transcript, so their messages,
-          tools and costs are missing. Check where the harness writes transcripts now and that
-          the watcher reads that directory. It clears when recent sessions have transcripts again.
+          tools and costs are missing. <code class="font-mono">amon drift report</code> lists
+          them. Check where the harness writes transcripts now and that the watcher reads that
+          directory. It clears when recent sessions have transcripts again.
         </p>
       {/if}
     </div>

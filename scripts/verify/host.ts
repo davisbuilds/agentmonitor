@@ -9,6 +9,7 @@ import type * as DriftSweep from '../../src/drift/sweep.js';
 import type * as Queries from '../../src/db/queries.js';
 import type * as Stream from '../../src/api/stream.js';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
 import { repoRoot, sessionPrefix, writeJson, type DriftStep, type Session } from './session.js';
 
@@ -402,7 +404,7 @@ try {
   const driftConversation = randomUUID();
   const driftTranscript = path.join(antigravityDir, 'brain', driftConversation, '.system_generated', 'logs', 'transcript_full.jsonl');
   const jsonLine = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
-  const plantDrift: Record<Exclude<DriftStep, 'broadcast'>, () => void> = {
+  const plantDrift: Record<Exclude<DriftStep, 'broadcast' | 'triage'>, () => void> = {
     'new-keys': () => {
       fs.appendFileSync(transcript, jsonLine({
         type: 'assistant', uuid: randomUUID(), sessionId: liveId, cwd: '/verification', timestamp: new Date().toISOString(),
@@ -509,13 +511,21 @@ try {
         response.end(JSON.stringify(advanceAntigravity()));
       } else if (request.method === 'POST' && request.url === '/drift' && !closing) {
         const { step } = await requestJson(request);
+        if (step === 'triage') {
+          // WHY: The report is a command, so it is run as one, from the build and under this host's paths.
+          const report = await promisify(execFile)(process.execPath, [path.join(repoRoot, 'dist', 'cli.js'), 'drift', 'report', '--json'], {
+            env: process.env, timeout: 15_000, maxBuffer: 16 * 1024 * 1024,
+          });
+          response.end(JSON.stringify({ step, triage: JSON.parse(report.stdout) }));
+          return;
+        }
         if (step !== 'broadcast' && !(step !== undefined && Object.hasOwn(plantDrift, step))) {
           response.writeHead(400).end(JSON.stringify({ error: 'Unknown drift step' }));
           return;
         }
         let sweep: Awaited<ReturnType<typeof runObservationSweep>> | null = null;
         if (step !== 'broadcast') {
-          plantDrift[step as Exclude<DriftStep, 'broadcast'>]();
+          plantDrift[step as Exclude<DriftStep, 'broadcast' | 'triage'>]();
           sweep = await runObservationSweep(
             getDb(), discoverDriftSources({ claudeDir, codexHome, antigravityDir, excludePatterns: [] }), { idleMs: 0 },
           );

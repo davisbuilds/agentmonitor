@@ -27,10 +27,10 @@ export const scenarios = [
   },
   {
     id: 'harness-drift',
-    description: 'A record kind no parser knows per harness, a version whose turns lose their token usage, and live sessions that leave no transcript → compiled tally → health and report API → header notice without reload',
+    description: 'A record kind no parser knows per harness, a version whose turns lose their token usage, and live sessions that leave no transcript → compiled tally → health and report API → `amon drift report` → header notice without reload',
     route: '/app/#monitor',
     fixture: 'harness-drift-v1',
-    checks: ['no-finding-for-new-keys', 'claude-unknown-kind', 'codex-unknown-kind', 'antigravity-unknown-kind', 'claude-yield-drop', 'claude-transcripts-missing', 'notice-details'],
+    checks: ['no-finding-for-new-keys', 'claude-unknown-kind', 'codex-unknown-kind', 'antigravity-unknown-kind', 'claude-yield-drop', 'claude-transcripts-missing', 'triage-report', 'notice-details'],
     limits: ['The host runs the compiled tally and pushes the stats snapshot on request; the server\'s own schedule for both is not exercised', 'Runs once per session: a second run in the same session fails its first check'],
   },
 ] as const;

@@ -289,7 +289,7 @@ and none for the third, and a rejected event post is counted.
   does. `/api/health` carries the same summary, and `amon doctor` reports it.
 - A finding names the harness, the version it first appeared in, when, and
   what the operator can do. It clears when its cause does: the kind is
-  catalogued, or the yield recovers.
+  catalogued, or the yield recovers or its fall is accepted (D6).
 - The notice ships with the first signal that can raise a finding: unknown
   record kinds from D1, after D0 has cleared the existing ones. Field kinds
   never raise it.
@@ -300,15 +300,132 @@ notice is absent for a fixture that only adds keys to known records.
 
 ### D6. Triage that fits one person's attention
 
-- `amon drift report` prints open findings and, separately, catalog entries
-  marked known but unused that are due a second look: filed more than a
-  stated number of months ago, or whose share of records has since changed
-  severalfold.
-- Catalog entries record when they were reviewed.
+The first real findings set the shape of this slice. All three ended in a
+code change, and the cost was working out what the affected transcripts had
+in common, by hand and on another host. So triage is a report that carries
+that evidence, with every disposition made in the repository.
 
-Verified when a fixture catalog entry past its review age, and one whose
-record share has grown severalfold, both appear in the report, and a
-recently reviewed, steady one does not.
+- **`amon drift report`** reads the local store and prints the open findings
+  with what explains each, the loss signals that were accepted, and the
+  known-unused kinds whose share of records has grown. `--json` gives the
+  same content. It reads only.
+- **An unknown kind is explained by** how many records and sources hold it,
+  the paths of the sources that held it most recently, the other kinds those
+  sources hold, and the key names and value types of one record of that
+  kind, read from the most recent of those sources still on disk in either
+  of its forms.
+- **A loss signal is explained by** the rate of each version in the flagged
+  run; how many of the sources judged there fall short, where a source falls
+  short when its own rate is below the baseline by more than the signal's
+  margin; the kinds the short sources hold beside the kinds the others hold;
+  and the paths of the most recent short sources. The others are the rest of
+  the sources in those versions, or when every source falls short, the
+  sources of the versions the baseline came from. For a signal read from a
+  record's fields the stored counts cannot show a renamed field, so the
+  report also gives the key names of one record that missed beside one that
+  carried it, re-read from disk. When it can show none it says how many of
+  the sources it tried are gone, could not be read, or no longer hold such a
+  record; it tries the newest few of each group. The record
+  that missed is the last whole one in its source, so a transcript that runs
+  across the fall shows a record from after it, and a line cut off mid-write
+  is passed over. Where a
+  later record decides the signal, the record shown is the one the signal
+  counts: the tool call for a missing result, the result for a missing child
+  link.
+- **Missing transcripts are explained by** the judged sessions that have
+  none and when each began.
+- **Key names are printed only where they read as field names.** Listed are
+  a record's top-level keys, the keys of each object on the path to the field
+  a signal reads as far as that path exists, and
+  for an unknown kind one level below the top where an object's keys are few
+  and all field names. A field name is a plain identifier with at most three
+  digits in it. Any other key is counted, not printed: transcripts use file
+  paths, prose, ids and digests as keys. The rule stops paths, prose and
+  most ids and digests. It cannot tell a field name from a short word used
+  as a map key, such as a person's name or a bare filename, or from an id
+  that happens to hold few digits, so the report says to check it before it
+  is pasted anywhere public. No value is printed. An Antigravity
+  conversation-store step has no key names, so its field numbers and wire
+  types are given.
+- **A loss signal that is the new normal is accepted in code.** An entry in
+  `src/drift/dispositions.ts` names the harness, the signal, the first
+  version whose own rate fell, the reason and the date. The report names
+  that version: the first from the fall on whose own rate falls short,
+  whose acceptance leaves nothing flagged, and whose accepted level is the
+  level the signal is at now. That is not always where the flagged pool
+  begins, since a small healthy version can be pooled into the fall after
+  it, and not always its lowest version, since a fall can partly recover.
+  Where no version meets all three, the level condition is dropped, then the
+  own-rate condition. A version holding a handful of records can still be
+  named ahead of the one meant; the level the report then prints for the
+  entry shows it. A store applies it
+  at that version, or at the first later one it has seen. The entry is in
+  effect when the records from there on, up to a full pool, fall short of
+  the baseline before them by more than the margin. That version then begins
+  a new pool with nothing before it as a baseline, so pooling cannot mix it
+  with the healthy versions before it, and later versions are compared with
+  the accepted level: a fall past the margin from there is flagged again.
+  The accepted level is the rate of that first pool. When the accepted
+  version holds too few records to fill a pool, the pool takes in the
+  versions after it, and a further fall inside that pool is not told apart
+  from the accepted one, including one that began after an accepted version
+  that was itself healthy on this host: the pool is the unit every verdict
+  is made in. So
+  the report gives each entry's accepted level and the versions it was
+  measured over. A later fall is explained against the sources from the
+  accepted level on, never those from before it.
+  Records of the versions just before it that do not fill a pool are left
+  unjudged. A presence signal accepted at or
+  below its 50-point margin cannot fall that far, and the report says so.
+  The header notice, `/api/health`, `amon doctor` and
+  `GET /api/v2/harness-drift` all follow: the signal reads `ok`, with the
+  accepted version named. An unknown kind keeps its existing exit, a catalog
+  entry, and missing transcripts cannot be accepted. A dismissal stored in
+  the database was not chosen: stores are per host, so it would be made on
+  each one and reviewed on none.
+- **The report gives each accepted entry one of three states,** because a
+  store only knows its own host: in effect here; not judged here, when this
+  store has seen no version from that one on, has no baseline before it, or
+  holds less than a pool from it on without a fall; and no fall here, which
+  changes no verdict. Only the last suggests removing the entry, and only
+  after the other hosts say the same.
+- **Known-unused kinds are resurfaced on change, not on age.** Each catalog
+  records the date its entries were last checked against real transcripts,
+  and a kind checked later records its own. A known-unused kind is listed
+  when its share of the harness's records after that date is at least three
+  times its share between its own first appearance and that date, with a
+  minimum number of its records on both sides and of sources after; without
+  those it has no baseline and is not judged. A source's counts for one
+  version are placed together, at the time of the earliest record among
+  them, so a session that runs across the review date is not split kind from
+  kind. A rollout that begins with history Codex copied into it is placed at
+  the copied time, and counts with no time are left out. Field kinds are
+  left out. Entries not checked for six months are counted in the report,
+  not listed as due. The numbers are set from the stores, as for D2.
+- D6 adds no finding to the header notice and no dismissal to the app.
+
+Verified when, on a fixture store: an unknown kind's explanation names its
+source path, the kinds beside it and its record's key names, and prints
+neither a value from the record nor a nested key that is a path or a
+sentence; a flagged loss signal's explanation separates the kinds the short
+sources hold from the kinds the others hold, and when every source falls
+short compares them with the baseline's sources; a field signal's
+explanation, on a fixture where the object that held the field was renamed,
+shows the new name among the keys of a record that missed beside one that
+carried the field; a record that cannot be shown says whether its source is
+gone, unreadable or no longer holds one; the version the report says to
+accept clears the finding where the flagged pool's first version would not;
+an accepted entry removes the finding from the summary, whether passed in or
+read from the repository list, and reads
+as in effect with its level, including when an underfilled healthy version sits just before
+the fall, a fall past the margin after it is flagged again and is compared
+only with sources from the accepted level on, an entry for a
+version the store has not reached, or holds only a few healthy records of,
+reads as not judged, and one where nothing fell
+reads as no fall and changes no verdict; and a known-unused kind whose share
+tripled after its review date is listed, while a steady one, one reviewed
+after the growth, and one that first appeared just before its review and
+then held steady are not.
 
 ### D7. Canary session
 
@@ -370,27 +487,22 @@ unverified; the first step is to establish it.
 - **The coverage band (D3).** Set from the per-version spread measured on a
   real store. D2's margins and pool sizes were set the same way and are
   stated under D2.
-- **Dismissing a finding.** Unknown-kind findings clear when the kind is
-  catalogued, as the unpriced notice clears when a rate is added. A yield
-  finding clears when the share recovers: upstream restores the field, or the
-  parser and its check are changed to read the new shape and the transcripts
-  are counted again. A harness that drops a field for good, with nothing to
-  read instead, has no such exit. None has been seen; whether findings need a
-  stored dismissal is decided when one is.
 - **Who schedules triage (D6).** This repository provides the report. Whether
   a weekly task consumes it, and where that task lives, is the maintainer's
-  decision.
+  decision. Each host has its own store and transcripts, so the task runs on
+  each.
 - **Canary trigger and quota (D7).** Each run spends provider quota. Whether
   it runs when a version is first seen or only on request is the maintainer's
   decision.
 
 ## Order
 
-D0, then D1, then the D5 notice for unknown kinds, then D2 and D3, then D4,
-D6, D7 and D8. D2 and D3 depend on D1's per-version attribution. D7 and D8
+D0, then D1, then the D5 notice for unknown kinds, then D2, then D6, then D3,
+D4, D7 and D8. D6 moved ahead of D3 and D4 once the first findings showed
+that explaining a finding was the cost. D2 and D3 depend on D1's per-version attribution. D7 and D8
 are independent of the rest.
 
-Done: D0, D1, D5 for unknown record kinds, and D2's field, presence and typed
+Done: D0, D1, D5 for unknown record kinds, D6, and D2's field, presence and typed
 yields for Claude Code and Codex and its arrival signal for Claude Code. D5's scenario runs the tally from the
 fixture host, so D1's schedule is covered by its own tests only. Each later
 signal adds its finding to the same summary.

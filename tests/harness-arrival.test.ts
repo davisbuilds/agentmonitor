@@ -303,6 +303,7 @@ test('the log line for missing transcripts says what was seen and where to look'
   assert.equal(lines.length, 1);
   assert.match(lines[0], /claude: 1 of the last 8 sessions reported by hook events has a transcript, since 2026-12-20T05:30:00\.000Z/);
   assert.match(lines[0], /where the harness writes its transcripts/);
+  assert.match(lines[0], /`amon drift report` lists them/);
   assert.doesNotMatch(lines[0], /record-types|yields\.ts/);
   assert.equal(findings.findingKey(finding), findings.findingKey({ ...finding, sessions: 10, with_transcript: 0, first_seen_at: '2026-12-21T00:00:00.000Z' }));
 });

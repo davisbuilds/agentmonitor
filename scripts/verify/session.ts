@@ -80,7 +80,7 @@ export function readSession(directory: string): Session {
   return session;
 }
 
-export type DriftStep = 'new-keys' | 'claude' | 'codex' | 'antigravity' | 'yield' | 'arrival' | 'broadcast';
+export type DriftStep = 'new-keys' | 'claude' | 'codex' | 'antigravity' | 'yield' | 'arrival' | 'broadcast' | 'triage';
 
 export async function control(
   session: Session,
@@ -92,7 +92,7 @@ export async function control(
     method: action === 'status' ? 'GET' : 'POST',
     headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) throw new Error(`Verification host ${action}: HTTP ${response.status}`);
   return await response.json() as Record<string, unknown>;

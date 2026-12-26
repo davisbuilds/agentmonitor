@@ -73,9 +73,9 @@ export function findingLogLines(findings: readonly HarnessDriftFinding[]): strin
     ? [`${finding.harness}: ${finding.with_transcript} of the last ${finding.sessions} sessions reported by ${finding.live_source} events ${finding.with_transcript === 1 ? 'has' : 'have'} a transcript, since ${finding.first_seen_at ?? 'an unknown time'}`]
     : []));
   return [
-    ...(kinds.length ? [`transcripts hold record kinds no parser knows: ${kinds.join(', ')}. Check what each holds, then list it in src/parser/record-types.ts as read or known unused.`] : []),
-    ...(shares.length ? [`fewer records carry what the parsers take: ${shares.join(', ')}. Compare a transcript from that version with the parser that reads the record, then fix the parser and its check in src/drift/yields.ts.`] : []),
-    ...(absent.length ? [`live sessions are leaving no transcript: ${absent.join('; ')}. Check where the harness writes its transcripts now and that the watcher reads that directory.`] : []),
+    ...(kinds.length ? [`transcripts hold record kinds no parser knows: ${kinds.join(', ')}. \`amon drift report\` shows how a record of each is built; list each in src/parser/record-types.ts as read or known unused.`] : []),
+    ...(shares.length ? [`fewer records carry what the parsers take: ${shares.join(', ')}. \`amon drift report\` shows a record that lost it beside one that carried it; fix the parser and its check in src/drift/yields.ts, or accept the fall in src/drift/dispositions.ts when nothing can be read instead.`] : []),
+    ...(absent.length ? [`live sessions are leaving no transcript: ${absent.join('; ')}. \`amon drift report\` lists them. Check where the harness writes its transcripts now and that the watcher reads that directory.`] : []),
   ];
 }
 

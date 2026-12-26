@@ -1,6 +1,7 @@
 import type { Database } from 'better-sqlite3';
 import type { HarnessId } from '../harnesses/types.js';
 import { readArrivals, type ArrivalOptions, type HarnessArrival } from './arrival.js';
+import { ACCEPTED_DROPS, type AcceptedDrop } from './dispositions.js';
 import {
   ANTIGRAVITY_RECORD_TYPES, CLAUDE_RECORD_TYPES, CODEX_RECORD_TYPES, type RecordTypeCatalog,
 } from '../parser/record-types.js';
@@ -9,7 +10,7 @@ import {
 } from './tally.js';
 import {
   YIELD_HIT_KIND_PREFIX, YIELD_KIND_PREFIX, YIELD_RULES, YIELDS, compareHarnessVersions, evaluateYield,
-  type YieldBasis, type YieldDefinition, type YieldPoint, type YieldPool, type YieldStatus,
+  type AcceptedOutcome, type YieldBasis, type YieldDefinition, type YieldPoint, type YieldPool, type YieldStatus,
 } from './yields.js';
 
 export interface SourceState {
@@ -29,7 +30,8 @@ export interface SourceStamp {
 
 export type HarnessCatalogs = Record<HarnessId, RecordTypeCatalog>;
 
-const CATALOGS: HarnessCatalogs = {
+/** The record catalogs a report classifies against unless given others. */
+export const HARNESS_CATALOGS: HarnessCatalogs = {
   claude: CLAUDE_RECORD_TYPES,
   codex: CODEX_RECORD_TYPES,
   antigravity: ANTIGRAVITY_RECORD_TYPES,
@@ -140,6 +142,12 @@ export interface HarnessYield {
   opportunities: number;
   dropped_since_version: string | null;
   dropped_since_at: string | null;
+  /** What each entry for this signal in `src/drift/dispositions.ts` came to on this store. */
+  accepted: AcceptedOutcome[];
+  /** The version ranges the open fall is compared with, oldest first; empty when nothing is flagged. */
+  baseline_versions: Array<{ from_version: string; to_version: string }>;
+  /** The version to name in `src/drift/dispositions.ts` to accept the open fall; null when nothing is flagged. */
+  accept_at_version: string | null;
   /** Opportunities in the newest versions that do not yet fill a pool. */
   pending_opportunities: number;
   /** The most recent pools, oldest first. */
@@ -190,6 +198,7 @@ function judgeYield(
   definition: YieldDefinition,
   versions: readonly VersionRow[],
   countOf: (version: string, kind: string) => KindCount,
+  accepted: readonly string[],
 ): HarnessYield {
   const pointAt = (version: VersionRow): YieldPoint => {
     if (definition.recordKind !== undefined) {
@@ -206,14 +215,15 @@ function judgeYield(
   };
   const base = { id: definition.id, label: definition.label, basis: definition.basis };
   const versioned = versions.filter(row => row.version !== UNATTRIBUTED_VERSION).sort((a, b) => compareHarnessVersions(a.version, b.version));
-  const evaluation = evaluateYield(versioned.map(pointAt), YIELD_RULES[definition.basis]);
+  const evaluation = evaluateYield(versioned.map(pointAt), YIELD_RULES[definition.basis], accepted);
   const unattributed = versions.find(row => row.version === UNATTRIBUTED_VERSION);
   if (evaluation.pools.length === 0 && evaluation.pending_opportunities === 0 && unattributed) {
     const point = pointAt(unattributed);
     return {
       ...base, status: point.opportunities > 0 ? 'unversioned' : 'insufficient_data',
       rate: point.opportunities > 0 ? point.hits / point.opportunities : null, baseline_rate: null, opportunities: point.opportunities,
-      dropped_since_version: null, dropped_since_at: null, pending_opportunities: 0, pools: [],
+      dropped_since_version: null, dropped_since_at: null, accepted: evaluation.accepted, baseline_versions: [], accept_at_version: null,
+      pending_opportunities: 0, pools: [],
     };
   }
   const latest = evaluation.pools.at(-1);
@@ -225,13 +235,21 @@ function judgeYield(
     opportunities: latest?.opportunities ?? 0,
     dropped_since_version: evaluation.dropped_since_version,
     dropped_since_at: versioned.find(row => row.version === evaluation.dropped_since_version)?.first_seen_at ?? null,
+    accepted: evaluation.accepted,
+    baseline_versions: evaluation.baseline_versions,
+    accept_at_version: evaluation.accept_at_version,
     pending_opportunities: evaluation.pending_opportunities,
     pools: evaluation.pools.slice(-REPORTED_POOLS),
   };
 }
 
 /** What the stored observations say about each harness, classified against the current catalogs. */
-export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATALOGS, arrival: ArrivalOptions = {}): HarnessDriftReport {
+export function readHarnessDrift(
+  db: Database,
+  catalogs: HarnessCatalogs = HARNESS_CATALOGS,
+  arrival: ArrivalOptions = {},
+  accepted: readonly AcceptedDrop[] = ACCEPTED_DROPS,
+): HarnessDriftReport {
   if (!hasHarnessObservationTables(db)) return { collected: false, harnesses: [], arrivals: [] };
   const arrivals = readArrivals(db, arrival);
   const sources = db.prepare(`
@@ -305,6 +323,7 @@ export function readHarnessDrift(db: Database, catalogs: HarnessCatalogs = CATAL
       record_kinds,
       yields: YIELDS.filter(entry => entry.harness === harness).map(entry => judgeYield(
         entry, versions.filter(row => row.harness === harness), (version, kind) => yieldCounts.get(`${harness}\n${version}\n${kind}`),
+        accepted.filter(drop => drop.harness === harness && drop.yield === entry.id).map(drop => drop.since_version),
       )),
       unknown_kinds: record_kinds.filter(kind => kind.class === 'unknown' && !kind.field).map(kind => kind.kind),
     }];

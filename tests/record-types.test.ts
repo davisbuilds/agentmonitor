@@ -196,3 +196,16 @@ test('Antigravity transcripts tally known/unknown entry types and notable fields
     'transcript_field/future_key': 1,
   });
 });
+
+test('each catalog dates its review with a real day that has passed, and a later review names a known-unused kind', () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const day = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value && value <= today;
+  for (const [harness, catalog] of Object.entries({ claude: CLAUDE_RECORD_TYPES, codex: CODEX_RECORD_TYPES, antigravity: ANTIGRAVITY_RECORD_TYPES })) {
+    assert.ok(day(catalog.reviewed), `${harness}: reviewed is ${catalog.reviewed}`);
+    for (const [kind, reviewed] of Object.entries(catalog.reviewedKinds ?? {})) {
+      assert.ok(Object.hasOwn(catalog.knownUnused, kind), `${harness}: ${kind} is not a known-unused kind`);
+      assert.ok(day(reviewed) && reviewed > catalog.reviewed, `${harness}: ${kind} was reviewed on ${reviewed}, not after ${catalog.reviewed}`);
+    }
+  }
+});

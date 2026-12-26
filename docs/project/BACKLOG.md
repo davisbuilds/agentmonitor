@@ -510,6 +510,40 @@ Queue: ready (verified 42845f7, 2026-12-22)
   ties a result to a harness version.
 - **Next**: work the spec's slices in its stated order. Its open questions
   say which slice each one blocks and which are the maintainer's to decide.
+- **Decision needed**: who runs `amon drift report` each week, and where
+  that task lives. The report explains each finding and proposes nothing on
+  its own; a finding is closed by a commit (a catalog entry, a parser fix, or
+  an accepted fall). Each host has its own store, so the task runs on every
+  host. Until it is decided the header notice is the only prompt.
+
+#### Coverage gaps found while measuring harness drift
+- **What**: five things the 2026-12-24 to 2026-12-25 drift measurements
+  turned up that no slice of the drift spec owns.
+  1. **Guardian threads.** Codex Desktop writes a three-line stub rollout
+     for each guardian thread. On one host about three quarters of the Codex
+     rollouts hold no model output. Whether the guardian's own token use
+     reaches the store by any route was not checked.
+  2. **Short Claude Code sessions.** Fewer than half of the sessions that
+     reported under five hook events have a transcript, and 4% of those with
+     five or more have none. The first is expected of sessions that never ran
+     a turn; the second is unexplained.
+  3. **No cross-host view.** Drift findings, like every other read, cover one
+     host's store. Three false findings on one host were invisible from the
+     other until someone opened its app.
+  4. **Remote-control transcripts.** One host holds transcripts nested under
+     a `remote-control/` directory inside a session. Whether they are linked
+     to that session was not checked.
+  5. **Fixture transcripts in a real projects folder.** Four `parity-*.jsonl`
+     files sit under a real Claude projects directory and are read as
+     transcripts. They look like test output; what wrote them is unconfirmed.
+- **Why or evidence**: measured on two hosts' stores and transcript
+  directories while setting the drift signals' thresholds. Each is a gap in
+  what the store holds, not a format change, so the drift signals do not
+  cover it.
+- **Next**: for 5, find the writer (a parity test or script given a real
+  Claude directory) and make it use a temporary one. For 1, 2 and 4, add a
+  `verify probe` that counts each on a snapshot before deciding whether any
+  is a defect.
 
 #### The rollback guards infer what `rollback.db` was taken for
 - **What**: the parser-upgrade guard and the schema upgrade decide whether an

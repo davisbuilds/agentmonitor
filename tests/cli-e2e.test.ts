@@ -199,6 +199,7 @@ const COMMANDS_NEEDING_A_STORE: string[][] = [
   ['monitor', 'show', 'session-id'],
   ['monitor', 'transcript', 'session-id'],
   ['ops', 'metrics'],
+  ['drift', 'report'],
   ['pins', 'list'],
   ['live', 'sessions'],
   ['live', 'items', 'session-id'],
