@@ -242,11 +242,27 @@ test('each dropped outcome can be material, a known entry covers only its own ou
     ['codex', 'otel_log', 'codex.api_request', 'no_session', true],
     ['codex', 'otel_log', 'codex.startup_phase', 'no_session', true],
     ['codex', 'otel_metric', 'app.codex.internal.count', 'unmapped', true],
-    ['codex', 'otel_metric', 'codex.internal.retry:histogram', 'unmapped', true],
     ['codex', 'otel_metric', 'codex.internal.sqlite.init', 'no_session', true],
     ['codex', 'otel_metric', 'codex.startup_phase', 'unmapped', true],
     ['codex', 'otel_metric', 'gen_ai.client.token.usage:reasoning', 'untyped', true],
     ['codex', 'otel_metric', 'codex.internal.sqlite.init', 'unmapped', false],
+    ['codex', 'otel_metric', 'codex.internal.retry:histogram', 'unmapped', false],
+  ]);
+});
+
+test('a prefix covers a histogram of a name that was never stored as a counter, and not of one that was', () => {
+  const metric = (name: string, outcome: OutcomesModule.IngestOutcome, count: number): Entry => ({ agentType: 'codex', version: '0.179.0', channel: 'otel_metric', name, outcome, count });
+  record([metric('codex.internal.retry', 'mapped', 5)], NOW - 40 * DAY, db, 'an-earlier-build');
+  record([
+    metric('codex.internal.retry:histogram', 'unmapped', 60), metric('codex.internal.request.error.duration:histogram', 'unmapped', 60),
+    metric('codex.internal.retry:other_form', 'unmapped', 60), metric('codex.internal.count', 'mapped', 300),
+    log('codex.internal.request.error.duration', 'mapped', 300),
+  ]);
+
+  assert.deepEqual(names(discards()).filter(entry => entry[1] === 'otel_metric'), [
+    ['codex', 'otel_metric', 'codex.internal.retry:histogram', 'unmapped', true],
+    ['codex', 'otel_metric', 'codex.internal.retry:other_form', 'unmapped', true],
+    ['codex', 'otel_metric', 'codex.internal.request.error.duration:histogram', 'unmapped', false],
   ]);
 });
 
@@ -309,16 +325,18 @@ test('a sender no harness matches raises only what was refused, and names that c
     { agentType: 'some-other-app', channel: 'otel_log', name: 'app.request', outcome: 'unmapped', count: 5000 },
     { agentType: undefined, channel: 'otel_log', name: outcomes.PROTOBUF_NAME, outcome: 'refused', count: 80 },
     { agentType: undefined, channel: 'event_post', name: 'agent_type', outcome: 'refused', count: 80 },
+    { agentType: 'some-other-app', channel: 'otel_log', name: 'jane.doe', outcome: 'refused', count: 80 },
     log('not a name', 'unmapped', 900), log('codex.tool_result', 'mapped', 100),
   ]);
 
   assert.deepEqual(names(discards()), [
     ['codex', 'otel_log', '(other)', 'unmapped', true],
     ['other', 'event_post', 'agent_type', 'refused', true],
+    ['other', 'otel_log', '(other)', 'refused', true],
     ['other', 'otel_log', '(protobuf)', 'refused', true],
     ['other', 'otel_log', '(other)', 'unmapped', false],
   ]);
-  assert.deepEqual(stored().filter(row => row.harness === 'other').map(row => row.name).sort(), ['(other)', '(protobuf)', 'agent_type']);
+  assert.deepEqual(stored().filter(row => row.harness === 'other').map(row => row.name).sort(), ['(other)', '(other)', '(protobuf)', 'agent_type']);
 });
 
 test('counts made under another mapping are not judged, so a finding closes when the build that maps its name starts', () => {
@@ -442,6 +460,9 @@ test('an event post counts as its event type when taken, else as the type and th
     outcomes.eventPostOutcome({ agent_type: 'codex', event_type: 'Not An Event' }, failed('event_type')),
     outcomes.eventPostOutcome({ agent_type: 'codex', event_type: 'made_up_type' }, failed('event_type')),
     outcomes.eventPostOutcome({ agent_type: 7, event_type: 'x'.repeat(40) }, failed('agent_type')),
+    outcomes.eventPostOutcome({ agent_type: 'jane', event_type: 'jane_doe' }, failed('event_type')),
+    outcomes.eventPostOutcome({ agent_type: 'jane', event_type: 'tool_use', tokens_in: -1 }, failed('tokens_in')),
+    outcomes.eventPostOutcome({ agent_type: 'claude', event_type: 'tool_use', tokens_in: -1 }, failed('tokens_in')),
     outcomes.eventPostOutcome('not an object', failed('body')),
     outcomes.eventPostOutcome(null, failed('body')),
     outcomes.eventPostOutcome([{ agent_type: 'codex' }], failed('body')),
@@ -451,6 +472,9 @@ test('an event post counts as its event type when taken, else as the type and th
     { agentType: 'codex', channel: 'event_post', name: 'event_type', outcome: 'refused' },
     { agentType: 'codex', channel: 'event_post', name: 'made_up_type:event_type', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: 'agent_type', outcome: 'refused' },
+    { agentType: 'jane', channel: 'event_post', name: 'event_type', outcome: 'refused' },
+    { agentType: 'jane', channel: 'event_post', name: 'tokens_in', outcome: 'refused' },
+    { agentType: 'claude', channel: 'event_post', name: 'tool_use:tokens_in', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: '(unreadable)', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: '(unreadable)', outcome: 'refused' },
     { agentType: undefined, channel: 'event_post', name: '(unreadable)', outcome: 'refused' },

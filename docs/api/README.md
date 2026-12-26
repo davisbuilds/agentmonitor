@@ -146,16 +146,18 @@ version and time it first appeared.
   be stored (a character outside letters, digits and `. _ - :`, more than 96
   characters, or past 512 names for the harness and channel in a day), and
   `(protobuf)`, `(unreadable)` and `(too_large)` are whole requests nothing
-  could be read from. Nothing else from a record is stored: no attribute
-  value and no body.
+  could be read from. The second part of a name can be an attribute's value
+  (an event kind or a token type), kept only when it reads as a name. Nothing
+  else from a record is stored: no other attribute value and no body.
 - The harness is read from what the sender says it is. `other` is a sender
-  that names no known harness; its names are kept as `(other)`, except for a
-  refusal.
+  that names no known harness; its names are kept as `(other)`. What it had
+  refused keeps the contract's field name or one of the fixed names above.
 - An entry is `known` when `src/otel/known-unused.ts` lists it, and `material`
   when it is not known and at least 50 records carry it and, for an outcome
   other than `refused`, they are at least 5% of the channel and the harness is
   a known one. A refused name is material only while it was last counted
-  today or yesterday (UTC). The list holds up to 50 names, material first,
+  today or yesterday (UTC). A prefix in the known list covers a `:histogram`
+  name only when that name was never stored as a counter. The list holds up to 50 names, material first,
   then those not known, then the known; `unlisted_discards` counts the rest.
 - Counts are held in memory and stored every 15 seconds and at shutdown, so
   they lag by that much and a process that is killed loses up to that much.

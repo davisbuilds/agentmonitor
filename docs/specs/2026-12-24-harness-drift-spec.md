@@ -323,8 +323,9 @@ rejected event post is answered and not remembered.
   purpose: it would let a path through. The pattern does not make a name
   safe by itself, since a sender can put anything that fits it where a name
   goes, so a sender that is no known harness has its names counted as
-  `(other)`, a refusal apart: a refusal's name comes from the contract's own
-  field names or from the fixed names above. A harness may add at most 512
+  `(other)`. What it had refused is counted under the contract's own field
+  name, without the event type it sent, or under one of the fixed names
+  above. A harness may add at most 512
   names to a channel in a day and 16 versions; the rest are counted as
   `(other)` and as no version. Counts older than 90 days are deleted. No
   attribute value other than these and no body is stored: the records carry
@@ -335,9 +336,11 @@ rejected event post is answered and not remembered.
   write is one short transaction and holds the store's write lock like any
   other. A name, version or count of the wrong type is counted as `(other)`,
   as no version, or not at all, so one malformed record cannot block the
-  writes behind it. An attribute with no value reads as absent: before D4 a
-  record carrying one failed the whole batch with a server error, and it is
-  now handled like any other record. An error while writing is logged, the
+  writes behind it. An attribute with no value reads as absent. Before D4 one
+  in a place the parser reads (a name, a session, a body entry, an
+  operational metric's attributes) failed the whole batch with a server
+  error, and counting reads more of them; such a record is now handled like
+  any other. An error while writing is logged, the
   counts are kept for the next attempt, and the response and what is stored
   do not change. A retried batch is counted again; that barely moves a
   share.
@@ -378,8 +381,14 @@ rejected event post is answered and not remembered.
   input. A finding is closed by mapping the name or by listing it. The list
   starts from what was measured: the log event names one real Codex run
   dropped, and Codex's metric names as a whole, by prefix. An entry must not
-  be able to hide a loss, so a prefix never covers a name in a form, and an
-  entry can carry a ceiling on its share above which it is no longer known.
+  be able to hide a loss, so an entry can carry a ceiling on its share above
+  which it is no longer known, and a prefix never covers a name in a form,
+  with one exception: a `:histogram` name is covered when no retained count
+  shows that name stored as a counter. The parser tells a stored counter by
+  patterns in its name, and a name that fits one can be a timing the harness
+  only ever sends as a histogram, which is not a change of shape. The
+  measured run holds no such name; the rule keeps the first one from raising
+  a finding.
   Records with no name are listed with a ceiling of a quarter of the
   channel: they were a tenth of the measured run, and an event name that
   moved somewhere the parser does not look would make them nearly all of
@@ -389,8 +398,9 @@ rejected event post is answered and not remembered.
   dropped is under known names (added up before the list is cut), and the
   names in the order material, not known, known. It says how many names it
   did not list, and how many records in the window were counted under
-  another build's mapping and so are not judged, which is what a server that
-  was rebuilt and not restarted looks like.
+  another build's mapping and so are not judged. That number is expected
+  for 14 days after an upgrade that changed the mapping; without one it is
+  what a server that was rebuilt and not restarted looks like.
 - **Rejected event posts are counted in the server.** The hook scripts keep
   treating a rejection as delivered: spooling a payload the server will
   reject again would fill the spool's `rejected/` directory without bound if
@@ -441,7 +451,14 @@ measured is a one-shot command-line run, so log event names only the desktop
 app sends are not on the list and may raise a finding once counted. Neither
 host exports Claude Code OTEL, so its list starts empty and is unmeasured. A
 known name is not resurfaced when its share grows, except one listed with
-a ceiling. Trace spans are not counted. After 90 days the day a name was
+a ceiling. The ceiling on unnamed records delays a total loss and hides a
+partial one: with unnamed records at a tenth of the channel and the same
+volume each day, losing every event name is raised on the third day, when the window's share passes a
+quarter, and one mapped name of up to about a seventh of the channel losing
+its name attribute never passes it. A counter that turns into a histogram
+is told from a name that was always one by a retained count of the counter,
+so one that changes shape more than 90 days after it was last stored, or
+before this build first counted it, is covered by its prefix. Trace spans are not counted. After 90 days the day a name was
 first counted is the oldest day retained. A refusal that recurs less often
 than every two days, however many records it loses each time, is a finding
 only on the days it happens. A process that is killed loses up to 15
@@ -485,7 +502,9 @@ fails keeps its counts and throws nothing; an unmapped name is a finding at
 the count and the share and is none when it is listed, just under the
 share, under the count, or sent by an unknown sender; `(other)` is a
 finding for a known harness on the same rule; a listed name past its
-ceiling is a finding; a prefix does not cover a name in a form; a refused
+ceiling is a finding; a prefix does not cover a name in a form, except a
+histogram of a name never stored as a counter; an unknown sender's refused
+post is counted under the field alone; a refused
 name is a finding on its count while it was last counted today or
 yesterday and is none the day after; a cumulative point that adds nothing
 is still counted; counts made under another revision are not judged and

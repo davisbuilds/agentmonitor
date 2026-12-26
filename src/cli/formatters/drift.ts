@@ -49,7 +49,7 @@ function discardNext(channel: IngestChannel, outcome: IngestOutcome, name: strin
   if (outcome === 'no_session') return 'the parser maps it but found none of the session attributes it reads. Check in src/otel/parser.ts whether one was renamed.';
   if (name === '(other)') return 'these names could not be stored: they hold a character outside letters, digits, . _ - and :, or the harness sent more than 512 names in a day. Capture a request to see them.';
   if (name === '(unnamed)') return 'these records carry no event name. If most of what arrives has none, the attribute that names an event moved: check src/otel/parser.ts.';
-  if (name.endsWith(':histogram')) return 'it is stored when it comes as a counter and now comes as a histogram, which is not read. Read that shape in src/otel/parser.ts, or list the name in src/otel/known-unused.ts.';
+  if (name.endsWith(':histogram')) return 'the parser stores this name when it comes as a counter. As a histogram it is not read. Read that shape in src/otel/parser.ts, or list the name in src/otel/known-unused.ts.';
   return 'if a mapped name beside it stopped as this one began, it was renamed: map it in src/otel/parser.ts. If nothing uses it, list it in src/otel/known-unused.ts.';
 }
 
@@ -147,7 +147,8 @@ const SHOWN_UNLISTED = 5;
 
 function discardLines(group: HarnessDiscards): string[] {
   const open = group.discards.filter(entry => !entry.known && !entry.material);
-  const more = open.length - Math.min(open.length, SHOWN_UNLISTED) + group.unlisted_discards;
+  const shown = Math.min(open.length, SHOWN_UNLISTED) + group.discards.filter(entry => entry.material).length;
+  const more = group.discards.length + group.unlisted_discards - shown;
   return [
     `  ${group.harness} ${CHANNEL_LABEL[group.channel]}s: ${plural(group.records, 'record')} in ${group.window_days} days, ${group.mapped} mapped, ${group.skipped} skipped on purpose, ${group.discarded} dropped or misread (${group.known_discarded} under known names)`,
     ...open.slice(0, SHOWN_UNLISTED).map(entry => `    ${named(entry.name)}: ${entry.records} ${OUTCOME_LABEL[entry.outcome]} (${percent(entry.share)}), not material`),

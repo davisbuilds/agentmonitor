@@ -81,7 +81,7 @@ const refusedWhole = (channel: IngestChannel, name: string): IngestOutcomeEntry 
 // WHY: A body that is JSON but holds no list under the key the parser reads is answered as an empty
 // export and nothing is taken from it. An empty object is what an idle exporter sends.
 function holdsNoEnvelope(payload: object, key: string): boolean {
-  return (payload as Record<string, unknown>)[key] === undefined && (Array.isArray(payload) || Object.keys(payload).length > 0);
+  return !Array.isArray((payload as Record<string, unknown>)[key]) && (Array.isArray(payload) || Object.keys(payload).length > 0);
 }
 
 function requireJson(req: Request, res: Response, channel?: IngestChannel): boolean {

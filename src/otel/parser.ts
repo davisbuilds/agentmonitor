@@ -27,7 +27,7 @@ interface OtelResource {
 }
 
 interface OtelLogRecord {
-  /** OTLP's own field for an event's name. No harness here sets it yet; it is read only to name what is dropped. */
+  /** OTLP's own field for an event's name. Codex fills it with a source location; it is read only to name what is dropped. */
   eventName?: string;
   timeUnixNano?: string;
   observedTimeUnixNano?: string;
@@ -206,7 +206,8 @@ function getBodyJson(body: OtelAnyValue | undefined): Record<string, unknown> | 
   return undefined;
 }
 
-function extractAnyValue(v: OtelAnyValue): unknown {
+function extractAnyValue(v: OtelAnyValue | undefined): unknown {
+  if (!v) return undefined;
   if (v.stringValue !== undefined) return v.stringValue;
   if (v.intValue !== undefined) return typeof v.intValue === 'number' ? v.intValue : parseInt(v.intValue, 10);
   if (v.doubleValue !== undefined) return v.doubleValue;
@@ -1119,7 +1120,8 @@ function projectAttrs(attrs: Record<string, string | number | boolean>): Record<
   return out;
 }
 
-function attributeValue(v: OtelAnyValue): string | number | boolean | undefined {
+function attributeValue(v: OtelAnyValue | undefined): string | number | boolean | undefined {
+  if (!v) return undefined;
   if (v.stringValue !== undefined) return v.stringValue;
   if (v.boolValue !== undefined) return v.boolValue;
   if (v.doubleValue !== undefined) return v.doubleValue;

@@ -176,7 +176,19 @@ test('dropped input is printed with what arrives beside it, what to change, and 
   assert.match(text, /^Harness drift: 2 open findings/);
   assert.match(text, /1\. codex: OTEL log event "codex\.tool_outcome" is dropped: no parser maps it\n {3}300 records in the last 14 days, 21\.4% of what codex sent there apart from what is skipped on purpose; counted since 0\.180\.0, first seen 2026-12-20 or earlier\n {3}By version: none named 5, 0\.180\.0 295\n {3}Beside it on the same channel:\n {5}codex\.tool_result: 40 mapped \(3%\), since 2026-10-01\n {5}codex\.sse_event:keep alive: 9 no parser maps it \(0\.6%\), since 2026-12-22\n {3}Next: if a mapped name beside it stopped as this one began, it was renamed: map it in src\/otel\/parser\.ts\. If nothing uses it, list it in src\/otel\/known-unused\.ts\.\n {3}Only names are stored, so there is no record to show\. It clears when the server restarts on a build that maps or lists it\./);
   assert.match(text, /2\. other: event post "tool_use:tokens_in" is refused by the ingest contract\n {3}60 records in the last 14 days.*counted since a version no record names, first seen 2026-12-24 or earlier\n {3}Nothing else arrived on the channel\.\n {3}Next: the name is the event type and the field the contract refused\. Fix the hook that posts it, or the contract in src\/contracts\/event-contract\.ts\.\n {3}Only names are stored, so there is no record to show\. It clears within two days of the last refusal\./);
-  assert.match(text, /DROPPED INPUT \(known names: src\/otel\/known-unused\.ts\)\n {2}codex OTEL log events: 2400 records in 14 days, 700 mapped, 1000 skipped on purpose, 700 dropped or misread \(380 under known names\)\n {4}codex\.rare_0: 20 no parser maps it \(1\.4%\), not material\n(?: {4}codex\.rare_[1-4]: .*\n){4} {4}73 more names not shown; `--json` lists up to 50 for each channel\n {2}12 records in the window were counted by a server running another build's mapping and are not judged\. If the server has not restarted since the last build, restart it\.\n\nNEW VERSIONS \(release notes read: src\/drift\/dispositions\.ts\)\n {2}claude: release notes read through 2\.1\.352, and no newer version seen\n\nThis report names/);
+  assert.match(text, /DROPPED INPUT \(known names: src\/otel\/known-unused\.ts\)\n {2}codex OTEL log events: 2400 records in 14 days, 700 mapped, 1000 skipped on purpose, 700 dropped or misread \(380 under known names\)\n {4}codex\.rare_0: 20 no parser maps it \(1\.4%\), not material\n(?: {4}codex\.rare_[1-4]: .*\n){4} {4}74 more names not shown; `--json` lists up to 50 for each channel\n {2}12 records in the window were counted by a server running another build's mapping and are not judged\. If the server has not restarted since the last build, restart it\.\n\nNEW VERSIONS \(release notes read: src\/drift\/dispositions\.ts\)\n {2}claude: release notes read through 2\.1\.352, and no newer version seen\n\nThis report names/);
+});
+
+test('names the report does not print are all counted as not shown, known ones included', () => {
+  const text = formatter.formatDriftTriage({
+    collected: true, accepted: [], known_unused: [], new_versions: [], findings: [], discards_unjudged: 0,
+    discards: [{
+      harness: 'codex', channel: 'otel_metric', window_days: 14, records: 1200, mapped: 0, skipped: 0, discarded: 1200, known_discarded: 1200, unlisted_discards: 70,
+      discards: Array.from({ length: 50 }, (_, index) => dropped(`codex.n${index}`, 'unmapped', 10, 0.008, true)),
+    }],
+  });
+
+  assert.match(text, /1200 dropped or misread \(1200 under known names\)\n {4}120 more names not shown; `--json` lists up to 50 for each channel\n/);
 });
 
 test('each way input is lost says what happened to it and what to change', () => {
@@ -202,7 +214,7 @@ test('each way input is lost says what happened to it and what to change', () =>
   assert.deepEqual(said(7)[0], 'OTEL log event "codex.api_request" is dropped: it names no session');
   assert.match(said(8)[1] ?? '', /^Next: these names could not be stored: they hold a character outside letters, digits, \. _ - and :, or the harness sent more than 512 names in a day\./);
   assert.match(said(9)[1] ?? '', /^Next: these records carry no event name\. If most of what arrives has none, the attribute that names an event moved/);
-  assert.match(said(10)[1] ?? '', /^Next: it is stored when it comes as a counter and now comes as a histogram, which is not read\./);
+  assert.match(said(10)[1] ?? '', /^Next: the parser stores this name when it comes as a counter\. As a histogram it is not read\./);
 });
 
 test('a fallen signal is printed with its versions, the kinds that set the short sources apart, both records and how to accept it', () => {

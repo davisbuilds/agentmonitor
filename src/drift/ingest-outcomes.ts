@@ -44,6 +44,7 @@ const DAY_MS = 24 * 60 * 60_000;
  */
 const DISCARD_RULE = { windowDays: 14, minRecords: 50, minShare: 0.05, refusedWithinDays: 2 };
 const LISTED_DISCARDS = 50;
+const HISTOGRAM_FORM = ':histogram';
 const DISCARDED: readonly IngestOutcome[] = ['unmapped', 'no_session', 'untyped', 'refused'];
 
 export interface IngestOutcomeEntry {
@@ -82,9 +83,11 @@ export class IngestOutcomeBatch {
     const count = entry.count ?? 1;
     if (!Number.isSafeInteger(count) || count <= 0) return;
     const harness = ingestHarness(entry.agentType);
-    // WHY: A sender that is no known harness is judged only on what was refused, so its other
-    // names are not kept: they are whatever another program chose to send.
-    const named = harness !== 'other' || entry.outcome === 'refused';
+    // WHY: A sender that is no known harness is judged only on what was refused, so its names are
+    // not kept: they are whatever another program chose to send. A refused post's name is a field
+    // of the contract, and a request refused whole has a fixed name.
+    const named = harness !== 'other'
+      || (entry.outcome === 'refused' && (entry.channel === 'event_post' || RESERVED_NAMES.has(entry.name ?? '')));
     const row: IngestOutcomeRow = {
       harness,
       version: typeof entry.version === 'string' && VERSION_PATTERN.test(entry.version) ? entry.version : NO_VERSION,
@@ -191,7 +194,8 @@ export function eventPostOutcome(body: unknown, errors: readonly { field: string
   const eventType = typeof post.event_type === 'string' && EVENT_TYPE_PATTERN.test(post.event_type) ? post.event_type : undefined;
   if (errors === null) return { agentType, channel: 'event_post', name: eventType, outcome: 'mapped' };
   const field = errors[0]?.field;
-  return { agentType, channel: 'event_post', name: eventType === undefined ? field : `${eventType}:${field}`, outcome: 'refused' };
+  const typed = eventType !== undefined && ingestHarness(agentType) !== 'other';
+  return { agentType, channel: 'event_post', name: typed ? `${eventType}:${field}` : field, outcome: 'refused' };
 }
 
 let pending = new IngestOutcomeBatch();
@@ -322,6 +326,10 @@ export function readIngestDiscards(db: Database, catalogs: IngestCatalogs, nowMs
     else if (version !== null && (seen.version === null || compareHarnessVersions(version, seen.version) < 0)) seen.version = version;
   }
 
+  const everMapped = new Set((db.prepare(
+    "SELECT DISTINCT harness, channel, name FROM harness_ingest_outcomes WHERE outcome = 'mapped'",
+  ).all() as Array<{ harness: string; channel: string; name: string }>).map(row => [row.harness, row.channel, row.name].join('\n')));
+
   const groups = new Map<string, WindowRow[]>();
   for (const row of rows) {
     const key = `${row.harness}\n${row.channel}`;
@@ -334,12 +342,16 @@ export function readIngestDiscards(db: Database, catalogs: IngestCatalogs, nowMs
     const judged = records - total(['skipped']);
     const known = (catalogs[harness]?.entries ?? []).filter(entry => entry.channel === channel);
     const stillRefused = dayOf(nowMs - (DISCARD_RULE.refusedWithinDays - 1) * DAY_MS);
+    // WHY: A harness sends many names only ever as histograms, which a prefix lists as a whole. One
+    // that was stored as a counter and now arrives as a histogram is a loss the prefix must not hide.
+    const underPrefix = (name: string) => !name.includes(':')
+      || (name.endsWith(HISTOGRAM_FORM) && !everMapped.has([harness, channel, name.slice(0, -HISTOGRAM_FORM.length)].join('\n')));
     const discards = group.filter(row => DISCARDED.includes(row.outcome)).map((row): DiscardedName => {
       const share = row.records / judged;
       const note = known.find(entry => entry.outcome === row.outcome
         && (entry.maxShare === undefined || share <= entry.maxShare)
         && (entry.names?.includes(row.name)
-          || (entry.prefix !== undefined && row.name.startsWith(entry.prefix) && !row.name.includes(':'))))?.note ?? null;
+          || (entry.prefix !== undefined && row.name.startsWith(entry.prefix) && underPrefix(row.name))))?.note ?? null;
       const first = firstSeen.get([harness, channel, row.name, row.outcome].join('\n'));
       const enough = row.records >= DISCARD_RULE.minRecords && (row.outcome === 'refused'
         ? row.last_day >= stillRefused

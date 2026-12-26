@@ -147,23 +147,24 @@ test('a request nothing could be read from is counted: protobuf, a body that is 
     await post('/api/otel/v1/logs', { resource_logs: [] }),
     await post('/api/otel/v1/logs', [{ resourceLogs: [] }]),
     await post('/api/otel/v1/metrics', { resourceMetric: [] }),
+    await post('/api/otel/v1/logs', { resourceLogs: null }),
     await post('/api/otel/v1/logs', {}),
     await post('/api/otel/v1/logs', { resourceLogs: [] }),
     await post('/api/otel/v1/metrics', {}),
     await post('/api/events', JSON.stringify({ ...event(), padding: 'x'.repeat(1024 * 1024) })),
-    await post('/api/events/batch', JSON.stringify({ events: [], padding: 'x'.repeat(1024 * 1024) })),
+    await post('/api/events/batch/', JSON.stringify({ events: [], padding: 'x'.repeat(1024 * 1024) })),
     await post('/api/otel/v1/logs', JSON.stringify({ resourceLogs: [], padding: 'x'.repeat(5 * 1024 * 1024) })),
     await post('/api/otel/v1/metrics', JSON.stringify({ resourceMetrics: [], padding: 'x'.repeat(5 * 1024 * 1024) })),
     await post('/api/otel/v1/traces', JSON.stringify({ resourceSpans: [], padding: 'x'.repeat(5 * 1024 * 1024) })),
   ];
 
-  assert.deepEqual(responses.map(response => response.status), [415, 415, 400, 400, 415, 400, 400, 400, 200, 200, 200, 200, 200, 200, 413, 413, 413, 413, 413]);
+  assert.deepEqual(responses.map(response => response.status), [415, 415, 400, 400, 415, 400, 400, 400, 200, 200, 200, 200, 200, 200, 200, 413, 413, 413, 413, 413]);
   assert.deepEqual(rows(), [
     ['other', 'event_post', '(too_large)', 'refused', 2],
     ['other', 'event_post', '(unreadable)', 'refused', 3],
     ['other', 'otel_log', '(protobuf)', 'refused', 1],
     ['other', 'otel_log', '(too_large)', 'refused', 1],
-    ['other', 'otel_log', '(unreadable)', 'refused', 3],
+    ['other', 'otel_log', '(unreadable)', 'refused', 4],
     ['other', 'otel_metric', '(protobuf)', 'refused', 1],
     ['other', 'otel_metric', '(too_large)', 'refused', 1],
     ['other', 'otel_metric', '(unreadable)', 'refused', 2],
@@ -214,7 +215,7 @@ test('an event post is counted as its event type when taken and as the type and 
     ['claude', 'event_post', 'tool_use:tokens_in', 'refused', 1],
     ['codex', 'event_post', 'tool_use', 'mapped', 1],
     ['codex', 'event_post', 'tool_use:session_id', 'refused', 1],
-    ['other', 'event_post', 'tool_use:agent_type', 'refused', 1],
+    ['other', 'event_post', 'agent_type', 'refused', 1],
   ]);
 });
 
@@ -395,12 +396,18 @@ test('the list shipped covers what a Codex run drops, and not a mapped name that
   await post('/api/otel/v1/metrics', {
     resourceMetrics: [{
       resource: { attributes: attributes(CODEX) },
-      scopeMetrics: [{ metrics: [{ name: 'codex.memory.startup', histogram: { dataPoints: Array.from({ length: 60 }, () => ({})) } }] }],
+      scopeMetrics: [{
+        metrics: [
+          { name: 'codex.memory.startup', sum: { aggregationTemporality: 1, dataPoints: [point()] } },
+          { name: 'codex.memory.startup', histogram: { dataPoints: Array.from({ length: 60 }, () => ({})) } },
+          { name: 'codex.api_request.error.duration', histogram: { dataPoints: Array.from({ length: 60 }, () => ({})) } },
+        ],
+      }],
     }],
   });
   outcomes.flushIngestOutcomes();
   const raised = readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards.filter(entry => entry.material).map(entry => entry.name));
-  assert.deepEqual(raised.filter(name => name === '(unnamed)' || name.startsWith('codex.memory')), ['(unnamed)', 'codex.memory.startup:histogram']);
+  assert.deepEqual(raised.filter(name => name === '(unnamed)' || name.endsWith(':histogram')), ['(unnamed)', 'codex.memory.startup:histogram']);
   assert.deepEqual(judged.filter(entry => !entry[3]).map(entry => entry[1]).sort(), [
     '(unnamed)', 'codex.auth_storage.duration', 'codex.guardian_probe_comparison', 'codex.sqlite.init.count',
     'codex.startup_phase', 'codex.turn_ttft', 'codex.websocket_connect', 'exec_server_requests',

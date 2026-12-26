@@ -896,8 +896,9 @@ pasting any of it into an issue or pull request.
   and dropped or misread, with how much of that falls under known names. It
   lists the largest names that are not known and not yet material, so a
   growing one is seen before it raises the notice. A line about records
-  counted under another build's mapping means the server has not restarted
-  since the last build.
+  counted under another build's mapping is expected for up to 14 days after
+  an upgrade that changed the mapping. With no such upgrade, it means the
+  server has not restarted since the last build.
 - **New versions.** The report lists, per harness, the versions the store has
   seen in transcripts that are newer than the one recorded under
   `RELEASE_NOTES_READ` in `src/drift/dispositions.ts`. Read the harness's

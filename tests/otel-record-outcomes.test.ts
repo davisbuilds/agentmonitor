@@ -102,6 +102,14 @@ test('an attribute with no value reads as absent, so one malformed attribute doe
     ['codex.tool_result', 'mapped', undefined], ['codex.event_msg', 'unmapped', undefined], [undefined, 'unmapped', undefined],
   ]);
   const metricPayload = metrics({ 'service.name': 'claude-code' }, [{ name: 'claude_code.token.usage', points: [{ value: 5, attrs: { 'session.id': 's1', type: 'input' } }] }]);
+  const operational = metrics(CODEX, [{ name: 'codex.memory.startup', points: [{ value: 1, attrs: { state: 'succeeded' } }] }]);
+  (operational.resourceMetrics![0].scopeMetrics![0].metrics![0].sum!.dataPoints[0].attributes as unknown[]).push(...bare(['extra']));
+  assert.deepEqual(tally(operational).outcomes, [['codex.memory.startup', 'mapped', 1]]);
+  const withBody = logs(CODEX, [{ attrs: { 'event.name': 'codex.tool_result', 'conversation.id': 'c1' } }]);
+  (withBody.resourceLogs![0].scopeLogs![0].logRecords![0] as { body?: unknown }).body = {
+    kvlistValue: { values: [{ key: 'empty' }, { key: 'nested', value: { kvlistValue: { values: [{ key: 'empty' }] } } }, { key: 'list', value: { arrayValue: { values: [undefined, { stringValue: 'kept' }] } } }] },
+  };
+  assert.deepEqual(parseOtelLogRecords(withBody).map(record => [record.name, record.outcome]), [['codex.tool_result', 'mapped']]);
   metricPayload.resourceMetrics![0].resource!.attributes!.push(...bare(['service.version', 'session.id']));
   (metricPayload.resourceMetrics![0].scopeMetrics![0].metrics![0].sum!.dataPoints[0].attributes as unknown[]).push(...bare(['model']));
   assert.deepEqual(tally(metricPayload).usage, [['claude_code.token.usage', 'mapped', 1]]);

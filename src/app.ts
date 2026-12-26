@@ -10,9 +10,10 @@ import { gitAuthorEmails } from './git/author-identity.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function oversizeChannel(requestPath: string): IngestChannel | null {
-  if (requestPath === '/api/otel/v1/logs') return 'otel_log';
-  if (requestPath === '/api/otel/v1/metrics') return 'otel_metric';
-  return requestPath === '/api/events' || requestPath === '/api/events/batch' ? 'event_post' : null;
+  const route = requestPath.replace(/\/+$/, '');
+  if (route === '/api/otel/v1/logs') return 'otel_log';
+  if (route === '/api/otel/v1/metrics') return 'otel_metric';
+  return route === '/api/events' || route === '/api/events/batch' ? 'event_post' : null;
 }
 
 export function createApp({ bindHost = config.host }: { bindHost?: string } = {}): Express {
