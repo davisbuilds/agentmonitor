@@ -1111,6 +1111,18 @@ function initSchemaLocked(db: Database, target: number): void {
       last_at TEXT,
       PRIMARY KEY (source_id, harness_version, kind)
     ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS harness_ingest_outcomes (
+      day TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      harness_version TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      name TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      PRIMARY KEY (day, revision, harness, harness_version, channel, name, outcome)
+    ) WITHOUT ROWID;
   `);
 
   runDataMigrations(db, target);
@@ -1310,7 +1322,7 @@ const REQUIRED_SCHEMA_TABLES = [
   'session_catalog_observation_entries', 'skill_expected_realizations', 'session_expected_skill_realizations',
   'session_turns', 'session_items', 'trace_quality_export_state', 'session_trace_summary',
   'watched_files', 'skill_catalog_snapshots', 'retired_session_aliases',
-  'harness_observation_sources', 'harness_observations',
+  'harness_observation_sources', 'harness_observations', 'harness_ingest_outcomes',
 ];
 const REQUIRED_SCHEMA_NAMES = sqlStringList([
   ...REQUIRED_SCHEMA_TABLES, ...MESSAGE_SEARCH_TRIGGERS,

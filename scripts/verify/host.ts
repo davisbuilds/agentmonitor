@@ -6,6 +6,7 @@ import type * as Connection from '../../src/db/connection.js';
 import type * as Schema from '../../src/db/schema.js';
 import type * as DriftSources from '../../src/drift/sources.js';
 import type * as DriftSweep from '../../src/drift/sweep.js';
+import type * as IngestOutcomes from '../../src/drift/ingest-outcomes.js';
 import type * as Queries from '../../src/db/queries.js';
 import type * as Stream from '../../src/api/stream.js';
 import assert from 'node:assert/strict';
@@ -63,6 +64,7 @@ const { liveBroadcaster } = await import(built('api/v2/live-stream.js')) as type
 const { broadcaster } = await import(built('sse/emitter.js')) as typeof Sse;
 const { discoverDriftSources } = await import(built('drift/sources.js')) as typeof DriftSources;
 const { runObservationSweep } = await import(built('drift/sweep.js')) as typeof DriftSweep;
+const { flushIngestOutcomes } = await import(built('drift/ingest-outcomes.js')) as typeof IngestOutcomes;
 const { insertEvent } = await import(built('db/queries.js')) as typeof Queries;
 const { statsBroadcastPayload } = await import(built('api/stream.js')) as typeof Stream;
 
@@ -404,7 +406,7 @@ try {
   const driftConversation = randomUUID();
   const driftTranscript = path.join(antigravityDir, 'brain', driftConversation, '.system_generated', 'logs', 'transcript_full.jsonl');
   const jsonLine = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
-  const plantDrift: Record<Exclude<DriftStep, 'broadcast' | 'triage'>, () => void> = {
+  const plantDrift: Partial<Record<Exclude<DriftStep, 'broadcast' | 'triage'>, () => void>> = {
     'new-keys': () => {
       fs.appendFileSync(transcript, jsonLine({
         type: 'assistant', uuid: randomUUID(), sessionId: liveId, cwd: '/verification', timestamp: new Date().toISOString(),
@@ -472,6 +474,15 @@ try {
       }));
     },
   };
+  plantDrift.discard = () => {
+    // WHY: The server stores these counts on a timer, and re-reads the summary once a tally is
+    // stored, so the host stores them now and writes a record the parsers know.
+    flushIngestOutcomes();
+    fs.appendFileSync(transcript, jsonLine({
+      type: 'user', uuid: randomUUID(), sessionId: liveId, cwd: '/verification', timestamp: new Date().toISOString(),
+      version: driftVersion, message: { role: 'user', content: 'The counts of what was sent are stored' },
+    }));
+  };
   const requestJson = async (request: AsyncIterable<Buffer>) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -525,7 +536,7 @@ try {
         }
         let sweep: Awaited<ReturnType<typeof runObservationSweep>> | null = null;
         if (step !== 'broadcast') {
-          plantDrift[step as Exclude<DriftStep, 'broadcast' | 'triage'>]();
+          plantDrift[step as Exclude<DriftStep, 'broadcast' | 'triage'>]!();
           sweep = await runObservationSweep(
             getDb(), discoverDriftSources({ claudeDir, codexHome, antigravityDir, excludePatterns: [] }), { idleMs: 0 },
           );

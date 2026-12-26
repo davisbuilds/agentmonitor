@@ -803,6 +803,47 @@ be read, the server logs that once and judges no session. Sessions of fewer than
 events are not counted either, since a session that never ran a turn writes
 no transcript. The rule is in `src/drift/arrival.ts`.
 
+### Input a harness sends is dropped
+
+The notice can also name something a harness sends to the server, with what
+became of it: "codex.tool_outcome: 1.8K dropped, not mapped. OTEL log event,
+15% of what it sent in 14 days". The server counts every OpenTelemetry log
+record, metric data point and event post it receives by name and by what
+became of it, and raises a name that is dropped or misread, is not listed as
+known, and is a material part of what the harness sends over that route.
+`GET /api/v2/harness-drift` lists the counts under `discards`
+([contract](../api/README.md#harness-drift)).
+
+`amon drift report` gives the versions that sent the name and what else
+arrived on the same route, and says what to change for each case:
+
+- **No parser maps it.** If a mapped name beside it stopped as this one
+  began, the harness renamed it: map the new name in `src/otel/parser.ts`.
+  If nothing a view shows depends on it, list it in
+  `src/otel/known-unused.ts` with a note saying what it is.
+- **It names no session.** The parser maps it and found none of the session
+  attributes it reads. Check whether the harness renamed one.
+- **Its token type is not known.** The count is stored as input tokens, so
+  totals are wrong until the type is mapped in `src/otel/parser.ts`. The name
+  ends in the type.
+- **Refused.** For a hook or other event post, the name is the event type and
+  the field the contract refused: fix the hook that posts it, or the contract
+  in `src/contracts/event-contract.ts`. `(protobuf)` means the sender is not
+  set to `http/json`, `(too_large)` means its batches are over the route's
+  size limit, and `(unreadable)` means the body held nothing the route reads.
+  A sender that names no known harness shows as `other`.
+
+A mapped or listed name clears after a rebuild and `amon service restart`:
+the counts made under the old mapping are no longer read, so the count starts
+again. A refused name clears within two days of the last refusal. When what
+is read from a record changes and no name table does, raise `READ_REVISION`
+in `src/drift/ingest-revision.ts` so the old counts stop being judged.
+
+Counts are stored every 15 seconds and when the server stops, and kept for 90
+days. Only names are stored, so there is no record to look at afterwards; to
+see one, capture what the harness sends with a local OTLP receiver. Trace
+spans are not counted. The rule is in `src/drift/ingest-outcomes.ts`.
+
 ### Triage a drift finding
 
 ```bash
@@ -820,7 +861,8 @@ pasting any of it into an issue or pull request.
   record. A fallen share comes with its rate by version, how many transcripts
   fall short, the record kinds that set those apart, and a record that missed
   beside one that carried the value. Missing transcripts come with their
-  sessions. A key is printed only when it reads as a field name, and no value
+  sessions. Dropped input comes with its count by version and what else
+  arrived on the same route. A key is printed only when it reads as a field name, and no value
   is printed. A short word used as a map key, such as a name, and an id with
   few digits in it still read as field names, which is one reason to check
   the report before sharing it.
@@ -849,6 +891,23 @@ pasting any of it into an issue or pull request.
   transcripts after. Look at what it holds now, then give it its own date
   under `reviewedKinds`, or move it to `read` with the parser change. Entries
   older than six months are counted, not listed.
+- **Dropped input.** For each harness and route, the report gives how many
+  records arrived in 14 days and how many were mapped, skipped on purpose,
+  and dropped or misread, with how much of that falls under known names. It
+  lists the largest names that are not known and not yet material, so a
+  growing one is seen before it raises the notice. A line about records
+  counted under another build's mapping is expected for up to 14 days after
+  an upgrade that changed the mapping. With no such upgrade, it means the
+  server has not restarted since the last build.
+- **New versions.** The report lists, per harness, the versions the store has
+  seen in transcripts that are newer than the one recorded under
+  `RELEASE_NOTES_READ` in `src/drift/dispositions.ts`. Read the harness's
+  release notes for that range, looking for changes to hooks, telemetry,
+  token accounting, sessions, subagents and where files are written, then
+  raise the entry to the newest version read. The data checks catch a format
+  change once enough records show it; the release notes are the only source
+  for a value that keeps its shape and changes its meaning, and for data
+  written somewhere the server does not look.
 
 Check the current state at any time; this is read-only and safe while the server
 runs (from a checkout, `pnpm --silent verify probe reclaim --json` also projects
@@ -1608,10 +1667,14 @@ browser stream (without reload) and updated Usage totals.
 Harness-drift verification plants a known record with a new key, then a record
 kind no parser knows, in one transcript per harness, then a Claude Code
 version whose assistant turns carry no token usage, then Claude Code sessions
-reported through hooks of which most have no transcript. It runs the compiled
-tally after each and checks `/api/health`, `/api/v2/harness-drift` and the
-header notice in the open page. The host starts the tally and the stats
-message itself, so the server's own schedule for them is not covered.
+reported through hooks of which most have no transcript, then an
+OpenTelemetry batch whose event name no parser maps, sent over HTTP beside a
+name listed as known. It runs the compiled tally after each and checks
+`/api/health`, `/api/v2/harness-drift`, `amon drift report` and the header
+notice in the open page. The host starts the tally, the write of the ingest
+counts and the stats message itself, so the server's own schedule for them is
+not covered; `tests/ingest-outcomes-timer.test.ts` and the shutdown test in
+`tests/cli-runtime.test.ts` cover the write.
 
 For exploration, `pnpm --silent verify start --json` returns a URL and session
 directory. Open that URL with ordinary browser tools; `advance <directory>` adds

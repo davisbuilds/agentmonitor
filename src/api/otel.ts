@@ -5,11 +5,14 @@ import { broadcaster } from '../sse/emitter.js';
 import { broadcastLiveProjection } from './v2/live-stream.js';
 import { coerceJsonLikeBody } from './json-body.js';
 import {
-  parseOtelLogs,
+  parseOtelLogRecords,
   parseOtelMetrics,
   type OtelLogsPayload,
   type OtelMetricsPayload,
 } from '../otel/parser.js';
+import {
+  PROTOBUF_NAME, UNREADABLE_NAME, countIngestOutcomes, type IngestChannel, type IngestOutcomeEntry,
+} from '../drift/ingest-outcomes.js';
 import { safelyMaintainTraceSummaryForEvent } from '../trace-quality/service.js';
 import { normalizeIngestEvent, type NormalizedIngestEvent } from '../contracts/event-contract.js';
 
@@ -73,9 +76,18 @@ class OtlpAdmission {
   }
 }
 
-function requireJson(req: Request, res: Response): boolean {
+const refusedWhole = (channel: IngestChannel, name: string): IngestOutcomeEntry => ({ agentType: undefined, channel, name, outcome: 'refused' });
+
+// WHY: A body that is JSON but holds no list under the key the parser reads is answered as an empty
+// export and nothing is taken from it. An empty object is what an idle exporter sends.
+function holdsNoEnvelope(payload: object, key: string): boolean {
+  return !Array.isArray((payload as Record<string, unknown>)[key]) && (Array.isArray(payload) || Object.keys(payload).length > 0);
+}
+
+function requireJson(req: Request, res: Response, channel?: IngestChannel): boolean {
   const ct = req.headers['content-type'] ?? '';
   if (ct.includes('application/x-protobuf') || ct.includes('application/protobuf')) {
+    if (channel) countIngestOutcomes([refusedWhole(channel, PROTOBUF_NAME)]);
     res.status(415).json({
       error: 'Protobuf not supported yet. Use JSON format.',
       hint: 'Set OTEL_EXPORTER_OTLP_PROTOCOL=http/json',
@@ -86,18 +98,22 @@ function requireJson(req: Request, res: Response): boolean {
 }
 
 otelRouter.post('/v1/logs', (req: Request, res: Response) => {
-  if (!requireJson(req, res)) return;
+  if (!requireJson(req, res, 'otel_log')) return;
 
   const payload = coerceJsonLikeBody(req.body);
   if (!payload || typeof payload !== 'object') {
+    countIngestOutcomes([refusedWhole('otel_log', UNREADABLE_NAME)]);
     res.status(400).json({ error: 'Invalid OTEL JSON payload' });
     return;
   }
-  const events = parseOtelLogs(payload as OtelLogsPayload);
+  if (holdsNoEnvelope(payload, 'resourceLogs')) countIngestOutcomes([refusedWhole('otel_log', UNREADABLE_NAME)]);
+  const records = parseOtelLogRecords(payload as OtelLogsPayload);
   const admission = new OtlpAdmission();
+  const outcomes: IngestOutcomeEntry[] = [];
 
-  for (const parsed of events) {
-    const event = admission.admit(parsed);
+  for (const record of records) {
+    const event = record.event ? admission.admit(record.event) : null;
+    outcomes.push({ ...record, channel: 'otel_log', outcome: record.event && !event ? 'refused' : record.outcome });
     if (!event) continue;
     const row = insertEvent(event, { onLiveProjection: broadcastLiveProjection });
     if (row) {
@@ -106,18 +122,22 @@ otelRouter.post('/v1/logs', (req: Request, res: Response) => {
     }
   }
 
+  countIngestOutcomes(outcomes);
   res.status(200).json(admission.response('rejectedLogRecords'));
 });
 
 otelRouter.post('/v1/metrics', (req: Request, res: Response) => {
-  if (!requireJson(req, res)) return;
+  if (!requireJson(req, res, 'otel_metric')) return;
 
   const payload = coerceJsonLikeBody(req.body);
   if (!payload || typeof payload !== 'object') {
+    countIngestOutcomes([refusedWhole('otel_metric', UNREADABLE_NAME)]);
     res.status(400).json({ error: 'Invalid OTEL JSON payload' });
     return;
   }
-  const { usage, operational, dropped, refused } = parseOtelMetrics(payload as OtelMetricsPayload);
+  if (holdsNoEnvelope(payload, 'resourceMetrics')) countIngestOutcomes([refusedWhole('otel_metric', UNREADABLE_NAME)]);
+  const { usage, operational, dropped, refused, outcomes: counted } = parseOtelMetrics(payload as OtelMetricsPayload);
+  const outcomes: IngestOutcomeEntry[] = counted.map(entry => ({ ...entry, channel: 'otel_metric' }));
 
   const reportedCost = new Set(usage.filter(d => d.cost_usd_delta > 0).map(d => `${d.session_id}|${d.model ?? ''}`));
   const admission = new OtlpAdmission();
@@ -141,6 +161,9 @@ otelRouter.post('/v1/metrics', (req: Request, res: Response) => {
       metadata: { _synthetic: true, _source: 'otel_metric' },
       source: 'otel',
     });
+    outcomes.push(event
+      ? { ...delta.counted, channel: 'otel_metric' }
+      : { ...delta.counted, channel: 'otel_metric', name: delta.metric_name, outcome: 'refused' });
     if (!event) continue;
     const row = insertEvent(event, { onLiveProjection: broadcastLiveProjection });
 
@@ -153,6 +176,7 @@ otelRouter.post('/v1/metrics', (req: Request, res: Response) => {
   if (operational.length > 0) insertOperationalMetrics(operational);
 
   recordDropped(dropped);
+  countIngestOutcomes(outcomes);
 
   res.status(200).json(admission.response('rejectedDataPoints'));
 });

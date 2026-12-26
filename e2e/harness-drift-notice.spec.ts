@@ -70,7 +70,19 @@ interface TranscriptsMissing {
   sessions: number;
   with_transcript: number;
 }
-type Finding = UnknownKind | YieldDrop | TranscriptsMissing;
+interface DiscardedInput {
+  harness: string;
+  signal: 'discarded_input';
+  channel: 'otel_log' | 'otel_metric' | 'event_post';
+  name: string;
+  outcome: 'unmapped' | 'no_session' | 'untyped' | 'refused';
+  first_seen_version: string | null;
+  first_seen_at: string | null;
+  records: number;
+  share: number;
+  window_days: number;
+}
+type Finding = UnknownKind | YieldDrop | TranscriptsMissing | DiscardedInput;
 const push = (findings: Finding[], total = findings.length) => broadcaster.broadcast('stats', {
   ...getStats(), harness_drift: { collected: true, total, findings },
 } as unknown as Record<string, unknown>);
@@ -156,5 +168,43 @@ test('live sessions with no transcript are named with how many of the recent one
   await expect(row).toContainText('Claude Code, first seen Dec 20, 2026');
   await expect(dialog).toContainText('where the harness writes transcripts now');
   await expect(dialog).not.toContainText('src/drift/yields.ts');
+  await expect(dialog).not.toContainText('src/parser/record-types.ts');
+});
+
+test('dropped input is named with its channel, what became of it and how much of the channel it is', async ({ page }) => {
+  await page.goto(`${baseUrl}/app/`);
+  await expect(page.getByRole('heading', { name: 'Active Agents' })).toBeVisible();
+  const notice = page.getByTestId('harness-drift-notice');
+  const dropped = (harness: string, channel: DiscardedInput['channel'], name: string, outcome: DiscardedInput['outcome'], version: string | null): DiscardedInput => ({
+    harness, signal: 'discarded_input', channel, name, outcome, first_seen_version: version, first_seen_at: '2026-12-21', records: 1840, share: 0.153, window_days: 14,
+  });
+  const findings = [
+    dropped('codex', 'otel_log', 'codex.tool_outcome', 'unmapped', '0.181.0'),
+    dropped('claude', 'otel_metric', 'claude_code.token.usage:reasoning', 'untyped', '2.1.352'),
+    dropped('claude', 'event_post', 'tool_use:tokens_in', 'refused', null),
+    dropped('other', 'otel_log', '(protobuf)', 'refused', null),
+  ];
+  await expect(async () => {
+    broadcaster.broadcast('stats', { ...getStats(), harness_drift: { collected: false, total: findings.length, findings } } as unknown as Record<string, unknown>);
+    await expect(notice).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await expect(notice).toHaveText('4 harness changes');
+  await notice.click();
+  const dialog = page.getByRole('dialog', { name: 'Harness changes' });
+  const rows = dialog.getByTestId('harness-drift-finding');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(0)).toContainText('codex.tool_outcome');
+  await expect(rows.nth(0)).toContainText('1.8K dropped, not mapped');
+  await expect(rows.nth(0)).toContainText('OTEL log event, 15% of what it sent in 14 days');
+  await expect(rows.nth(0)).toContainText('Codex 0.181.0, first seen Dec 21, 2026');
+  await expect(rows.nth(1)).toContainText('1.8K stored as input tokens');
+  await expect(rows.nth(1)).toContainText('OTEL metric, 15%');
+  await expect(rows.nth(2)).toContainText('1.8K refused');
+  await expect(rows.nth(2)).toContainText('event post, 15%');
+  await expect(rows.nth(2)).toContainText('Claude Code, first seen Dec 21, 2026');
+  await expect(rows.nth(3)).toContainText('(protobuf)');
+  await expect(rows.nth(3)).toContainText('A sender that names no harness, first seen Dec 21, 2026');
+  await expect(dialog).toContainText('is being dropped or misread');
+  await expect(dialog).toContainText('A refused one clears within two days of the sender being fixed');
   await expect(dialog).not.toContainText('src/parser/record-types.ts');
 });

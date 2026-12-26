@@ -319,11 +319,45 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
           await expect(notice).toHaveText(`${planted.length + 2} harness changes`, { timeout: 1_000 });
         }).toPass({ timeout: 12_000 });
       });
+      const droppedName = 'codex.verification_unmapped_event';
+      await check('codex-dropped-input', async () => {
+        const attribute = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+        const record = (name: string, index: number) => ({ timeUnixNano: String(1798000000000000000n + BigInt(index)), attributes: [attribute('event.name', name)] });
+        const sent = await fetch(`${session!.url}/api/otel/v1/logs`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            resourceLogs: [{
+              resource: { attributes: [attribute('service.name', 'codex_exec'), attribute('service.version', '9.9.9')] },
+              scopeLogs: [{ logRecords: [...Array.from({ length: 60 }, (_, index) => record(droppedName, index)), ...Array.from({ length: 5 }, (_, index) => record('codex.startup_phase', 100 + index))] }],
+            }],
+          }),
+        });
+        assert.deepEqual([sent.status, await sent.json()], [200, {}], 'The server answers a batch it maps nothing from as it always has');
+        observations.discard = await control(session!, 'drift', { step: 'discard' });
+        const current = await summary('discard-api') as unknown as { total: number; findings: Array<Record<string, unknown>> };
+        assert.equal(current.total, planted.length + 3, 'A dropped event name adds exactly one finding, and the known one sent with it adds none');
+        const { first_seen_at: day, ...finding } = current.findings.find(entry => entry.signal === 'discarded_input') ?? {};
+        assert.deepEqual(finding, {
+          harness: 'codex', signal: 'discarded_input', channel: 'otel_log', name: droppedName, outcome: 'unmapped',
+          first_seen_version: '9.9.9', records: 60, share: 60 / 65, window_days: 14,
+        });
+        assert.equal(day, new Date().toISOString().slice(0, 10));
+        const report = await api('/api/v2/harness-drift', 'discard-report') as {
+          discards: Array<{ harness: string; channel: string; records: number; mapped: number; known_discarded: number }>;
+        };
+        assert.deepEqual(report.discards, [{ ...report.discards[0], harness: 'codex', channel: 'otel_log', records: 65, mapped: 0, known_discarded: 5 }]);
+        await expect(async () => {
+          await control(session!, 'drift', { step: 'broadcast' });
+          await expect(notice).toHaveText(`${planted.length + 3} harness changes`, { timeout: 1_000 });
+        }).toPass({ timeout: 12_000 });
+      });
       await check('triage-report', async () => {
         interface Shape { path: string; objects: Array<{ at: string; keys: Array<{ key: string }> }> }
         interface Triaged {
           harness: string; signal: string; record_kind?: string;
           explanation: {
+            versions?: Array<{ version: string | null; records: number }>; beside?: Array<{ name: string; outcome: string; records: number }>;
             recent_sources?: Array<{ path: string }>; record?: Shape | null; accept_at_version?: string | null;
             sources?: { judged: number; short: number }; records?: { missed: Shape | null; carried: Shape | null } | null;
             sessions?: Array<{ session_id: string }>;
@@ -332,7 +366,10 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
         const { triage } = await control(session!, 'drift', { step: 'triage' }) as { triage: { collected: boolean; findings: Triaged[]; accepted: unknown[] } };
         observations.triage = { findings: triage.findings.map(finding => [finding.harness, finding.signal]) };
         const keysAt = (shape: Shape | null | undefined, at: string) => shape?.objects.find(object => object.at === at)?.keys.map(key => key.key);
-        assert.deepEqual([triage.collected, triage.findings.length, triage.accepted], [true, planted.length + 2, []]);
+        assert.deepEqual([triage.collected, triage.findings.length, triage.accepted], [true, planted.length + 3, []]);
+        const discarded = triage.findings.find(entry => entry.signal === 'discarded_input')?.explanation;
+        assert.deepEqual(discarded?.versions, [{ version: '9.9.9', records: 60 }], 'The dropped name says which version sent it');
+        assert.deepEqual(discarded?.beside?.map(entry => [entry.name, entry.outcome, entry.records]), [['codex.startup_phase', 'unmapped', 5]], 'The dropped name says what arrives beside it');
         for (const plant of planted) {
           const finding = triage.findings.find(entry => entry.record_kind === plant.kind);
           assert.equal(finding?.explanation.recent_sources?.length, 1, `${plant.kind} names the source that holds it`);
@@ -349,7 +386,11 @@ export async function runScenario(id: Scenario, options: RunOptions = {}) {
       await check('notice-details', async () => {
         await notice.click();
         const rows = page!.getByRole('dialog', { name: 'Harness changes' }).getByTestId('harness-drift-finding');
-        await expect(rows).toHaveCount(planted.length + 2);
+        await expect(rows).toHaveCount(planted.length + 3);
+        const discarded = rows.filter({ hasText: droppedName });
+        await expect(discarded).toContainText('60 dropped, not mapped');
+        await expect(discarded).toContainText('OTEL log event, 92% of what it sent in 14 days');
+        await expect(discarded).toContainText('Codex 9.9.9');
         const missing = rows.filter({ hasText: 'Live sessions with no transcript' });
         await expect(missing).toContainText('2 of the last 8 have one');
         await expect(missing).toContainText('Claude Code');
