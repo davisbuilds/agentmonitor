@@ -529,8 +529,11 @@ credential fields.
   turned up that no slice of the drift spec owns.
   1. **Guardian threads.** Codex Desktop writes a three-line stub rollout
      for each guardian thread. On one host about three quarters of the Codex
-     rollouts hold no model output. Whether the guardian's own token use
-     reaches the store by any route was not checked.
+     rollouts hold no model output. The guardian's token use does reach the
+     store, over OpenTelemetry under the model `codex-auto-review`, and is
+     stored with no cost because that alias has no public rate (checked
+     2026-12-26; under 1% of one host's Codex tokens in three weeks). What a
+     stub holds was not read.
   2. **Short Claude Code sessions.** Fewer than half of the sessions that
      reported under five hook events have a transcript, and 4% of those with
      five or more have none. The first is expected of sessions that never ran

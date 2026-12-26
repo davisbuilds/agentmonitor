@@ -123,9 +123,11 @@ version and time it first appeared.
   are counted and fewer than half have a transcript, and `insufficient_data`
   below 5; a session whose transcript is on disk but matches the sync exclude
   patterns is left out, and when those transcripts cannot be listed no session
-  is judged. Codex is `not_judged`: it reports one-shot runs and
-  its own review conversations over OpenTelemetry and keeps no rollout for
-  them, so its counts are given and nothing is concluded from them.
+  is judged. Codex is `not_judged`: it reports every conversation over
+  OpenTelemetry, including the ones it keeps no rollout for (a run started
+  with `--ephemeral`, and its own background and approval-review threads),
+  and nothing it sends tells those apart, so its counts are given and
+  nothing is concluded from them.
   Antigravity reports no live sessions and has no entry. `arrivals` is read
   from live activity, so it is filled when `collected` is false.
 - `discards` says, for each harness and each channel input reaches the server
