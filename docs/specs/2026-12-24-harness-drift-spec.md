@@ -196,15 +196,19 @@ older records into a rollout written by a newer version.
 Two Codex presence yields, for token counts and for turn contexts, are
 counted out of the rollouts the model answered in and not out of every
 rollout. Codex also writes a rollout for conversations that run no turn of
-their own: a three-line stub for each guardian thread, and a review, whose
-turns run in a thread that keeps no rollout. Counted over every rollout the
+their own: a three-line stub for each guardian thread, and the parent of a
+review. A review's turns run in a child thread, which writes a rollout of
+its own that names its parent and holds the token counts; the parent's
+holds the items that enter and leave review mode, with the findings, and no
+token count. Counted over every rollout the
 two yields followed how Codex was used. On a second host, whose first tally
 this was, a version in which four rollouts in five were stubs read 20%
 against a 78% baseline and was flagged; on the first host the most recent
 pool had fallen to 74% through reviews alone. Counted over answered rollouts
 with reviews left out, both yields read 100% in every pool on both hosts. A
-review's token use is therefore still not read from its rollout; it reaches
-amon only over OTEL.
+review's token use is read from the child's rollout, which is imported as a
+subagent of the parent's session. When the run kept no session files (see
+the arrival signal below) it reaches amon only over OTEL.
 
 The same first tally reported one unknown Claude Code record kind that was
 not drift either: a workflow run's journal, which Claude Code keeps under the
@@ -224,10 +228,21 @@ fewer than half of those have a transcript. A transcript on disk that the
 sync exclude patterns hide is not judged.
 
 Codex is counted and not judged. It reports every conversation over OTEL,
-including one-shot runs and its own review conversations, and keeps no
-rollout for those: on the same store 44% of three weeks of Codex sessions
-have no transcript, none of them has a thread in Codex's own index, and
-every session that does have one is in the store. The same rule would have
+whether or not it keeps a rollout for it, and nothing it sends says which.
+It keeps none for a run started with `--ephemeral`, nor for the review or
+subagent threads such a run starts; for its own title, catch-up and
+memory-consolidation threads, which are always ephemeral; or for an approval
+reviewer whose parent is ephemeral or that runs beside another. An ordinary
+one-shot run keeps its rollout. On the same store 44% of three weeks of
+Codex sessions have no transcript, none of them has a thread in Codex's own
+index, and every session that does have one is in the store. Most of their
+tokens were reviews that agents ran with `--ephemeral`, each reported as two
+sessions, the parent and the review. Run twice on a throwaway repository on
+2026-12-26, the same review wrote two rollouts without the option and none
+with it, and reported two sessions over OTEL both times; the two rollouts
+were imported as a session and its subagent. An earlier version of this
+section said a review's turns and a one-shot run keep no rollout, which
+holds only for ephemeral runs. The same rule would have
 flagged Codex on most recent days. Judging Codex needs a reference for which
 sessions it persisted (see Open Questions). Antigravity reports no live
 sessions, so it has no arrival signal; the status line's quota reports name
@@ -777,7 +792,8 @@ unverified; the first step is to establish it.
   is settled, Antigravity yields have a rate and no comparison, so a loss
   there raises no finding.
 - **A reference for Codex arrival.** OTEL cannot tell a conversation Codex
-  persists from one it does not. Codex's own thread index names the ones it
+  persists from one it does not: an ephemeral run reports the same events as
+  a kept one. Codex's own thread index names the ones it
   kept, with their rollout paths, and matched the store exactly on one host,
   but it is another undocumented format to depend on. Whether to read it is
   open; until then a Codex rollout that moved raises no finding.

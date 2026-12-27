@@ -42,8 +42,8 @@ than half of the last ten finished sessions do, which is how a harness that
 moved or renamed its transcript files shows up. Sessions the sync exclude
 patterns hide are not counted, and without hooks installed there is nothing
 to compare. Codex is not covered: it reports conversations over OpenTelemetry
-that it keeps no rollout for, so a Codex session with no transcript is
-normal. The fourth is input a harness sends to the server that is dropped or
+that it keeps no rollout for (a run started with `--ephemeral`, and its own
+background threads), so a Codex session with no transcript is normal. The fourth is input a harness sends to the server that is dropped or
 misread on the way in: an OpenTelemetry event or metric name no parser maps,
 a token count of a type no parser knows (stored as input tokens), or a hook
 post the ingest contract refuses. The notice names it, says what became of it

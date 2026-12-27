@@ -788,9 +788,13 @@ transcript for them was imported, so their messages, tools and costs are
 missing from Sessions and Usage. The likely cause is a harness version that
 writes its transcripts somewhere else or under another name.
 `GET /api/v2/harness-drift` lists the counts under `arrivals`. Codex counts
-are listed there too but never raise the notice: Codex reports one-shot runs
-and its own review conversations over OpenTelemetry and keeps no rollout for
-them.
+are listed there too but never raise the notice: Codex reports every
+conversation over OpenTelemetry, including the ones it keeps no rollout for.
+Those are a run started with `--ephemeral`, with any review or subagent it
+starts, and Codex's own title, catch-up, memory and approval-review threads.
+Their tokens and cost are stored from telemetry; their messages are not. To
+keep a review's transcript, run `codex exec review` without `--ephemeral`:
+the review is then imported as a subagent of the session that started it.
 
 `amon drift report` lists the sessions. Find where the harness writes a current session's transcript and compare it
 with the directories the watcher reads (`amon doctor` lists them). When the

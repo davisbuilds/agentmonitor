@@ -39,9 +39,9 @@ const ARRIVAL_MIN_LIVE_EVENTS = 5;
 const ARRIVAL_QUIET_MS = 60 * 60_000;
 const ARRIVAL_WINDOW_MS = 14 * 24 * 60 * 60_000;
 
-// WHY: Codex reports every conversation over OTEL, including one-shot runs and its own review
-// conversations, and keeps no rollout for those. On one host that was 44% of recent sessions while
-// every session Codex kept a thread for had its rollout, so a missing transcript says nothing there.
+// WHY: Codex reports every conversation over OTEL, including ephemeral runs and its own background
+// threads, which keep no rollout, and says nothing to tell them apart. On one host that was 44% of
+// recent sessions while every session Codex kept a thread for had its rollout.
 const LIVE_SOURCES: ReadonlyArray<{ harness: HarnessId; source: LiveSource; judged: boolean }> = [
   { harness: 'claude', source: 'hook', judged: true },
   { harness: 'codex', source: 'otel', judged: false },

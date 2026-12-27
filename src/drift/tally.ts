@@ -304,7 +304,7 @@ function isCodexModelOutput(payload: unknown): boolean {
 }
 
 // WHY: Codex writes a rollout for conversations that run no turn of their own: a stub for each
-// guardian thread, and a review whose turns run in a thread that keeps no rollout. Their share
+// guardian thread, and a review's parent, whose turns are in a child thread's rollout. Their share
 // follows how Codex is used, so only a rollout the model answered in is expected to hold a turn's records.
 function noteCodexAnswered(tally: SourceTally, type: string, payload: unknown): void {
   const payloadType = field(payload, 'type');
