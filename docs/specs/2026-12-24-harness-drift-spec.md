@@ -708,9 +708,21 @@ that evidence, with every disposition made in the repository.
   growth baseline, and a version's first-seen time can predate that date
   when Codex copies older records into a newer rollout. A harness with no
   entry has had none read, and all its versions are listed. For Codex the
-  source diff between those versions (D8) says more than its notes. Most
-  format changes are expected to go unmentioned, and how many do has not
-  been measured. Antigravity names no version, so it has no range.
+  source diff between those versions (D8) says more than its notes.
+  Antigravity names no version, so it has no range.
+- **What the first read found (2026-12-28).** It covered Claude Code 2.1.329
+  to 2.1.358 and Codex 0.173.0 to 0.180.0; earlier notes were not read. One
+  reader took the notes without seeing any transcript, and what it reported
+  was compared with the record kinds and keys that first appeared in one
+  host's transcripts over the same month. Claude Code's notes named none of
+  the 75 that did. They are not a source for format changes. They did show
+  what the data checks cannot: automatic compaction moved to a point well
+  below the window occupancy is measured against, `/stats` stopped counting
+  a response more than once, and connector downloads are now saved beside the
+  transcripts. About 2% of some 2,700 entries bore on AgentMonitor at all.
+  Codex's notes pointed at areas and rarely said what changed on disk; its
+  source diff did, and found a usage record neither host's rollouts hold
+  yet.
 - D6 adds no finding to the header notice and no dismissal to the app.
 
 Verified when, on a fixture store: an unknown kind's explanation names its
@@ -750,8 +762,20 @@ in one run; compaction, resume, forks and Fast mode are not among them.
 
 Where a harness's format is readable ahead of time, diff it: Codex's rollout
 types between release tags, and Antigravity's protobuf descriptors against
-`src/import/antigravity/fieldmap.ts` on each `agy` upgrade. Feasibility is
-unverified; the first step is to establish it.
+`src/import/antigravity/fieldmap.ts` on each `agy` upgrade.
+
+For Codex this is feasible and was done once by hand, from 0.172.0 to 0.180.0
+(2026-12-28). The files that define what amon reads change by about 90 lines
+a stable release: `protocol/src/protocol.rs` and `account.rs`,
+`history/src/lib.rs` and `rollout_payload.rs`, `rollout/src/policy.rs`
+(which records are persisted), `otel/src/events/session_telemetry.rs`,
+`otel/src/subagent.rs` and `app-server-protocol/src/protocol/v2/account.rs`,
+all under `codex-rs/`. Two additions are needed beside them:
+`features/src/lib.rs`, which tells a change that is on by default from one
+that is not, and a search of the whole tree for new `event.name` strings,
+because some events are declared elsewhere. The skill catalog is a separate
+group of files under `ext/skills/src/`. For Antigravity feasibility is still
+unverified.
 
 ## Scope
 
@@ -804,7 +828,9 @@ unverified; the first step is to establish it.
   a weekly task consumes it, and where that task lives, is the maintainer's
   decision. Each host has its own store and transcripts, so the task runs on
   each. The task is also where the release notes for the newly seen versions
-  are read.
+  are read. The first read (see D6) says what to expect of it: changes in
+  what a value means and in where files are written, and for Codex the source
+  diff in place of the notes.
 - **Canary trigger and quota (D7).** Each run spends provider quota. Whether
   it runs when a version is first seen or only on request is the maintainer's
   decision.

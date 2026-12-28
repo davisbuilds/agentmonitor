@@ -54,6 +54,7 @@ export const CLAUDE_RECORD_TYPES: RecordTypeCatalog = {
     'data-flow-incomplete': 'harness data-flow bookkeeping',
   },
   reviewed: '2026-12-24',
+  reviewedKinds: { 'agent-name': '2026-12-28', 'api-request-route': '2026-12-28' },
 };
 
 /**

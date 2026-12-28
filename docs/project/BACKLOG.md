@@ -304,6 +304,10 @@ credential fields.
   - Claude `call-started`: when a tool call began, written before its result
     exists. Tool timing starts from the assistant line, and a call with no
     result has no record of having started.
+  - Claude `system/subagent_file_changes` and the `bashEditDiff` key on tool
+    results (2.1.358): the files a shell command or a subagent changed, with
+    lines added and removed. File changes are read from edit and write calls
+    only, so a file changed through the shell is not counted.
 - **Why or evidence**: structure only, from one host's transcripts; no
   consumer was built or measured. `call-started` first appeared in
   mid-December 2026 and `session-owner` in early November.
@@ -494,6 +498,34 @@ credential fields.
   its own; a finding is closed by a commit (a catalog entry, a parser fix, or
   an accepted fall). Each host has its own store, so the task runs on every
   host. Until it is decided the header notice is the only prompt.
+
+#### Codex changes seen in its source and not yet in any rollout
+- **What**: three changes found by reading Codex's source from 0.172.0 to
+  0.180.0, ahead of the data.
+  1. **A reviewer's usage in the parent's rollout (0.175.0).** Codex persists
+     `event_msg/raw_response_completed` when it carries a `guardian` value:
+     the tokens an approval review used, kept apart from the thread's own
+     totals. Nothing reads it. For a review that keeps no rollout it is the
+     only record of that usage outside OpenTelemetry. The kind is left out of
+     the catalog on purpose, so the notice reports it when it first arrives.
+  2. **A grouped skill catalog (0.178.0).** A second layout, with the heading
+     `### Available plugins and skills` and bracketed paths, which
+     `src/skills/codex-catalog.ts` does not accept. It is off by default and
+     a model's catalog entry can turn it on. Until it is read, those
+     catalogs report as an unsupported format, not as wrong data.
+  3. **Each usage record names its model (0.174.0).** The import prices a
+     request with the turn's model and drops the record's own. They agreed on
+     every record one host holds, so nothing is wrong today. They could
+     differ if Codex switches models inside a turn, which is off by default.
+- **Why or evidence**: read from the source at the release tags. On
+  2026-12-28 neither of two hosts' rollouts held a record of the first two.
+- **Next**: for 1, import the usage under the reviewer's model. A reviewer
+  that keeps its own rollout writes the same request there under the same
+  `response_id`, and an import's event id includes the session, so match on
+  the response id or both are counted. For 3, take the record's model and
+  fall back to the turn's.
+- **Revisit when**: the header notice names the kind in 1, or a skill catalog
+  reports an unsupported format.
 
 #### What the dropped-input counts left open
 - **What**: four things the drift spec's D4 slice counts or found and does
@@ -1219,6 +1251,27 @@ Follow-ups deferred from skill trigger health's first phase.
   carry the skill listing and instruction loads; size them once they are
   projected. For Antigravity memory, revisit if `CortexTrajectoryMetadata.memory_snapshot`
   or memory steps begin appearing in local databases.
+
+#### Claude Code compacts well below the window occupancy is measured against
+- **What**: decide whether context occupancy for Claude Code should be
+  measured against the point where it compacts, not the model's full window.
+- **Why or evidence**: Claude Code 2.1.334's release notes move automatic
+  compaction to near 400K tokens on most models with a 1M window. On one
+  host's transcripts, under 1% of the compactions before 2.1.334 were
+  automatic. Since 2.1.345, 94% are, and 93% of those began between 300K and
+  400K tokens. Occupancy divides by the 1M window, so a session about to
+  compact reads 30 to 40%. The number is right and its meaning changed.
+  Session depth reads a compaction as a session that outgrew its context, so
+  its counts rise for the same reason. No drift check sees this: the record
+  kept its shape.
+- **Next**: read `context_window` from the Claude Code status line payload,
+  which the server already receives and takes only quota from. Since 2.1.336
+  its `used_percentage` counts against the compaction window, and
+  `total_input_tokens / context_window_size` against the full one, so the two
+  give the compaction point even when `/autocompact` moved it. Then either
+  draw that point on the meter or divide by it. Without the status line
+  bridge there is no source for it.
+- **Decision needed**: which of the two the meter should show.
 
 #### Context composition at the peak request
 - **What**: Estimate what filled the context at a session's largest request
