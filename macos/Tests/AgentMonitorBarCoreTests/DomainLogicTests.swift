@@ -1,0 +1,220 @@
+import AgentMonitorBarCore
+import Foundation
+import Testing
+
+@Suite("Domain Logic Parity")
+struct DomainLogicTests {
+    @Test("TimestampParser handles SQLite UTC, offset-free ISO, fractional ISO, and explicit offsets")
+    func parsesAllServerTimestampFormats() throws {
+        let expected = try #require(ISO8601DateFormatter().date(from: "2026-12-28T16:10:00Z"))
+
+        #expect(TimestampParser.parse("2026-12-28 16:10:00") == expected)
+        #expect(TimestampParser.parse("2026-12-28T16:10:00") == expected)
+        #expect(TimestampParser.parse("2026-12-28T16:10:00Z") == expected)
+        #expect(TimestampParser.parse("2026-12-28T11:10:00-05:00") == expected)
+
+        let fractional = try #require(TimestampParser.parse("2026-12-28T16:10:00.500Z"))
+        #expect(abs(fractional.timeIntervalSince(expected) - 0.5) < 0.001)
+        #expect(TimestampParser.parse("not-a-date") == nil)
+    }
+
+    @Test("UsageWindowRange matches frontend inclusive local-day windows for Today, 7d, and 30d")
+    func computesUsageWindowRanges() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 2, hour: 16, minute: 18)))
+
+        let ranges = UsageWindowRange.allRanges(now: now, calendar: calendar)
+
+        #expect(ranges[.today] == DateRange(from: "2026-03-02", to: "2026-03-02"))
+        #expect(ranges[.sevenDays] == DateRange(from: "2026-02-24", to: "2026-03-02"))
+        #expect(ranges[.thirtyDays] == DateRange(from: "2026-02-01", to: "2026-03-02"))
+    }
+
+    @Test("QuotaPresentation mirrors quota-pill.ts buckets, worst-window tone, staleness, and refresh failures")
+    func evaluatesQuotaPresentation() {
+        let claude = ProviderQuotaSnapshot(
+            provider: .claude,
+            agentType: "claude_code",
+            status: .available,
+            source: "claude-statusline",
+            updatedAt: "2026-12-28T16:20:00Z",
+            errorMessage: "keychain token expired",
+            primary: QuotaWindow(usedPercent: 40, remainingPercent: 60, resetsAt: "2026-12-28T19:00:00Z", windowMinutes: 300),
+            secondary: QuotaWindow(usedPercent: 65, remainingPercent: 35, resetsAt: "2027-01-02T00:00:00Z", windowMinutes: 10080),
+            stale: false,
+            windowsObservedAt: "2026-12-28T16:15:00Z"
+        )
+        let agy = ProviderQuotaSnapshot(
+            provider: .antigravity,
+            agentType: "antigravity",
+            status: .error,
+            source: "antigravity-cli-usage",
+            updatedAt: "2026-12-28T16:19:00Z",
+            errorMessage: "timeout",
+            buckets: [
+                QuotaBucket(id: "gemini-5h", label: "Gemini 5h", usedPercent: 20, remainingPercent: 80, windowMinutes: 300, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
+                QuotaBucket(id: "3p-weekly", label: "Claude / GPT 1w", usedPercent: 88, remainingPercent: 12, windowMinutes: 10080, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
+                QuotaBucket(id: "disabled-pool", label: "Disabled", usedPercent: 100, remainingPercent: 0, windowMinutes: 300, disabled: true, observedAt: "2026-12-28T16:00:00Z"),
+            ],
+            stale: true,
+            windowsObservedAt: "2026-12-28T16:00:00Z"
+        )
+        let unconfigured = ProviderQuotaSnapshot(
+            provider: .codex,
+            agentType: "codex",
+            status: .unavailable
+        )
+
+        #expect(QuotaPresentation.showsWindows(for: claude) == true)
+        #expect(QuotaPresentation.showsWindows(for: agy) == true)
+        #expect(QuotaPresentation.showsWindows(for: unconfigured) == false)
+
+        let failure = QuotaPresentation.refreshFailure(for: claude)
+        #expect(failure == QuotaRefreshFailure(message: "keychain token expired", triedAt: "2026-12-28T16:20:00Z"))
+        #expect(QuotaPresentation.updatedLine(for: claude) == QuotaUpdatedLine(label: "updated", at: "2026-12-28T16:15:00Z"))
+        #expect(QuotaPresentation.updatedLine(for: agy) == QuotaUpdatedLine(label: "last tried", at: "2026-12-28T16:19:00Z"))
+
+        let entries = QuotaPresentation.summaryEntries(for: [claude, agy, unconfigured])
+        #expect(entries.count == 2)
+        #expect(entries[0] == QuotaSummaryEntry(provider: .claude, label: "Claude", remainingPercent: 35, tone: .warn, stale: false))
+        #expect(entries[1] == QuotaSummaryEntry(provider: .antigravity, label: "Antigravity", remainingPercent: 12, tone: .danger, stale: true))
+    }
+
+    @Test("QuotaPresentation formats window labels and reset countdowns")
+    func formatsQuotaWindowsAndResets() throws {
+        let now = try #require(TimestampParser.parse("2026-12-28T16:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "0", windowMinutes: 300)) == "5h")
+        #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "1", windowMinutes: 10080)) == "1w")
+        #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "gemini-5h", label: "Gemini 5h", windowMinutes: 300)) == "Gemini 5h")
+
+        #expect(QuotaPresentation.resetLabel(for: nil, now: now, calendar: calendar) == "reset unavailable")
+        #expect(QuotaPresentation.resetLabel(for: "2026-12-28T15:59:00Z", now: now, calendar: calendar) == "reset passed")
+        #expect(QuotaPresentation.resetLabel(for: "2026-12-28T16:25:00Z", now: now, calendar: calendar) == "resets in 25m")
+    }
+
+    @Test("SessionPresentation sorts active before idle, folds subagents under present parent, and keeps orphans")
+    func presentsAndFoldsSessions() {
+        let idleOlder = MonitorSession(
+            id: "idle-1",
+            agentId: "codex-1",
+            agentType: "codex",
+            project: "agentmonitor",
+            status: .idle,
+            startedAt: "2026-12-28T14:00:00Z",
+            lastEventAt: "2026-12-28T16:15:00Z",
+            firstMessage: "  Refactor parser\nsecond line  "
+        )
+        let activeParent = MonitorSession(
+            id: "parent-1",
+            agentId: "claude-1",
+            agentType: "claude_code",
+            project: "agentmonitor",
+            branch: "main",
+            status: .active,
+            startedAt: "2026-12-28T15:00:00Z",
+            lastEventAt: "2026-12-28T16:10:00Z",
+            tokensIn: 1000,
+            tokensOut: 500,
+            totalCostUsd: 1.25,
+            title: "Build menu bar",
+            contextPct: 42.0
+        )
+        let child = MonitorSession(
+            id: "child-1",
+            agentId: "claude-sub",
+            agentType: "claude_code",
+            status: .active,
+            startedAt: "2026-12-28T15:10:00Z",
+            lastEventAt: "2026-12-28T16:12:00Z",
+            tokensIn: 400,
+            tokensOut: 200,
+            totalCostUsd: 0.50,
+            parentSessionId: "parent-1"
+        )
+        let orphanChild = MonitorSession(
+            id: "orphan-1",
+            agentId: "agy-1",
+            agentType: "antigravity",
+            status: .active,
+            startedAt: "2026-12-28T15:20:00Z",
+            lastEventAt: "2026-12-28T16:18:00Z",
+            parentSessionId: "missing-parent"
+        )
+
+        let rows = SessionPresentation.buildRows(from: [idleOlder, activeParent, child, orphanChild])
+
+        #expect(rows.map(\.id) == ["orphan-1", "parent-1", "idle-1"])
+        #expect(rows[0].agentLabel == "Antigravity")
+        #expect(rows[0].title == "Untitled Antigravity session")
+        #expect(rows[1].subagentCount == 1)
+        #expect(rows[1].title == "Build menu bar")
+        #expect(rows[1].totalCostUsd == 1.75)
+        #expect(rows[1].tokensIn == 1400)
+        #expect(rows[1].tokensOut == 700)
+        #expect(rows[2].title == "Refactor parser")
+    }
+
+    @Test("MenuBarAttention escalates offline and danger quota over notices and active sessions")
+    func evaluatesMenuBarAttention() {
+        let healthyQuota = ProviderQuotaSnapshot(
+            provider: .claude,
+            agentType: "claude_code",
+            status: .available,
+            primary: QuotaWindow(usedPercent: 30, remainingPercent: 70, windowMinutes: 300)
+        )
+        let tightQuota = ProviderQuotaSnapshot(
+            provider: .codex,
+            agentType: "codex",
+            status: .available,
+            primary: QuotaWindow(usedPercent: 90, remainingPercent: 10, windowMinutes: 300)
+        )
+        let notices = MenuBarAttention.notices(
+            build: ServerBuildStatus(tracked: true, stale: true),
+            unpricedModels: [UnpricedModelUsage(model: "new-model", usageEvents: 2, lastSeen: "2026-12-28T16:00:00Z")],
+            harnessDrift: HarnessDriftSummary(collected: true, total: 2, findings: [])
+        )
+
+        #expect(notices.map(\.kind) == [.staleBuild, .unpricedModels, .harnessDrift])
+        #expect(MenuBarAttention.evaluate(connectionState: .disconnected, quotas: [healthyQuota], notices: [], activeSessionCount: 0) == .danger)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [tightQuota], notices: [], activeSessionCount: 0) == .danger)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: notices, activeSessionCount: 0) == .warn)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: [], activeSessionCount: 2, showActiveIndicator: true) == .active)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: [], activeSessionCount: 2, showActiveIndicator: false) == .none)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: [], activeSessionCount: 0) == .none)
+    }
+
+    @Test("Formatters and DeepLinks match Instrument Console formatting and /app/ routes")
+    func formatsValuesAndBuildsDeepLinks() throws {
+        #expect(Formatters.cost(nil) == "$0.00")
+        #expect(Formatters.cost(0) == "$0.00")
+        #expect(Formatters.cost(0.004) == "<$0.01")
+        #expect(Formatters.cost(12.34) == "$12.34")
+        #expect(Formatters.cost(12.346) == "$12.35")
+
+        #expect(Formatters.compactTokens(950) == "950")
+        #expect(Formatters.compactTokens(12_400) == "12.4K")
+        #expect(Formatters.compactTokens(999_960) == "1.0M")
+        #expect(Formatters.compactTokens(1_500_000_000) == "1.5B")
+
+        #expect(Formatters.agentName("claude_code") == "Claude Code")
+        #expect(Formatters.agentName("claude") == "Claude Code")
+        #expect(Formatters.agentName("codex") == "Codex")
+        #expect(Formatters.agentName("antigravity") == "Antigravity")
+        #expect(Formatters.agentName("custom-agent") == "custom-agent")
+
+        let now = try #require(TimestampParser.parse("2026-12-28T16:10:00Z"))
+        #expect(Formatters.relativeAge(from: "2026-12-28T16:09:45Z", now: now) == "15s ago")
+        #expect(Formatters.relativeAge(from: "2026-12-28T16:03:00Z", now: now) == "7m ago")
+        #expect(Formatters.relativeAge(from: "2026-12-28T13:10:00Z", now: now) == "3h ago")
+        #expect(Formatters.relativeAge(from: "2026-12-26T16:10:00Z", now: now) == "2d ago")
+
+        let base = URL(string: "http://127.0.0.1:3141")!
+        #expect(DeepLinks.consoleURL(baseURL: base).absoluteString == "http://127.0.0.1:3141/app/")
+        #expect(DeepLinks.sessionURL(baseURL: base, sessionId: "abc/123").absoluteString == "http://127.0.0.1:3141/app/#monitor?session=abc%2F123")
+        #expect(DeepLinks.usageURL(baseURL: base).absoluteString == "http://127.0.0.1:3141/app/#analytics?view=usage")
+    }
+}
