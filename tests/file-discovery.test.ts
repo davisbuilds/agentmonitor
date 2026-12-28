@@ -31,6 +31,30 @@ test('discoverClaudeTranscriptFiles respects exclude patterns for path segments 
   }
 });
 
+test('a file a connector downloaded beside the transcripts is not one', () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-discovery-'));
+
+  try {
+    const kept = [
+      path.join(rootDir, 'project-a', 'session-a.jsonl'),
+      path.join(rootDir, 'project-connector-downloads', 'session-b.jsonl'),
+    ];
+    const downloads = [
+      path.join(rootDir, 'connector-downloads', 'export.jsonl'),
+      path.join(rootDir, 'project-a', 'connector-downloads', 'export.jsonl'),
+      path.join(rootDir, 'project-a', 'session-a', 'connector-downloads', 'nested', 'export.jsonl'),
+    ];
+    for (const file of [...kept, ...downloads]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{"type":"user"}\n');
+    }
+
+    assert.deepEqual(discoverClaudeTranscriptFiles(rootDir), kept);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
 test('a workflow run journal is not a transcript; the subagent transcripts beside it and other journals are', () => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-discovery-'));
 

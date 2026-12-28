@@ -277,7 +277,8 @@ product never substitutes a misleading `0%` for missing evidence.
   name its harness gave it (Claude Code's own title, or a subagent's task), else
   by its first prompt, skipping the context harnesses
   inject ahead of it (Codex AGENTS.md and environment blocks, Claude Code command
-  wrappers, Antigravity XML harness tags), else "Untitled <agent> session". Every page uses the same title.
+  wrappers, Antigravity XML harness tags) and text the user pasted beside their
+  own words, else "Untitled <agent> session". Every page uses the same title.
 - Session lists nest a subagent under its parent whenever the parent is stored,
   and hide internal jobs: the Codex app's own background threads and its
   approval reviews.
@@ -597,9 +598,9 @@ Monitor's today and 30-day figures.
 - Claude Code token and cost figures are **per API response**: each assistant
   turn is billed once, with the usage its last transcript line records. That is
   what Anthropic bills and what Claude Code's live counters (statusline,
-  `/cost`) add up. Claude Code's `/stats` sums every transcript line instead,
-  and a turn is written as one line per content block, so `/stats` reads about
-  twice as high. `amon costs check-claude-sessions` compares imported cost with
+  `/cost`) add up. Before 2.1.354, Claude Code's `/stats` summed every
+  transcript line instead, and a turn is written as one line per content
+  block, so its totals read two to three times too high. `amon costs check-claude-sessions` compares imported cost with
   Claude Code's own running cost for each session the statusline bridge has
   reported; expect a ratio a little under 1, because the harness also pays for
   requests that never reach a transcript, such as compaction. Its `coverage`

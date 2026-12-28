@@ -42,14 +42,16 @@ function discoverFilesRecursive(
 }
 
 const WORKFLOW_JOURNAL = /[\\/]subagents[\\/]workflows[\\/](?:.*[\\/])?journal\.jsonl$/;
+const CONNECTOR_DOWNLOAD = /[\\/]connector-downloads[\\/]/;
 
 /**
  * Whether a file under Claude Code's projects directory is a conversation
  * transcript. A workflow run's journal sits beside its subagents' transcripts
- * and records the run, not a conversation.
+ * and records the run, not a conversation. A file a connector offered is saved
+ * there too, and can hold anything.
  */
 export function isClaudeTranscriptFile(filePath: string): boolean {
-  return filePath.endsWith('.jsonl') && !WORKFLOW_JOURNAL.test(filePath);
+  return filePath.endsWith('.jsonl') && !WORKFLOW_JOURNAL.test(filePath) && !CONNECTOR_DOWNLOAD.test(filePath);
 }
 
 /** Every transcript under Claude Code's projects directory. */

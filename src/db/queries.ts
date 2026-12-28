@@ -1493,7 +1493,7 @@ export interface ClaudeSessionCostCheck extends ClaudeSessionAccounting {
  * session and window. Both count once per API response, so they should agree
  * closely; amon runs slightly low because the harness also pays for calls that
  * never reach a transcript, such as compaction; the split is unmeasured. A ratio near 2 would mean
- * imports are counting every content-block line, as Claude Code's `/stats` does.
+ * imports are counting every content-block line, as Claude Code's `/stats` did before 2.1.354.
  */
 interface ClaudeModelCostRow {
   model: string | null;

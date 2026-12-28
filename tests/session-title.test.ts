@@ -51,6 +51,15 @@ describe('isInjectedContextText', () => {
 });
 
 describe('promptTitleFromTexts', () => {
+  test('a paste is titled by the words around it, and by its own text when it is the whole prompt', () => {
+    const paste = '<pasted_content id="a1">\nTraceback: boom\n</pasted_content id="a1">';
+    assert.equal(promptTitleFromTexts([`${paste}\n\nWhy does this fail?`]), 'Why does this fail?');
+    assert.equal(promptTitleFromTexts([`Fix this: ${paste} and ${paste.replaceAll('a1', 'b2')} today`]), 'Fix this: and today');
+    assert.equal(promptTitleFromTexts([paste]), 'Traceback: boom');
+    assert.equal(promptTitleFromTexts(['<pasted_content>one</pasted_content>']), 'one');
+    assert.equal(promptTitleFromTexts(['Explain the <pasted_content> tag']), 'Explain the <pasted_content> tag');
+  });
+
   test('skips injected blocks and returns the first prompt', () => {
     assert.equal(
       promptTitleFromTexts([AGENTS_MD, ENVIRONMENT, 'Review the open PR']),
