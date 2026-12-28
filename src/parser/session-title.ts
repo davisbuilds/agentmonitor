@@ -11,6 +11,8 @@ const HARNESS_TAGS = new Set([
 ]);
 const OPENING_TAG_RE = /^<([A-Za-z][\w-]*)(?:\s[^>]*)?>/;
 const IMAGE_TAG_RE = /^<\/?image\b[^>]*>$/;
+const PASTE_OPEN_RE = /<pasted_content(?:\s[^<>]*)?>/;
+const PASTE_CLOSE_RE = /<\/pasted_content(?:\s[^<>]*)?>/;
 
 /**
  * True when the text is nothing but complete harness elements, such as
@@ -43,11 +45,31 @@ function cleanTitleText(text: string): string {
   return text.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
 }
 
-/** The first text block that is the user's own words, cleaned for display. */
+/** Claude Code wraps what a user pastes in `<pasted_content>`, inside the prompt's own text. */
+function separatePastes(text: string): { typed: string; pasted: string } {
+  let typed = '';
+  let pasted = '';
+  let rest = text;
+  for (;;) {
+    const open = PASTE_OPEN_RE.exec(rest);
+    const inner = open ? rest.slice(open.index + open[0].length) : '';
+    const close = PASTE_CLOSE_RE.exec(inner);
+    if (!open || !close) return { typed: typed + rest, pasted };
+    typed += `${rest.slice(0, open.index)} `;
+    pasted += `${inner.slice(0, close.index)} `;
+    rest = inner.slice(close.index + close[0].length);
+  }
+}
+
+/**
+ * The first text block that is the user's own words, cleaned for display. A
+ * paste gives the title only when the prompt is nothing else.
+ */
 export function promptTitleFromTexts(texts: readonly string[]): string | null {
   for (const text of texts) {
     if (isInjectedContextText(text)) continue;
-    const cleaned = cleanTitleText(text);
+    const { typed, pasted } = separatePastes(text);
+    const cleaned = cleanTitleText(typed) || cleanTitleText(pasted);
     if (cleaned) return cleaned.slice(0, TITLE_MAX_CHARS);
   }
   return null;
