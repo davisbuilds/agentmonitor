@@ -112,6 +112,8 @@ private struct SessionRowButton: View {
                 }
 
                 HStack(spacing: 6) {
+                    HarnessIconView(agentType: row.agentType, size: 12)
+
                     Text(row.agentLabel)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(InstrumentConsoleTheme.agentColor(row.agentType))

@@ -7,6 +7,7 @@ struct PopoverView: View {
 
     @Environment(\.openURL) private var openURL
     @State private var showSettings = false
+    @State private var contentHeight: CGFloat = 440
 
     private var store: MonitorStore { controller.store }
 
@@ -21,36 +22,56 @@ struct PopoverView: View {
                 Divider()
                     .overlay(InstrumentConsoleTheme.line)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if !store.notices.isEmpty || store.lastError != nil {
-                            noticesView
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            if !store.notices.isEmpty || store.lastError != nil {
+                                noticesView
+                            }
+
+                            QuotasSectionView(quotas: store.quotas, now: now)
+
+                            SessionsSectionView(
+                                rows: store.displaySessions,
+                                activeCount: store.activeSessionCount,
+                                maxVisible: controller.settings.maxVisibleSessions,
+                                baseURL: controller.settings.serverURL,
+                                now: now,
+                                openURL: openURL
+                            )
+
+                            UsageSectionView(
+                                usage: store.usage,
+                                baseURL: controller.settings.serverURL,
+                                openURL: openURL
+                            )
+
+                            if showSettings {
+                                SettingsPanelView(controller: controller)
+                                    .id("settings")
+                            }
                         }
-
-                        QuotasSectionView(quotas: store.quotas, now: now)
-
-                        SessionsSectionView(
-                            rows: store.displaySessions,
-                            activeCount: store.activeSessionCount,
-                            maxVisible: controller.settings.maxVisibleSessions,
-                            baseURL: controller.settings.serverURL,
-                            now: now,
-                            openURL: openURL
-                        )
-
-                        UsageSectionView(
-                            usage: store.usage,
-                            baseURL: controller.settings.serverURL,
-                            openURL: openURL
-                        )
-
-                        if showSettings {
-                            SettingsPanelView(controller: controller)
+                        .padding(14)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height
+                        } action: { newHeight in
+                            if newHeight > 0 {
+                                contentHeight = newHeight
+                            }
                         }
                     }
-                    .padding(14)
+                    // WHY: MenuBarExtra(.window) sizes itself to ideal height, and ScrollView's ideal height is 0 without an explicit height.
+                    .frame(height: min(max(contentHeight, 160), 540))
+                    .onChange(of: showSettings) { _, isShowing in
+                        guard isShowing else { return }
+                        Task { @MainActor in
+                            await Task.yield()
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                scrollProxy.scrollTo("settings", anchor: .bottom)
+                            }
+                        }
+                    }
                 }
-                .frame(maxHeight: 520)
 
                 Divider()
                     .overlay(InstrumentConsoleTheme.line)

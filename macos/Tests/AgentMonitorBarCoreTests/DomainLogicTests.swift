@@ -53,8 +53,10 @@ struct DomainLogicTests {
             updatedAt: "2026-12-28T16:19:00Z",
             errorMessage: "timeout",
             buckets: [
-                QuotaBucket(id: "gemini-5h", label: "Gemini 5h", usedPercent: 20, remainingPercent: 80, windowMinutes: 300, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
-                QuotaBucket(id: "3p-weekly", label: "Claude / GPT 1w", usedPercent: 88, remainingPercent: 12, windowMinutes: 10080, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
+                QuotaBucket(id: "gemini-5h", label: "Gemini Models · Five Hour Limit Remaining", usedPercent: 20, remainingPercent: 80, windowMinutes: 300, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
+                QuotaBucket(id: "gemini-weekly", label: "Gemini Models · Weekly Limit Remaining", usedPercent: 88, remainingPercent: 12, windowMinutes: 10080, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
+                QuotaBucket(id: "3p-5h", label: "Claude and GPT models · Five Hour Limit Remaining", usedPercent: 99, remainingPercent: 1, windowMinutes: 300, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
+                QuotaBucket(id: "3p-weekly", label: "Claude and GPT models · Weekly Limit Remaining", usedPercent: 95, remainingPercent: 5, windowMinutes: 10080, disabled: false, observedAt: "2026-12-28T16:00:00Z"),
                 QuotaBucket(id: "disabled-pool", label: "Disabled", usedPercent: 100, remainingPercent: 0, windowMinutes: 300, disabled: true, observedAt: "2026-12-28T16:00:00Z"),
             ],
             stale: true,
@@ -69,6 +71,7 @@ struct DomainLogicTests {
         #expect(QuotaPresentation.showsWindows(for: claude) == true)
         #expect(QuotaPresentation.showsWindows(for: agy) == true)
         #expect(QuotaPresentation.showsWindows(for: unconfigured) == false)
+        #expect(QuotaPresentation.visibleBuckets(for: agy).map(\.id) == ["gemini-5h", "gemini-weekly"])
 
         let failure = QuotaPresentation.refreshFailure(for: claude)
         #expect(failure == QuotaRefreshFailure(message: "keychain token expired", triedAt: "2026-12-28T16:20:00Z"))
@@ -90,6 +93,8 @@ struct DomainLogicTests {
         #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "0", windowMinutes: 300)) == "5h")
         #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "1", windowMinutes: 10080)) == "1w")
         #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "gemini-5h", label: "Gemini 5h", windowMinutes: 300)) == "Gemini 5h")
+        #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "gemini-5h", label: "Gemini Models · Five Hour Limit Remaining", windowMinutes: 300)) == "Gemini · 5h")
+        #expect(QuotaPresentation.windowLabel(for: QuotaBucket(id: "gemini-weekly", label: "Gemini Models · Weekly Limit Remaining", windowMinutes: 10080)) == "Gemini · 1w")
 
         #expect(QuotaPresentation.resetLabel(for: nil, now: now, calendar: calendar) == "reset unavailable")
         #expect(QuotaPresentation.resetLabel(for: "2026-12-28T15:59:00Z", now: now, calendar: calendar) == "reset passed")

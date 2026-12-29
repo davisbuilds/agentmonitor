@@ -46,15 +46,13 @@ private struct ProviderQuotaRowView: View {
     let now: Date
 
     private var activeBuckets: [QuotaBucket] {
-        QuotaPresentation.buckets(for: snapshot).filter { !$0.disabled }
+        QuotaPresentation.visibleBuckets(for: snapshot)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(InstrumentConsoleTheme.providerColor(snapshot.provider))
-                    .frame(width: 7, height: 7)
+            HStack(spacing: 7) {
+                HarnessIconView(provider: snapshot.provider, size: 14)
 
                 Text(QuotaPresentation.providerLabel(snapshot.provider))
                     .font(.system(size: 13, weight: .medium))
