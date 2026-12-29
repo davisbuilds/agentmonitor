@@ -72,6 +72,7 @@ export function describeCoverage(capabilities: SessionCapabilities | null): Sess
 const SOURCE_LABELS: Record<string, string> = {
   'claude-jsonl': 'Claude Code transcript',
   'claude-hook': 'Claude Code hooks',
+  'claude-statusline': 'Claude Code statusline',
   'codex-jsonl': 'Codex rollout file',
   'codex-otel': 'Codex telemetry',
   'codex-import': 'Codex history import',

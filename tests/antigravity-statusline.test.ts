@@ -579,4 +579,74 @@ describe('Antigravity statusline bridge', () => {
       { history: 'full', search: 'full', tool_analytics: 'full', live_items: 'full' },
     );
   });
+
+  test('derives auto-compaction ceiling from used_percentage, preserves it across SQLite syncs and overshoots, and updates on ceiling changes', async () => {
+    const sessionId = 'agr-compaction-ceiling-1';
+    const postRes = await postStatusline({
+      conversation_id: sessionId,
+      conversation_title: 'Compaction Ceiling Test',
+      model: { id: 'gemini-4-neon', display_name: 'Gemini Neon (High)' },
+      workspace: { project_dir: '/Users/example/Dev/agentmonitor' },
+      context_window: {
+        total_input_tokens: 535_804,
+        context_window_size: 1_048_576,
+        used_percentage: (535_804 / 515_000) * 100,
+      },
+    });
+    assert.equal(postRes.status, 202);
+
+    const live = getLiveSession(sessionId);
+    assert.ok(live);
+    assert.equal(live.context_used_tokens, 535_804);
+    assert.equal(live.context_window_tokens, 515_000);
+    assert.equal(live.context_pct, 100);
+
+    const convDir = path.join(tempDir, 'agr-compaction', 'conversations');
+    fs.mkdirSync(convDir, { recursive: true });
+    const dbPath = path.join(convDir, `${sessionId}.db`);
+    const agrDb = new Database(dbPath);
+    agrDb.exec('CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);');
+    agrDb.exec('CREATE TABLE gen_metadata(idx INTEGER, data BLOB);');
+    agrDb.prepare('INSERT INTO steps(idx, step_type, status, step_payload, metadata) VALUES (?, ?, ?, ?, ?)')
+      .run(0, 14, 3, stepBlob(14, 19), metaBlob(1782000000));
+    agrDb.prepare('INSERT INTO gen_metadata(idx, data) VALUES (?, ?)')
+      .run(0, genBlob('gemini-4-neon', 535_804));
+    agrDb.close();
+
+    const syncOutcome = syncAntigravitySessionFileDetailed(getDb(), dbPath);
+    assert.equal(syncOutcome.result, 'parsed');
+
+    const afterSync = getLiveSession(sessionId);
+    assert.ok(afterSync);
+    assert.equal(afterSync.context_used_tokens, 535_804);
+    assert.equal(afterSync.context_window_tokens, 515_000);
+    assert.equal(afterSync.context_pct, 100);
+
+    const indeterminateRes = await postStatusline({
+      conversation_id: sessionId,
+      context_window: {
+        total_input_tokens: 18_000,
+        context_window_size: 1_048_576,
+      },
+    });
+    assert.equal(indeterminateRes.status, 202);
+    const afterIndeterminate = getLiveSession(sessionId);
+    assert.equal(afterIndeterminate?.context_used_tokens, 18_000);
+    assert.equal(afterIndeterminate?.context_window_tokens, 515_000);
+    assert.equal(afterIndeterminate?.context_pct, 3);
+
+    const overrideRes = await postStatusline({
+      conversation_id: sessionId,
+      context_window: {
+        total_input_tokens: 400_000,
+        context_window_size: 1_048_576,
+        used_percentage: (400_000 / 800_000) * 100,
+      },
+    });
+    assert.equal(overrideRes.status, 202);
+    const afterOverride = getLiveSession(sessionId);
+    assert.equal(afterOverride?.context_used_tokens, 400_000);
+    assert.equal(afterOverride?.context_window_tokens, 800_000);
+    assert.equal(afterOverride?.context_pct, 50);
+  });
 });

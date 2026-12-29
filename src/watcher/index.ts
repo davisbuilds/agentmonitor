@@ -628,6 +628,18 @@ export function syncSessionFileDetailed(
 
     const currentStamp = stamp;
     const live = db.transaction(() => {
+      if (parsed.metadata.context_window_reported == null) {
+        const existingWindow = db.prepare(
+          'SELECT context_window_tokens, context_window_source FROM browsing_sessions WHERE id = ?',
+        ).get(sessionId) as { context_window_tokens: number | null; context_window_source: string | null } | undefined;
+        if (
+          existingWindow?.context_window_source === 'reported'
+          && existingWindow.context_window_tokens != null
+          && existingWindow.context_window_tokens > 0
+        ) {
+          parsed.metadata.context_window_reported = existingWindow.context_window_tokens;
+        }
+      }
       const { messagesKept } = insertParsedSession(db, parsed, filePath, currentStamp.size, fileHash, {
         appendFrom,
         forceResetLive: versionMismatch,
@@ -1212,9 +1224,13 @@ export function syncAntigravitySessionFileDetailed(
       if (rawParsed.messages.length > 0) {
         if (rawParsed.metadata.context_window_reported == null) {
           const existingWindow = db.prepare(
-            'SELECT context_window_tokens FROM browsing_sessions WHERE id = ?',
-          ).get(sessionId) as { context_window_tokens: number | null } | undefined;
-          if (existingWindow?.context_window_tokens != null && existingWindow.context_window_tokens > 0) {
+            'SELECT context_window_tokens, context_window_source FROM browsing_sessions WHERE id = ?',
+          ).get(sessionId) as { context_window_tokens: number | null; context_window_source: string | null } | undefined;
+          if (
+            existingWindow?.context_window_source === 'reported'
+            && existingWindow.context_window_tokens != null
+            && existingWindow.context_window_tokens > 0
+          ) {
             rawParsed.metadata.context_window_reported = existingWindow.context_window_tokens;
           }
         }

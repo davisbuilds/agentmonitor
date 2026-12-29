@@ -416,8 +416,12 @@ export function syncClaudeLiveSession(
     ? resolveContextWindow({
         agent: parsed.metadata.agent,
         model: parsed.metadata.model,
+        reportedWindow: parsed.metadata.context_window_reported,
         observedTokens: usedTokens,
       })
+    : null;
+  const contextWindowSource = contextWindow != null
+    ? (parsed.metadata.context_window_reported != null ? 'reported' : 'inferred')
     : null;
   upsertProjectedSessionSnapshot(db, {
     id: sessionId,
@@ -432,6 +436,7 @@ export function syncClaudeLiveSession(
     last_item_at: parsed.metadata.ended_at,
     context_used_tokens: usedTokens,
     context_window_tokens: contextWindow,
+    context_window_source: contextWindowSource,
   }, {
     integration_mode: 'claude-jsonl',
     fidelity: 'full',

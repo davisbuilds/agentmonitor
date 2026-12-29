@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   resolveContextWindow,
+  deriveEffectiveContextWindow,
   computeOccupancy,
   computeSessionOccupancy,
   CLAUDE_DEFAULT_CONTEXT_WINDOW,
@@ -128,4 +129,107 @@ test('computeSessionOccupancy: end-to-end Codex with reported window', () => {
 
 test('computeSessionOccupancy: no usable numerator yet is unavailable (null)', () => {
   assert.equal(computeSessionOccupancy({ agent: 'claude_code', usedTokens: null }), null);
+});
+
+test('resolveContextWindow: first-party reported window is not bumped when observed tokens overshoot compaction ceiling', () => {
+  assert.equal(
+    resolveContextWindow({
+      agent: 'antigravity',
+      model: 'gemini-4-neon',
+      reportedWindow: 515_000,
+      observedTokens: 535_804,
+    }),
+    515_000,
+  );
+  assert.equal(
+    resolveContextWindow({
+      agent: 'claude',
+      model: 'claude-opus-4-6',
+      reportedWindow: 400_000,
+      observedTokens: 412_000,
+    }),
+    400_000,
+  );
+  assert.equal(
+    resolveContextWindow({
+      agent: 'codex',
+      reportedWindow: 258_400,
+      observedTokens: 265_000,
+    }),
+    258_400,
+  );
+});
+
+test('deriveEffectiveContextWindow: derives compaction ceiling from float and integer used_percentage without jitter', () => {
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 535_804,
+      reportedWindow: 1_048_576,
+      usedPercentage: (535_804 / 515_000) * 100,
+    }),
+    { window: 515_000, authoritative: true },
+  );
+
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 3_000,
+      reportedWindow: 1_048_576,
+      usedPercentage: (3_000 / 515_000) * 100,
+    }),
+    { window: 515_000, authoritative: true },
+  );
+
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 355_910,
+      reportedWindow: 1_048_576,
+      usedPercentage: 33.942222595214844,
+    }),
+    { window: 1_048_576, authoritative: true },
+  );
+
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 200_000,
+      reportedWindow: 1_000_000,
+      usedPercentage: 50,
+    }),
+    { window: 400_000, authoritative: true },
+  );
+
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 412_000,
+      reportedWindow: 1_000_000,
+      usedPercentage: 103,
+    }),
+    { window: 400_000, authoritative: true },
+  );
+
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 15_500,
+      reportedWindow: 200_000,
+      usedPercentage: 8,
+    }),
+    { window: 200_000, authoritative: true },
+  );
+
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 5_000,
+      reportedWindow: 1_000_000,
+      usedPercentage: 1,
+    }),
+    { window: 1_000_000, authoritative: false },
+  );
+
+  assert.deepEqual(
+    deriveEffectiveContextWindow({
+      usedTokens: 180_000,
+      reportedWindow: 1_048_576,
+      usedPercentage: null,
+    }),
+    { window: 1_048_576, authoritative: false },
+  );
 });
