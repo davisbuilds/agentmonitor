@@ -210,31 +210,62 @@ struct DomainLogicTests {
         #expect(rows[0].status == .active)
         #expect(rows[0].rootStatus == .idle)
         #expect(rows[0].subagentCount == 2)
-        #expect(rows[0].activeSubagentCount == 1)
+        #expect(rows[0].liveSubagentCount == 2)
         #expect(rows[0].totalCostUsd == 6.0)
         #expect(rows[0].tokensIn == 600)
         #expect(rows[0].tokensOut == 300)
         #expect(rows[0].lastEventAt == "2026-12-29T10:15:00Z")
-        #expect(SessionPresentation.headerSummary(rows: rows) == "1 sub")
+        #expect(SessionPresentation.headerSummary(rows: rows) == "1 main · 2 sub")
         #expect(SessionPresentation.hasActiveSessions(rows: rows))
+        #expect(SessionPresentation.hasLiveSessions(rows: rows))
         #expect(SessionPresentation.headerSummary(rows: []) == "0 active")
         #expect(!SessionPresentation.hasActiveSessions(rows: []))
+        #expect(!SessionPresentation.hasLiveSessions(rows: []))
         #expect(SessionPresentation.headerSummary(rows: [
             SessionDisplayRow(
-                id: "solo", agentType: "codex", agentLabel: "Codex", title: "Solo",
-                project: nil, branch: nil, status: .active, mode: nil,
+                id: "solo-idle", agentType: "codex", agentLabel: "Codex", title: "Solo",
+                project: nil, branch: nil, status: .idle, mode: nil,
                 lastEventAt: "2026-12-29T10:15:00Z", contextPercent: nil,
-                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 0, activeSubagentCount: 0
+                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 0, liveSubagentCount: 0
             ),
         ]) == "1 main")
+        #expect(!SessionPresentation.hasActiveSessions(rows: [
+            SessionDisplayRow(
+                id: "solo-idle", agentType: "codex", agentLabel: "Codex", title: "Solo",
+                project: nil, branch: nil, status: .idle, mode: nil,
+                lastEventAt: "2026-12-29T10:15:00Z", contextPercent: nil,
+                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 0, liveSubagentCount: 0
+            ),
+        ]))
+        #expect(SessionPresentation.hasLiveSessions(rows: [
+            SessionDisplayRow(
+                id: "solo-idle", agentType: "codex", agentLabel: "Codex", title: "Solo",
+                project: nil, branch: nil, status: .idle, mode: nil,
+                lastEventAt: "2026-12-29T10:15:00Z", contextPercent: nil,
+                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 0, liveSubagentCount: 0
+            ),
+        ]))
         #expect(SessionPresentation.headerSummary(rows: [
             SessionDisplayRow(
-                id: "active-root", agentType: "antigravity", agentLabel: "Antigravity", title: "Parent",
-                project: nil, branch: nil, status: .active, rootStatus: .active, mode: nil,
+                id: "ended-root", agentType: "antigravity", agentLabel: "Antigravity", title: "Ended parent",
+                project: nil, branch: nil, status: .active, rootStatus: .ended, mode: nil,
                 lastEventAt: "2026-12-29T10:15:00Z", contextPercent: nil,
-                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 2, activeSubagentCount: 2
+                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 2, liveSubagentCount: 1
             ),
-        ]) == "1 main · 2 sub")
+        ]) == "1 sub")
+        let endedChild = MonitorSession(
+            id: "ended-child",
+            agentId: "claude-ended-child",
+            agentType: "claude_code",
+            status: .ended,
+            startedAt: "2026-12-29T10:02:00Z",
+            lastEventAt: "2026-12-29T10:04:00Z",
+            parentSessionId: "root"
+        )
+        let rowsWithEndedChild = SessionPresentation.buildRows(from: [root, endedChild])
+        #expect(rowsWithEndedChild[0].subagentCount == 1)
+        #expect(rowsWithEndedChild[0].liveSubagentCount == 0)
+        #expect(SessionPresentation.headerSummary(rows: rowsWithEndedChild) == "1 main")
 
         let cycleA = MonitorSession(
             id: "cycle-a",
