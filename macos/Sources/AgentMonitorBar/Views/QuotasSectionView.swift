@@ -79,7 +79,8 @@ struct QuotasSectionView: View {
             .onHover { hovering in
                 isHeaderHovered = hovering
             }
-            .accessibilityLabel(entries.isEmpty ? "Provider quotas" : "Quotas left, tap to \(isExpanded ? "collapse" : "expand")")
+            .accessibilityLabel(QuotaPresentation.pillAccessibilityLabel(for: entries))
+            .accessibilityHint(isExpanded ? "Collapses quota details" : "Expands quota details")
 
             if isExpanded {
                 Divider()

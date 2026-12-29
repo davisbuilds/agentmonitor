@@ -150,6 +150,12 @@ public enum QuotaPresentation {
         return entries
     }
 
+    public static func pillAccessibilityLabel(for entries: [QuotaSummaryEntry]) -> String {
+        guard !entries.isEmpty else { return "Provider quota" }
+        let parts = entries.map { "\($0.label) \($0.remainingPercent)%\($0.stale ? " (stale)" : "")" }
+        return "Quota left: \(parts.joined(separator: ", "))"
+    }
+
     public static func windowLabel(for bucket: QuotaBucket) -> String {
         if let label = bucket.label, !label.isEmpty {
             return compactBucketLabel(label)
