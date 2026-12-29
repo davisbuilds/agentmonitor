@@ -10,13 +10,13 @@ enum MenuBarIconRenderer {
         let alpha: CGFloat
     }
 
-    // WHY: Mirror the five symmetric chord bars on the 32x32 coordinate grid in frontend/public/favicon.svg.
+    // WHY: Mirror the five-bar A-arch signal geometry on the 32x32 coordinate grid in frontend/public/favicon.svg.
     private static let bars: [BarSpec] = [
-        BarSpec(x: 5.5, yTop: 12.0, yBottom: 20.0, width: 2.6, alpha: 0.55),
-        BarSpec(x: 10.75, yTop: 8.5, yBottom: 23.5, width: 2.6, alpha: 0.88),
-        BarSpec(x: 16.0, yTop: 5.5, yBottom: 26.5, width: 2.9, alpha: 1.0),
-        BarSpec(x: 21.25, yTop: 8.5, yBottom: 23.5, width: 2.6, alpha: 0.88),
-        BarSpec(x: 26.5, yTop: 12.0, yBottom: 20.0, width: 2.6, alpha: 0.55),
+        BarSpec(x: 6.0, yTop: 18.5, yBottom: 25.5, width: 2.6, alpha: 0.72),
+        BarSpec(x: 11.0, yTop: 11.0, yBottom: 21.5, width: 2.6, alpha: 0.90),
+        BarSpec(x: 16.0, yTop: 6.0, yBottom: 18.5, width: 2.9, alpha: 1.0),
+        BarSpec(x: 21.0, yTop: 11.0, yBottom: 21.5, width: 2.6, alpha: 0.90),
+        BarSpec(x: 26.0, yTop: 18.5, yBottom: 25.5, width: 2.6, alpha: 0.72),
     ]
 
     static func makeImage(attention: MenuBarAttentionLevel) -> NSImage {
