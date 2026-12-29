@@ -8,6 +8,7 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
     public let project: String?
     public let branch: String?
     public let status: SessionStatus
+    public let rootStatus: SessionStatus
     public let mode: SessionMode?
     public let lastEventAt: String
     public let contextPercent: Double?
@@ -15,6 +16,7 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
     public let tokensOut: Int
     public let totalCostUsd: Double
     public let subagentCount: Int
+    public let activeSubagentCount: Int
 
     public init(
         id: String,
@@ -24,13 +26,15 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
         project: String?,
         branch: String?,
         status: SessionStatus,
+        rootStatus: SessionStatus? = nil,
         mode: SessionMode?,
         lastEventAt: String,
         contextPercent: Double?,
         tokensIn: Int,
         tokensOut: Int,
         totalCostUsd: Double,
-        subagentCount: Int
+        subagentCount: Int,
+        activeSubagentCount: Int = 0
     ) {
         self.id = id
         self.agentType = agentType
@@ -39,6 +43,7 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
         self.project = project
         self.branch = branch
         self.status = status
+        self.rootStatus = rootStatus ?? status
         self.mode = mode
         self.lastEventAt = lastEventAt
         self.contextPercent = contextPercent
@@ -46,10 +51,30 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
         self.tokensOut = tokensOut
         self.totalCostUsd = totalCostUsd
         self.subagentCount = subagentCount
+        self.activeSubagentCount = activeSubagentCount
     }
 }
 
 public enum SessionPresentation {
+    public static func headerSummary(rows: [SessionDisplayRow]) -> String {
+        let activeMain = rows.filter { $0.rootStatus == .active }.count
+        let activeSub = rows.reduce(0) { $0 + $1.activeSubagentCount }
+        switch (activeMain, activeSub) {
+        case (0, 0):
+            return "0 active"
+        case (let main, 0):
+            return "\(main) main"
+        case (0, let sub):
+            return "\(sub) sub"
+        case (let main, let sub):
+            return "\(main) main · \(sub) sub"
+        }
+    }
+
+    public static func hasActiveSessions(rows: [SessionDisplayRow]) -> Bool {
+        rows.contains { $0.rootStatus == .active || $0.activeSubagentCount > 0 }
+    }
+
     public static func displayTitle(for session: MonitorSession) -> String {
         if let rawTitle = session.title {
             let collapsed = collapseWhitespace(rawTitle)
@@ -154,13 +179,15 @@ public enum SessionPresentation {
             project: root.project,
             branch: root.branch,
             status: effectiveStatus,
+            rootStatus: root.status,
             mode: root.mode,
             lastEventAt: latestEventAt,
             contextPercent: root.contextPct,
             tokensIn: totalTokensIn,
             tokensOut: totalTokensOut,
             totalCostUsd: totalCost,
-            subagentCount: descendants.count
+            subagentCount: descendants.count,
+            activeSubagentCount: descendants.filter { $0.status == .active }.count
         )
     }
 
