@@ -240,4 +240,114 @@ struct MonitorStoreTests {
         #expect(store.lastError != nil)
         #expect(store.quotas == [tightCodex])
     }
+
+    @Test("Reconnect reconciles buffered events against snapshot watermark without double-counting or stale status overwrites")
+    func reconcilesBufferedReconnectEvents() async throws {
+        let now = try #require(TimestampParser.parse("2026-12-28T16:10:00Z"))
+        let initialSession = MonitorSession(
+            id: "s1",
+            agentId: "claude-1",
+            agentType: "claude_code",
+            status: .active,
+            startedAt: "2026-12-28T15:00:00Z",
+            lastEventAt: "2026-12-28T16:05:00Z",
+            eventCount: 2,
+            tokensIn: 100,
+            tokensOut: 50,
+            totalCostUsd: 0.10
+        )
+        let api = MockAPI(sessions: [initialSession])
+        let store = MonitorStore(api: api, sse: MockSSEClient(), now: { now })
+        await store.refreshNow()
+        await store.applySSEEvent(.stateChanged(.connected))
+
+        await store.applySSEEvent(.stateChanged(.reconnecting))
+
+        let postReconnectSession = MonitorSession(
+            id: "s1",
+            agentId: "claude-1",
+            agentType: "claude_code",
+            status: .active,
+            startedAt: "2026-12-28T15:00:00Z",
+            lastEventAt: "2026-12-28T16:10:00Z",
+            eventCount: 3,
+            tokensIn: 350,
+            tokensOut: 125,
+            totalCostUsd: 0.35
+        )
+        await api.setSessions([postReconnectSession])
+        await store.applySSEEvent(.stateChanged(.connected))
+
+        await store.applySSEEvent(.message(.event(MonitorEvent(
+            id: 100,
+            sessionId: "s1",
+            agentType: "claude_code",
+            eventType: "tool_use",
+            status: "ok",
+            tokensIn: 250,
+            tokensOut: 75,
+            costUsd: 0.25,
+            createdAt: "2026-12-28T16:10:00Z"
+        ))))
+        #expect(store.sessions.first?.eventCount == 3)
+        #expect(store.sessions.first?.tokensIn == 350)
+        #expect(store.sessions.first?.tokensOut == 125)
+        #expect(abs((store.sessions.first?.totalCostUsd ?? 0) - 0.35) < 0.0001)
+
+        await store.applySSEEvent(.message(.event(MonitorEvent(
+            id: 98,
+            sessionId: "s1",
+            agentType: "claude_code",
+            eventType: "turn_end",
+            status: "ok",
+            createdAt: "2026-12-28T16:09:00Z"
+        ))))
+        #expect(store.sessions.first?.status == .active)
+        #expect(store.sessions.first?.eventCount == 3)
+
+        let sameSecondNewSession = MonitorSession(
+            id: "s1",
+            agentId: "claude-1",
+            agentType: "claude_code",
+            status: .active,
+            startedAt: "2026-12-28T15:00:00Z",
+            lastEventAt: "2026-12-28T16:10:00Z",
+            eventCount: 4,
+            tokensIn: 500,
+            tokensOut: 175,
+            totalCostUsd: 0.60
+        )
+        await api.setSessions([sameSecondNewSession])
+        await store.applySSEEvent(.message(.event(MonitorEvent(
+            id: 102,
+            sessionId: "s1",
+            agentType: "claude_code",
+            eventType: "tool_use",
+            status: "ok",
+            tokensIn: 150,
+            tokensOut: 50,
+            costUsd: 0.25,
+            createdAt: "2026-12-28T16:10:00Z"
+        ))))
+        #expect(store.sessions.first?.eventCount == 4)
+        #expect(store.sessions.first?.tokensIn == 500)
+        #expect(abs((store.sessions.first?.totalCostUsd ?? 0) - 0.60) < 0.0001)
+
+        let newerEvent = MonitorEvent(
+            id: 103,
+            sessionId: "s1",
+            agentType: "claude_code",
+            eventType: "tool_use",
+            status: "ok",
+            tokensIn: 100,
+            tokensOut: 25,
+            costUsd: 0.15,
+            createdAt: "2026-12-28T16:11:00Z"
+        )
+        await store.applySSEEvent(.message(.event(newerEvent)))
+        await store.applySSEEvent(.message(.event(newerEvent)))
+        #expect(store.sessions.first?.eventCount == 5)
+        #expect(store.sessions.first?.tokensIn == 600)
+        #expect(abs((store.sessions.first?.totalCostUsd ?? 0) - 0.75) < 0.0001)
+    }
 }

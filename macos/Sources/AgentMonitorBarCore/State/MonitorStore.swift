@@ -27,6 +27,13 @@ public final class MonitorStore {
     private var lastUnpricedModels: [UnpricedModelUsage] = []
     private var lastHarnessDrift: HarnessDriftSummary?
 
+    private var isFetchingSessions = false
+    private var pendingEventsDuringSessionFetch: [MonitorEvent] = []
+    private var sessionSnapshotWatermarks: [String: Date] = [:]
+    private var appliedEventIds: Set<Int> = []
+    private var appliedEventOrder: [Int] = []
+    private let maxTrackedEventIds = 2_000
+
     public var displaySessions: [SessionDisplayRow] {
         SessionPresentation.buildRows(from: sessions)
     }
@@ -112,8 +119,7 @@ public final class MonitorStore {
         }
 
         do {
-            let fetchedSessions = try await api.fetchMonitorSessions(excludeEnded: true)
-            sessions = fetchedSessions.sessions
+            try await reloadSessionsFromServer()
         } catch {
             firstError = firstError ?? error
         }
@@ -163,6 +169,40 @@ public final class MonitorStore {
         }
     }
 
+    private func reloadSessionsFromServer() async throws {
+        isFetchingSessions = true
+        let fetched: MonitorSessionsResponse
+        do {
+            fetched = try await api.fetchMonitorSessions(excludeEnded: true)
+        } catch {
+            isFetchingSessions = false
+            pendingEventsDuringSessionFetch.removeAll()
+            throw error
+        }
+
+        sessions = fetched.sessions
+        var watermarks: [String: Date] = [:]
+        for session in fetched.sessions {
+            if let parsed = TimestampParser.parse(session.lastEventAt) {
+                watermarks[session.id] = parsed
+            }
+        }
+        sessionSnapshotWatermarks = watermarks
+        isFetchingSessions = false
+
+        let buffered = pendingEventsDuringSessionFetch
+        pendingEventsDuringSessionFetch.removeAll()
+        var needsReconcileReload = false
+        for event in buffered {
+            if reconcileLiveEvent(event) {
+                needsReconcileReload = true
+            }
+        }
+        if needsReconcileReload {
+            try? await reloadSessionsFromServer()
+        }
+    }
+
     private func applySSEMessage(_ message: SSEMessage) async {
         switch message {
         case .stats(let snapshot):
@@ -182,7 +222,13 @@ public final class MonitorStore {
             recomputeNotices()
             lastUpdatedAt = now()
         case .event(let liveEvent):
-            applyLiveEvent(liveEvent)
+            if isFetchingSessions {
+                pendingEventsDuringSessionFetch.append(liveEvent)
+                return
+            }
+            if reconcileLiveEvent(liveEvent) {
+                try? await reloadSessionsFromServer()
+            }
             lastUpdatedAt = now()
         case .sessionUpdate(let update):
             await applySessionUpdate(update)
@@ -191,7 +237,12 @@ public final class MonitorStore {
         }
     }
 
-    private func applyLiveEvent(_ event: MonitorEvent) {
+    // WHY: Reconcile live SSE events against each session's snapshot watermark so buffered
+    // reconnect events already present in SQLite are never double-counted or allowed to overwrite
+    // a newer snapshot status. Returns true when an authoritative session reload is needed.
+    private func reconcileLiveEvent(_ event: MonitorEvent) -> Bool {
+        guard recordEventIdIfNew(event.id) else { return false }
+
         let nextStatus: SessionStatus
         if event.eventType == "turn_end" {
             nextStatus = event.source == "import" ? .active : .idle
@@ -201,32 +252,47 @@ public final class MonitorStore {
             nextStatus = .active
         }
 
-        if let index = sessions.firstIndex(where: { $0.id == event.sessionId }) {
-            var existing = sessions[index]
-            existing.lastEventAt = event.createdAt
-            existing.status = nextStatus
-            existing.eventCount = (existing.eventCount ?? 0) + 1
-            existing.tokensIn = (existing.tokensIn ?? 0) + event.tokensIn
-            existing.tokensOut = (existing.tokensOut ?? 0) + event.tokensOut
-            existing.totalCostUsd = (existing.totalCostUsd ?? 0) + (event.costUsd ?? 0)
-            sessions[index] = existing
-        } else {
-            let placeholder = MonitorSession(
-                id: event.sessionId,
-                agentId: event.agentType,
-                agentType: event.agentType,
-                project: event.project,
-                branch: event.branch,
-                status: nextStatus,
-                startedAt: event.createdAt,
-                lastEventAt: event.createdAt,
-                eventCount: 1,
-                tokensIn: event.tokensIn,
-                tokensOut: event.tokensOut,
-                totalCostUsd: event.costUsd ?? 0
-            )
-            sessions.insert(placeholder, at: 0)
+        guard let index = sessions.firstIndex(where: { $0.id == event.sessionId }) else {
+            return nextStatus != .ended
         }
+
+        var existing = sessions[index]
+        let existingDate = TimestampParser.parse(existing.lastEventAt)
+        let watermarkDate = sessionSnapshotWatermarks[event.sessionId]
+        let floorDate = [existingDate, watermarkDate].compactMap { $0 }.max()
+
+        guard let eventDate = TimestampParser.parse(event.createdAt), let floorDate else {
+            return true
+        }
+
+        if eventDate < floorDate {
+            return false
+        }
+        if eventDate == floorDate {
+            return true
+        }
+
+        existing.lastEventAt = event.createdAt
+        existing.status = nextStatus
+        existing.eventCount = (existing.eventCount ?? 0) + 1
+        existing.tokensIn = (existing.tokensIn ?? 0) + event.tokensIn
+        existing.tokensOut = (existing.tokensOut ?? 0) + event.tokensOut
+        existing.totalCostUsd = (existing.totalCostUsd ?? 0) + (event.costUsd ?? 0)
+        sessions[index] = existing
+        return false
+    }
+
+    private func recordEventIdIfNew(_ id: Int) -> Bool {
+        guard appliedEventIds.insert(id).inserted else { return false }
+        appliedEventOrder.append(id)
+        if appliedEventOrder.count > maxTrackedEventIds {
+            let overflow = appliedEventOrder.count - maxTrackedEventIds
+            for removed in appliedEventOrder.prefix(overflow) {
+                appliedEventIds.remove(removed)
+            }
+            appliedEventOrder.removeFirst(overflow)
+        }
+        return true
     }
 
     private func applySessionUpdate(_ update: SessionUpdateEvent) async {
@@ -258,9 +324,7 @@ public final class MonitorStore {
                 return session
             }
         } else if ["auto_import", "resync", "hook_spool", "session_parsed"].contains(update.type) {
-            if let fetched = try? await api.fetchMonitorSessions(excludeEnded: true) {
-                sessions = fetched.sessions
-            }
+            try? await reloadSessionsFromServer()
         }
     }
 
