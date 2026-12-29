@@ -9,11 +9,11 @@ struct AmonMarkView: View {
             let scaleY = canvasSize.height / 32.0
 
             let bars: [(x: CGFloat, y1: CGFloat, y2: CGFloat, w: CGFloat, color: Color)] = [
-                (6, 12.5, 19.5, 2.4, InstrumentConsoleTheme.text.opacity(0.4)),
-                (11, 9.25, 22.75, 2.4, InstrumentConsoleTheme.text.opacity(0.88)),
-                (16, 6.75, 25.25, 2.6, InstrumentConsoleTheme.accent),
-                (21, 9.25, 22.75, 2.4, InstrumentConsoleTheme.text.opacity(0.88)),
-                (26, 12.5, 19.5, 2.4, InstrumentConsoleTheme.text.opacity(0.4)),
+                (6, 18.5, 25.5, 2.4, InstrumentConsoleTheme.text.opacity(0.72)),
+                (11, 11.0, 21.5, 2.4, InstrumentConsoleTheme.text.opacity(0.90)),
+                (16, 6.0, 18.5, 2.6, InstrumentConsoleTheme.accent),
+                (21, 11.0, 21.5, 2.4, InstrumentConsoleTheme.text.opacity(0.90)),
+                (26, 18.5, 25.5, 2.4, InstrumentConsoleTheme.text.opacity(0.72)),
             ]
 
             for bar in bars {
@@ -30,7 +30,7 @@ struct AmonMarkView: View {
         .frame(width: size, height: size)
         .background(
             RoundedRectangle(cornerRadius: size * 0.23)
-                .fill(InstrumentConsoleTheme.canvas)
+                .fill(InstrumentConsoleTheme.tileFill)
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.23)
                         .stroke(InstrumentConsoleTheme.lineStrong, lineWidth: 1)

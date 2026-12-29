@@ -81,7 +81,12 @@ struct PopoverView: View {
                     .padding(.vertical, 9)
             }
             .frame(width: InstrumentConsoleTheme.popoverWidth)
-            .background(InstrumentConsoleTheme.canvas)
+            .background {
+                ZStack {
+                    VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow)
+                    InstrumentConsoleTheme.glassTint
+                }
+            }
             .preferredColorScheme(.dark)
         }
         .onAppear {

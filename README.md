@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/amon-header.svg" width="880" alt="AgentMonitor (amon): five symmetric vertical bars rising to a bright cyan center bar inside a dark rounded tile, beside the AgentMonitor wordmark and amon command label." />
+  <img src="docs/assets/amon-header.svg" width="880" alt="AgentMonitor (amon): five vertical signal bars stepped into an A-shaped arch rising to a bright cyan center peak inside a dark rounded tile, beside the AgentMonitor wordmark and amon command label." />
 </p>
 
 # AgentMonitor

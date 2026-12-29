@@ -28,7 +28,7 @@ struct SettingsPanelView: View {
                         .foregroundStyle(InstrumentConsoleTheme.text)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(InstrumentConsoleTheme.canvas)
+                        .background(InstrumentConsoleTheme.inputFill)
                         .clipShape(RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusSmall))
                         .overlay(
                             RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusSmall)

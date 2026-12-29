@@ -150,24 +150,28 @@ Animate `transform`/`opacity` only. Default duration 140ms, `ease-out`
 
 ## Brand assets
 
-The mark is five symmetric pill-capped vertical bars rising to a bright cyan
-center bar inside a dark rounded tile, representing parallel agent streams held
-in balance. It uses only the canvas, surface, line, text, and accent tokens.
-The accent is the one hue, as in the app.
+The mark is five symmetric pill-capped vertical signal bars stepped into an
+A-shaped arch rising to a bright cyan center peak inside a dark rounded tile,
+representing parallel agent streams held in balance. It uses only the canvas,
+surface, line, text, and accent tokens. The accent is the one hue, as in the
+app.
 
 | File | Use |
 | --- | --- |
 | `docs/assets/amon-header.svg` | README header (880×240). Hand-edited vector; no external fonts, images, or scripts. |
 | `frontend/public/favicon.svg` | Browser-tab icon. The source for the raster fallback. |
 | `frontend/public/favicon.ico` | 16 px and 32 px PNG images rendered from `favicon.svg`, packed as one ICO. |
+| `macos/Sources/AgentMonitorBar/MenuBarIconRenderer.swift` | macOS menu bar monochrome template glyph (18×18pt). |
+| `macos/Sources/AgentMonitorBar/Views/AmonMarkView.swift` | macOS popover header tile icon. |
 
 - **Colors are hex copies of `app.css` tokens.** SVG fill attributes get sRGB
   hex rather than `oklch()`. When a token changes, update the hex values here and
   in the asset comments. Check them against Chromium's own conversion of the
   token, for example by filling a canvas and reading the pixel back.
-- **Keep the mark's geometry shared.** The header mark and `favicon.svg` use the
-  same five-bar `32×32` coordinate grid (bar centers at `x = 6, 11, 16, 21, 26`).
-  Change both together.
+- **Keep the mark's geometry shared.** The header mark, `favicon.svg`, and the
+  macOS menu bar/popover marks use the same five-bar `32×32` coordinate grid
+  (bar centers at `x = 6, 11, 16, 21, 26`, stepped into an A-arch). Change all
+  of them together.
 - **Keep words in Markdown.** The header carries only the wordmark and `amon`. Copy
   that explains the product belongs in the README, where it stays readable when
   GitHub scales the image to a phone's width. The wordmark sets `textLength` so
