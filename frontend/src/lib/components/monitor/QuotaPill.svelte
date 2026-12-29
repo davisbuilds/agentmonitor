@@ -1,25 +1,14 @@
 <script lang="ts">
   import { getQuotaMonitor } from '../../stores/monitor.svelte';
-  import type { QuotaMonitorBucket, QuotaMonitorData } from '../../api/client';
+  import type { QuotaMonitorData } from '../../api/client';
   import { parseTimestamp, timeAgo } from '../../format';
   import { Popover, Bar } from '../ui';
   import AgentIcon from '../shared/AgentIcon.svelte';
-  import { quotaPillEntries, quotaPillLabel, quotaProviderLabel as providerLabel, quotaRefreshFailure, quotaShowsWindows, quotaUpdatedLine, quotaBuckets as buckets } from '../../quota-pill';
+  import { quotaBucketLabel, quotaPillEntries, quotaPillLabel, quotaProviderLabel as providerLabel, quotaRefreshFailure, quotaShowsWindows, quotaUpdatedLine, quotaBuckets as buckets } from '../../quota-pill';
 
   const rows = $derived(getQuotaMonitor());
   const entries = $derived(quotaPillEntries(rows));
   const toneDot = { ok: 'bg-ok', warn: 'bg-warn', danger: 'bg-danger' } as const;
-
-  function windowLabel(window: QuotaMonitorBucket): string {
-    if (window.label) return window.label;
-    const minutes = window.window_minutes ?? 0;
-    if (!minutes) return window.id;
-    if (minutes === 300) return '5h';
-    if (minutes === 10080) return '1w';
-    if (minutes >= 1440 && minutes % 1440 === 0) return `${minutes / 1440}d`;
-    if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
-    return `${minutes}m`;
-  }
 
   function resetLabel(value: string | null): string {
     if (!value) return 'reset unavailable';
@@ -94,7 +83,7 @@
             {#each buckets(row) as bucket (bucket.id)}
               <div class="space-y-1 text-meta {row.stale ? 'opacity-60' : ''}">
                 <div class="flex items-start justify-between gap-2">
-                  <span class="min-w-0 break-words text-text-muted">{windowLabel(bucket)}</span>
+                  <span class="min-w-0 break-words text-text-muted">{quotaBucketLabel(bucket)}</span>
                   {#if bucket.disabled}
                     <span class="text-text-faint">disabled</span>
                   {:else if bucket.remaining_percent !== null}

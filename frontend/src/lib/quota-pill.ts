@@ -89,3 +89,24 @@ export function quotaPillLabel(entries: QuotaPillEntry[]): string {
   if (entries.length === 0) return 'Provider quota';
   return `Quota left: ${entries.map(e => `${e.label} ${e.remainingPercent}%${e.stale ? ' (stale)' : ''}`).join(', ')}`;
 }
+
+/**
+ * Concise display label for a quota bucket, normalizing verbose Antigravity
+ * window names into the same `5h` / `1w` shorthand Claude and Codex use.
+ */
+export function quotaBucketLabel(bucket: QuotaMonitorBucket): string {
+  if (bucket.label) {
+    return bucket.label
+      .replace(/^Gemini Models\b/i, 'Gemini')
+      .replace(/^Claude and GPT models\b/i, 'Claude / GPT')
+      .replace(/\s*·\s*Five Hour Limit Remaining$/i, ' · 5h')
+      .replace(/\s*·\s*Weekly Limit Remaining$/i, ' · 1w');
+  }
+  const minutes = bucket.window_minutes ?? 0;
+  if (!minutes) return bucket.id;
+  if (minutes === 300) return '5h';
+  if (minutes === 10080) return '1w';
+  if (minutes >= 1440 && minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}

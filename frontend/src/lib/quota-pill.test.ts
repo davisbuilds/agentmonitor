@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { QuotaMonitorData, QuotaMonitorWindow } from './api/client';
-import { quotaPillEntries, quotaPillLabel, quotaRefreshFailure, quotaShowsWindows, quotaUpdatedLine } from './quota-pill';
+import { quotaBucketLabel, quotaPillEntries, quotaPillLabel, quotaRefreshFailure, quotaShowsWindows, quotaUpdatedLine } from './quota-pill';
 
 function win(used: number, minutes = 300): QuotaMonitorWindow {
   return { used_percent: used, remaining_percent: 100 - used, resets_at: null, window_minutes: minutes };
@@ -134,5 +134,19 @@ describe('separate quota pools', () => {
     const reading = row('antigravity', { buckets: [bucket('requests', null, 42)] });
     expect(quotaShowsWindows(reading)).toBe(true);
     expect(quotaPillEntries([reading])).toEqual([]);
+  });
+
+  it('shortens Antigravity verbose window labels to match 5h / 1w shorthand', () => {
+    const labeled = (id: string, label: string | null, minutes: number | null) => ({
+      id, label, used_percent: 20, remaining_percent: 80, remaining_amount: null,
+      resets_at: null, window_minutes: minutes, disabled: false, observed_at: '2026-12-29T12:00:00Z',
+    });
+    expect(quotaBucketLabel(labeled('primary', null, 300))).toBe('5h');
+    expect(quotaBucketLabel(labeled('secondary', null, 10080))).toBe('1w');
+    expect(quotaBucketLabel(labeled('gemini-5h', 'Gemini Models · Five Hour Limit Remaining', 300))).toBe('Gemini · 5h');
+    expect(quotaBucketLabel(labeled('gemini-weekly', 'Gemini Models · Weekly Limit Remaining', 10080))).toBe('Gemini · 1w');
+    expect(quotaBucketLabel(labeled('3p-5h', 'Claude and GPT models · Five Hour Limit Remaining', 300))).toBe('Claude / GPT · 5h');
+    expect(quotaBucketLabel(labeled('3p-weekly', 'Claude and GPT models · Weekly Limit Remaining', 10080))).toBe('Claude / GPT · 1w');
+    expect(quotaBucketLabel(labeled('requests', 'Requests', null))).toBe('Requests');
   });
 });

@@ -206,10 +206,10 @@ test('QuotaPill and Monitor card display live Antigravity quota and context occu
   await expect(detail.getByText('69% left')).toBeVisible();
   await expect(detail.getByText('94% left')).toBeVisible();
   for (const label of [
-    'Gemini Models · Five Hour Limit Remaining',
-    'Gemini Models · Weekly Limit Remaining',
-    'Claude and GPT models · Five Hour Limit Remaining',
-    'Claude and GPT models · Weekly Limit Remaining',
+    'Gemini · 5h',
+    'Gemini · 1w',
+    'Claude / GPT · 5h',
+    'Claude / GPT · 1w',
   ]) {
     await expect(detail.getByText(label, { exact: true })).toBeVisible();
   }

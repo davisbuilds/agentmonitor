@@ -5,14 +5,86 @@ struct QuotasSectionView: View {
     let quotas: [ProviderQuotaSnapshot]
     let now: Date
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("QUOTAS")
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(InstrumentConsoleTheme.textFaint)
+    @State private var isExpanded = false
+    @State private var isHeaderHovered = false
 
-            VStack(spacing: 0) {
+    private var entries: [QuotaSummaryEntry] {
+        QuotaPresentation.summaryEntries(for: quotas)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    if entries.isEmpty {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(InstrumentConsoleTheme.lineStrong)
+                                .frame(width: 6, height: 6)
+                            Text("Quotas")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(InstrumentConsoleTheme.textMuted)
+                            Text("unavailable")
+                                .font(.system(size: 12))
+                                .foregroundStyle(InstrumentConsoleTheme.textFaint)
+                        }
+                    } else {
+                        HStack(spacing: 11) {
+                            ForEach(entries) { entry in
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(
+                                            entry.stale
+                                                ? InstrumentConsoleTheme.lineStrong
+                                                : InstrumentConsoleTheme.quotaToneColor(entry.tone)
+                                        )
+                                        .frame(width: 6, height: 6)
+
+                                    HarnessIconView(provider: entry.provider, size: 13)
+
+                                    Text("\(entry.remainingPercent)%")
+                                        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(
+                                            entry.stale
+                                                ? InstrumentConsoleTheme.textMuted
+                                                : InstrumentConsoleTheme.text
+                                        )
+                                }
+                                .help(entry.stale ? "\(entry.label) (stale)" : entry.label)
+                            }
+                            Text("left")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(InstrumentConsoleTheme.textFaint)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(InstrumentConsoleTheme.textFaint)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(isHeaderHovered ? InstrumentConsoleTheme.surface2 : Color.clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHeaderHovered = hovering
+            }
+            .accessibilityLabel(entries.isEmpty ? "Provider quotas" : "Quotas left, tap to \(isExpanded ? "collapse" : "expand")")
+
+            if isExpanded {
+                Divider()
+                    .overlay(InstrumentConsoleTheme.line)
+
                 if quotas.isEmpty {
                     Text("No provider quota snapshots yet.")
                         .font(.system(size: 12.5))
@@ -31,13 +103,16 @@ struct QuotasSectionView: View {
                     }
                 }
             }
-            .background(InstrumentConsoleTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusLarge))
-            .overlay(
-                RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusLarge)
-                    .stroke(InstrumentConsoleTheme.line, lineWidth: 1)
-            )
         }
+        .background(InstrumentConsoleTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusLarge))
+        .overlay(
+            RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusLarge)
+                .stroke(
+                    isHeaderHovered || isExpanded ? InstrumentConsoleTheme.lineStrong : InstrumentConsoleTheme.line,
+                    lineWidth: 1
+                )
+        )
     }
 }
 
