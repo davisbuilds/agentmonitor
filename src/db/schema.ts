@@ -1355,6 +1355,7 @@ function hasCurrentSchema(db: Database, target: number = DATA_SCHEMA_VERSION): b
     && ITEM_REFERENCE_COLUMNS.every(column => new RegExp(`\\b${column}\\s+(INTEGER|TEXT)\\b`, 'i').test(stored('session_items') ?? ''))
     && /\bagent_handle\s+TEXT\b/i.test(stored('browsing_sessions') ?? '')
     && /\blive_status_authoritative\s+INTEGER\b/i.test(stored('browsing_sessions') ?? '')
+    && /\bcontext_window_source\s+TEXT\b/i.test(stored('browsing_sessions') ?? '')
     && /\bsubagent_handle\s+TEXT\b/i.test(stored('tool_calls') ?? '')
     && hasIndex('idx_bs_file_path', 'browsing_sessions')
     && hasIndex('idx_events_cost_pending', 'events')

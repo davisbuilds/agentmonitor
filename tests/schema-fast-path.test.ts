@@ -145,6 +145,26 @@ test('a current-version store gains the Codex tool-result index', () => {
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'idx_events_codex_tool_results'").get());
 });
 
+test('a v42 or current-version store missing context_window_source gains the column on initSchema', () => {
+  initSchema();
+  const db = getDb();
+  db.exec('ALTER TABLE browsing_sessions DROP COLUMN context_window_source');
+  initSchema();
+  assert.equal(
+    db.prepare("SELECT type FROM pragma_table_info('browsing_sessions') WHERE name = 'context_window_source'").pluck().get(),
+    'TEXT',
+  );
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+
+  db.exec('ALTER TABLE browsing_sessions DROP COLUMN context_window_source; PRAGMA user_version = 42;');
+  initSchema();
+  assert.equal(
+    db.prepare("SELECT type FROM pragma_table_info('browsing_sessions') WHERE name = 'context_window_source'").pluck().get(),
+    'TEXT',
+  );
+  assert.equal(db.pragma('user_version', { simple: true }), DATA_SCHEMA_VERSION);
+});
+
 test('pre-index databases support pending-cost reads on a separate read-only handle', () => {
   initSchema();
   const db = getDb();
