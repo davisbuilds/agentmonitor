@@ -2404,6 +2404,29 @@ dependency because `~/Dev` is not a monorepo.
 Runtime databases and related artifacts (`data/`, `*.db`, WAL/SHM files) must not
 be committed.
 
+## macOS Menu Bar Companion
+
+The optional native SwiftUI menu bar companion lives under `macos/` as a
+zero-dependency SwiftPM package targeting macOS 15+ and Swift 6. It is a
+read-only client of the running local server (`http://127.0.0.1:3141` by
+default) and never opens SQLite directly.
+
+```bash
+# Run core model, parity, networking, and store tests
+(cd macos && swift test)
+
+# Build a release AgentMonitor.app bundle (LSUIElement = true)
+macos/scripts/bundle.sh
+
+# Build, install into ~/Applications/AgentMonitor.app, and launch
+macos/scripts/bundle.sh --install --open
+```
+
+Launch at Login uses `SMAppService.mainApp` and is available when running from
+the bundled `AgentMonitor.app` (not when launched unbundled via `swift run`).
+The Server URL, active-session dot preference, and Launch at Login toggle are
+configured from the gear button in the popover footer.
+
 ## Browser runtime
 
 macOS Chromium projects use installed Google Chrome with a separate temporary

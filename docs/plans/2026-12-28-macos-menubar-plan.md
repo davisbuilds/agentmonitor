@@ -2,7 +2,7 @@
 date: 2026-12-28
 author: Antigravity
 topic: macos-menubar
-status: active
+status: implemented-v1
 ---
 
 # macOS Menu Bar Companion — Lightweight Plan
@@ -74,23 +74,20 @@ consolidating active sessions, provider quotas, health notices, and Today / 7d /
 
 ## Phases
 
-1. **Phase 1 — Core Package & Tests (current):**
-   - `macos/Package.swift` + `AgentMonitorBarCore` + `AgentMonitorBarCoreTests`
-     (plus a minimal compilable `AgentMonitorBar` entrypoint stub).
+1. **Phase 1 — Core Package & Tests (done):**
+   - `macos/Package.swift` + `AgentMonitorBarCore` + `AgentMonitorBarCoreTests`.
    - Red/green TDD for models, domain parity helpers, SSE parser, HTTP client,
-     and `MonitorStore`.
-   - Pass `swift test` and the repo comment ratchet (`python3 scripts/check_comments.py`).
-2. **Phase 2 — Menu Bar Icon & Popover UI:**
-   - CoreGraphics 5-bar `amon` retina template icon + corner status dot.
+     `AppSettings`, and `MonitorStore`.
+2. **Phase 2 — Menu Bar Icon & Popover UI (done):**
+   - CoreGraphics 5-bar `amon` retina template icon + corner attention dot.
    - Instrument Console dark popover: Header, conditional Notices, Quotas,
-     Active/Recent Sessions, Today/7d/30d Usage strip, Footer & Settings.
+     Active/Recent Sessions, Today/7d/30d Usage strip, Footer & inline Settings.
    - Deep-links to `/app/`, `#monitor?session=<id>`, `#analytics?view=usage`.
-3. **Phase 3 — Local `.app` Packaging, Launch at Login & Docs:**
-   - `macos/scripts/bundle.sh` to emit `AgentMonitor.app` (`LSUIElement = true`)
-     with `SMAppService` Launch at Login support.
-   - Update `docs/system/ARCHITECTURE.md` and `docs/system/OPERATIONS.md`, plus
-     an optional path-filtered `macos-latest` CI workflow for `macos/**`.
-4. **Phase 4 — Actions & Notifications (later):**
+3. **Phase 3 — Local `.app` Packaging, Launch at Login & Docs (done):**
+   - `macos/scripts/bundle.sh` emits ad-hoc signed `AgentMonitor.app`
+     (`LSUIElement = true`) with `SMAppService` Launch at Login support.
+   - Documented in `docs/system/ARCHITECTURE.md` and `docs/system/OPERATIONS.md`.
+4. **Phase 4 — Actions & Notifications (deferred):**
    - On-demand quota refresh (`POST /api/provider-quotas/:provider/refresh`),
      service restart affordance, optional low-quota/error notifications, and
      terminal/IDE window focusing.

@@ -23,8 +23,10 @@ session JSONL/DBs ──┘                         │                 └─�
 
 ## Product And Runtime Boundaries
 
-- The Svelte SPA at `/app/` is the sole human-facing product surface. `/` redirects
-  to it.
+- The Svelte SPA at `/app/` is the canonical web console; `/` redirects to it.
+  An optional read-only macOS 15+ SwiftUI menu bar companion (`macos/`) offers
+  a glanceable popover over `/api/stream`, `/api/provider-quotas`, `/api/health`,
+  and `/api/v2/*` and deep-links into `/app/` for full inspection.
 - `/api/v2/*` is the only read contract. V1 remains for event and OTLP ingestion,
   provider quota bridges, health, and shared SSE; it serves no reads.
 - `amon` is the preferred local operator command; `agentmonitor` is an equivalent
@@ -865,6 +867,7 @@ src/pricing/          Pricing tables (copied into `dist/` by the build) and cost
 src/provider-quotas/  Provider-native quota polling and bridges
 src/sse/              SSE client management and fan-out
 frontend/             Svelte 5 `/app/` (map above; rules in frontend/AGENTS.md); static files in frontend/public/
+macos/                Optional native SwiftUI macOS 15+ menu bar companion (`AgentMonitorBarCore` + `AgentMonitorBar`)
 hooks/                Claude Code, Codex, and Antigravity integration setup
 scripts/              Package-script tools, the verification CLI, and test runners
 tests/, e2e/          Node test suite and Playwright end-to-end tests
