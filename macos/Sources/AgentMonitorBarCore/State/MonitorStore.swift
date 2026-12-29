@@ -272,6 +272,17 @@ public final class MonitorStore {
             return true
         }
 
+        // WHY: Imported transcript usage supersedes overlapping OTEL usage in `/api/v2/monitor/sessions`
+        // (`excludeOverlappingOtelUsageCondition`), so reload authoritative totals on usage-bearing OTEL events.
+        let carriesUsage = event.tokensIn > 0
+            || event.tokensOut > 0
+            || (event.cacheReadTokens ?? 0) > 0
+            || (event.cacheWriteTokens ?? 0) > 0
+            || (event.costUsd ?? 0) > 0
+        if event.source == "otel" && carriesUsage {
+            return true
+        }
+
         existing.lastEventAt = event.createdAt
         existing.status = nextStatus
         existing.eventCount = (existing.eventCount ?? 0) + 1

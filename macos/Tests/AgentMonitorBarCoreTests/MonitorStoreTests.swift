@@ -350,4 +350,44 @@ struct MonitorStoreTests {
         #expect(store.sessions.first?.tokensIn == 600)
         #expect(abs((store.sessions.first?.totalCostUsd ?? 0) - 0.75) < 0.0001)
     }
+
+    @Test("Usage-bearing OTEL events reload authoritative session totals instead of inflating overlapping import usage")
+    func reloadsAuthoritativeSessionOnOtelUsageEvent() async throws {
+        let now = try #require(TimestampParser.parse("2026-12-28T16:15:00Z"))
+        let importedSession = MonitorSession(
+            id: "codex-1",
+            agentId: "codex",
+            agentType: "codex",
+            status: .active,
+            startedAt: "2026-12-28T16:00:00Z",
+            lastEventAt: "2026-12-28T16:10:00Z",
+            eventCount: 5,
+            tokensIn: 1000,
+            tokensOut: 250,
+            totalCostUsd: 0.40
+        )
+        let api = MockAPI(sessions: [importedSession])
+        let store = MonitorStore(api: api, sse: MockSSEClient(), now: { now })
+        await store.refreshNow()
+
+        let sessionsBefore = await api.sessionsCallCount
+        await store.applySSEEvent(.message(.event(MonitorEvent(
+            id: 201,
+            sessionId: "codex-1",
+            agentType: "codex",
+            eventType: "llm_response",
+            status: "ok",
+            tokensIn: 900,
+            tokensOut: 200,
+            costUsd: 0.35,
+            createdAt: "2026-12-28T16:12:00Z",
+            clientTimestamp: "2026-12-28T16:08:00Z",
+            source: "otel"
+        ))))
+
+        #expect(await api.sessionsCallCount == sessionsBefore + 1)
+        #expect(store.sessions.first?.tokensIn == 1000)
+        #expect(store.sessions.first?.tokensOut == 250)
+        #expect(abs((store.sessions.first?.totalCostUsd ?? 0) - 0.40) < 0.0001)
+    }
 }
