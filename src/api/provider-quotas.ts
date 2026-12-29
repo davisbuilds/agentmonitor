@@ -314,14 +314,17 @@ function parseClaudeStatuslineContext(
 function broadcastStatuslineContextUpdate(
   sessionId: string,
   rowState: { integration_mode: string; fidelity: string; last_item_at: string },
+  options: { broadcastPresence?: boolean } = {},
 ): void {
-  liveBroadcaster.broadcast('session_presence', {
-    session_id: sessionId,
-    live_status: 'live',
-    integration_mode: rowState.integration_mode,
-    fidelity: rowState.fidelity,
-    last_item_at: rowState.last_item_at,
-  });
+  if (options.broadcastPresence !== false) {
+    liveBroadcaster.broadcast('session_presence', {
+      session_id: sessionId,
+      live_status: 'live',
+      integration_mode: rowState.integration_mode,
+      fidelity: rowState.fidelity,
+      last_item_at: rowState.last_item_at,
+    });
+  }
   if (broadcaster.clientCount > 0) {
     broadcaster.broadcast('session_update', {
       type: 'session_parsed',
@@ -402,7 +405,9 @@ providerQuotasRouter.post('/claude/statusline', (req: Request, res: Response) =>
   const contextUpdate = parseClaudeStatuslineContext(req.body);
   if (contextUpdate) {
     const rowState = upsertClaudeStatuslineContext(getDb(), contextUpdate);
-    broadcastStatuslineContextUpdate(contextUpdate.sessionId, rowState);
+    broadcastStatuslineContextUpdate(contextUpdate.sessionId, rowState, {
+      broadcastPresence: rowState.created,
+    });
   }
 
   const snapshot = parseClaudeStatuslinePayload(req.body);

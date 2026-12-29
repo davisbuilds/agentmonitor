@@ -357,4 +357,40 @@ describe('Claude statusline context occupancy', () => {
     const guarded = getLiveSession(guardId);
     assert.ok(guarded?.context_window_tokens != null && guarded.context_window_tokens >= 250_000);
   });
+
+  test('does not advance last_item_at or reset live_status on idle Claude statusline refreshes', async () => {
+    const sessionId = 'claude-idle-refresh-1';
+    const transcriptPath = path.join(tempDir, 'projects', '-Users-example-Dev-proj-claude', `${sessionId}.jsonl`);
+    writeClaudeTranscript(transcriptPath, sessionId, 160_000);
+    assert.equal(syncSessionFileDetailed(getDb(), transcriptPath).result, 'parsed');
+
+    const idleIso = '2026-12-29T16:00:05.000Z';
+    getDb().prepare('UPDATE browsing_sessions SET live_status = ?, last_item_at = ? WHERE id = ?')
+      .run('ended', idleIso, sessionId);
+
+    const res = await postClaudeStatusline({
+      session_id: sessionId,
+      model: { id: 'claude-opus-4-6' },
+      context_window: {
+        total_input_tokens: 160_000,
+        context_window_size: 1_000_000,
+        used_percentage: 40,
+      },
+    });
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { accepted: true });
+
+    const row = getDb().prepare(
+      'SELECT live_status, last_item_at, context_used_tokens, context_window_tokens FROM browsing_sessions WHERE id = ?',
+    ).get(sessionId) as {
+      live_status: string | null;
+      last_item_at: string | null;
+      context_used_tokens: number | null;
+      context_window_tokens: number | null;
+    };
+    assert.equal(row.live_status, 'ended');
+    assert.equal(row.last_item_at, idleIso);
+    assert.equal(row.context_used_tokens, 160_000);
+    assert.equal(row.context_window_tokens, 400_000);
+  });
 });

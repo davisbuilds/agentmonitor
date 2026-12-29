@@ -351,7 +351,12 @@ function upsertStatuslineContext(
   agent: 'antigravity' | 'claude',
   statuslineMode: IntegrationMode,
   input: StatuslineContextInput,
-): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
+  options: { preserveLifecycleOnConflict?: boolean } = {},
+): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string; created: boolean } {
+  const preserveLifecycle = options.preserveLifecycleOnConflict === true;
+  const existed = preserveLifecycle
+    ? db.prepare('SELECT 1 FROM browsing_sessions WHERE id = ?').get(input.sessionId) !== undefined
+    : false;
   const capabilitiesJson = serializeProjectionCapabilities(SUMMARY_LIVE_PROJECTION_CAPABILITIES);
   const windowSource: ContextWindowSource | null = input.windowSource !== undefined
     ? input.windowSource
@@ -363,17 +368,9 @@ function upsertStatuslineContext(
   const sourceConflictExpr = input.windowAuthoritative === false
     ? `CASE WHEN ${keepExistingReported} THEN browsing_sessions.context_window_source WHEN excluded.context_window_tokens IS NOT NULL THEN excluded.context_window_source ELSE browsing_sessions.context_window_source END`
     : `CASE WHEN excluded.context_window_tokens IS NOT NULL THEN excluded.context_window_source ELSE browsing_sessions.context_window_source END`;
-  db.prepare(`
-    INSERT INTO browsing_sessions (
-      id, project, cwd, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
-      live_status, live_status_authoritative, last_item_at, integration_mode, fidelity, capabilities_json,
-      context_used_tokens, context_window_tokens, context_window_source
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'live', 0, ?, ?, 'summary', ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      project = COALESCE(browsing_sessions.project, excluded.project),
-      cwd = COALESCE(browsing_sessions.cwd, excluded.cwd),
-      first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
-      title = COALESCE(browsing_sessions.title, excluded.title),
+  const lifecycleConflictSql = preserveLifecycle
+    ? ''
+    : `
       live_status = 'live',
       live_status_authoritative = CASE
         WHEN browsing_sessions.live_status = 'live' THEN browsing_sessions.live_status_authoritative
@@ -385,7 +382,18 @@ function upsertStatuslineContext(
           CASE WHEN julianday(excluded.last_item_at) > julianday(browsing_sessions.last_item_at) THEN excluded.last_item_at ELSE browsing_sessions.last_item_at END
         WHEN excluded.last_item_at > browsing_sessions.last_item_at THEN excluded.last_item_at
         ELSE browsing_sessions.last_item_at
-      END,
+      END,`;
+  db.prepare(`
+    INSERT INTO browsing_sessions (
+      id, project, cwd, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
+      live_status, live_status_authoritative, last_item_at, integration_mode, fidelity, capabilities_json,
+      context_used_tokens, context_window_tokens, context_window_source
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'live', 0, ?, ?, 'summary', ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      project = COALESCE(browsing_sessions.project, excluded.project),
+      cwd = COALESCE(browsing_sessions.cwd, excluded.cwd),
+      first_message = COALESCE(browsing_sessions.first_message, excluded.first_message),
+      title = COALESCE(browsing_sessions.title, excluded.title),${lifecycleConflictSql}
       context_used_tokens = COALESCE(excluded.context_used_tokens, browsing_sessions.context_used_tokens),
       context_window_tokens = ${windowConflictExpr},
       context_window_source = ${sourceConflictExpr}
@@ -415,6 +423,7 @@ function upsertStatuslineContext(
     integration_mode: stored.integration_mode ?? statuslineMode,
     fidelity: stored.fidelity ?? 'summary',
     last_item_at: stored.last_item_at ?? input.observedAt,
+    created: !existed,
   };
 }
 
@@ -422,14 +431,22 @@ export function upsertAntigravityStatuslineContext(
   db: Database.Database,
   input: AntigravityStatuslineContextInput,
 ): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
-  return upsertStatuslineContext(db, 'antigravity', 'antigravity-statusline', input);
+  const { integration_mode, fidelity, last_item_at } = upsertStatuslineContext(
+    db,
+    'antigravity',
+    'antigravity-statusline',
+    input,
+  );
+  return { integration_mode, fidelity, last_item_at };
 }
 
 export function upsertClaudeStatuslineContext(
   db: Database.Database,
   input: ClaudeStatuslineContextInput,
-): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
-  return upsertStatuslineContext(db, 'claude', 'claude-statusline', input);
+): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string; created: boolean } {
+  return upsertStatuslineContext(db, 'claude', 'claude-statusline', input, {
+    preserveLifecycleOnConflict: true,
+  });
 }
 
 export function upsertProjectedSessionIncrement(
