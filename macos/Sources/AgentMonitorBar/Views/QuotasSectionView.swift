@@ -13,7 +13,13 @@ struct QuotasSectionView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("QUOTAS")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(InstrumentConsoleTheme.textFaint)
+
+            VStack(spacing: 0) {
             Button {
                 withAnimation(.easeOut(duration: 0.14)) {
                     isExpanded.toggle()
@@ -114,6 +120,7 @@ struct QuotasSectionView: View {
                     lineWidth: 1
                 )
         )
+        }
     }
 }
 

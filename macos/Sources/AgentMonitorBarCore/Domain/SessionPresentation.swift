@@ -16,7 +16,7 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
     public let tokensOut: Int
     public let totalCostUsd: Double
     public let subagentCount: Int
-    public let activeSubagentCount: Int
+    public let liveSubagentCount: Int
 
     public init(
         id: String,
@@ -34,7 +34,7 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
         tokensOut: Int,
         totalCostUsd: Double,
         subagentCount: Int,
-        activeSubagentCount: Int = 0
+        liveSubagentCount: Int = 0
     ) {
         self.id = id
         self.agentType = agentType
@@ -51,15 +51,15 @@ public struct SessionDisplayRow: Equatable, Identifiable, Sendable {
         self.tokensOut = tokensOut
         self.totalCostUsd = totalCostUsd
         self.subagentCount = subagentCount
-        self.activeSubagentCount = activeSubagentCount
+        self.liveSubagentCount = liveSubagentCount
     }
 }
 
 public enum SessionPresentation {
     public static func headerSummary(rows: [SessionDisplayRow]) -> String {
-        let activeMain = rows.filter { $0.rootStatus == .active }.count
-        let activeSub = rows.reduce(0) { $0 + $1.activeSubagentCount }
-        switch (activeMain, activeSub) {
+        let liveMain = rows.filter { isLive($0.rootStatus) }.count
+        let liveSub = rows.reduce(0) { $0 + $1.liveSubagentCount }
+        switch (liveMain, liveSub) {
         case (0, 0):
             return "0 active"
         case (let main, 0):
@@ -72,7 +72,11 @@ public enum SessionPresentation {
     }
 
     public static func hasActiveSessions(rows: [SessionDisplayRow]) -> Bool {
-        rows.contains { $0.rootStatus == .active || $0.activeSubagentCount > 0 }
+        rows.contains { $0.status == .active }
+    }
+
+    public static func hasLiveSessions(rows: [SessionDisplayRow]) -> Bool {
+        rows.contains { isLive($0.rootStatus) || $0.liveSubagentCount > 0 }
     }
 
     public static func displayTitle(for session: MonitorSession) -> String {
@@ -187,8 +191,12 @@ public enum SessionPresentation {
             tokensOut: totalTokensOut,
             totalCostUsd: totalCost,
             subagentCount: descendants.count,
-            activeSubagentCount: descendants.filter { $0.status == .active }.count
+            liveSubagentCount: descendants.filter { isLive($0.status) }.count
         )
+    }
+
+    private static func isLive(_ status: SessionStatus) -> Bool {
+        status == .active || status == .idle
     }
 
     private static func statusOrder(_ status: SessionStatus) -> Int {

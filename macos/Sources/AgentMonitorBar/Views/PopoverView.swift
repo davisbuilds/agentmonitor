@@ -7,8 +7,15 @@ struct PopoverView: View {
 
     @Environment(\.openURL) private var openURL
     @State private var showSettings = false
+    @State private var isHoveringHarnessNotice = false
 
     private var store: MonitorStore { controller.store }
+    private var bannerNotices: [MenuBarNotice] {
+        store.notices.filter { $0.kind != .harnessDrift }
+    }
+    private var harnessDriftNotice: MenuBarNotice? {
+        store.notices.first { $0.kind == .harnessDrift }
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
@@ -24,7 +31,7 @@ struct PopoverView: View {
                 ScrollViewReader { scrollProxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            if !store.notices.isEmpty || store.lastError != nil {
+                            if !bannerNotices.isEmpty || store.lastError != nil {
                                 noticesView
                             }
 
@@ -70,6 +77,7 @@ struct PopoverView: View {
                 footerView(now: now)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
+                    .zIndex(1)
             }
             .frame(width: InstrumentConsoleTheme.popoverWidth)
             .background {
@@ -147,7 +155,7 @@ struct PopoverView: View {
                             .lineLimit(2)
                     }
                 }
-                ForEach(store.notices) { notice in
+                ForEach(bannerNotices) { notice in
                     HStack(spacing: 6) {
                         Circle()
                             .fill(InstrumentConsoleTheme.warn)
@@ -193,6 +201,53 @@ struct PopoverView: View {
             }
 
             Spacer()
+
+            if let harnessNotice = harnessDriftNotice {
+                Button {
+                    openURL(DeepLinks.consoleURL(baseURL: controller.settings.serverURL))
+                } label: {
+                    ZStack {
+                        if isHoveringHarnessNotice {
+                            Circle()
+                                .fill(InstrumentConsoleTheme.warn.opacity(0.18))
+                                .frame(width: 20, height: 20)
+                        }
+                        Circle()
+                            .fill(InstrumentConsoleTheme.warn)
+                            .frame(width: 7, height: 7)
+                    }
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(harnessNotice.summary)
+                .accessibilityLabel(harnessNotice.summary)
+                .onHover { hovering in
+                    isHoveringHarnessNotice = hovering
+                }
+                .onDisappear {
+                    isHoveringHarnessNotice = false
+                }
+                .overlay(alignment: .topTrailing) {
+                    if isHoveringHarnessNotice {
+                        Text(harnessNotice.summary)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(InstrumentConsoleTheme.warn)
+                            .fixedSize()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(InstrumentConsoleTheme.canvas.opacity(0.96))
+                            .clipShape(RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusSmall))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusSmall)
+                                    .stroke(InstrumentConsoleTheme.warn.opacity(0.5), lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                            .offset(y: -30)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
 
             Button {
                 Task {

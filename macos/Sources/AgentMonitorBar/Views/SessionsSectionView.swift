@@ -14,6 +14,16 @@ struct SessionsSectionView: View {
         showAll ? rows : Array(rows.prefix(maxVisible))
     }
 
+    private var headerSummaryColor: Color {
+        if SessionPresentation.hasActiveSessions(rows: rows) {
+            return InstrumentConsoleTheme.ok
+        }
+        if SessionPresentation.hasLiveSessions(rows: rows) {
+            return InstrumentConsoleTheme.textMuted
+        }
+        return InstrumentConsoleTheme.textFaint
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -27,11 +37,7 @@ struct SessionsSectionView: View {
                 Text(SessionPresentation.headerSummary(rows: rows))
                     .font(.system(size: 11.5, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(
-                        SessionPresentation.hasActiveSessions(rows: rows)
-                            ? InstrumentConsoleTheme.ok
-                            : InstrumentConsoleTheme.textFaint
-                    )
+                    .foregroundStyle(headerSummaryColor)
             }
 
             VStack(spacing: 0) {
