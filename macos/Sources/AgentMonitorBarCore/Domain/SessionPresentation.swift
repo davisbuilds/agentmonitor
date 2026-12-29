@@ -75,42 +75,27 @@ public enum SessionPresentation {
         var roots: [MonitorSession] = []
 
         for session in sessions {
-            if let parentId = session.parentSessionId, presentIds.contains(parentId) {
+            if let parentId = session.parentSessionId, parentId != session.id, presentIds.contains(parentId) {
                 childrenByParent[parentId, default: []].append(session)
             } else {
                 roots.append(session)
             }
         }
 
-        let rows = roots.map { root -> SessionDisplayRow in
-            let children = childrenByParent[root.id] ?? []
-            let totalTokensIn = (root.tokensIn ?? 0) + children.reduce(0) { $0 + ($1.tokensIn ?? 0) }
-            let totalTokensOut = (root.tokensOut ?? 0) + children.reduce(0) { $0 + ($1.tokensOut ?? 0) }
-            let totalCost = (root.totalCostUsd ?? 0) + children.reduce(0.0) { $0 + ($1.totalCostUsd ?? 0) }
-            let latestEventAt = ([root.lastEventAt] + children.map(\.lastEventAt)).max { lhs, rhs in
-                (TimestampParser.parse(lhs)?.timeIntervalSince1970 ?? -.infinity)
-                    < (TimestampParser.parse(rhs)?.timeIntervalSince1970 ?? -.infinity)
-            } ?? root.lastEventAt
-            let effectiveStatus: SessionStatus = (root.status != .active && children.contains { $0.status == .active })
-                ? .active
-                : root.status
+        var visited: Set<String> = []
+        var rows: [SessionDisplayRow] = []
 
-            return SessionDisplayRow(
-                id: root.id,
-                agentType: root.agentType,
-                agentLabel: Formatters.agentName(root.agentType),
-                title: displayTitle(for: root),
-                project: root.project,
-                branch: root.branch,
-                status: effectiveStatus,
-                mode: root.mode,
-                lastEventAt: latestEventAt,
-                contextPercent: root.contextPct,
-                tokensIn: totalTokensIn,
-                tokensOut: totalTokensOut,
-                totalCostUsd: totalCost,
-                subagentCount: children.count
-            )
+        for root in roots {
+            guard visited.insert(root.id).inserted else { continue }
+            let descendants = collectDescendants(of: root.id, childrenByParent: childrenByParent, visited: &visited)
+            rows.append(makeRow(root: root, descendants: descendants))
+        }
+
+        // WHY: Defensive cycle recovery ensures malformed parent_session_id cycles never hide sessions.
+        for session in sessions where !visited.contains(session.id) {
+            guard visited.insert(session.id).inserted else { continue }
+            let descendants = collectDescendants(of: session.id, childrenByParent: childrenByParent, visited: &visited)
+            rows.append(makeRow(root: session, descendants: descendants))
         }
 
         return rows.sorted { lhs, rhs in
@@ -126,6 +111,57 @@ public enum SessionPresentation {
             }
             return lhs.id < rhs.id
         }
+    }
+
+    private static func collectDescendants(
+        of rootId: String,
+        childrenByParent: [String: [MonitorSession]],
+        visited: inout Set<String>
+    ) -> [MonitorSession] {
+        var descendants: [MonitorSession] = []
+        var queue = childrenByParent[rootId] ?? []
+        var index = 0
+
+        while index < queue.count {
+            let current = queue[index]
+            index += 1
+            guard visited.insert(current.id).inserted else { continue }
+            descendants.append(current)
+            if let nested = childrenByParent[current.id] {
+                queue.append(contentsOf: nested)
+            }
+        }
+        return descendants
+    }
+
+    private static func makeRow(root: MonitorSession, descendants: [MonitorSession]) -> SessionDisplayRow {
+        let totalTokensIn = (root.tokensIn ?? 0) + descendants.reduce(0) { $0 + ($1.tokensIn ?? 0) }
+        let totalTokensOut = (root.tokensOut ?? 0) + descendants.reduce(0) { $0 + ($1.tokensOut ?? 0) }
+        let totalCost = (root.totalCostUsd ?? 0) + descendants.reduce(0.0) { $0 + ($1.totalCostUsd ?? 0) }
+        let latestEventAt = ([root.lastEventAt] + descendants.map(\.lastEventAt)).max { lhs, rhs in
+            (TimestampParser.parse(lhs)?.timeIntervalSince1970 ?? -.infinity)
+                < (TimestampParser.parse(rhs)?.timeIntervalSince1970 ?? -.infinity)
+        } ?? root.lastEventAt
+
+        let allStatuses = [root.status] + descendants.map(\.status)
+        let effectiveStatus: SessionStatus = allStatuses.min { statusOrder($0) < statusOrder($1) } ?? root.status
+
+        return SessionDisplayRow(
+            id: root.id,
+            agentType: root.agentType,
+            agentLabel: Formatters.agentName(root.agentType),
+            title: displayTitle(for: root),
+            project: root.project,
+            branch: root.branch,
+            status: effectiveStatus,
+            mode: root.mode,
+            lastEventAt: latestEventAt,
+            contextPercent: root.contextPct,
+            tokensIn: totalTokensIn,
+            tokensOut: totalTokensOut,
+            totalCostUsd: totalCost,
+            subagentCount: descendants.count
+        )
     }
 
     private static func statusOrder(_ status: SessionStatus) -> Int {

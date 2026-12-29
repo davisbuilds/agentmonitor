@@ -104,4 +104,100 @@ struct NetworkingTests {
         let flushed = parser.flush()
         #expect(flushed == .unknown(event: "custom_ping", data: "hello"))
     }
+
+    @Test("SSEParser decodes broadcaster data-only {type, payload} envelopes without an event header")
+    func parsesBroadcasterEnvelopeFrames() {
+        var parser = SSEParser()
+
+        let statsFrame = #"data: {"type":"stats","payload":{"total_events":42,"active_sessions":2,"live_sessions":2,"total_sessions":5,"active_agents":1,"total_tokens_in":1000,"total_tokens_out":500,"total_cost_usd":1.5,"quota_monitor":[{"provider":"claude","agent_type":"claude_code","status":"available","primary":{"used_percent":25,"remaining_percent":75,"resets_at":null,"window_minutes":300}}],"server_build":{"tracked":true,"stale":true}}}"#
+        #expect(parser.feed(line: statsFrame) == nil)
+        guard case .stats(let snapshot) = parser.feed(line: "") else {
+            Issue.record("Expected .stats from broadcaster envelope")
+            return
+        }
+        #expect(snapshot.totalEvents == 42)
+        #expect(snapshot.resolvedQuotas.first?.provider == .claude)
+        #expect(snapshot.serverBuild?.stale == true)
+
+        let eventFrame = #"data: {"type":"event","payload":{"id":7,"session_id":"s1","agent_type":"codex","event_type":"tool_use","status":"ok","tokens_in":120,"tokens_out":30,"cost_usd":0.12,"created_at":"2026-12-29T11:00:00Z"}}"#
+        #expect(parser.feed(line: eventFrame) == nil)
+        guard case .event(let liveEvent) = parser.feed(line: "") else {
+            Issue.record("Expected .event from broadcaster envelope")
+            return
+        }
+        #expect(liveEvent.id == 7)
+        #expect(liveEvent.sessionId == "s1")
+
+        let updateFrame = #"data: {"type":"session_update","payload":{"type":"idle_check","timeout_minutes":5,"transitions":[{"session_id":"s1","status":"idle"}]}}"#
+        #expect(parser.feed(line: updateFrame) == nil)
+        guard case .sessionUpdate(let update) = parser.feed(line: "") else {
+            Issue.record("Expected .sessionUpdate from broadcaster envelope")
+            return
+        }
+        #expect(update.type == "idle_check")
+        #expect(update.transitions == [SessionStatusTransition(sessionId: "s1", status: .idle)])
+    }
+
+    @Test("URLSessionSSEClient splits \\n\\n frames from raw bytes and decodes broadcaster envelopes")
+    func streamsBroadcasterFramesOverURLSession() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let client = URLSessionSSEClient(baseURL: URL(string: "http://127.0.0.1:3141")!, session: session)
+
+        let wirePayload = [
+            #"data: {"type":"connected","timestamp":"2026-12-29T11:00:00Z"}"#,
+            "",
+            ": heartbeat",
+            "",
+            #"data: {"type":"stats","payload":{"total_events":9,"active_sessions":1,"total_sessions":2,"total_tokens_in":100,"total_tokens_out":50,"total_cost_usd":0.42}}"#,
+            "",
+            #"data: {"type":"event","payload":{"id":12,"session_id":"s2","agent_type":"claude_code","event_type":"tool_use","status":"ok","tokens_in":10,"tokens_out":5,"created_at":"2026-12-29T11:00:01Z"}}"#,
+            "",
+        ].joined(separator: "\n")
+
+        StubURLProtocol.handler = { request in
+            let url = try #require(request.url)
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/event-stream"]
+            )!
+            return (response, Data(wirePayload.utf8))
+        }
+        defer { StubURLProtocol.handler = nil }
+
+        let stream = client.connect()
+        var receivedMessages: [SSEMessage] = []
+        for await item in stream {
+            if case .message(let message) = item {
+                receivedMessages.append(message)
+                if receivedMessages.count == 3 {
+                    await client.disconnect()
+                    break
+                }
+            }
+        }
+
+        #expect(receivedMessages.count == 3)
+        guard case .unknown(let connectedEvent, _) = receivedMessages[0] else {
+            Issue.record("Expected connected envelope first, got \(receivedMessages[0])")
+            return
+        }
+        #expect(connectedEvent == "connected")
+
+        guard case .stats(let stats) = receivedMessages[1] else {
+            Issue.record("Expected stats envelope second, got \(receivedMessages[1])")
+            return
+        }
+        #expect(stats.totalEvents == 9)
+
+        guard case .event(let event) = receivedMessages[2] else {
+            Issue.record("Expected event envelope third, got \(receivedMessages[2])")
+            return
+        }
+        #expect(event.id == 12)
+        #expect(event.sessionId == "s2")
+    }
 }

@@ -158,6 +158,84 @@ struct DomainLogicTests {
         #expect(rows[2].title == "Refactor parser")
     }
 
+    @Test("SessionPresentation folds multi-level grandchild descendants and never drops cycles")
+    func foldsGrandchildrenAndPreservesCycles() throws {
+        let root = MonitorSession(
+            id: "root",
+            agentId: "claude-root",
+            agentType: "claude_code",
+            status: .idle,
+            startedAt: "2026-12-29T10:00:00Z",
+            lastEventAt: "2026-12-29T10:05:00Z",
+            tokensIn: 100,
+            tokensOut: 50,
+            totalCostUsd: 1.0,
+            title: "Root task"
+        )
+        let child = MonitorSession(
+            id: "child",
+            agentId: "claude-child",
+            agentType: "claude_code",
+            status: .idle,
+            startedAt: "2026-12-29T10:02:00Z",
+            lastEventAt: "2026-12-29T10:06:00Z",
+            tokensIn: 200,
+            tokensOut: 100,
+            totalCostUsd: 2.0,
+            parentSessionId: "root"
+        )
+        let grandchild = MonitorSession(
+            id: "grandchild",
+            agentId: "claude-grandchild",
+            agentType: "claude_code",
+            status: .active,
+            startedAt: "2026-12-29T10:04:00Z",
+            lastEventAt: "2026-12-29T10:15:00Z",
+            tokensIn: 300,
+            tokensOut: 150,
+            totalCostUsd: 3.0,
+            parentSessionId: "child"
+        )
+
+        let rows = SessionPresentation.buildRows(from: [root, child, grandchild])
+        #expect(rows.count == 1)
+        #expect(rows[0].id == "root")
+        #expect(rows[0].status == .active)
+        #expect(rows[0].subagentCount == 2)
+        #expect(rows[0].totalCostUsd == 6.0)
+        #expect(rows[0].tokensIn == 600)
+        #expect(rows[0].tokensOut == 300)
+        #expect(rows[0].lastEventAt == "2026-12-29T10:15:00Z")
+
+        let cycleA = MonitorSession(
+            id: "cycle-a",
+            agentId: "codex-a",
+            agentType: "codex",
+            status: .active,
+            startedAt: "2026-12-29T10:00:00Z",
+            lastEventAt: "2026-12-29T10:10:00Z",
+            totalCostUsd: 1.5,
+            parentSessionId: "cycle-b"
+        )
+        let cycleB = MonitorSession(
+            id: "cycle-b",
+            agentId: "codex-b",
+            agentType: "codex",
+            status: .idle,
+            startedAt: "2026-12-29T10:01:00Z",
+            lastEventAt: "2026-12-29T10:09:00Z",
+            totalCostUsd: 2.5,
+            parentSessionId: "cycle-a"
+        )
+
+        let cycleRows = SessionPresentation.buildRows(from: [cycleA, cycleB])
+        #expect(cycleRows.count == 1)
+        let cycleRoot = try #require(cycleRows.first)
+        #expect(cycleRoot.subagentCount == 1)
+        #expect(cycleRoot.totalCostUsd == 4.0)
+        #expect(cycleRoot.status == .active)
+    }
+
     @Test("MenuBarAttention escalates offline and danger quota over notices and active sessions")
     func evaluatesMenuBarAttention() {
         let healthyQuota = ProviderQuotaSnapshot(

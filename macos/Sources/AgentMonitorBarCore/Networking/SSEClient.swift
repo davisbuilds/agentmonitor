@@ -46,9 +46,40 @@ public struct SSEParser: Sendable {
         return Self.decode(eventType: eventType, payload: payload)
     }
 
+    private struct EnvelopeHeader: Decodable {
+        let type: String
+    }
+
+    private struct Envelope<Payload: Decodable>: Decodable {
+        let type: String
+        let payload: Payload
+    }
+
     private static func decode(eventType: String?, payload: String) -> SSEMessage {
         let decoder = AgentMonitorJSON.makeDecoder()
         let data = Data(payload.utf8)
+
+        // WHY: src/sse/emitter.ts emits data-only `{type, payload}` JSON envelopes without an `event:` header.
+        if let header = try? decoder.decode(EnvelopeHeader.self, from: data) {
+            switch header.type {
+            case "stats":
+                if let envelope = try? decoder.decode(Envelope<StatsBroadcastSnapshot>.self, from: data) {
+                    return .stats(envelope.payload)
+                }
+            case "event":
+                if let envelope = try? decoder.decode(Envelope<MonitorEvent>.self, from: data) {
+                    return .event(envelope.payload)
+                }
+            case "session_update":
+                if let envelope = try? decoder.decode(Envelope<SessionUpdateEvent>.self, from: data) {
+                    return .sessionUpdate(envelope.payload)
+                }
+            default:
+                if eventType == nil {
+                    return .unknown(event: header.type, data: payload)
+                }
+            }
+        }
 
         switch eventType {
         case "stats":
@@ -131,13 +162,27 @@ public actor URLSessionSSEClient: SSEStreamClient {
                     continuation.yield(.stateChanged(.connected))
 
                     var parser = SSEParser()
-                    for try await line in bytes.lines {
+                    // WHY: Foundation's `bytes.lines` skips blank lines, which are SSE frame delimiters; split raw UTF-8 bytes on `\n` instead.
+                    var lineBuffer = Data()
+                    for try await byte in bytes {
                         if Task.isCancelled { break }
+                        if byte == 0x0A {
+                            let line = String(decoding: lineBuffer, as: UTF8.self)
+                            lineBuffer.removeAll(keepingCapacity: true)
+                            if let message = parser.feed(line: line) {
+                                continuation.yield(.message(message))
+                            }
+                            if let ms = parser.lastRetryMilliseconds {
+                                retryInterval = min(TimeInterval(ms) / 1000.0, maxRetryInterval)
+                            }
+                        } else {
+                            lineBuffer.append(byte)
+                        }
+                    }
+                    if !lineBuffer.isEmpty {
+                        let line = String(decoding: lineBuffer, as: UTF8.self)
                         if let message = parser.feed(line: line) {
                             continuation.yield(.message(message))
-                        }
-                        if let ms = parser.lastRetryMilliseconds {
-                            retryInterval = min(TimeInterval(ms) / 1000.0, maxRetryInterval)
                         }
                     }
                     if let trailing = parser.flush() {
