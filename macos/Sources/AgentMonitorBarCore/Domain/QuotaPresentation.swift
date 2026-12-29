@@ -74,10 +74,20 @@ public enum QuotaPresentation {
         }
     }
 
+    public static func visibleBuckets(for snapshot: ProviderQuotaSnapshot) -> [QuotaBucket] {
+        buckets(for: snapshot).filter { bucket in
+            guard !bucket.disabled else { return false }
+            if snapshot.provider == .antigravity && isAntigravityThirdPartyBucket(bucket) {
+                return false
+            }
+            return true
+        }
+    }
+
     public static func showsWindows(for snapshot: ProviderQuotaSnapshot) -> Bool {
         let hasUsableStatus = snapshot.status == .available
             || (snapshot.status == .error && snapshot.stale == true)
-        return hasUsableStatus && !buckets(for: snapshot).isEmpty
+        return hasUsableStatus && !visibleBuckets(for: snapshot).isEmpty
     }
 
     public static func refreshFailure(for snapshot: ProviderQuotaSnapshot) -> QuotaRefreshFailure? {
@@ -110,9 +120,8 @@ public enum QuotaPresentation {
         var entries: [QuotaSummaryEntry] = []
         for snapshot in snapshots {
             guard showsWindows(for: snapshot) else { continue }
-            let activeWindows: [(used: Double, remaining: Double)] = buckets(for: snapshot).compactMap { bucket in
-                guard !bucket.disabled,
-                      let used = bucket.usedPercent,
+            let activeWindows: [(used: Double, remaining: Double)] = visibleBuckets(for: snapshot).compactMap { bucket in
+                guard let used = bucket.usedPercent,
                       let remaining = bucket.remainingPercent
                 else {
                     return nil
@@ -143,7 +152,7 @@ public enum QuotaPresentation {
 
     public static func windowLabel(for bucket: QuotaBucket) -> String {
         if let label = bucket.label, !label.isEmpty {
-            return label
+            return compactBucketLabel(label)
         }
         guard let minutes = bucket.windowMinutes, minutes > 0 else {
             return bucket.id
@@ -153,6 +162,22 @@ public enum QuotaPresentation {
         if minutes >= 1440 && minutes % 1440 == 0 { return "\(minutes / 1440)d" }
         if minutes >= 60 && minutes % 60 == 0 { return "\(minutes / 60)h" }
         return "\(minutes)m"
+    }
+
+    private static func isAntigravityThirdPartyBucket(_ bucket: QuotaBucket) -> Bool {
+        if bucket.id.lowercased().hasPrefix("3p-") {
+            return true
+        }
+        guard let label = bucket.label?.lowercased() else {
+            return false
+        }
+        return label.contains("claude") || label.contains("gpt")
+    }
+
+    private static func compactBucketLabel(_ label: String) -> String {
+        label
+            .replacingOccurrences(of: "Gemini Models · Five Hour Limit Remaining", with: "Gemini · 5h")
+            .replacingOccurrences(of: "Gemini Models · Weekly Limit Remaining", with: "Gemini · 1w")
     }
 
     public static func resetLabel(
