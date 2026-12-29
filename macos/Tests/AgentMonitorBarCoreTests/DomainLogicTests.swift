@@ -82,6 +82,8 @@ struct DomainLogicTests {
         #expect(entries.count == 2)
         #expect(entries[0] == QuotaSummaryEntry(provider: .claude, label: "Claude", remainingPercent: 35, tone: .warn, stale: false))
         #expect(entries[1] == QuotaSummaryEntry(provider: .antigravity, label: "Antigravity", remainingPercent: 12, tone: .danger, stale: true))
+        #expect(QuotaPresentation.pillAccessibilityLabel(for: entries) == "Quota left: Claude 35%, Antigravity 12% (stale)")
+        #expect(QuotaPresentation.pillAccessibilityLabel(for: []) == "Provider quota")
     }
 
     @Test("QuotaPresentation formats window labels and reset countdowns")

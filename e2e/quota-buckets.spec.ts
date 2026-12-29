@@ -53,7 +53,7 @@ for (const width of [1280, 390]) {
     await expect(detail.getByText('42 left', { exact: true })).toBeVisible();
     await expect(detail.getByText('disabled', { exact: true })).toBeVisible();
     await expect(detail.getByText('reset unavailable')).toHaveCount(5);
-    await expect(detail.getByText('Claude and GPT models · Weekly Limit Remaining', { exact: true })).toBeVisible();
+    await expect(detail.getByText('Claude / GPT · 1w', { exact: true })).toBeVisible();
     const bounds = await detail.boundingBox();
     expect(bounds).not.toBeNull();
     expect(bounds!.x).toBeGreaterThanOrEqual(0);

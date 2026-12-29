@@ -7,7 +7,6 @@ struct PopoverView: View {
 
     @Environment(\.openURL) private var openURL
     @State private var showSettings = false
-    @State private var contentHeight: CGFloat = 440
 
     private var store: MonitorStore { controller.store }
 
@@ -52,16 +51,9 @@ struct PopoverView: View {
                             }
                         }
                         .padding(14)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.size.height
-                        } action: { newHeight in
-                            if newHeight > 0 {
-                                contentHeight = newHeight
-                            }
-                        }
                     }
-                    // WHY: MenuBarExtra(.window) sizes itself to ideal height, and ScrollView's ideal height is 0 without an explicit height.
-                    .frame(height: min(max(contentHeight, 160), 540))
+                    // WHY: Keep a constant scroll height because shrinking a MenuBarExtra(.window) drops its top edge away from the menu bar on macOS.
+                    .frame(height: 410)
                     .onChange(of: showSettings) { _, isShowing in
                         guard isShowing else { return }
                         Task { @MainActor in
