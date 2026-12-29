@@ -3,7 +3,6 @@ import SwiftUI
 
 struct SessionsSectionView: View {
     let rows: [SessionDisplayRow]
-    let activeCount: Int
     let maxVisible: Int
     let baseURL: URL
     let now: Date
@@ -25,10 +24,14 @@ struct SessionsSectionView: View {
 
                 Spacer()
 
-                Text("\(activeCount) active")
+                Text(SessionPresentation.headerSummary(rows: rows))
                     .font(.system(size: 11.5, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(activeCount > 0 ? InstrumentConsoleTheme.ok : InstrumentConsoleTheme.textFaint)
+                    .foregroundStyle(
+                        SessionPresentation.hasActiveSessions(rows: rows)
+                            ? InstrumentConsoleTheme.ok
+                            : InstrumentConsoleTheme.textFaint
+                    )
             }
 
             VStack(spacing: 0) {

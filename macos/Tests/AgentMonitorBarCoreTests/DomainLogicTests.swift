@@ -208,11 +208,33 @@ struct DomainLogicTests {
         #expect(rows.count == 1)
         #expect(rows[0].id == "root")
         #expect(rows[0].status == .active)
+        #expect(rows[0].rootStatus == .idle)
         #expect(rows[0].subagentCount == 2)
+        #expect(rows[0].activeSubagentCount == 1)
         #expect(rows[0].totalCostUsd == 6.0)
         #expect(rows[0].tokensIn == 600)
         #expect(rows[0].tokensOut == 300)
         #expect(rows[0].lastEventAt == "2026-12-29T10:15:00Z")
+        #expect(SessionPresentation.headerSummary(rows: rows) == "1 sub")
+        #expect(SessionPresentation.hasActiveSessions(rows: rows))
+        #expect(SessionPresentation.headerSummary(rows: []) == "0 active")
+        #expect(!SessionPresentation.hasActiveSessions(rows: []))
+        #expect(SessionPresentation.headerSummary(rows: [
+            SessionDisplayRow(
+                id: "solo", agentType: "codex", agentLabel: "Codex", title: "Solo",
+                project: nil, branch: nil, status: .active, mode: nil,
+                lastEventAt: "2026-12-29T10:15:00Z", contextPercent: nil,
+                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 0, activeSubagentCount: 0
+            ),
+        ]) == "1 main")
+        #expect(SessionPresentation.headerSummary(rows: [
+            SessionDisplayRow(
+                id: "active-root", agentType: "antigravity", agentLabel: "Antigravity", title: "Parent",
+                project: nil, branch: nil, status: .active, rootStatus: .active, mode: nil,
+                lastEventAt: "2026-12-29T10:15:00Z", contextPercent: nil,
+                tokensIn: 0, tokensOut: 0, totalCostUsd: 0, subagentCount: 2, activeSubagentCount: 2
+            ),
+        ]) == "1 main · 2 sub")
 
         let cycleA = MonitorSession(
             id: "cycle-a",

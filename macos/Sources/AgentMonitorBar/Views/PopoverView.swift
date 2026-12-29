@@ -32,7 +32,6 @@ struct PopoverView: View {
 
                             SessionsSectionView(
                                 rows: store.displaySessions,
-                                activeCount: store.activeSessionCount,
                                 maxVisible: controller.settings.maxVisibleSessions,
                                 baseURL: controller.settings.serverURL,
                                 now: now,
