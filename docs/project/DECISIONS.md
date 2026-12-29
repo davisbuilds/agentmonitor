@@ -3,18 +3,31 @@
 Durable decisions that are no longer active follow-ups. Keep the evidence needed
 to revisit a decision, but do not use this file as a roadmap or changelog.
 
-## Do not infer the Claude context window from the statusline bridge (2026-07)
+## Align context occupancy to the active compaction window (2026-12-29)
 
-**Decision:** retain the guarded 1M default rather than deriving a plan-specific
-window from the statusline payload.
+**Decision:** store each harness's active auto-compaction ceiling in
+`browsing_sessions.context_window_tokens` when the statusline bridge reports
+one, matching Codex's reported `model_context_window` and the harnesses' own
+CLI statuslines, and fall back to the guarded model/agent raw capacity when no
+statusline ceiling is available.
 
-**Evidence:** the bridge forwards only `exceeds_200k_tokens`: a usage threshold,
-not a numeric window or plan identifier. `true` merely confirms at least 1M for
-the current default, while `false` is ambiguous between a 200K plan and a 1M plan
-below 200K.
+**Supersedes:** the 2026-07 decision not to infer the Claude context window
+from the statusline bridge (which predated numeric `context_window` fields and
+had only the ambiguous `exceeds_200k_tokens` boolean).
 
-**Revisit when:** an ingested source exposes an authoritative numeric window or
-200K-versus-1M plan identity.
+**Evidence:** Codex already reports its effective compaction window (`258,400` /
+`475,000`), while Claude Code (since 2.1.336) and Antigravity (since 1.5.30)
+report `context_window.used_percentage` against the active auto-compaction
+ceiling alongside `total_input_tokens` and raw `context_window_size`. Dividing
+by raw 1M / 1 MiB capacity made Claude and Antigravity sessions read ~40–51%
+right as they compacted. Deriving the effective ceiling from `used_percentage`
+(preserving it across transcript/SQLite syncs, brief >100% pre-compaction
+overshoots, and low-percentage integer rounding ambiguity) aligns `/app/` and
+the macOS menubar app with all three harnesses' statuslines without a schema or
+v2 API change.
+
+**Revisit when:** the UI needs to render both the compaction ceiling and the
+raw model capacity simultaneously in separate fields.
 
 ## Keep one read worker free of slow reads (2026-12-14)
 

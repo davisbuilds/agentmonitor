@@ -80,15 +80,62 @@ export interface ResolveContextWindowInput {
   codexDefaultWindow?: number;
 }
 
+export interface DeriveEffectiveContextWindowInput {
+  usedTokens: number;
+  reportedWindow?: number | null;
+  usedPercentage?: number | null;
+}
+
+export interface DerivedEffectiveContextWindow {
+  window: number | null;
+  authoritative: boolean;
+}
+
+/**
+ * Infer the active compaction window from a statusline payload's used token
+ * count and pre-calculated `used_percentage`, falling back to `reportedWindow`.
+ */
+export function deriveEffectiveContextWindow(
+  input: DeriveEffectiveContextWindowInput,
+): DerivedEffectiveContextWindow {
+  const reportedWindow = isPositiveFinite(input.reportedWindow) ? input.reportedWindow : null;
+  const usedPct = input.usedPercentage;
+  if (!isPositiveFinite(input.usedTokens) || !isPositiveFinite(usedPct)) {
+    return { window: reportedWindow, authoritative: false };
+  }
+
+  const derived = Math.round((input.usedTokens * 100) / usedPct);
+  if (!isPositiveFinite(derived)) {
+    return { window: reportedWindow, authoritative: false };
+  }
+
+  const lowIntegerPct = Number.isInteger(usedPct) && usedPct <= 2;
+
+  if (reportedWindow !== null) {
+    if (derived >= reportedWindow) {
+      return { window: reportedWindow, authoritative: !lowIntegerPct };
+    }
+    if (Number.isInteger(usedPct)) {
+      const rawPct = (input.usedTokens * 100) / reportedWindow;
+      if (Math.round(rawPct) === usedPct || Math.floor(rawPct) === usedPct) {
+        return { window: reportedWindow, authoritative: !lowIntegerPct };
+      }
+    }
+  }
+
+  return { window: derived, authoritative: !lowIntegerPct };
+}
+
 /**
  * Resolve the context-window size for a session, or `null` when the agent has no
  * known window (occupancy is then unavailable rather than wrong).
  */
 export function resolveContextWindow(input: ResolveContextWindowInput): number | null {
   let base: number | null;
+  const reportedWindow = isPositiveFinite(input.reportedWindow) ? input.reportedWindow : null;
 
-  if (isPositiveFinite(input.reportedWindow)) {
-    base = input.reportedWindow;
+  if (reportedWindow !== null) {
+    base = reportedWindow;
   } else if (
     isCodexAgent(input.agent)
     && isPositiveFinite(input.codexDefaultWindow)
@@ -114,7 +161,8 @@ export function resolveContextWindow(input: ResolveContextWindowInput): number |
 
   if (base === null) return null;
 
-  if (isPositiveFinite(input.observedTokens) && input.observedTokens > base) {
+  // WHY: First-party reported windows include compaction ceilings that a turn can briefly overshoot before compaction runs.
+  if (reportedWindow === null && isPositiveFinite(input.observedTokens) && input.observedTokens > base) {
     base = nextTierAtLeast(input.observedTokens) ?? input.observedTokens;
   }
 

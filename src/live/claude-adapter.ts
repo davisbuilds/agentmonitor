@@ -416,6 +416,7 @@ export function syncClaudeLiveSession(
     ? resolveContextWindow({
         agent: parsed.metadata.agent,
         model: parsed.metadata.model,
+        reportedWindow: parsed.metadata.context_window_reported,
         observedTokens: usedTokens,
       })
     : null;

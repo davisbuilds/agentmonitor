@@ -719,8 +719,10 @@ Live adapters under `src/live/` normalize current sessions and declare fidelity:
   (rebuilt atomically on import, sync, usage repair, and cost recalculation,
   and carried into the content-free warehouse export). `amon sync sessions`
   supports `--source claude|codex|antigravity|all` with `--antigravity-dir`.
-- The Antigravity statusline bridge creates an `antigravity-statusline`
-  (`summary`-fidelity) row for a session it sees before any conversation file.
+- The Antigravity and Claude Code statusline bridges create summary-fidelity
+  rows (`antigravity-statusline` and `claude-statusline`) for sessions seen
+  before a conversation file sync, and update live occupancy on existing rows
+  without downgrading transcript fidelity.
 
 `src/contracts/integration-modes.ts` lists every integration mode a writer
 stores, plus retired modes that older databases still hold. The projection
@@ -729,11 +731,16 @@ contract and harness adapters are typed against it, and
 label in the app.
 
 Context occupancy uses the latest request's prompt size, so it may drop after
-compaction. Codex uses its reported context window when present and otherwise a
-configured default; Claude uses the guarded default documented in
-[DECISIONS.md](../project/DECISIONS.md); Antigravity uses its reported window or
-its 1 MiB default (1,048,576 tokens) from `gen_metadata` prompt usage and
-statusline payloads. Missing evidence renders as unavailable, not zero.
+compaction. Its denominator (`context_window_tokens`) tracks the active
+compaction window when reported: Codex uses its reported `model_context_window`
+(otherwise a configured default), while Claude Code and Antigravity derive the
+active auto-compaction ceiling from statusline `context_window.used_percentage`
+and preserve it across transcript/SQLite syncs and brief pre-compaction
+overshoots (see [DECISIONS.md](../project/DECISIONS.md)). When no statusline
+compaction ceiling is available (such as historical transcripts or subagents),
+occupancy falls back to the model-aware or agent default window (1M for Claude,
+1 MiB / 1,048,576 tokens for Antigravity). `context_pct` is capped at `100`, and
+missing evidence renders as unavailable, not zero.
 
 ## Usage, Pricing, And Analytics
 

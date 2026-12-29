@@ -9,8 +9,12 @@ import {
   type ProviderQuotaSnapshotInput,
   type ProviderQuotaBucketInput,
 } from '../db/queries.js';
-import { upsertAntigravityStatuslineContext, type AntigravityStatuslineContextInput } from '../live/projector.js';
-import { resolveContextWindow } from '../pricing/context-windows.js';
+import {
+  upsertAntigravityStatuslineContext,
+  upsertClaudeStatuslineContext,
+  type StatuslineContextInput,
+} from '../live/projector.js';
+import { deriveEffectiveContextWindow, resolveContextWindow } from '../pricing/context-windows.js';
 import { antigravityBucketLabel } from '../provider-quotas/antigravity.js';
 import { broadcaster } from '../sse/emitter.js';
 import { deriveProjectNameFromPath } from '../util/project-path.js';
@@ -210,14 +214,21 @@ function parseAntigravityStatuslinePayload(payload: unknown): ProviderQuotaSnaps
   };
 }
 
-function parseAntigravityStatuslineContext(
+function parseStatuslineContext(
   payload: unknown,
+  options: {
+    agent: 'antigravity' | 'claude';
+    allowConversationId: boolean;
+    includeTitle: boolean;
+  },
   now = Date.now(),
-): AntigravityStatuslineContextInput | null {
+): StatuslineContextInput | null {
   const data = asRecord(payload);
   if (!data) return null;
 
-  const sessionId = nonEmptyString(data.conversation_id) ?? nonEmptyString(data.session_id);
+  const sessionId = options.allowConversationId
+    ? (nonEmptyString(data.conversation_id) ?? nonEmptyString(data.session_id))
+    : nonEmptyString(data.session_id);
   const cw = asRecord(data.context_window);
   if (!sessionId || !cw) return null;
 
@@ -239,10 +250,16 @@ function parseAntigravityStatuslineContext(
   const modelObj = asRecord(data.model);
   const model = nonEmptyString(data.model) ?? nonEmptyString(modelObj?.id) ?? nonEmptyString(modelObj?.display_name);
   const reportedWindow = positiveFinite(cw.context_window_size);
-  const windowTokens = resolveContextWindow({
-    agent: 'antigravity',
-    model,
+  const usedPercentage = positiveFinite(cw.used_percentage);
+  const effectiveWindow = deriveEffectiveContextWindow({
+    usedTokens,
     reportedWindow,
+    usedPercentage,
+  });
+  const windowTokens = resolveContextWindow({
+    agent: options.agent,
+    model,
+    reportedWindow: effectiveWindow.window,
     observedTokens: usedTokens,
   });
 
@@ -252,7 +269,7 @@ function parseAntigravityStatuslineContext(
     ?? nonEmptyString(data.cwd);
   const project = deriveProjectNameFromPath(workspaceDir);
 
-  const rawTitle = nonEmptyString(data.conversation_title);
+  const rawTitle = options.includeTitle ? nonEmptyString(data.conversation_title) : null;
   const title = rawTitle ? rawTitle.replace(/\s+/g, ' ').trim().slice(0, 200) || null : null;
 
   return {
@@ -263,8 +280,50 @@ function parseAntigravityStatuslineContext(
     title,
     usedTokens: Math.round(usedTokens),
     windowTokens,
+    windowAuthoritative: effectiveWindow.authoritative,
     observedAt: new Date(now).toISOString(),
   };
+}
+
+function parseAntigravityStatuslineContext(
+  payload: unknown,
+  now = Date.now(),
+): StatuslineContextInput | null {
+  return parseStatuslineContext(
+    payload,
+    { agent: 'antigravity', allowConversationId: true, includeTitle: true },
+    now,
+  );
+}
+
+function parseClaudeStatuslineContext(
+  payload: unknown,
+  now = Date.now(),
+): StatuslineContextInput | null {
+  return parseStatuslineContext(
+    payload,
+    { agent: 'claude', allowConversationId: false, includeTitle: false },
+    now,
+  );
+}
+
+function broadcastStatuslineContextUpdate(
+  sessionId: string,
+  rowState: { integration_mode: string; fidelity: string; last_item_at: string },
+): void {
+  liveBroadcaster.broadcast('session_presence', {
+    session_id: sessionId,
+    live_status: 'live',
+    integration_mode: rowState.integration_mode,
+    fidelity: rowState.fidelity,
+    last_item_at: rowState.last_item_at,
+  });
+  if (broadcaster.clientCount > 0) {
+    broadcaster.broadcast('session_update', {
+      type: 'session_parsed',
+      session_id: sessionId,
+    });
+  }
 }
 
 function parseClaudeStatuslinePayload(payload: unknown): ProviderQuotaSnapshotInput | null {
@@ -336,13 +395,22 @@ providerQuotasRouter.post('/claude/statusline', (req: Request, res: Response) =>
   const accounting = parseClaudeSessionAccounting(req.body);
   if (accounting) recordClaudeSessionAccounting(accounting);
 
+  const contextUpdate = parseClaudeStatuslineContext(req.body);
+  if (contextUpdate) {
+    const rowState = upsertClaudeStatuslineContext(getDb(), contextUpdate);
+    broadcastStatuslineContextUpdate(contextUpdate.sessionId, rowState);
+  }
+
   const snapshot = parseClaudeStatuslinePayload(req.body);
-  if (!snapshot) {
-    res.status(202).json({ accepted: false, reason: 'missing rate_limits payload' });
+  if (snapshot) {
+    if (!persistQuotaSnapshot(snapshot, res)) return;
+  }
+
+  if (!snapshot && !contextUpdate) {
+    res.status(202).json({ accepted: false, reason: 'missing rate_limits or context_window payload' });
     return;
   }
 
-  if (!persistQuotaSnapshot(snapshot, res)) return;
   res.status(202).json({ accepted: true });
 });
 
@@ -350,19 +418,7 @@ providerQuotasRouter.post('/antigravity/statusline', (req: Request, res: Respons
   const contextUpdate = parseAntigravityStatuslineContext(req.body);
   if (contextUpdate) {
     const rowState = upsertAntigravityStatuslineContext(getDb(), contextUpdate);
-    liveBroadcaster.broadcast('session_presence', {
-      session_id: contextUpdate.sessionId,
-      live_status: 'live',
-      integration_mode: rowState.integration_mode,
-      fidelity: rowState.fidelity,
-      last_item_at: rowState.last_item_at,
-    });
-    if (broadcaster.clientCount > 0) {
-      broadcaster.broadcast('session_update', {
-        type: 'session_parsed',
-        session_id: contextUpdate.sessionId,
-      });
-    }
+    broadcastStatuslineContextUpdate(contextUpdate.sessionId, rowState);
   }
 
   const snapshot = parseAntigravityStatuslinePayload(req.body);

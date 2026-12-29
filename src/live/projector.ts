@@ -42,7 +42,7 @@ export interface ProjectedSessionSnapshot {
   context_window_tokens?: number | null;
 }
 
-export interface AntigravityStatuslineContextInput {
+export interface StatuslineContextInput {
   sessionId: string;
   project: string | null;
   cwd?: string | null;
@@ -50,8 +50,12 @@ export interface AntigravityStatuslineContextInput {
   title: string | null;
   usedTokens: number;
   windowTokens: number | null;
+  windowAuthoritative?: boolean;
   observedAt: string;
 }
+
+export type AntigravityStatuslineContextInput = StatuslineContextInput;
+export type ClaudeStatuslineContextInput = StatuslineContextInput;
 
 export interface ProjectedSessionIncrement {
   id: string;
@@ -333,18 +337,22 @@ export function upsertProjectedSessionSnapshot(
   );
 }
 
-export function upsertAntigravityStatuslineContext(
+function upsertStatuslineContext(
   db: Database.Database,
-  input: AntigravityStatuslineContextInput,
+  agent: 'antigravity' | 'claude',
+  statuslineMode: IntegrationMode,
+  input: StatuslineContextInput,
 ): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
   const capabilitiesJson = serializeProjectionCapabilities(SUMMARY_LIVE_PROJECTION_CAPABILITIES);
-  const statuslineMode: IntegrationMode = 'antigravity-statusline';
+  const windowConflictExpr = input.windowAuthoritative === false
+    ? 'COALESCE(browsing_sessions.context_window_tokens, excluded.context_window_tokens)'
+    : 'COALESCE(excluded.context_window_tokens, browsing_sessions.context_window_tokens)';
   db.prepare(`
     INSERT INTO browsing_sessions (
       id, project, cwd, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
       live_status, live_status_authoritative, last_item_at, integration_mode, fidelity, capabilities_json,
       context_used_tokens, context_window_tokens
-    ) VALUES (?, ?, ?, 'antigravity', ?, ?, ?, NULL, 0, 0, 'live', 0, ?, ?, 'summary', ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'live', 0, ?, ?, 'summary', ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(browsing_sessions.project, excluded.project),
       cwd = COALESCE(browsing_sessions.cwd, excluded.cwd),
@@ -363,11 +371,12 @@ export function upsertAntigravityStatuslineContext(
         ELSE browsing_sessions.last_item_at
       END,
       context_used_tokens = COALESCE(excluded.context_used_tokens, browsing_sessions.context_used_tokens),
-      context_window_tokens = COALESCE(excluded.context_window_tokens, browsing_sessions.context_window_tokens)
+      context_window_tokens = ${windowConflictExpr}
   `).run(
     input.sessionId,
     input.project,
     input.cwd ?? null,
+    agent,
     input.firstMessage,
     input.title,
     input.observedAt,
@@ -389,6 +398,20 @@ export function upsertAntigravityStatuslineContext(
     fidelity: stored.fidelity ?? 'summary',
     last_item_at: stored.last_item_at ?? input.observedAt,
   };
+}
+
+export function upsertAntigravityStatuslineContext(
+  db: Database.Database,
+  input: AntigravityStatuslineContextInput,
+): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
+  return upsertStatuslineContext(db, 'antigravity', 'antigravity-statusline', input);
+}
+
+export function upsertClaudeStatuslineContext(
+  db: Database.Database,
+  input: ClaudeStatuslineContextInput,
+): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
+  return upsertStatuslineContext(db, 'claude', 'claude-statusline', input);
 }
 
 export function upsertProjectedSessionIncrement(
