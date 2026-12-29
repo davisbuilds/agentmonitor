@@ -60,3 +60,8 @@ frontend/node_modules/
 /playwright/.cache/
 /playwright/.auth/
 /output/playwright/
+
+# macOS SwiftPM companion
+macos/.build/
+macos/.swiftpm/
+macos/dist/

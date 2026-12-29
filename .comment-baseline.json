@@ -1,6 +1,8 @@
 {
   "version": 1,
-  "exclude": [],
+  "exclude": [
+    "macos/Package.swift"
+  ],
   "files": {
     ".github/dependabot.yml": 3,
     ".github/workflows/ci.yml": 31,
