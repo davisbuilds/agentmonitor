@@ -262,6 +262,9 @@ function parseStatuslineContext(
     reportedWindow: effectiveWindow.window,
     observedTokens: usedTokens,
   });
+  const windowSource = effectiveWindow.window !== null && (effectiveWindow.authoritative || usedPercentage === null)
+    ? 'reported'
+    : (windowTokens !== null ? 'inferred' : null);
 
   const workspace = asRecord(data.workspace);
   const workspaceDir = nonEmptyString(workspace?.project_dir)
@@ -280,6 +283,7 @@ function parseStatuslineContext(
     title,
     usedTokens: Math.round(usedTokens),
     windowTokens,
+    windowSource,
     windowAuthoritative: effectiveWindow.authoritative,
     observedAt: new Date(now).toISOString(),
   };

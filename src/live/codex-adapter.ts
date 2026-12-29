@@ -582,6 +582,9 @@ export function syncCodexLiveSession(
         codexDefaultWindow: config.contextWindow.codexDefault,
       })
     : null;
+  const contextWindowSource = contextWindow != null
+    ? (parsed.metadata.context_window_reported != null ? 'reported' : 'inferred')
+    : null;
   upsertProjectedSessionSnapshot(db, {
     id: sessionId,
     agent: 'codex',
@@ -595,6 +598,7 @@ export function syncCodexLiveSession(
     last_item_at: parsed.metadata.ended_at,
     context_used_tokens: usedTokens,
     context_window_tokens: contextWindow,
+    context_window_source: contextWindowSource,
   }, {
     integration_mode: 'codex-jsonl',
     fidelity: 'full',

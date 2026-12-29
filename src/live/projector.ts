@@ -23,6 +23,8 @@ export interface ProjectionContract {
   capabilities: ProjectionCapabilities;
 }
 
+export type ContextWindowSource = 'reported' | 'inferred';
+
 export interface ProjectedSessionSnapshot {
   id: string;
   agent: string;
@@ -40,6 +42,7 @@ export interface ProjectedSessionSnapshot {
   last_item_at: string | null;
   context_used_tokens?: number | null;
   context_window_tokens?: number | null;
+  context_window_source?: ContextWindowSource | null;
 }
 
 export interface StatuslineContextInput {
@@ -50,6 +53,7 @@ export interface StatuslineContextInput {
   title: string | null;
   usedTokens: number;
   windowTokens: number | null;
+  windowSource?: ContextWindowSource | null;
   windowAuthoritative?: boolean;
   observedAt: string;
 }
@@ -236,8 +240,8 @@ export function upsertProjectedSessionSnapshot(
     INSERT INTO browsing_sessions (
       id, project, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
       parent_session_id, relationship_type, live_status, live_status_authoritative, last_item_at, integration_mode, fidelity, capabilities_json,
-      context_used_tokens, context_window_tokens
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      context_used_tokens, context_window_tokens, context_window_source
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(excluded.project, browsing_sessions.project),
       agent = COALESCE(excluded.agent, browsing_sessions.agent),
@@ -313,7 +317,11 @@ export function upsertProjectedSessionSnapshot(
       -- Occupancy always reflects the latest sync (excluded), but never clobbers
       -- a known value with NULL (e.g. a summary sync that carries no usage).
       context_used_tokens = COALESCE(excluded.context_used_tokens, browsing_sessions.context_used_tokens),
-      context_window_tokens = COALESCE(excluded.context_window_tokens, browsing_sessions.context_window_tokens)
+      context_window_tokens = COALESCE(excluded.context_window_tokens, browsing_sessions.context_window_tokens),
+      context_window_source = CASE
+        WHEN excluded.context_window_tokens IS NOT NULL THEN excluded.context_window_source
+        ELSE browsing_sessions.context_window_source
+      END
   `).run(
     session.id,
     session.project,
@@ -334,6 +342,7 @@ export function upsertProjectedSessionSnapshot(
     encoded.capabilities_json,
     session.context_used_tokens ?? null,
     session.context_window_tokens ?? null,
+    session.context_window_source ?? null,
   );
 }
 
@@ -344,15 +353,22 @@ function upsertStatuslineContext(
   input: StatuslineContextInput,
 ): { integration_mode: string; fidelity: ProjectionFidelity; last_item_at: string } {
   const capabilitiesJson = serializeProjectionCapabilities(SUMMARY_LIVE_PROJECTION_CAPABILITIES);
+  const windowSource: ContextWindowSource | null = input.windowSource !== undefined
+    ? input.windowSource
+    : (input.windowTokens != null ? 'reported' : null);
+  const keepExistingReported = `browsing_sessions.context_window_source = 'reported' AND browsing_sessions.context_window_tokens IS NOT NULL`;
   const windowConflictExpr = input.windowAuthoritative === false
-    ? 'COALESCE(browsing_sessions.context_window_tokens, excluded.context_window_tokens)'
+    ? `CASE WHEN ${keepExistingReported} THEN browsing_sessions.context_window_tokens ELSE COALESCE(excluded.context_window_tokens, browsing_sessions.context_window_tokens) END`
     : 'COALESCE(excluded.context_window_tokens, browsing_sessions.context_window_tokens)';
+  const sourceConflictExpr = input.windowAuthoritative === false
+    ? `CASE WHEN ${keepExistingReported} THEN browsing_sessions.context_window_source WHEN excluded.context_window_tokens IS NOT NULL THEN excluded.context_window_source ELSE browsing_sessions.context_window_source END`
+    : `CASE WHEN excluded.context_window_tokens IS NOT NULL THEN excluded.context_window_source ELSE browsing_sessions.context_window_source END`;
   db.prepare(`
     INSERT INTO browsing_sessions (
       id, project, cwd, agent, first_message, title, started_at, ended_at, message_count, user_message_count,
       live_status, live_status_authoritative, last_item_at, integration_mode, fidelity, capabilities_json,
-      context_used_tokens, context_window_tokens
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'live', 0, ?, ?, 'summary', ?, ?, ?)
+      context_used_tokens, context_window_tokens, context_window_source
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'live', 0, ?, ?, 'summary', ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project = COALESCE(browsing_sessions.project, excluded.project),
       cwd = COALESCE(browsing_sessions.cwd, excluded.cwd),
@@ -371,7 +387,8 @@ function upsertStatuslineContext(
         ELSE browsing_sessions.last_item_at
       END,
       context_used_tokens = COALESCE(excluded.context_used_tokens, browsing_sessions.context_used_tokens),
-      context_window_tokens = ${windowConflictExpr}
+      context_window_tokens = ${windowConflictExpr},
+      context_window_source = ${sourceConflictExpr}
   `).run(
     input.sessionId,
     input.project,
@@ -385,6 +402,7 @@ function upsertStatuslineContext(
     capabilitiesJson,
     input.usedTokens,
     input.windowTokens,
+    windowSource,
   );
   const stored = db.prepare(
     'SELECT integration_mode, fidelity, last_item_at FROM browsing_sessions WHERE id = ?'

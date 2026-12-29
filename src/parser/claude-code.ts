@@ -924,6 +924,9 @@ export function insertParsedSession(
           codexDefaultWindow: config.contextWindow.codexDefault,
         })
       : null;
+    const contextWindowSource = contextWindow != null
+      ? (metadata.context_window_reported != null ? 'reported' : 'inferred')
+      : null;
 
     const preserveExisting = `(browsing_sessions.file_path IS NULL OR browsing_sessions.file_path != excluded.file_path OR excluded.agent = 'antigravity')`;
     const preserveOrReplace = (column: string) =>
@@ -933,10 +936,10 @@ export function insertParsedSession(
       INSERT INTO browsing_sessions (
         id, project, agent, first_message, title, cwd, started_at, ended_at, message_count,
         user_message_count, parent_session_id, relationship_type, file_path,
-        file_size, file_hash, context_used_tokens, context_window_tokens,
+        file_size, file_hash, context_used_tokens, context_window_tokens, context_window_source,
         project_identity, skill_context_capabilities_json, agent_handle
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         project = ${preserveOrReplace('project')},
         agent = COALESCE(excluded.agent, browsing_sessions.agent),
@@ -959,6 +962,7 @@ export function insertParsedSession(
         file_hash = excluded.file_hash,
         context_used_tokens = ${preserveOrReplace('context_used_tokens')},
         context_window_tokens = ${preserveOrReplace('context_window_tokens')},
+        context_window_source = ${preserveOrReplace('context_window_source')},
         project_identity = ${preserveOrReplace('project_identity')},
         skill_context_capabilities_json = ${preserveOrReplace('skill_context_capabilities_json')},
         agent_handle = COALESCE(excluded.agent_handle, browsing_sessions.agent_handle)
@@ -980,6 +984,7 @@ export function insertParsedSession(
       fileHash,
       usedTokens,
       contextWindow,
+      contextWindowSource,
       skillContext?.projectIdentity ?? null,
       skillContext ? JSON.stringify(skillContext.capabilities) : null,
       metadata.agent_handle ?? null,

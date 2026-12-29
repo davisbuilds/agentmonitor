@@ -268,4 +268,93 @@ describe('Claude statusline context occupancy', () => {
     assert.equal(afterAutoCompactOff?.context_window_tokens, 1_000_000);
     assert.equal(afterAutoCompactOff?.context_pct, 20);
   });
+
+  test('does not freeze an inferred model default across model switches or disable the over-window guard when no statusline reported a window', () => {
+    const switchId = 'claude-model-switch-no-statusline';
+    const switchPath = path.join(tempDir, 'projects', '-Users-example-Dev-proj-claude', `${switchId}.jsonl`);
+    fs.mkdirSync(path.dirname(switchPath), { recursive: true });
+    fs.writeFileSync(switchPath, `${[
+      JSON.stringify({
+        type: 'user',
+        sessionId: switchId,
+        cwd: '/Users/example/Dev/proj-claude',
+        timestamp: '2026-12-29T16:00:00.000Z',
+        message: { role: 'user', content: 'Start on Haiku' },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: switchId,
+        timestamp: '2026-12-29T16:00:05.000Z',
+        message: {
+          role: 'assistant',
+          model: 'claude-haiku-4-5-20251001',
+          content: [{ type: 'text', text: 'Running on Haiku.' }],
+          usage: { input_tokens: 50_000, output_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+        },
+      }),
+    ].join('\n')}\n`);
+
+    assert.equal(syncSessionFileDetailed(getDb(), switchPath).result, 'parsed');
+    assert.equal(getLiveSession(switchId)?.context_window_tokens, 200_000);
+
+    fs.appendFileSync(switchPath, `${JSON.stringify({
+      type: 'assistant',
+      sessionId: switchId,
+      timestamp: '2026-12-29T16:01:00.000Z',
+      message: {
+        role: 'assistant',
+        model: 'claude-opus-4-6',
+        content: [{ type: 'text', text: 'Switched to Opus 1M.' }],
+        usage: { input_tokens: 300_000, output_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      },
+    })}\n`);
+
+    assert.equal(syncSessionFileDetailed(getDb(), switchPath).result, 'parsed');
+    const switched = getLiveSession(switchId);
+    assert.equal(switched?.context_used_tokens, 300_000);
+    assert.equal(switched?.context_window_tokens, 1_000_000);
+    assert.equal(switched?.context_pct, 30);
+
+    const guardId = 'claude-over-window-guard-no-statusline';
+    const guardPath = path.join(tempDir, 'projects', '-Users-example-Dev-proj-claude', `${guardId}.jsonl`);
+    fs.writeFileSync(guardPath, `${[
+      JSON.stringify({
+        type: 'user',
+        sessionId: guardId,
+        cwd: '/Users/example/Dev/proj-claude',
+        timestamp: '2026-12-29T16:00:00.000Z',
+        message: { role: 'user', content: 'Grow past 200k on inferred default' },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: guardId,
+        timestamp: '2026-12-29T16:00:05.000Z',
+        message: {
+          role: 'assistant',
+          model: 'claude-haiku-4-5-20251001',
+          content: [{ type: 'text', text: 'Turn 1' }],
+          usage: { input_tokens: 50_000, output_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+        },
+      }),
+    ].join('\n')}\n`);
+
+    assert.equal(syncSessionFileDetailed(getDb(), guardPath).result, 'parsed');
+    assert.equal(getLiveSession(guardId)?.context_window_tokens, 200_000);
+
+    fs.appendFileSync(guardPath, `${JSON.stringify({
+      type: 'assistant',
+      sessionId: guardId,
+      timestamp: '2026-12-29T16:01:00.000Z',
+      message: {
+        role: 'assistant',
+        model: 'claude-haiku-4-5-20251001',
+        content: [{ type: 'text', text: 'Turn 2 past 200k' }],
+        usage: { input_tokens: 250_000, output_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      },
+    })}\n`);
+
+    assert.equal(syncSessionFileDetailed(getDb(), guardPath).result, 'parsed');
+    const guarded = getLiveSession(guardId);
+    assert.ok(guarded?.context_window_tokens != null && guarded.context_window_tokens >= 250_000);
+  });
 });

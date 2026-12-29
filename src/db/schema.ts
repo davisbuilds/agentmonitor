@@ -757,6 +757,9 @@ function initSchemaLocked(db: Database, target: number): void {
   if (!browsingSessionColumns.has('context_window_tokens')) {
     db.exec('ALTER TABLE browsing_sessions ADD COLUMN context_window_tokens INTEGER');
   }
+  if (!browsingSessionColumns.has('context_window_source')) {
+    db.exec('ALTER TABLE browsing_sessions ADD COLUMN context_window_source TEXT');
+  }
   if (!browsingSessionColumns.has('project_identity')) {
     db.exec('ALTER TABLE browsing_sessions ADD COLUMN project_identity TEXT');
   }

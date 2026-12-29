@@ -172,6 +172,9 @@ export function syncAntigravityLiveSession(
         observedTokens: usedTokens,
       })
     : null;
+  const contextWindowSource = contextWindow != null
+    ? (parsed.metadata.context_window_reported != null ? 'reported' : 'inferred')
+    : null;
   const isFull = parsed.metadata.fidelity === 'full';
   const integrationMode = parsed.metadata.integration_mode
     ?? (isFull ? 'antigravity-transcript' : 'antigravity-sqlite');
@@ -192,6 +195,7 @@ export function syncAntigravityLiveSession(
     last_item_at: parsed.metadata.ended_at,
     context_used_tokens: usedTokens,
     context_window_tokens: contextWindow,
+    context_window_source: contextWindowSource,
   }, {
     integration_mode: integrationMode,
     fidelity: isFull ? 'full' : 'summary',
