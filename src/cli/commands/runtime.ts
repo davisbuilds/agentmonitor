@@ -130,11 +130,12 @@ export function registerRuntimeCommands(): void {
     async handler(ctx, args) {
       rejectExtraPositionals(args, 'amon health [--url <url>]');
       const baseUrl = effectiveBaseUrl(ctx.global.url);
-      const payload = await fetchJson(`${baseUrl}/api/health`);
+      const payload = await fetchJson(`${baseUrl}/api/health`) as Record<string, unknown>;
       if (ctx.global.json) {
         writeJson(ctx, payload);
       } else {
-        writeHuman(ctx, `AgentMonitor is healthy at ${baseUrl}`);
+        const version = typeof payload.version === 'string' && payload.version ? ` (v${payload.version})` : '';
+        writeHuman(ctx, `AgentMonitor is healthy at ${baseUrl}${version}`);
       }
     },
   });

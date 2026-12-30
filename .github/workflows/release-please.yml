@@ -1,0 +1,56 @@
+name: Release Please
+
+on:
+  # WHY: Trusted push/main only; successful CI and current SHA are checked below, and no repository code runs in this job.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # WHY: Do not release a newer main revision based on an older successful CI run.
+      - name: Check validated main revision
+        id: revision
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { data } = await github.rest.git.getRef({
+              ...context.repo, ref: 'heads/main'
+            });
+            core.setOutput('current', data.object.sha === context.payload.workflow_run.head_sha);
+
+      - name: Create repository release token
+        if: steps.revision.outputs.current == 'true'
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      # WHY: Keep this privileged release job free of repository checkout or untrusted code execution.
+      - name: Update release PR or publish merged release
+        if: steps.revision.outputs.current == 'true'
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ steps.app.outputs.token }}
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

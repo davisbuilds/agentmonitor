@@ -7,6 +7,7 @@ import path from 'node:path';
 import test, { after, before, beforeEach } from 'node:test';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { packageVersion } from '../src/cli/package.js';
 
 let server: Server;
 let baseUrl = '';
@@ -36,11 +37,16 @@ async function getEvents(): Promise<{ events: Array<Record<string, unknown>>; to
   return response.json() as Promise<{ events: Array<Record<string, unknown>>; total: number }>;
 }
 
-async function getHealth(): Promise<{ sse_clients: number }> {
+async function getHealth(): Promise<{ sse_clients: number; version?: string }> {
   const response = await fetch(`${baseUrl}/api/health`);
   assert.equal(response.status, 200);
-  return response.json() as Promise<{ sse_clients: number }>;
+  return response.json() as Promise<{ sse_clients: number; version?: string }>;
 }
+
+test('GET /api/health includes the running package version', async () => {
+  const health = await getHealth();
+  assert.equal(health.version, packageVersion());
+});
 
 before(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-test-'));

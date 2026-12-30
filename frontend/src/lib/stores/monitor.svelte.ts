@@ -62,6 +62,12 @@ export function setServerBuild(build: Stats['server_build']): void {
   serverBuildStale = Boolean(build?.tracked && build.stale);
 }
 
+let serverVersion = $state<string | null>(null);
+export function getServerVersion(): string | null { return serverVersion; }
+export function setServerVersion(version: string | null | undefined): void {
+  serverVersion = typeof version === 'string' && version.trim() ? version.trim() : null;
+}
+
 // WHY: Unknown rates are server state carried by the snapshot. Do not hide that warning when Monitor
 // filters change.
 let unpricedModels = $state<NonNullable<Stats['unpriced_models']>>([]);

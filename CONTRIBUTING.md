@@ -36,8 +36,13 @@ for setup. Applicable checks depend on the changed surface: see
 [AGENTS](AGENTS.md#testing) and the [CI workflow](.github/workflows/ci.yml).
 
 The [Git policy](docs/project/GIT_HISTORY_POLICY.md) preserves individual commits
-through merge or rebase merges; squash merging is disabled. Tidy WIP/fixup
-commits before submission.
+through merge or rebase merges; squash merging is disabled. Use Conventional
+Commit subjects (`feat:`, `fix:`, `perf:`, `docs:`, `test:`, `chore:`, `build:`,
+`ci:`, `style:`, `refactor:`, `revert:`) on every non-merge commit, and tidy
+WIP/fixup commits before submission. Mark incompatible changes with `!` or a
+`BREAKING CHANGE:` footer and describe any migration or operator action. Release
+Please maintains version and changelog PRs; see
+[Operations](docs/system/OPERATIONS.md#releases).
 
 Update the owning reference when its claims change and reconcile affected backlog
 entries. Roadmap tracks direction; Git and PRs hold routine delivery history.

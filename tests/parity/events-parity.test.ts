@@ -8,6 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { packageVersion } from '../../src/cli/package.js';
 
 import {
   postJson,
@@ -21,6 +22,7 @@ test('GET /api/health returns 200 with expected shape', async () => {
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.status, 'ok');
+  assert.equal(body.version, packageVersion());
   assert.equal(typeof body.uptime, 'number');
   assert.equal(typeof body.sse_clients, 'number');
 });

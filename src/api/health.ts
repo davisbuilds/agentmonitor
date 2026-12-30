@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import fs from 'fs';
 import { config } from '../config.js';
+import { packageVersion } from '../cli/package.js';
 import { broadcaster } from '../sse/emitter.js';
 import { serverBuildStatus } from '../build-fingerprint.js';
 import { getRecentUnpricedModels } from '../db/v2-queries.js';
@@ -45,6 +46,7 @@ healthRouter.get('/', (_req: Request, res: Response) => {
 
   res.json({
     status: 'ok',
+    version: packageVersion(),
     uptime: Math.floor((Date.now() - startTime) / 1000),
     db_size_bytes: dbSizeBytes,
     sse_clients: broadcaster.clientCount,
