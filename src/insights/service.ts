@@ -232,21 +232,6 @@ function getProviderSettings(provider: InsightProvider): ProviderSettings {
   return override && 'apiKey' in override ? { ...settings, apiKey: override.apiKey ?? null } : settings;
 }
 
-/**
- * How generation would reach this provider now, or null when it cannot. The list
- * response reports this so the app can hide Insights until one exists; it shares the
- * resolver with generation so the two can never disagree.
- */
-export async function resolveInsightAuth(provider: InsightProvider, fresh = false): Promise<InsightAuth | null> {
-  const { apiKey, customBaseUrl } = getProviderSettings(provider);
-  const { auth } = config.insights;
-  const viaKey = apiKey === null ? null : 'api_key';
-  if (provider === 'gemini' || auth === 'api_key') return viaKey;
-  if (auth === 'auto' && customBaseUrl) return viaKey;
-  if (await subscriptionProblem(provider, fresh) === null) return 'subscription';
-  return auth === 'auto' ? viaKey : null;
-}
-
 const ACCESS_OPTIONS: Record<InsightProvider, { signIn: string | null; keys: string }> = {
   openai: {
     signIn: 'Codex CLI signed in with a ChatGPT plan (`codex login`)',
@@ -259,15 +244,37 @@ const ACCESS_OPTIONS: Record<InsightProvider, { signIn: string | null; keys: str
   gemini: { signIn: null, keys: 'AGENTMONITOR_GEMINI_API_KEY, GEMINI_API_KEY, or GOOGLE_API_KEY' },
 };
 
-/** What generation needs before it can reach this provider, under the active setting. */
-export function requiredAccess(provider: InsightProvider): string {
+/** How generation would reach a provider, or what it needs first. */
+type InsightAccess = { auth: InsightAuth; setup: null } | { auth: null; setup: string };
+
+/**
+ * How generation would reach this provider now. The list response reports this so the
+ * app can hide Insights until one is reachable; it shares the resolver with generation
+ * so the two can never disagree. `fresh` skips the recent sign-in answer.
+ */
+export async function resolveInsightAccess(provider: InsightProvider, fresh = false): Promise<InsightAccess> {
+  const { apiKey, customBaseUrl } = getProviderSettings(provider);
   const { signIn, keys } = ACCESS_OPTIONS[provider];
   const { auth } = config.insights;
-  if (signIn && auth === 'auto' && getProviderSettings(provider).customBaseUrl) {
-    return `Insight generation requires ${keys} for the configured base URL, or AGENTMONITOR_INSIGHTS_AUTH=subscription to use your plan instead.`;
+  const missing = (needs: string, reason = ''): InsightAccess => (
+    { auth: null, setup: `Insight generation requires ${needs}.${reason && ` ${reason}.`}` }
+  );
+  const viaKey = (otherwise: InsightAccess): InsightAccess => (
+    apiKey === null ? otherwise : { auth: 'api_key', setup: null }
+  );
+
+  if (provider === 'gemini' || auth === 'api_key') return viaKey(missing(keys));
+  if (auth === 'invalid') {
+    return { auth: null, setup: 'AGENTMONITOR_INSIGHTS_AUTH must be auto, subscription, or api_key.' };
   }
-  const options = [auth === 'api_key' ? null : signIn, auth === 'subscription' && signIn ? null : keys];
-  return `Insight generation requires ${options.filter(Boolean).join(', or ')}.`;
+  if (auth === 'auto' && customBaseUrl) {
+    return viaKey(missing(`${keys} for the configured base URL, or AGENTMONITOR_INSIGHTS_AUTH=subscription to use your plan instead`));
+  }
+  const problem = await subscriptionProblem(provider, fresh);
+  if (problem === null) return { auth: 'subscription', setup: null };
+  return auth === 'auto'
+    ? viaKey(missing(`${signIn}, or ${keys}`, problem))
+    : missing(`${signIn}`, problem);
 }
 
 /** The provider would now be reached differently from what the caller was shown. */
@@ -450,15 +457,16 @@ async function generateWithProvider(
   const system = buildSystemInstructions(params.kind);
   const prompt = buildPrompt(params, packet);
 
-  const auth = await resolveInsightAuth(provider, true);
-  if (auth && params.auth && auth !== params.auth) throw new InsightAccessChangedError(auth);
+  const { auth, setup } = await resolveInsightAccess(provider, true);
+  if (auth === null) throw new Error(setup);
+  if (params.auth && auth !== params.auth) throw new InsightAccessChangedError(auth);
   let content: string;
   if (auth === 'subscription' && provider !== 'gemini') {
     content = await completeOnSubscription(provider, { system, prompt, model });
   } else if (settings.apiKey !== null && auth === 'api_key') {
     content = await askApi(provider, { ...settings, apiKey: settings.apiKey }, model, system, prompt);
   } else {
-    throw new Error(requiredAccess(provider));
+    throw new Error(`Insight generation cannot reach ${provider}.`);
   }
   if (!content) throw new Error('Insight generation returned no text output.');
 

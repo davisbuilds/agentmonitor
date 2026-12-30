@@ -23,6 +23,7 @@ import {
 class InsightsStore {
   private listVersion = 0;
   private accessRequest = latestRequest();
+  private providerPicked = false;
   private availabilityVersion = 0;
   private initialized = false;
   private unsubscribe: (() => void) | null = null;
@@ -164,9 +165,9 @@ class InsightsStore {
       if (!recheck) this.availabilityVersion++;
       this.availability = insightsViewAvailable(this.generation, this.hasSavedInsights);
       if (!analyticsFilters.insightModel) {
-        const defaultProvider = result.generation.default_provider;
-        analyticsFilters.setInsightProvider(defaultProvider);
-        analyticsFilters.setInsightModel(result.generation.providers[defaultProvider].default_model);
+        const provider = this.providerPicked ? this.provider : result.generation.default_provider;
+        analyticsFilters.setInsightProvider(provider);
+        analyticsFilters.setInsightModel(result.generation.providers[provider].default_model);
       }
       if (this.items.length === 0) {
         this.selectedId = null;
@@ -204,6 +205,7 @@ class InsightsStore {
   }
 
   setProvider(provider: InsightProvider): void {
+    this.providerPicked = true;
     analyticsFilters.setInsightProvider(provider);
     analyticsFilters.setInsightModel(this.generation.providers[provider].default_model);
   }

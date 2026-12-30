@@ -24,7 +24,7 @@ const SCRIPT = `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
 const argv = process.argv.slice(2);
-const kind = argv.includes('--help') ? 'help' : ['login status', 'auth status'].includes(argv.slice(0, 2).join(' ')) ? 'status' : 'run';
+const kind = argv.includes('--help') ? 'help' : /(^| )(login|auth) status( |$)/.test(argv.join(' ')) ? 'status' : 'run';
 const reply = JSON.parse(fs.readFileSync(path.join(__dirname, path.basename(__filename) + '.json'), 'utf8'))[kind];
 const setting = argv.find(arg => arg.startsWith('model_instructions_file='));
 const call = {
@@ -50,7 +50,7 @@ setTimeout(() => {
 
 const CURRENT_HELP = [
   '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--sandbox <MODE>',
-  '--web-search <MODE>', '--color <COLOR>', '--disable <FEATURE>',
+  '--web-search <MODE>', '--no-subagents', '--color <COLOR>', '--disable <FEATURE>',
   '--output-format <format>', '--model <model>', '--system-prompt <prompt>', '--tools <tools...>',
   '--disallowedTools <tools...>', '--strict-mcp-config', '--setting-sources <sources>', '--settings <file-or-json>',
   '--disable-slash-commands', '--no-session-persistence', '--restricted', '--permission-mode <mode>',

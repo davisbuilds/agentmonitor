@@ -296,8 +296,8 @@ iCloud Drive, CloudStorage, `/Volumes`). A read would wait for someone to answer
 the prompt. Sessions run there have no commit attribution under the service.
 
 launchd starts the server without the shell's environment. The install records
-`PATH` (the Codex quota reader runs `codex app-server`), `CODEX_HOME`, and the
-`AGENTMONITOR_*` settings in effect when it runs, and lists them. The service
+`PATH` (the Codex quota reader runs `codex app-server`), `CODEX_HOME`,
+`CLAUDE_CONFIG_DIR`, and the `AGENTMONITOR_*` settings in effect when it runs, and lists them. The service
 runs from the install root, so relative and `~` paths in those settings are
 recorded as the absolute paths they meant where the install ran. A setting whose
 name marks a secret (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `DSN`)
@@ -443,6 +443,7 @@ than the monitoring runtime.
   login service) it is unavailable.
 - `subscription` never uses an API key for them, or a custom base URL.
 - `api_key` never runs either CLI.
+- Any other value makes OpenAI and Anthropic unavailable, and the page says why.
 
 Gemini always uses its API key. Sign-in is checked with `codex login status` and
 `claude auth status`, which send no content; the page reuses a result for a minute, and
@@ -453,10 +454,12 @@ the page showed, nothing is sent and the page shows the new access. A plan call 
 fails is reported and not retried on the API key.
 
 AgentMonitor runs the unmodified CLI and never reads its credentials for this. Each
-call gets an empty private directory, and tools, hooks, user settings, project
-instructions and session history are off, so it cannot act on the prompt and does not
-appear as a session. API keys are left out of its environment. Plan limits and the
-signed-in account's own data settings apply.
+call gets an empty private directory, and shell, file, browser and subagent tools,
+skills, hooks, user settings, project instructions and session history are off, so it
+cannot act on the prompt and does not appear as a session. API keys are left out of its
+environment. Codex still offers the model a JavaScript scratchpad held to a read-only
+sandbox, and still adds a global `AGENTS.md` from `CODEX_HOME`, which can influence the
+wording of an insight. Plan limits and the signed-in account's own data settings apply.
 
 ## Integration Setup
 

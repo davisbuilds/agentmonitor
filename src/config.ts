@@ -41,7 +41,7 @@ function parseEnvList(value: string | undefined): string[] {
 
 export type CodexLiveMode = 'otel-only' | 'exporter';
 export type InsightsProvider = 'openai' | 'anthropic' | 'gemini';
-type InsightsAuth = 'auto' | 'subscription' | 'api_key';
+type InsightsAuth = 'auto' | 'subscription' | 'api_key' | 'invalid';
 
 interface QuotaConfig {
   codexPollIntervalMs: number;
@@ -186,11 +186,11 @@ function parseInsightsConfig(env: EnvMap): InsightsConfig {
     return raw === 'anthropic' || raw === 'gemini' ? raw : 'openai';
   })();
 
-  const rawAuth = env.AGENTMONITOR_INSIGHTS_AUTH?.trim().toLowerCase();
+  const rawAuth = env.AGENTMONITOR_INSIGHTS_AUTH?.trim().toLowerCase() || 'auto';
 
   return {
     provider,
-    auth: rawAuth === 'subscription' || rawAuth === 'api_key' ? rawAuth : 'auto',
+    auth: rawAuth === 'auto' || rawAuth === 'subscription' || rawAuth === 'api_key' ? rawAuth : 'invalid',
     providers: {
       openai: {
         apiKey: env.AGENTMONITOR_OPENAI_API_KEY?.trim() || env.OPENAI_API_KEY?.trim() || null,

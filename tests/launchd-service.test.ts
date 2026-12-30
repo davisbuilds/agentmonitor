@@ -152,6 +152,7 @@ describe('amon service (launchd)', () => {
         AGENTMONITOR_SKILL_CATALOG_DIRS: ['skills', '~/more-skills', '/abs/skills'].join(path.delimiter),
         AGENTMONITOR_GIT_EXCLUDE_DIRS: ['reference', '~/mirrors'].join(path.delimiter),
         CODEX_HOME: 'codex-home',
+        CLAUDE_CONFIG_DIR: '~/claude-home',
       },
     });
     assert.equal(built.environment.AGENTMONITOR_PROJECTS_DIR, path.join(root, 'projects'));
@@ -164,6 +165,7 @@ describe('amon service (launchd)', () => {
       [path.join(root, 'skills'), path.join(home, 'more-skills'), '/abs/skills'].join(path.delimiter),
     );
     assert.equal(built.environment.CODEX_HOME, path.join(root, 'codex-home'));
+    assert.equal(built.environment.CLAUDE_CONFIG_DIR, path.join(home, 'claude-home'));
     assert.equal(built.environment.AGENTMONITOR_GIT_EXCLUDE_DIRS, [path.join(root, 'reference'), path.join(home, 'mirrors')].join(path.delimiter));
   });
 

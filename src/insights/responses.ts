@@ -1,6 +1,6 @@
 import { config } from '../config.js';
 import { listInsights } from '../db/v2-queries.js';
-import { requiredAccess, resolveInsightAuth } from './service.js';
+import { resolveInsightAccess } from './service.js';
 import type { InsightAuth, InsightProvider, InsightRow, InsightsListParams } from '../api/v2/types.js';
 
 export interface InsightGenerationStatus {
@@ -19,11 +19,11 @@ export interface InsightsListResponse {
 }
 
 async function providerStatus(provider: InsightProvider): Promise<InsightGenerationStatus['providers'][InsightProvider]> {
-  const auth = await resolveInsightAuth(provider);
+  const { auth, setup } = await resolveInsightAccess(provider);
   return {
     configured: auth !== null,
     auth,
-    setup: auth === null ? requiredAccess(provider) : null,
+    setup,
     default_model: config.insights.providers[provider].model,
   };
 }

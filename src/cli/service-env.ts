@@ -22,6 +22,7 @@ export const PATH_SETTINGS = new Set([
   'AGENTMONITOR_TRACE_QUALITY_FINDINGS_PATH',
   'AGENTMONITOR_CLAUDE_SIGNIN_FILE',
   'CODEX_HOME',
+  'CLAUDE_CONFIG_DIR',
 ]);
 export const PATH_LIST_SETTINGS = new Set(['AGENTMONITOR_SKILL_CATALOG_DIRS', 'AGENTMONITOR_GIT_EXCLUDE_DIRS']);
 
@@ -31,7 +32,7 @@ function absolutePath(value: string, cwd: string, home: string): string {
 }
 
 function recordedName(name: string): boolean {
-  if (name === 'PATH' || name === 'CODEX_HOME' || name === 'XDG_STATE_HOME') return true;
+  if (name === 'PATH' || name === 'CODEX_HOME' || name === 'CLAUDE_CONFIG_DIR' || name === 'XDG_STATE_HOME') return true;
   return name.startsWith('AGENTMONITOR_') && !name.startsWith('AGENTMONITOR_TEST_') && !TEST_ONLY.has(name);
 }
 

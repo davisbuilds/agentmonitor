@@ -110,6 +110,13 @@ test('Insights appears once any provider has an API key', async ({ page }) => {
   await expect(fresh.getByRole('button', { name: 'Generate Insight' })).toBeVisible();
 });
 
+test('a link that names an unknown provider still opens Insights', async ({ page }) => {
+  setInsightProviderConfigForTests({ ...NO_KEYS, gemini: { apiKey: 'test-gemini-key' } });
+  await page.goto(`${baseUrl}/app/#analytics?view=insights&provider=unknown&model=test`);
+  await expect(page.getByRole('heading', { name: 'Saved Insights' })).toBeVisible();
+  await expect(page.getByText(/Insight generation requires .*OPENAI_API_KEY/)).toBeVisible();
+});
+
 test('every sub-view tab stays reachable on a phone without widening the page', async ({ page }) => {
   setInsightProviderConfigForTests({ ...NO_KEYS, gemini: { apiKey: 'test-gemini-key' } });
   await page.setViewportSize({ width: 390, height: 844 });

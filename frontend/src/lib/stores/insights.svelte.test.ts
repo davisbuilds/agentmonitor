@@ -137,6 +137,19 @@ describe('insights saved while no provider key is configured', () => {
   });
 });
 
+describe('the selected provider', () => {
+  it('survives the first load when it was picked before the list answered', async () => {
+    let answer!: (value: unknown) => void;
+    fetchInsights.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const loading = store.insights.load();
+    store.insights.setProvider('anthropic');
+    answer({ data: [], generation: generation({ openai: true, anthropic: true }) });
+    await loading;
+    expect(store.insights.provider).toBe('anthropic');
+    expect(store.insights.model).toBe('claude-sonnet-5-6');
+  });
+});
+
 describe('access status from overlapping reads', () => {
   it('keeps the newer list status when the read after a failure answers late', async () => {
     fetchInsights.mockResolvedValue({ data: [], generation: generation({ openai: true }) });

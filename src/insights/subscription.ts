@@ -20,6 +20,7 @@ interface CliRun {
 interface ProviderCli {
   command: string;
   label: string;
+  homeVariable: string;
   env: string[];
   containment: Record<string, string>;
   statusArgs: string[];
@@ -48,7 +49,8 @@ const CODEX_CREDENTIALS = ['-c', 'cli_auth_credentials_store="file"'];
 const codexCli: ProviderCli = {
   command: 'codex',
   label: 'Codex CLI',
-  env: ['CODEX_HOME'],
+  homeVariable: 'CODEX_HOME',
+  env: [],
   containment: {},
   statusArgs: ['login', 'status', ...CODEX_CREDENTIALS, ...CODEX_FEATURES_OFF],
   statusProblem(run) {
@@ -64,12 +66,13 @@ const codexCli: ProviderCli = {
     const settings = [
       `model_instructions_file=${JSON.stringify(instructions)}`,
       'project_doc_max_bytes=0',
+      'skills.include_instructions=false',
       'history.persistence="none"',
       'approval_policy="never"',
     ];
     return [
       'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
-      '--sandbox', 'read-only', '--web-search', 'disabled', '--color', 'never', '-C', directory, '-m', model,
+      '--sandbox', 'read-only', '--web-search', 'disabled', '--no-subagents', '--color', 'never', '-C', directory, '-m', model,
       ...settings.flatMap(setting => ['-c', setting]),
       ...CODEX_CREDENTIALS,
       ...CODEX_FEATURES_OFF,
@@ -102,7 +105,8 @@ const codexCli: ProviderCli = {
 const claudeCli: ProviderCli = {
   command: 'claude',
   label: 'Claude Code',
-  env: ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'],
+  homeVariable: 'CLAUDE_CONFIG_DIR',
+  env: ['CLAUDE_CODE_OAUTH_TOKEN'],
   containment: {
     CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
@@ -110,7 +114,7 @@ const claudeCli: ProviderCli = {
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
   },
-  statusArgs: ['auth', 'status'],
+  statusArgs: ['--setting-sources', '', 'auth', 'status'],
   statusProblem(run) {
     const status = parseObject(run.stdout);
     if (!status?.loggedIn || run.code !== 0) return 'Claude Code is not signed in';
@@ -170,6 +174,8 @@ function runCli(cli: ProviderCli, args: string[], cwd: string, input: string, ti
   for (const name of [...BASE_ENV, ...cli.env]) {
     if (process.env[name]) env[name] = process.env[name];
   }
+  const home = process.env[cli.homeVariable];
+  if (home) env[cli.homeVariable] = path.resolve(home);
   return new Promise((resolve, reject) => {
     const child = spawn(cli.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     // WHY: `codex` or `claude` can be a launcher script. Its own process group lets a timeout stop the
@@ -249,8 +255,10 @@ export function resetSubscriptionStatusForTests(): void {
  * Ask the provider's official CLI for one reply on the user's own plan.
  *
  * AgentMonitor never reads the CLI's credentials. The call runs in an empty private
- * directory with tools, hooks, user settings and session history off, so it cannot act on
- * the prompt or appear as a session, and API keys are left out of its environment.
+ * directory with machine access, subagents, skills, hooks, user settings and session
+ * history off, so it cannot act on the prompt or appear as a session, and API keys are left
+ * out of its environment. Codex still adds the global `AGENTS.md` from its home directory;
+ * it has no switch for that.
  */
 export function completeOnSubscription(
   provider: SubscriptionProvider,

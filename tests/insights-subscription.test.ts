@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -119,7 +120,7 @@ test('subscription calls are contained and leave no session for AgentMonitor to 
   assert.deepEqual(claudeCall!.listing, []);
 
   const codexArgs = codexCall!.argv.join(' ');
-  for (const flag of ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--sandbox read-only', '--web-search disabled', '--disable shell_tool', '--disable hooks', 'history.persistence="none"']) {
+  for (const flag of ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--sandbox read-only', '--web-search disabled', '--disable shell_tool', '--disable hooks', '--no-subagents', 'skills.include_instructions=false', 'history.persistence="none"']) {
     assert.ok(codexArgs.includes(flag), `codex is missing ${flag}`);
   }
   const claudeArgs = claudeCall!.argv;
@@ -223,6 +224,52 @@ test('the sign-in check uses the credentials and features the call uses', async 
   codex.script({ status: { stderr: 'Error: Unknown feature flag: goals\n', code: 1 } });
   subscription.resetSubscriptionStatusForTests();
   assert.match(await subscription.subscriptionProblem('openai') ?? '', /Unknown feature flag: goals/);
+});
+
+test('the Claude sign-in check ignores user settings, as the call does', async () => {
+  await auths();
+  const { argv } = claude.calls('status')[0]!;
+  assert.equal(argv[argv.indexOf('--setting-sources') + 1], '');
+});
+
+test('a relative CLI home means the one next to the server, not the private directory', async () => {
+  const saved = { codex: process.env.CODEX_HOME, claude: process.env.CLAUDE_CONFIG_DIR };
+  process.env.CODEX_HOME = 'codex-home';
+  process.env.CLAUDE_CONFIG_DIR = './claude-home';
+  try {
+    await service.generateInsight({ ...RANGE, provider: 'openai' });
+    await service.generateInsight({ ...RANGE, provider: 'anthropic' });
+    for (const kind of ['status', 'run'] as const) {
+      assert.equal(codex.calls(kind)[0]!.env.CODEX_HOME, path.resolve('codex-home'));
+      assert.equal(claude.calls(kind)[0]!.env.CLAUDE_CONFIG_DIR, path.resolve('claude-home'));
+    }
+  } finally {
+    process.env.CODEX_HOME = saved.codex;
+    process.env.CLAUDE_CONFIG_DIR = saved.claude;
+  }
+});
+
+test('a mistyped access setting reaches nobody and says so', async () => {
+  const script = "import('./src/config.ts').then(({ config }) => console.log(config.insights.auth))";
+  const parsed = (value: string) => execFileSync(process.execPath, ['--import', 'tsx', '-e', script], {
+    env: { ...process.env, AGENTMONITOR_INSIGHTS_AUTH: value }, encoding: 'utf8',
+  }).trim();
+  assert.deepEqual(['', 'AUTO', 'api_key', 'subscripton'].map(parsed), ['auto', 'auto', 'api_key', 'invalid']);
+
+  config.insights.auth = 'invalid';
+  const { providers } = (await getInsightsListResponse({ limit: 1 })).generation;
+  assert.equal(providers.openai.auth, null);
+  assert.match(providers.openai.setup ?? '', /AGENTMONITOR_INSIGHTS_AUTH must be auto, subscription, or api_key/);
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), /must be auto, subscription, or api_key/);
+  assert.equal(codex.calls('status').length, 0);
+});
+
+test('an unreachable plan says why, not only what to set up', async () => {
+  service.setInsightProviderConfigForTests({ openai: { apiKey: null } });
+  codex.script({ status: CODEX_SIGNED_IN, help: helpWithout('--no-subagents') });
+  const { providers } = (await getInsightsListResponse({ limit: 1 })).generation;
+  assert.match(providers.openai.setup ?? '', /does not support --no-subagents/);
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), /does not support --no-subagents/);
 });
 
 test('generation checks sign-in again instead of trusting the list', async () => {
