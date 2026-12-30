@@ -126,6 +126,17 @@ describe('parseOtelMetrics classification', () => {
     assert.equal(result.operational.length, 0);
   });
 
+  test('cumulative usage split by a label that is not stored counts every part', () => {
+    const send = (plain: number, plugin: number) => parseOtelMetrics(metricsPayload('claude-code', 'sess-split', [
+      { name: 'claude_code.token.usage', cumulative: true, points: [
+        { value: plain, attributes: [attr('type', 'input'), attr('model', 'claude-opus-5-6')] },
+        { value: plugin, attributes: [attr('type', 'input'), attr('model', 'claude-opus-5-6'), attr('plugin.name', 'example')] },
+      ] },
+    ])).usage.reduce((sum, entry) => sum + entry.tokens_in_delta, 0);
+    assert.equal(send(1000, 400), 1400);
+    assert.equal(send(1100, 450), 150);
+  });
+
   test('cumulative operational counters convert to per-export deltas keyed by attrs', () => {
     const first = parseOtelMetrics(metricsPayload('codex', 'sess-c', [
       { name: 'codex.memory.phase1', cumulative: true, points: [{ value: 1, attributes: [attr('state', 'succeeded')] }] },
