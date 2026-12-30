@@ -400,6 +400,33 @@ test('Antigravity sync reports importVersionMismatch in parserUpgrade, skips emp
   assert.equal(asyncSeen.length, 2);
 });
 
+test('an empty conversation with an older import record is brought up to date, and an unreadable one stays pending', () => {
+  const dir = path.join(tempDir, 'stale-empty');
+  const db = getDb();
+  const recordImport = (filePath: string) => db.prepare(`
+    INSERT INTO import_state (file_path, file_hash, file_size, source, events_imported, parser_version) VALUES (?, 'old', 1, 'antigravity', 0, 1)
+  `).run(filePath);
+  const importVersion = (filePath: string) => db.prepare('SELECT parser_version FROM import_state WHERE file_path = ?').pluck().get(filePath);
+  const sync = (filePath: string, parserVersion: number) => syncAntigravitySessionFileDetailed(db, filePath, { parserVersion, importParserVersion: 2 });
+
+  for (const { name, watchedVersion } of [{ name: 'import-only', watchedVersion: 2 }, { name: 'both', watchedVersion: 1 }]) {
+    const filePath = writeConversationDb(dir, `agr-stale-${name}`, { empty: true });
+    assert.equal(syncAntigravitySessionFileDetailed(db, filePath, { parserVersion: watchedVersion }).result, 'skipped');
+    recordImport(filePath);
+    const upgraded = sync(filePath, 2);
+    assert.deepEqual([upgraded.result, upgraded.parserUpgrade], ['skipped', true], name);
+    assert.equal(importVersion(filePath), 2, name);
+    assert.equal(sync(filePath, 2).parserUpgrade ?? false, false, `${name}: the next sync has nothing left to upgrade`);
+  }
+
+  const broken = path.join(dir, 'conversations', 'agr-stale-broken.db');
+  fs.mkdirSync(path.dirname(broken), { recursive: true });
+  fs.writeFileSync(broken, 'not a database');
+  recordImport(broken);
+  assert.equal(sync(broken, 2).result, 'error');
+  assert.equal(importVersion(broken), 1);
+});
+
 test('antigravitySnapshotToEvents emits metadata.file_path on file-edit tool steps from argumentsJson', () => {
   const ts = 1795651200000;
   const events = antigravitySnapshotToEvents({

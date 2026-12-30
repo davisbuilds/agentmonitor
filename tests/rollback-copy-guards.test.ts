@@ -260,6 +260,31 @@ test('with auto-import off, an Antigravity import upgrade skips rollback copy; w
     antigravityHarnessAdapter.importParserVersion - 1);
 });
 
+test('an empty Antigravity conversation counts as upgraded once read, so the next start takes no copy', async () => {
+  const conversations = path.join(roots.antigravityDir, 'conversations');
+  fs.rmSync(conversations, { recursive: true, force: true });
+  const file = antigravityConversation('empty');
+  fs.rmSync(file);
+  const conversation = new Database(file);
+  conversation.exec(`
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB);
+    CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+  `);
+  conversation.close();
+  staleAntigravityImport(file);
+
+  await startWatcher(roots);
+  await stopWatcher();
+  assert.ok(fs.existsSync(liveRollback), 'control: the first start finds the older record');
+  assert.equal(getDb().prepare('SELECT status FROM watched_files WHERE file_path = ?').pluck().get(file), 'skipped',
+    'control: the conversation was read and is empty');
+
+  fs.rmSync(liveRollback);
+  await startWatcher(roots);
+  await stopWatcher();
+  assert.equal(fs.existsSync(liveRollback), false);
+});
+
 test('amon sync sessions is browse-only for Antigravity and leaves import rollback copies to amon import', async () => {
   const file = antigravityConversation('synced');
   staleAntigravityImport(file);
