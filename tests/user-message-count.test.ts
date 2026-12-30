@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import Database from 'better-sqlite3';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-claude-user-count-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -278,3 +279,33 @@ test('the data migration recounts sessions stored before the rule', () => {
     'no-messages': 0, 'old-otel-review': 0, 'live-codex': 7,
   });
 });
+
+for (const { name, count, copied } of [
+  { name: 'a recount that changes a stored count keeps a copy of the store first', count: 9, copied: true },
+  { name: 'a recount with nothing to correct writes no rollback copy', count: 1, copied: false },
+]) {
+  test(name, () => {
+    const dir = fs.mkdtempSync(path.join(tempDir, 'v44-'));
+    const store = new Database(path.join(dir, 'store.db'));
+    try {
+      initSchema(store);
+      store.prepare(`INSERT INTO browsing_sessions (id, agent, integration_mode, message_count, user_message_count)
+        VALUES ('old', 'claude', 'claude-jsonl', 2, ?)`).run(count);
+      const message = store.prepare("INSERT INTO messages (session_id, ordinal, role, content) VALUES ('old', ?, 'user', ?)");
+      message.run(0, JSON.stringify(text('Fix the build')));
+      message.run(1, JSON.stringify(text('<task-notification>done</task-notification>')));
+      store.pragma('user_version = 43');
+      initSchema(store);
+      const stored = 'SELECT user_message_count FROM browsing_sessions';
+      assert.equal(store.prepare(stored).pluck().get(), 1);
+      const rollback = path.join(dir, 'backups', 'rollback.db');
+      assert.equal(fs.existsSync(rollback), copied);
+      if (!copied) return;
+      const copy = new Database(rollback, { readonly: true, fileMustExist: true });
+      try {
+        assert.equal(copy.pragma('user_version', { simple: true }), 43);
+        assert.equal(copy.prepare(stored).pluck().get(), count);
+      } finally { copy.close(); }
+    } finally { store.close(); }
+  });
+}

@@ -22,7 +22,7 @@ import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-referen
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import { SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
-import { recountUserMessages } from './user-messages.js';
+import { pendingUserMessageRecounts, recountUserMessages } from './user-messages.js';
 import { hasPendingClaudeSpawnRepair, repairClaudeSpawnLinks } from './claude-spawn-results.js';
 import {
   hasCodexIdentityRowsToMigrate,
@@ -1183,12 +1183,16 @@ function ensureRollbackBackup(
   // WHY: The v38 repair fills links from stored results of transcripts that may be gone, so the
   // rollback copy is the only way back to the pre-repair rows.
   const spawnRepairPending = current < 38 && target >= 38 && hasPendingClaudeSpawnRepair(db);
-  if (!identityPending && !conversionPending && !spawnRepairPending && !resultRemovalPending) return;
+  const earlierPending = identityPending || conversionPending || spawnRepairPending || resultRemovalPending;
+  const recountPending = !earlierPending && current < USER_MESSAGE_RECOUNT_SCHEMA_VERSION
+    && target >= USER_MESSAGE_RECOUNT_SCHEMA_VERSION && pendingUserMessageRecounts(db).length > 0;
+  if (!earlierPending && !recountPending) return;
 
   const before = conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION
     : identityPending ? 33
       : spawnRepairPending ? 38
-        : TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION;
+        : resultRemovalPending ? TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION
+          : USER_MESSAGE_RECOUNT_SCHEMA_VERSION;
   // WHY: rollback.db may hold the store from before a parser upgrade that stopped partway; it predates
   // this upgrade too, and replacing it would leave only a copy of the half re-parsed store.
   if (fs.existsSync(rollbackCopyPath(db)) && keepRollbackCopy?.(db)) {

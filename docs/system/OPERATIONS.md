@@ -2170,10 +2170,13 @@ runs; the filled links then stay, and a v37 build reads them like any other link
 
 Schema version 44 recounts each session's user messages from its stored
 messages, by the rule in FEATURES.md → Analytics And Skill Evidence. Prompt
-totals can drop sharply: to 0.6 of the earlier figure on one host. It took
-about seven seconds on a store of about 3.8 GB, re-parses nothing, and takes no
-rollback copy because it changes only that derived count. To hand the store
-back to a v43 build, set `PRAGMA user_version = 43` while no server runs.
+totals can drop sharply: to 0.6 of the earlier figure on one host. It re-parses
+nothing. When a count will change, it first writes and validates
+`data/backups/rollback.db` (logged on stderr). With that copy the upgrade took
+under a minute on a store of about 3.8 GB, and health is unavailable meanwhile.
+Check `/api/health` and the totals, then delete the copy. To hand the store back
+to a v43 build, restore that copy, or set `PRAGMA user_version = 43` while no
+server runs; the corrected counts then stay.
 
 Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
 `amon import` finds session files recorded under an older watcher or import
@@ -2211,7 +2214,7 @@ between, let the sweep finish and delete its copy before the next upgrade: a
 second parser upgrade that starts during an unfinished sweep replaces the copy
 that sweep took.
 
-A schema upgrade that takes a rollback copy (v33, v35, v38 and v39) keeps an
+A schema upgrade that takes a rollback copy (v33, v35, v38, v39 and v44) keeps an
 existing `rollback.db` when it is the copy of a parser upgrade that stopped
 partway, by the resuming rule above with every harness and both parser phases
 counted. That copy predates both upgrades, and the upgrade logs `kept the
