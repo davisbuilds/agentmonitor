@@ -2203,7 +2203,7 @@ such as one left from an earlier upgrade and never deleted, is replaced with a
 an earlier copy at the current schema version. If the existing copy cannot be
 inspected, or a copy the sweep would keep fails validation, the sweep stops and
 leaves the file in place for review. Files that are gone or failed to parse do
-not count. New copies are logged on stderr. After the sweep, check
+not count. An empty Antigravity conversation counts as upgraded once it is read. New copies are logged on stderr. After the sweep, check
 `/api/health`, the migrated data, and the re-parsed sessions, then delete
 `rollback.db`.
 
