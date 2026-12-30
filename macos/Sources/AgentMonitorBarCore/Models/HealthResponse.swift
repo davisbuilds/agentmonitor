@@ -103,6 +103,7 @@ public struct HarnessDriftSummary: Codable, Equatable, Sendable {
 
 public struct HealthResponse: Codable, Equatable, Sendable {
     public let status: String
+    public let version: String?
     public let uptime: Int
     public let dbSizeBytes: Int
     public let sseClients: Int
@@ -116,12 +117,14 @@ public struct HealthResponse: Codable, Equatable, Sendable {
         uptime: Int,
         dbSizeBytes: Int,
         sseClients: Int,
+        version: String? = nil,
         build: ServerBuildStatus? = nil,
         startup: StartupStatus? = nil,
         pricing: PricingHealthStatus? = nil,
         harnessDrift: HarnessDriftSummary? = nil
     ) {
         self.status = status
+        self.version = version
         self.uptime = uptime
         self.dbSizeBytes = dbSizeBytes
         self.sseClients = sseClients
