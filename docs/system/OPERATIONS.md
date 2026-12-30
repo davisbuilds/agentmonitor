@@ -1164,7 +1164,9 @@ it and read low.
 
 - **Source.** It reads the latest `cost-state` line that Claude Code writes into
   each transcript when a process exits or resumes. That line holds the
-  session's running cost and tokens per model, subagents included.
+  session's running cost and tokens per model, subagents included. To tell an
+  unimported model from one with no transcript, it searches the session's
+  transcripts, including those of agents a workflow started.
 - **Window.** A checkpoint has no timestamp. It is cut at the timestamped line
   before it, and starts at its own `startTime`:
   - a resumed process that restores the session's cost state keeps the original

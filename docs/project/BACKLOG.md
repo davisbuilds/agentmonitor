@@ -181,6 +181,24 @@ so later readers know what still needs checking.
   `buildAnalyticsSkillsHealth` assesses only `explicit_skill_tool`
   occurrences, so Codex reads stay misfire-ineligible.
 
+### Messages counted as the user's that nobody typed
+
+- **What**: a session's user-message count, and the Analytics totals built on
+  it, count every user-role line that is not a tool result. Claude Code also
+  uses that role for task notifications, compaction summaries, injected
+  instructions, local commands and interruption markers.
+- **Why or evidence**: on one host on 2026-12-30, about half of the lines
+  counted (51%) were one of those: 25% task notifications, 11% injected
+  instructions, 10% local commands, 4% compaction summaries, 1% interruption
+  markers. Half of the sessions held at least one other than a local command.
+- **Next**: count a line as the user's by what Claude Code records about it
+  (`origin`, `promptSource`, `isMeta`, `isCompactSummary`), with the text as a
+  fallback for older transcripts. Stored sessions need a re-sync to change, and
+  message ordinals must not move. Check the Codex and Antigravity counts for the
+  same gap.
+- **Decision needed**: whether a local command counts as a user message. The
+  visible totals would drop by about half on that host.
+
 ### Claude subagent links the transcripts cannot supply
 
 - **What:** after schema v38, every Claude subagent whose spawn the store records
@@ -315,6 +333,19 @@ credential fields.
   are missing product content, not a better source for something inferred.
 - **Revisit when**: quota attribution has to tell accounts apart, or a
   lineage or subagent-link gap is traced to inference.
+
+#### Codex skill use reported by its own log record
+- **What**: Codex logs `codex.skill_invocation` for each skill use, with the
+  turn, the skill's name and scope, and whether a person asked for it or Codex
+  inferred it from a command. Nothing reads it. Skill counts come from reads of
+  `SKILL.md`, so a skill placed directly in the prompt with no read is missed.
+- **Why or evidence**: read from the Codex source at `rust-v0.180.0`
+  (`core/src/skills.rs`); the name reached a store on 2026-12-28. Inferred uses
+  are reported once per turn. How often a requested skill has no matching read
+  is unmeasured, because the drift tally keeps names only.
+- **Next**: replay one requested skill and one repeated read on a disposable
+  store, and match on turn and skill name. Counting the record as another read
+  would count the same use twice.
 
 #### Extend native Codex tool-outcome coverage
 - **What** — Native Codex result receipts carry call linkage, a timestamp,
@@ -534,7 +565,10 @@ credential fields.
      exports Claude Code telemetry, so `src/otel/known-unused.ts` has no
      Claude entries and the Claude name tables were checked against fixtures
      only. The first host that turns the export on may raise findings for
-     names that are expected.
+     names that are expected. An `api_request` whose reply stopped early
+     (`request_status` of `cancelled` or `failed`, 2.1.349) is stored as a
+     success; its cost and tokens are right, though the output count can be an
+     estimate.
   2. **A token count of unknown type is still stored as input tokens.** It is
      now counted and raised as a finding, and the stored value is unchanged.
      Whether to drop it, store it untyped, or keep adding it to input is a
@@ -1076,9 +1110,15 @@ Follow-ups deferred from skill trigger health's first phase.
   that's structurally near-zero can't. `misfireEligible` now exposes the
   denominator so a min-sample guard is possible, but the signal itself needs
   validation.
+- **Who interrupted**: the signal reads the transcript text
+  `[Request interrupted by user`, which Claude Code also writes when another
+  session stopped the turn. On one host on 2026-12-30 about one marker in ten
+  was that case. Claude Code's `Interrupt` hook (2.1.335) says whether a person,
+  another session or the system did it; no hook here handles it.
 - **Next**: widen to interrupt anywhere in the invoking assistant span, or add
   lexical negation in the next prompt (both already scoped out of phase 1);
-  measure against real sessions before building ranking on top.
+  measure against real sessions before building ranking on top. Leave out
+  interruptions a person did not make, from the hook or the marker's own text.
 
 #### Windowed Codex skill-event scan still reads its candidate rows
 - **What**: the skill health/daily Codex leg (`codexSkillEventStatement`) now
