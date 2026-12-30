@@ -196,4 +196,21 @@ describe('startup readiness and mounted trace snapshots', () => {
     await Promise.resolve();
     expect(fixture.reads()).toBe(1);
   });
+
+  it('populates the running server version from /api/health without duplicating the check', async () => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url === '/api/health') return Response.json({ version: '0.6.0', startup: { ready: true } });
+      return Response.json({ data: [] });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const { ensureHealthChecked, loadWithStartupRefresh } = await import('./startup');
+    await ensureHealthChecked();
+    expect(monitor.getServerVersion()).toBe('0.6.0');
+
+    const loaded = loadWithStartupRefresh(() => {});
+    await loaded.loaded;
+    loaded.dispose();
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/health')).toHaveLength(1);
+  });
 });
