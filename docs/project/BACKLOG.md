@@ -181,23 +181,28 @@ so later readers know what still needs checking.
   `buildAnalyticsSkillsHealth` assesses only `explicit_skill_tool`
   occurrences, so Codex reads stay misfire-ineligible.
 
-### Messages counted as the user's that nobody typed
+### Claude messages typed while the agent works are missing
 
-- **What**: a session's user-message count, and the Analytics totals built on
-  it, count every user-role line that is not a tool result. Claude Code also
-  uses that role for task notifications, compaction summaries, injected
-  instructions, local commands and interruption markers.
-- **Why or evidence**: on one host on 2026-12-30, about half of the lines
-  counted (51%) were one of those: 25% task notifications, 11% injected
-  instructions, 10% local commands, 4% compaction summaries, 1% interruption
-  markers. Half of the sessions held at least one other than a local command.
-- **Next**: count a line as the user's by what Claude Code records about it
-  (`origin`, `promptSource`, `isMeta`, `isCompactSummary`), with the text as a
-  fallback for older transcripts. Stored sessions need a re-sync to change, and
-  message ordinals must not move. Check the Codex and Antigravity counts for the
-  same gap.
-- **Decision needed**: whether a local command counts as a user message. The
-  visible totals would drop by about half on that host.
+- **What**: a message typed while Claude Code is mid-turn is stored as an
+  `attachment` line (`queued_command` with `origin.kind: human`), not as a user
+  message. The parser does not read those lines, so the session browser, search
+  and the user-message counts all leave it out.
+- **Why or evidence**: on one host on 2026-12-30 they came to about 8% on top of
+  the typed messages, and none was also stored as a user message.
+- **Next**: store a `human` one as a user message at its place in the
+  transcript. That moves later ordinals: pins follow their message on a re-sync,
+  but a saved link to a later message in that session would point one off.
+  Task notifications use the same attachment and are not user messages.
+
+### The context chart counts some harness text as the user's
+
+- **What**: Context Size splits a session's growth into the user's messages and
+  notices the harness adds. For Claude it knows a notice only by its tag, so
+  skill instructions, compaction summaries and interruption markers are drawn
+  as the user's.
+- **Next**: use `src/parser/user-message.ts` in
+  `src/analytics/context-composition.ts`, and compare the shares before and
+  after.
 
 ### Claude subagent links the transcripts cannot supply
 
@@ -1112,9 +1117,10 @@ Follow-ups deferred from skill trigger health's first phase.
 #### Validate (and likely widen) the misfire heuristic before consumers depend on it
 - **What** — Validate the existing interrupt-based signal before using it to
   rank skills by misfire rate.
-- **Why or evidence** — The first-phase review on 2026-07-09 found 0 misfires
-  across 639 recorded invocations. Current eligibility is limited to explicit
-  `Skill` calls. The old count cannot establish today's rate or eligibility.
+- **Why or evidence** — The signal could not fire before 2026-12-30: Claude
+  Code adds the skill's instructions as a user-role message after every `Skill`
+  call, and they were read as the next prompt. With that fixed, one host shows
+  1.8% of eligible calls. Eligibility is limited to explicit `Skill` calls.
 - **Why it matters**: phase 2 wants to rank skills by misfire rate; a metric
   that's structurally near-zero can't. `misfireEligible` now exposes the
   denominator so a min-sample guard is possible, but the signal itself needs

@@ -523,6 +523,18 @@ Agent rows count toward a transcript's length and its activity minimap. They
 are not prompts, so user-message counts and daily activity evidence leave them
 out.
 
+`src/parser/user-message.ts` decides which user-role messages the user sent
+(FEATURES.md → Analytics And Skill Evidence). The parsers, the live adapters and
+the per-message queries share it, so a session's `user_message_count` equals the
+count over its rows. The Claude parser marks each content block its transcript
+records as added (`isMeta`, `isCompactSummary`, a sidechain, or an `origin` other
+than `human`) with `injected: true`; the text decides for the rest, which covers
+Codex and rows stored before the mark. With prompt capture off, a live
+prompt item keeps that mark in place of its text, so a recount still agrees. Schema v44 recounts stored sessions from
+their messages, so it needs no transcript. Recognizing old rows by text came
+within 1.4% of re-reading the Claude transcripts on one host, and matched every
+Codex session still on disk.
+
 A pin names a message by ordinal. When a re-sync rewrites the tail of a
 transcript, `insertParsedSession` moves each pin in that range to its message's
 new ordinal, matched by role, content and timestamp.

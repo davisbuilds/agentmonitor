@@ -339,11 +339,20 @@ separately as well. Mode does not establish direct human participation in a turn
 
 Analytics Overview opens on five headlines, each against the equal-length
 period just before and with a daily trend: cost (counted as Usage counts it,
-with cost per session over the usage sessions that have a transcript), prompts,
-sessions started (with the share of delegated work), tool error rate, and active
+with cost per session over the usage sessions that have a transcript), prompts
+(the user messages defined below), sessions started (with the share of delegated work), tool error rate, and active
 hours. Tool error rates stay per agent, each from that agent's own record of
 failures (Claude Code transcripts, Codex telemetry, Antigravity transcripts and
 SQLite steps), and are never pooled.
+A user message is one a person sent, or a client that calls the harness for
+them: a prompt, an image, or a typed command, whether it runs a skill or, like
+`/model` or a `!` shell command, never reaches the model. Harnesses file other
+text under the user role too, and it does not count: tool results, task
+notifications, compaction summaries, injected instructions, a command's
+printed output, interruption markers, and every message in a subagent or one
+of Codex's own threads. The same rule sets a session's count, the Analytics
+totals, hour-of-week and the session activity map. All of these messages stay
+in the transcript and in message totals.
 Active hours are inferred from message times on one timeline across sessions,
 each gap counting up to 15 minutes, so parallel sessions add no time. Below
 them, Overview covers activity over time, projects, agents, tools,
@@ -400,9 +409,8 @@ A Claude interruption is its transcript's `[Request interrupted by user` marker.
 A Codex interruption, recognized at read time, is a message holding only a
 `<turn_aborted>` element: a user-role marker or a developer-role notice to the
 model. A notice next to a marker is the same interruption and counts once.
-User-role markers also leave the prompt counts of hour-of-week, session
-activity and daily conversation activity, which never counted developer
-messages. A Codex abort that leaves neither record is not counted. Counts of
+User-role markers are not user messages either, and daily conversation
+activity leaves them out too. A Codex abort that leaves neither record is not counted. Counts of
 failed calls or of edits
 to one file were tried and left out: on the maintainer's store every session
 they flagged was long, at ordinary error rates. Friction lists the latest such

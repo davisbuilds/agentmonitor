@@ -160,7 +160,8 @@ test("a conversation's first prompt skips the context Codex injects ahead of it"
     assistantMessage('Looking now.'),
   ]);
   assert.equal(parsed.metadata.first_message, 'Review the open pull request');
-  assert.equal(parsed.metadata.user_message_count, 2, 'injected context still counts as a user message');
+  assert.equal(parsed.metadata.message_count, 3, 'injected context stays in the transcript');
+  assert.equal(parsed.metadata.user_message_count, 1, 'injected context is not a message the user sent');
 });
 
 test('a spawned subagent is titled by the task name its parent gave it', () => {

@@ -1,3 +1,5 @@
+import { isSentByUser } from '../parser/user-message.js';
+
 export type LiveItemKind =
   | 'user_message'
   | 'assistant_message'
@@ -94,11 +96,14 @@ export function applyLivePrivacyPolicy(
   // WHY: Injected instructions can contain private memory, so they obey the same capture policy as
   // user prompts.
   if ((item.kind === 'user_message' || item.kind === 'instructions') && !policy.capturePrompts) {
+    const { text } = item.payload;
+    const injected = item.kind === 'user_message' && typeof text === 'string' && !isSentByUser([{ type: 'text', text }]);
     return {
       ...item,
       payload: {
         redacted: true,
         reason: 'prompt_capture_disabled',
+        ...(injected ? { injected: true } : {}),
       },
     };
   }

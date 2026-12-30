@@ -15,12 +15,14 @@ import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt } from '../parser/session-
 import { pricingRegistry, storedEventPricingInstant } from '../pricing/index.js';
 import {
   assertSchemaVersionSupported, DATA_SCHEMA_VERSION, READ_COMPATIBLE_SCHEMA_VERSION,
-  REFERENCE_ROWS_SCHEMA_VERSION, TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION, ReferenceConversionPendingError,
+  REFERENCE_ROWS_SCHEMA_VERSION, TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION, USER_MESSAGE_RECOUNT_SCHEMA_VERSION,
+  ReferenceConversionPendingError,
 } from './schema-version.js';
 import { convertItemsToReferences, ITEM_REFERENCE_COLUMNS } from './item-references.js';
 import { acquireRuntimeOwnership, readRuntimeOwner, type RuntimeOwnershipHandle } from '../runtime-ownership.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import { SUBAGENT_SPAWN_TOOLS } from '../parser/subagent-spawn-tools.js';
+import { pendingUserMessageRecounts, recountUserMessages } from './user-messages.js';
 import { hasPendingClaudeSpawnRepair, repairClaudeSpawnLinks } from './claude-spawn-results.js';
 import {
   hasCodexIdentityRowsToMigrate,
@@ -1181,12 +1183,16 @@ function ensureRollbackBackup(
   // WHY: The v38 repair fills links from stored results of transcripts that may be gone, so the
   // rollback copy is the only way back to the pre-repair rows.
   const spawnRepairPending = current < 38 && target >= 38 && hasPendingClaudeSpawnRepair(db);
-  if (!identityPending && !conversionPending && !spawnRepairPending && !resultRemovalPending) return;
+  const earlierPending = identityPending || conversionPending || spawnRepairPending || resultRemovalPending;
+  const recountPending = !earlierPending && current < USER_MESSAGE_RECOUNT_SCHEMA_VERSION
+    && target >= USER_MESSAGE_RECOUNT_SCHEMA_VERSION && pendingUserMessageRecounts(db).length > 0;
+  if (!earlierPending && !recountPending) return;
 
   const before = conversionPending ? REFERENCE_ROWS_SCHEMA_VERSION
     : identityPending ? 33
       : spawnRepairPending ? 38
-        : TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION;
+        : resultRemovalPending ? TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION
+          : USER_MESSAGE_RECOUNT_SCHEMA_VERSION;
   // WHY: rollback.db may hold the store from before a parser upgrade that stopped partway; it predates
   // this upgrade too, and replacing it would leave only a copy of the half re-parsed store.
   if (fs.existsSync(rollbackCopyPath(db)) && keepRollbackCopy?.(db)) {
@@ -1429,7 +1435,6 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
     if (current < 18) repairStoredLiveReasoning(db);
     if (current < 19) refreshSessionTitles(db);
     if (current < 20) relabelCodexInstructionItems(db);
-    if (current < 22) recountClaudeUserMessages(db);
     if (current < 24) classifyCodexInternalThreads(db);
     if (current < 30) dateStoredQuotaWindows(db);
     if (current < 31) {
@@ -1471,6 +1476,7 @@ export function runDataMigrations(db: Database, target: number = DATA_SCHEMA_VER
     if (current < TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION && target >= TOOL_CALL_RESULT_REMOVAL_SCHEMA_VERSION) {
       for (const column of legacyToolCallResultColumns(db)) db.exec(`ALTER TABLE tool_calls DROP COLUMN ${column}`);
     }
+    if (current < USER_MESSAGE_RECOUNT_SCHEMA_VERSION && target >= USER_MESSAGE_RECOUNT_SCHEMA_VERSION) recountUserMessages(db);
     db.pragma(`user_version = ${target}`);
   });
   run.immediate();
@@ -1537,35 +1543,6 @@ function classifyCodexInternalThreads(db: Database): void {
     )
   `).run(CODEX_AUTO_REVIEW_MODEL, CODEX_AUTO_REVIEW_MODEL).changes;
   if (marked > 0) console.error(`[migration] marked ${marked} Codex review or app-job thread(s) internal`);
-}
-
-/**
- * v22 — the Claude parser counted every user-role line as a user message, and
- * Claude Code returns each tool result to the model as one, so most of a
- * session's "user messages" were tool results. The parser now counts only lines
- * carrying something other than tool results; recount stored sessions from
- * their messages by the same rule.
- */
-function recountClaudeUserMessages(db: Database): void {
-  const tables = new Set((db.prepare(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('browsing_sessions', 'messages')",
-  ).all() as Array<{ name: string }>).map(row => row.name));
-  if (!tables.has('browsing_sessions') || !tables.has('messages')) return;
-
-  const changed = db.prepare(`
-    UPDATE browsing_sessions
-    SET user_message_count = (
-      SELECT COUNT(*) FROM messages m
-      WHERE m.session_id = browsing_sessions.id AND m.role = 'user'
-        AND json_valid(m.content)
-        AND EXISTS (
-          SELECT 1 FROM json_each(m.content) block
-          WHERE COALESCE(json_extract(block.value, '$.type'), '') != 'tool_result'
-        )
-    )
-    WHERE agent = 'claude' AND integration_mode = 'claude-jsonl'
-  `).run().changes;
-  if (changed > 0) console.error(`[migration] recounted user messages for ${changed} Claude session(s)`);
 }
 
 /**

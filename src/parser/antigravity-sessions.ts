@@ -20,6 +20,7 @@ import {
   type AntigravityPendingToolCall,
 } from './antigravity-transcript.js';
 import type { ContentBlock, ParsedMessage, ParsedSession, ParsedToolCall } from './claude-code.js';
+import { isStoredUserMessage, takesUserMessages } from './user-message.js';
 
 const STEP_STATUS_DONE = 3;
 const STEP_STATUS_ERROR = 7;
@@ -261,7 +262,7 @@ function appendStepSummaryRows(
     messages.push(entry.message);
     if (entry.toolCall) toolCalls.push(entry.toolCall);
     if (entry.isUser) {
-      userMessageCount++;
+      if (isStoredUserMessage(entry.message.content)) userMessageCount++;
       firstUserMessage ??= entry.label;
     }
   }
@@ -465,7 +466,7 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
         started_at: transcript.startedAt ?? fallbackStart,
         ended_at: maxIso(transcript.endedAt ?? fallbackEnd, merged.sqliteEndedAt),
         message_count: messages.length,
-        user_message_count: merged.userMessageCount,
+        user_message_count: takesUserMessages(summary?.relationshipType) ? merged.userMessageCount : 0,
         parent_session_id: summary?.parentSessionId ?? null,
         relationship_type: summary?.relationshipType ?? null,
         agent_handle: agentHandle,
@@ -498,7 +499,7 @@ export function antigravitySnapshotToParsedSession(snapshot: AntigravityConversa
       started_at: summarySteps.sqliteStartedAt,
       ended_at: summarySteps.sqliteEndedAt,
       message_count: messages.length,
-      user_message_count: summarySteps.userMessageCount,
+      user_message_count: takesUserMessages(summary?.relationshipType) ? summarySteps.userMessageCount : 0,
       parent_session_id: summary?.parentSessionId ?? null,
       relationship_type: summary?.relationshipType ?? null,
       agent_handle: agentHandle,

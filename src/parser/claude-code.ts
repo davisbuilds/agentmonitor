@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { stripInlineImages } from '../util/inline-images.js';
 import { config } from '../config.js';
+import { userMessageCountFor } from '../db/user-messages.js';
 import type { IntegrationMode } from '../contracts/integration-modes.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import {
@@ -10,6 +11,7 @@ import {
 } from '../skills/context-observations.js';
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
 import { promptTitleFromTexts } from './session-title.js';
+import { isSentByUser, takesUserMessages } from './user-message.js';
 import {
   decodeClaudeChildAgent,
   observeClaudeModeLine,
@@ -64,6 +66,8 @@ export interface ContentBlock {
   message_type?: string;
   /** The harness encrypted this content, so no text of it is kept. */
   encrypted?: boolean;
+  /** The transcript records that nobody sent this user-role content: the harness or another agent added it. */
+  injected?: boolean;
 }
 
 /**
@@ -84,6 +88,8 @@ interface ClaudeCodeLine {
   customTitle?: string;
   isSidechain?: boolean;
   isMeta?: boolean;
+  isCompactSummary?: boolean;
+  origin?: { kind?: unknown } | null;
   cwd?: string;
   timestamp?: string;
   toolUseResult?: unknown;
@@ -185,6 +191,12 @@ function cleanPreviewText(text: string): string {
   return text.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
 }
 
+function isRecordedAsInjected(line: ClaudeCodeLine): boolean {
+  const sender = line.origin?.kind;
+  return line.isMeta === true || line.isCompactSummary === true || line.isSidechain === true
+    || (typeof sender === 'string' && sender !== 'human');
+}
+
 function previewTextFromBlocks(blocks: ContentBlock[], isMeta: boolean): string | null {
   if (isMeta) return null;
   return promptTitleFromTexts(blocks.flatMap(block => (
@@ -263,6 +275,7 @@ function linkParsedSessionRelationships(
       UPDATE browsing_sessions
       SET parent_session_id = ?,
           relationship_type = 'subagent',
+          user_message_count = 0,
           title = COALESCE(NULLIF(title, ''), ?)
       WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
     `);
@@ -289,6 +302,7 @@ function linkParsedSessionRelationships(
       UPDATE browsing_sessions
       SET parent_session_id = ?,
           relationship_type = 'subagent',
+          user_message_count = 0,
           title = COALESCE(NULLIF(title, ''), ?)
       WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
     `).run(parent.session_id, roleTitle, sessionId, parent.session_id);
@@ -647,6 +661,12 @@ export function parseSessionChunk(
       }
     }
 
+    if (msg.role === 'user' && isRecordedAsInjected(line)) {
+      for (const block of normalizedBlocks) {
+        if (block.type !== 'tool_result') block.injected = true;
+      }
+    }
+
     const contentJson = stripInlineImages(JSON.stringify(normalizedBlocks));
     const timestamp = line.timestamp ?? null;
 
@@ -658,7 +678,7 @@ export function parseSessionChunk(
     // WHY: Claude returns tool results in user-role messages; those must not become the user's first
     // prompt.
     if (msg.role === 'user') {
-      if (normalizedBlocks.some(block => block.type !== 'tool_result')) userMessageCount++;
+      if (isSentByUser(normalizedBlocks)) userMessageCount++;
       if (firstUserMessage === null) {
         firstUserMessage = previewTextFromBlocks(normalizedBlocks, line.isMeta === true);
       }
@@ -716,7 +736,7 @@ export function parseSessionChunk(
       started_at: startedAt,
       ended_at: endedAt,
       message_count: ordinalBase + messages.length,
-      user_message_count: userMessageCount,
+      user_message_count: takesUserMessages(relationshipType) ? userMessageCount : 0,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
       agent_handle: childAgent?.handle ?? null,
@@ -954,7 +974,7 @@ export function insertParsedSession(
         started_at = ${preserveOrReplace('started_at')},
         ended_at = ${preserveOrReplace('ended_at')},
         message_count = excluded.message_count,
-        user_message_count = excluded.user_message_count,
+        user_message_count = ${userMessageCountFor(preserveOrReplace('relationship_type'), 'excluded.user_message_count')},
         parent_session_id = ${preserveOrReplace('parent_session_id')},
         relationship_type = ${preserveOrReplace('relationship_type')},
         file_path = excluded.file_path,
