@@ -229,6 +229,23 @@ test('a live prompt counts only when someone sent it, and a recount says the sam
   }
 });
 
+test('a recount agrees when prompt capture is off and the text was not kept', () => {
+  const privacyPolicy = { capturePrompts: false, captureReasoning: false, captureToolArguments: false, diffPayloadMaxBytes: 1_000 };
+  const send = (id: number, message: string) => syncCodexSummaryLiveEvent(db, liveRow(id, {
+    session_id: 'live-private', source: 'otel', metadata: JSON.stringify({ message }),
+  }), { privacyPolicy });
+  send(20, 'Fix the build');
+  send(21, '<environment_context><cwd>/work/private</cwd></environment_context>');
+  assert.equal(storedCount('live-private'), 1);
+  recountProjectedSummaryMessages(db, 'live-private');
+  assert.equal(storedCount('live-private'), 1);
+  const payloads = db.prepare("SELECT payload_json FROM session_items WHERE session_id = 'live-private' ORDER BY id").pluck().all() as string[];
+  assert.deepEqual(payloads.map(payload => JSON.parse(payload)), [
+    { redacted: true, reason: 'prompt_capture_disabled' },
+    { redacted: true, reason: 'prompt_capture_disabled', injected: true },
+  ]);
+});
+
 test('the data migration recounts sessions stored before the rule', () => {
   db.exec("DELETE FROM messages; DELETE FROM browsing_sessions WHERE id NOT LIKE 'live-%'");
   const addSession = db.prepare(`INSERT INTO browsing_sessions (id, agent, integration_mode, relationship_type, message_count, user_message_count)

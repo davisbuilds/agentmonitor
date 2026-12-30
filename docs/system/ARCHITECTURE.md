@@ -529,7 +529,8 @@ the per-message queries share it, so a session's `user_message_count` equals the
 count over its rows. The Claude parser marks each content block its transcript
 records as added (`isMeta`, `isCompactSummary`, a sidechain, or an `origin` other
 than `human`) with `injected: true`; the text decides for the rest, which covers
-Codex and rows stored before the mark. Schema v44 recounts stored sessions from
+Codex and rows stored before the mark. With prompt capture off, a live
+prompt item keeps that mark in place of its text, so a recount still agrees. Schema v44 recounts stored sessions from
 their messages, so it needs no transcript. Recognizing old rows by text came
 within 1.4% of re-reading the Claude transcripts on one host, and matched every
 Codex session still on disk.

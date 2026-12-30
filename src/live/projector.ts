@@ -218,8 +218,9 @@ export function recountProjectedSummaryMessages(db: Database.Database, sessionId
 }
 
 function isSentItem(payloadJson: string): boolean {
-  const { text } = JSON.parse(payloadJson) as { text?: unknown };
-  return typeof text !== 'string' || isSentByUser([{ type: 'text', text }]);
+  const { text, injected } = JSON.parse(payloadJson) as { text?: unknown; injected?: unknown };
+  if (typeof text !== 'string') return injected !== true;
+  return isSentByUser([{ type: 'text', text }]);
 }
 
 /**
