@@ -49,6 +49,34 @@ public enum Formatters {
         default: raw
         }
     }
+
+    public static func versionSummary(appVersion: String?, serverVersion: String?) -> String {
+        let app = normalizedVersion(appVersion)
+        let server = normalizedVersion(serverVersion)
+        switch (app, server) {
+        case let (a?, s?) where a == s:
+            return "v\(a)"
+        case let (a?, s?):
+            return "App v\(a) · Server v\(s)"
+        case let (a?, nil):
+            return "v\(a)"
+        case let (nil, s?):
+            return "Server v\(s)"
+        case (nil, nil):
+            return "dev"
+        }
+    }
+
+    private static func normalizedVersion(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            let stripped = String(trimmed.dropFirst())
+            return stripped.isEmpty ? nil : stripped
+        }
+        return trimmed
+    }
 }
 
 public enum DeepLinks {

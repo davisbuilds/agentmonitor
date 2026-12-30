@@ -391,5 +391,12 @@ struct DomainLogicTests {
         #expect(DeepLinks.consoleURL(baseURL: base).absoluteString == "http://127.0.0.1:3141/app/")
         #expect(DeepLinks.sessionURL(baseURL: base, sessionId: "abc/123").absoluteString == "http://127.0.0.1:3141/app/#monitor?session=abc%2F123")
         #expect(DeepLinks.usageURL(baseURL: base).absoluteString == "http://127.0.0.1:3141/app/#analytics?view=usage")
+
+        #expect(Formatters.versionSummary(appVersion: "0.6.0", serverVersion: "0.6.0") == "v0.6.0")
+        #expect(Formatters.versionSummary(appVersion: "v0.6.0", serverVersion: "0.6.0") == "v0.6.0")
+        #expect(Formatters.versionSummary(appVersion: "0.6.0", serverVersion: "0.7.0") == "App v0.6.0 · Server v0.7.0")
+        #expect(Formatters.versionSummary(appVersion: "0.6.0", serverVersion: nil) == "v0.6.0")
+        #expect(Formatters.versionSummary(appVersion: nil, serverVersion: "0.6.0") == "Server v0.6.0")
+        #expect(Formatters.versionSummary(appVersion: " ", serverVersion: "") == "dev")
     }
 }
