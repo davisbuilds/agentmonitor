@@ -411,9 +411,9 @@ test('insights list route exposes generation metadata on a fresh parity fixture'
 
   assert.deepEqual(body.data, []);
   assert.equal(body.generation.default_provider, 'openai');
-  assert.equal(body.generation.providers.openai.default_model, 'gpt-5-mini');
-  assert.equal(body.generation.providers.anthropic.default_model, 'claude-sonnet-4-5');
-  assert.equal(body.generation.providers.gemini.default_model, 'gemini-2.5-flash');
+  assert.equal(body.generation.providers.openai.default_model, 'gpt-6-luna');
+  assert.equal(body.generation.providers.anthropic.default_model, 'claude-sonnet-5-6');
+  assert.equal(body.generation.providers.gemini.default_model, 'gemini-3.5-flash-lite');
   assert.equal(typeof body.generation.providers.openai.configured, 'boolean');
 });
 

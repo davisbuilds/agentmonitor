@@ -159,6 +159,10 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   demand; the removed trace/observation/score/prompt warehouse is not recreated.
 - **Persisted insight output:** generated insights retain the scope and coverage
   evidence used to create them.
+- **Insight provider access:** `resolveInsightAccess` (`src/insights/service.ts`) decides
+  between a signed-in provider CLI and an API key for both generation and the status the
+  app reads. `src/insights/subscription.ts` runs the CLIs so that they leave no session
+  behind for the importers to pick up.
 - **Model-use rollup:** `model_use_quarter_hours` holds each agent's first use of
   each model per UTC quarter hour, the input to the change markers, folded from
   `events` up to the id recorded in `analytics_rollup_state`

@@ -15,6 +15,8 @@ import {
 import { latestRequest } from './latest-request';
 import { createDefaultAnalyticsFilters, filterAgentName, matchingQuickRange, QUICK_RANGE_DAYS } from '../analytics-state';
 
+const INSIGHT_PROVIDERS: InsightProvider[] = ['openai', 'anthropic', 'gemini'];
+
 function localDateString(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -219,7 +221,7 @@ class AnalyticsFiltersStore {
     this.skillQuery = state.skillQuery;
     this.skillSignal = state.skillSignal;
     this.skillSort = state.skillSort;
-    this.insightProvider = (state.insightProvider as InsightProvider) || 'openai';
+    this.insightProvider = INSIGHT_PROVIDERS.find(name => name === state.insightProvider) ?? 'openai';
     this.insightModel = state.insightModel;
     this.kind = (state.kind as InsightKind) || 'overview';
     this.sessionId = state.sessionId;

@@ -12,6 +12,7 @@ import {
   sameInsightListFilters,
   type InsightListFilters,
 } from '../insights-state';
+import { latestRequest } from './latest-request';
 import { analyticsFilters } from './analytics-filters.svelte';
 import {
   anyInsightProviderConfigured,
@@ -21,6 +22,8 @@ import {
 
 class InsightsStore {
   private listVersion = 0;
+  private accessRequest = latestRequest();
+  private providerPicked = false;
   private availabilityVersion = 0;
   private initialized = false;
   private unsubscribe: (() => void) | null = null;
@@ -47,13 +50,13 @@ class InsightsStore {
   generation = $state<InsightGenerationStatus>({
     default_provider: 'openai',
     providers: {
-      openai: { configured: false, default_model: 'gpt-5-mini' },
-      anthropic: { configured: false, default_model: 'claude-sonnet-4-5' },
-      gemini: { configured: false, default_model: 'gemini-2.5-flash' },
+      openai: { configured: false, auth: null, setup: null, default_model: '' },
+      anthropic: { configured: false, auth: null, setup: null, default_model: '' },
+      gemini: { configured: false, auth: null, setup: null, default_model: '' },
     },
   });
 
-  /** Whether a provider has a key or an insight is saved; null until the status first loads. */
+  /** Whether a provider is usable or an insight is saved; null until the status first loads. */
   availability = $state<InsightsAvailability>(null);
 
   loading = $state(false);
@@ -67,6 +70,10 @@ class InsightsStore {
 
   get selectedProviderConfigured(): boolean {
     return this.generation.providers[this.provider]?.configured ?? false;
+  }
+
+  get selectedProviderAuth(): 'subscription' | 'api_key' | null {
+    return this.generation.providers[this.provider]?.auth ?? null;
   }
 
   get queryParams(): Record<string, string> {
@@ -116,7 +123,7 @@ class InsightsStore {
       this.availability = insightsViewAvailable(result.generation, this.hasSavedInsights);
     } catch (err) {
       if (version !== this.availabilityVersion) return;
-      // WHY: An unsuccessful status request cannot disprove a previously observed key or saved insight.
+      // WHY: An unsuccessful status request cannot disprove previously observed access or a saved insight.
       // Fall back only when there was no prior answer.
       console.error('Failed to load insight provider status:', err);
       if (this.availability === null) this.availability = false;
@@ -124,7 +131,7 @@ class InsightsStore {
   }
 
   /**
-   * Without a key, Insights stays offered only while an insight is saved. An
+   * Without provider access, Insights stays offered only while an insight is saved. An
    * empty slice can't tell whether any remain elsewhere, so ask unfiltered.
    */
   private needsAvailabilityCheck(): boolean {
@@ -140,6 +147,7 @@ class InsightsStore {
 
   async load(): Promise<void> {
     const version = ++this.listVersion;
+    const isCurrentAccess = this.accessRequest.begin();
     this.loading = true;
     this.error = null;
     let recheck = false;
@@ -148,18 +156,18 @@ class InsightsStore {
       const result = await fetchInsights(this.queryParams);
       if (version !== this.listVersion) return;
       this.items = result.data;
-      this.generation = result.generation;
+      if (isCurrentAccess()) this.generation = result.generation;
       // WHY: An empty filtered list cannot tell us whether other saved insights keep the view available
       // without a key.
       if (result.data.length > 0) this.hasSavedInsights = true;
       recheck = this.needsAvailabilityCheck();
       // WHY: Prefer a known key or saved row to an older availability response still in flight.
       if (!recheck) this.availabilityVersion++;
-      this.availability = insightsViewAvailable(result.generation, this.hasSavedInsights);
+      this.availability = insightsViewAvailable(this.generation, this.hasSavedInsights);
       if (!analyticsFilters.insightModel) {
-        const defaultProvider = result.generation.default_provider;
-        analyticsFilters.setInsightProvider(defaultProvider);
-        analyticsFilters.setInsightModel(result.generation.providers[defaultProvider].default_model);
+        const provider = this.providerPicked ? this.provider : result.generation.default_provider;
+        analyticsFilters.setInsightProvider(provider);
+        analyticsFilters.setInsightModel(result.generation.providers[provider].default_model);
       }
       if (this.items.length === 0) {
         this.selectedId = null;
@@ -197,6 +205,7 @@ class InsightsStore {
   }
 
   setProvider(provider: InsightProvider): void {
+    this.providerPicked = true;
     analyticsFilters.setInsightProvider(provider);
     analyticsFilters.setInsightModel(this.generation.providers[provider].default_model);
   }
@@ -227,7 +236,7 @@ class InsightsStore {
   }
 
   async generate(): Promise<void> {
-    // WHY: Keep existing insights readable when a provider key is removed. Require the key only for
+    // WHY: Keep existing insights readable when provider access is removed. Require access only for
     // generation.
     if (!this.selectedProviderConfigured) return;
     const requestFilters = this.listFilters;
@@ -244,6 +253,7 @@ class InsightsStore {
         prompt: this.prompt.trim() || undefined,
         provider: this.provider,
         model: this.model.trim() || undefined,
+        auth: this.selectedProviderAuth ?? undefined,
       });
       if (
         sameInsightListFilters(requestFilters, this.listFilters)
@@ -255,6 +265,11 @@ class InsightsStore {
     } catch (err) {
       console.error('Failed to generate insight:', err);
       this.error = err instanceof Error ? err.message : 'Failed to generate insight.';
+      // WHY: The provider's access may have changed since the page loaded. Show the current one before
+      // the user tries again.
+      const isCurrentAccess = this.accessRequest.begin();
+      const status = await fetchInsights({ limit: 1 }).catch(() => null);
+      if (status && isCurrentAccess()) this.generation = status.generation;
     } finally {
       this.generating = false;
     }

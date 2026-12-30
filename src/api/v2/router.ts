@@ -44,7 +44,7 @@ import {
 } from '../../trace-quality/on-demand.js';
 import { liveStreamRouter } from './live-stream.js';
 import { browserAgentName } from '../../util/agent-identity.js';
-import { generateInsight } from '../../insights/service.js';
+import { generateInsight, InsightAccessChangedError } from '../../insights/service.js';
 import { getInsightsListResponse } from '../../insights/responses.js';
 import { runRead } from '../../analytics/read-pool.js';
 import { resolvePlanValueRange } from '../../usage/plan-value.js';
@@ -1242,7 +1242,7 @@ v2Router.get('/trace-quality/traces/:id', (req: Request, res: Response) => {
 });
 
 
-v2Router.get('/insights', (req: Request, res: Response) => {
+v2Router.get('/insights', async (req: Request, res: Response) => {
   try {
     const kindQuery = safeString(req.query.kind as string | string[] | undefined);
     let kind: 'overview' | 'workflow' | 'usage' | undefined;
@@ -1254,7 +1254,7 @@ v2Router.get('/insights', (req: Request, res: Response) => {
       kind = kindQuery;
     }
 
-    res.json(getInsightsListResponse({
+    res.json(await getInsightsListResponse({
       date_from: req.query.date_from as string | undefined,
       date_to: req.query.date_to as string | undefined,
       project: req.query.project as string | undefined,
@@ -1300,6 +1300,7 @@ v2Router.post('/insights/generate', async (req: Request, res: Response) => {
     const prompt = body?.['prompt'];
     const provider = body?.['provider'];
     const model = body?.['model'];
+    const auth = body?.['auth'];
 
     if (!isInsightKind(kind)) {
       res.status(400).json({ error: 'kind must be one of overview, workflow, or usage' });
@@ -1329,6 +1330,10 @@ v2Router.post('/insights/generate', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'model must be a string' });
       return;
     }
+    if (auth != null && auth !== 'subscription' && auth !== 'api_key') {
+      res.status(400).json({ error: 'auth must be subscription or api_key' });
+      return;
+    }
 
     const insight = await generateInsight({
       kind,
@@ -1339,9 +1344,14 @@ v2Router.post('/insights/generate', async (req: Request, res: Response) => {
       prompt: prompt?.trim() || undefined,
       provider: provider ?? undefined,
       model: model?.trim() || undefined,
+      auth: auth ?? undefined,
     });
     res.status(201).json(insight);
   } catch (err) {
+    if (err instanceof InsightAccessChangedError) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
     console.error('[v2/insights/generate] Error:', err);
     const message = err instanceof Error ? err.message : 'Failed to generate insight';
     res.status(message.includes('required') || message.includes('must be') ? 400 : 500).json({ error: message });

@@ -11,8 +11,8 @@ the v2 route/query source and [API index](../api/README.md).
   full-text search and pinned messages; the live stream is Monitor's drill-in
   rather than a tab of its own.
 - Analytics contains Overview, Usage, Skills, Git, Insights, and Quality sub-views under
-  one shared date/project/agent filter context. Insights appears only once an LLM
-  provider API key is configured.
+  one shared date/project/agent filter context. Insights appears once an LLM
+  provider is reachable or an insight is saved.
 - Monitor, Analytics, and Sessions each lay their filters out in one bar under the
   command bar, in the same order: the page's scope (Analytics' sub-views or the
   Sessions search box), then Project and Agent, then the page's own filters, with
@@ -688,13 +688,18 @@ findings always require human review before any routing or policy change.
 Insights are generated on demand and persisted with their exact date, project, and
 agent scope plus the analytics/usage coverage used to produce them. OpenAI,
 Anthropic, and Gemini providers are optional; local monitoring works without any
-provider API key. Generated text remains visibly attached to its scope and evidence
+of them. Generated text remains visibly attached to its scope and evidence
 limits.
 
-The Insights sub-view is offered once at least one provider has an API key or
-any insight is saved. Saved insights stay readable after every key is removed,
+OpenAI and Anthropic insights can run on a ChatGPT or Claude plan through the
+signed-in Codex CLI or Claude Code, or on an API key. Gemini needs an API key. The
+page names the access the next insight would use, and
+[Operations](OPERATIONS.md#insight-generation) covers how it is chosen.
+
+The Insights sub-view is offered once at least one provider is reachable or
+any insight is saved. Saved insights stay readable without provider access,
 including when the current filters select none of them; generating a new one
-stays disabled until the selected provider has a key. A link to
+stays disabled until the selected provider is reachable. A link to
 `#analytics?view=insights` on a server with neither opens Overview instead.
 
 ## Trace Quality
@@ -746,7 +751,8 @@ enter activity or usage totals.
   does not read or emit instruction contents.
 - Trace-quality list rows and aggregate warehouse exports are content-free.
 - Insight generation is the sole product path that sends an analysis request to a
-  configured external model provider. The request carries the selected scope's
+  configured external model provider, directly or through its signed-in CLI. The
+  request carries the selected scope's
   analytics and usage rollups. These include project, model, and tool names plus
   selected top-session titles and opening prompts. It does not carry
   full transcripts.

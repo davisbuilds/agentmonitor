@@ -15,9 +15,9 @@ function generation(configured: Partial<Record<'openai' | 'anthropic' | 'gemini'
   return {
     default_provider: 'openai',
     providers: {
-      openai: { configured: configured.openai ?? false, default_model: 'gpt-5-mini' },
-      anthropic: { configured: configured.anthropic ?? false, default_model: 'claude-sonnet-4-5' },
-      gemini: { configured: configured.gemini ?? false, default_model: 'gemini-2.5-flash' },
+      openai: { configured: configured.openai ?? false, auth: configured.openai ? 'api_key' : null, setup: null, default_model: 'gpt-6-luna' },
+      anthropic: { configured: configured.anthropic ?? false, auth: configured.anthropic ? 'api_key' : null, setup: null, default_model: 'claude-sonnet-5-6' },
+      gemini: { configured: configured.gemini ?? false, auth: configured.gemini ? 'api_key' : null, setup: null, default_model: 'gemini-3.5-flash-lite' },
     },
   };
 }
@@ -119,6 +119,70 @@ describe('insights saved while no provider key is configured', () => {
 
     await store.insights.generate();
     expect(generateInsight).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the access it showed, and shows the new one when the server refuses', async () => {
+    const before = generation({ openai: true });
+    before.providers.openai.auth = 'subscription';
+    fetchInsights.mockResolvedValue({ data: [savedInsight], generation: before });
+    await store.insights.load();
+    generateInsight.mockRejectedValue(new Error('Nothing was sent'));
+    fetchInsights.mockResolvedValue({ data: [], generation: generation({ openai: true }) });
+
+    await store.insights.generate();
+    expect(generateInsight).toHaveBeenCalledWith(expect.objectContaining({ auth: 'subscription' }));
+    expect(store.insights.selectedProviderAuth).toBe('api_key');
+    expect(store.insights.error).toBe('Nothing was sent');
+    expect(store.insights.items).toEqual([savedInsight]);
+  });
+});
+
+describe('the selected provider', () => {
+  it('survives the first load when it was picked before the list answered', async () => {
+    let answer!: (value: unknown) => void;
+    fetchInsights.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const loading = store.insights.load();
+    store.insights.setProvider('anthropic');
+    answer({ data: [], generation: generation({ openai: true, anthropic: true }) });
+    await loading;
+    expect(store.insights.provider).toBe('anthropic');
+    expect(store.insights.model).toBe('claude-sonnet-5-6');
+  });
+});
+
+describe('access status from overlapping reads', () => {
+  it('keeps the newer list status when the read after a failure answers late', async () => {
+    fetchInsights.mockResolvedValue({ data: [], generation: generation({ openai: true }) });
+    await store.insights.load();
+    generateInsight.mockRejectedValue(new Error('Nothing was sent'));
+    let answerLate!: (value: unknown) => void;
+    fetchInsights.mockReturnValueOnce(new Promise(resolve => { answerLate = resolve; }));
+
+    const generating = store.insights.generate();
+    await vi.waitFor(() => expect(fetchInsights).toHaveBeenCalledTimes(2));
+    await store.insights.load();
+    answerLate({ data: [], generation: generation({}) });
+    await generating;
+    expect(store.insights.selectedProviderAuth).toBe('api_key');
+  });
+
+  it('keeps the read after a failure when an earlier list answers late', async () => {
+    fetchInsights.mockResolvedValue({ data: [], generation: generation({ openai: true }) });
+    await store.insights.load();
+    let answerLate!: (value: unknown) => void;
+    fetchInsights.mockReturnValueOnce(new Promise(resolve => { answerLate = resolve; }));
+    const loading = store.insights.load();
+
+    const current = generation({ openai: true });
+    current.providers.openai.auth = 'subscription';
+    fetchInsights.mockResolvedValue({ data: [], generation: current });
+    generateInsight.mockRejectedValue(new Error('Nothing was sent'));
+    await store.insights.generate();
+    answerLate({ data: [savedInsight], generation: generation({ openai: true }) });
+    await loading;
+    expect(store.insights.selectedProviderAuth).toBe('subscription');
+    expect(store.insights.items).toEqual([savedInsight]);
+    expect(store.insights.loading).toBe(false);
   });
 });
 

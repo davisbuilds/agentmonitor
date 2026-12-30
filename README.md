@@ -26,8 +26,8 @@ projects.
   within controlled `(project, size_bucket)` cells.
 - **The `amon` CLI** exposes every read as structured JSON so your agents can query
   their own history, run diagnostics (`amon doctor`), or manage background services.
-- **Optional extras:** LLM-written insights (using your own OpenAI, Anthropic, or Gemini
-  key), live Claude Code hooks & statusline quota bridge, Codex OTLP telemetry,
+- **Optional extras:** LLM-written insights (on your signed-in ChatGPT or Claude plan, or
+  your own OpenAI, Anthropic, or Gemini key), live Claude Code hooks & statusline quota bridge, Codex OTLP telemetry,
   benchmark imports, live SQLite backups, Postgres warehouse export, and macOS
   (`launchd`) / Linux (`systemd --user`) login services.
 
@@ -211,8 +211,11 @@ Both installers target the URL resolved from your current environment (`--url` o
 - **Network.** Listens on `127.0.0.1` by default and rejects cross-origin mutation
   requests.
 - **What can leave your machine:**
-  - **Insights** — only when you configure a provider API key and click generate; sends
-    period activity/usage summaries plus selected top-session titles and opening prompts.
+  - **Insights** — only when you click generate; sends period activity/usage summaries
+    plus selected top-session titles and opening prompts to the provider you pick. The
+    request goes through your signed-in Codex CLI or Claude Code when there is one, under
+    that account's data settings and plan limits, and otherwise uses your API key. Set
+    `AGENTMONITOR_INSIGHTS_AUTH=api_key` to use only API keys.
   - **Claude quota** — on macOS, reads Claude Code's existing Keychain token to query
     Anthropic's usage endpoint about every 5 minutes
     (`AGENTMONITOR_CLAUDE_QUOTA_POLL_ENABLED=false` disables it). If you set
@@ -242,7 +245,8 @@ environment variables (it does **not** load `.env` automatically; pass
 | `AGENTMONITOR_CLAUDE_DIR`, `CODEX_HOME` | Roots containing Claude `projects/` and Codex `sessions/` |
 | `AGENTMONITOR_SYNC_EXCLUDE_PATTERNS` | Comma-separated globs to skip during history sync |
 | `AGENTMONITOR_TIMEZONE` | Time zone for daily rollups (default: host local time) |
-| `AGENTMONITOR_INSIGHTS_PROVIDER` | `openai` (default), `anthropic`, or `gemini`, paired with its API key env var |
+| `AGENTMONITOR_INSIGHTS_PROVIDER` | `openai` (default), `anthropic`, or `gemini` |
+| `AGENTMONITOR_INSIGHTS_AUTH` | `auto` (default: signed-in ChatGPT or Claude plan first, then the API key), `subscription`, or `api_key` ([details](docs/system/OPERATIONS.md#insight-generation)) |
 | `AGENTMONITOR_CLAUDE_SIGNIN_FILE` | Path to a private (`0600`) file holding one `CLAUDE_CODE_OAUTH_TOKEN=<token>` line from `claude setup-token`, used for Claude quota when the Keychain sign-in yields no reading ([details](docs/system/OPERATIONS.md#claude-token-file-fallback)) |
 
 See [Operations](docs/system/OPERATIONS.md#common-configuration) for more and

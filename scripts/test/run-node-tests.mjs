@@ -41,6 +41,7 @@ const child = spawn(process.execPath, ['--import', 'tsx', '--test', ...testFlags
   // WHY: A test event spooled under the normal path would later be ingested by the running server.
   env: {
     ...testEnv, TMPDIR: privateTmp, TMP: privateTmp, TEMP: privateTmp, AGENTMONITOR_GITHUB_LOOKUPS: '0',
+    AGENTMONITOR_INSIGHTS_AUTH: 'api_key',
     AGENTMONITOR_HOOK_SPOOL_DIR: path.join(privateTmp, 'hook-spool'),
   },
 });

@@ -296,15 +296,16 @@ iCloud Drive, CloudStorage, `/Volumes`). A read would wait for someone to answer
 the prompt. Sessions run there have no commit attribution under the service.
 
 launchd starts the server without the shell's environment. The install records
-`PATH` (the Codex quota reader runs `codex app-server`), `CODEX_HOME`, and the
-`AGENTMONITOR_*` settings in effect when it runs, and lists them. The service
+`PATH` (the Codex quota reader runs `codex app-server`), `CODEX_HOME`,
+`CLAUDE_CONFIG_DIR`, and the `AGENTMONITOR_*` settings in effect when it runs, and lists them. The service
 runs from the install root, so relative and `~` paths in those settings are
 recorded as the absolute paths they meant where the install ran. A setting whose
 name marks a secret (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `DSN`)
 is left out and named as skipped, and generic provider keys such as
-`OPENAI_API_KEY` are never read, so insights that need a provider key are
-unavailable under the service: the app hides its Insights view unless insights
-are already saved, which stay readable but cannot be regenerated. After
+`OPENAI_API_KEY` are never read. Under the service, insights therefore run only on
+a signed-in Codex CLI or Claude Code found on the recorded `PATH`. Without one the
+app hides its Insights view unless insights are already saved, which stay readable
+but cannot be regenerated. After
 changing a setting, rerun the install: it stops the service's own server, waits
 for that process to exit, and starts the new one. It refuses while a server it does not run owns the database;
 stop that one first.
@@ -426,10 +427,47 @@ working directory. `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR`
 expand a leading `~` and resolve relative paths against the working directory, the
 same way for the server, `amon import`, and `amon doctor`.
 
-Insight generation additionally uses `AGENTMONITOR_INSIGHTS_PROVIDER` and the
-selected provider's API-key, model, and optional base-URL variables. The accepted
-aliases and defaults are intentionally source-owned because provider configuration
-changes more frequently than the monitoring runtime.
+### Insight generation
+
+Insight generation uses `AGENTMONITOR_INSIGHTS_PROVIDER`,
+`AGENTMONITOR_INSIGHTS_AUTH`, and the selected provider's API-key, model, and
+optional base-URL variables. The accepted aliases and default models are
+intentionally source-owned because provider configuration changes more frequently
+than the monitoring runtime.
+
+`AGENTMONITOR_INSIGHTS_AUTH` picks how OpenAI and Anthropic are reached:
+
+- `auto` (default) uses a ChatGPT plan through Codex CLI or a Claude plan through
+  Claude Code when that CLI is signed in, and the API key otherwise. A provider with a
+  custom base URL uses only that endpoint and its key, so without the key (as under the
+  login service) it is unavailable.
+- `subscription` never uses an API key for them, or a custom base URL.
+- `api_key` never runs either CLI.
+- Any other value makes OpenAI and Anthropic unavailable.
+
+When a provider is unavailable, `setup` in `amon insights list --json` says why. The page
+shows the same text while Insights is offered.
+
+Gemini always uses its API key. Sign-in is checked with `codex login status` and
+`claude auth status`, which send no content; the page reuses a result for a minute, and
+generation always checks again. A CLI that does not support the isolation described
+below counts as unavailable, and so does a Codex login kept in the system keyring
+instead of Codex's default file (`codex login -c 'cli_auth_credentials_store="file"'` saves
+one to the file). If a provider would now be reached differently from what
+the page showed, nothing is sent and the page shows the new access. A plan call that
+fails is reported and not retried on the API key.
+
+AgentMonitor runs the unmodified CLI and never reads its credentials for this. Each
+call gets an empty private directory, and shell, file, browser and subagent tools,
+skills, hooks, user settings, project instructions and session history are off, so it
+cannot change anything on the machine and does not appear as a session. API keys are left out of its
+environment. Codex still offers the model a few built-in tools, including a JavaScript
+scratchpad with no file access and a patch tool. Its read-only sandbox blocks the patch
+tool's writes, but the error can confirm whether a file contains a line the model guesses.
+Codex also still adds a global `AGENTS.md` from `CODEX_HOME`, which can influence the
+wording of an insight. It would also load an installed skill that a session prompt names
+as `$skill`, so AgentMonitor sends an invisible character after each such `$` and removes
+it from the reply. Plan limits and the signed-in account's own data settings apply.
 
 ## Integration Setup
 

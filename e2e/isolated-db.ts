@@ -12,7 +12,8 @@ import path from 'node:path';
  * attempt and passed on a retry, in a fresh worker. The open connection is
  * closed so the next query opens the new path. The hook and execution spool
  * directories move into the same directory, so `/api/health` never lists the
- * installed service's spool.
+ * installed service's spool. Insights use API keys only, so the machine's own
+ * Codex or Claude sign-in never changes what a spec sees.
  */
 export async function useIsolatedDb(prefix: string): Promise<string> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -22,6 +23,7 @@ export async function useIsolatedDb(prefix: string): Promise<string> {
   const { config } = await import('../src/config.js');
   closeDb();
   config.dbPath = dbPath;
+  config.insights.auth = 'api_key';
   config.hookSpoolDir = path.join(tempDir, 'hook-spool');
   config.executionSpoolDir = path.join(tempDir, 'executions');
   return tempDir;

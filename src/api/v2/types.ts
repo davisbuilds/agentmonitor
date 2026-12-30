@@ -1823,6 +1823,7 @@ export interface UsageTierFeedbackReport {
 
 export type InsightKind = 'overview' | 'workflow' | 'usage';
 export type InsightProvider = 'openai' | 'anthropic' | 'gemini';
+export type InsightAuth = 'subscription' | 'api_key';
 
 export interface InsightInputSnapshot {
   analytics_activity: ActivityDataPoint[];
@@ -2252,4 +2253,6 @@ export interface GenerateInsightParams {
   prompt?: string;
   provider?: InsightProvider;
   model?: string;
+  /** The access the caller was shown; generation refuses if it would now use another. */
+  auth?: InsightAuth;
 }
