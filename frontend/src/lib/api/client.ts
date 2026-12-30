@@ -1154,6 +1154,8 @@ export interface InsightGenerationStatus {
     configured: boolean;
     /** How a new insight would be generated: the user's own plan, a paid API key, or neither. */
     auth: 'subscription' | 'api_key' | null;
+    /** What to set up before the provider can be used, or null when it can be. */
+    setup: string | null;
     default_model: string;
   }>;
 }
@@ -1842,6 +1844,7 @@ export async function generateInsight(params: {
   prompt?: string;
   provider?: InsightProvider;
   model?: string;
+  auth?: 'subscription' | 'api_key';
 }): Promise<Insight> {
   const res = await fetch('/api/v2/insights/generate', {
     method: 'POST',

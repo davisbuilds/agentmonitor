@@ -1828,6 +1828,7 @@ describe('GET/POST/DELETE /api/v2/insights', () => {
       { kind: 'overview', date_from: '2026-03-01', date_to: '2026-03-02', prompt: [] },
       { kind: 'overview', date_from: '2026-03-01', date_to: '2026-03-02', provider: 'local' },
       { kind: 'overview', date_from: '2026-03-01', date_to: '2026-03-02', model: 42 },
+      { kind: 'overview', date_from: '2026-03-01', date_to: '2026-03-02', auth: 'free' },
     ];
 
     for (const body of invalidGenerateBodies) {
@@ -1837,6 +1838,22 @@ describe('GET/POST/DELETE /api/v2/insights', () => {
         body: JSON.stringify(body),
       });
       assert.equal(res.status, 400);
+    }
+  });
+
+  test('refuses to generate on access the caller was not shown', async () => {
+    setInsightGeneratorForTests(null);
+    setInsightProviderConfigForTests({ openai: { apiKey: 'synthetic-key' } });
+    try {
+      const res = await fetch(`${baseUrl}/api/v2/insights/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'overview', date_from: '2026-03-01', date_to: '2026-03-01', auth: 'subscription' }),
+      });
+      assert.equal(res.status, 409);
+      assert.match((await res.json() as { error: string }).error, /Nothing was sent.*an API key/);
+    } finally {
+      setInsightProviderConfigForTests(null);
     }
   });
 

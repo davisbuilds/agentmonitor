@@ -23,6 +23,7 @@ import {
 import type {
   GenerateInsightParams,
   InsightInputSnapshot,
+  InsightAuth,
   InsightKind,
   InsightProvider,
   InsightRow,
@@ -225,8 +226,6 @@ interface ApiSettings extends ProviderSettings {
   apiKey: string;
 }
 
-export type InsightAuth = 'subscription' | 'api_key';
-
 function getProviderSettings(provider: InsightProvider): ProviderSettings {
   const settings = config.insights.providers[provider];
   const override = providerConfigOverride?.[provider];
@@ -238,13 +237,13 @@ function getProviderSettings(provider: InsightProvider): ProviderSettings {
  * response reports this so the app can hide Insights until one exists; it shares the
  * resolver with generation so the two can never disagree.
  */
-export async function resolveInsightAuth(provider: InsightProvider): Promise<InsightAuth | null> {
+export async function resolveInsightAuth(provider: InsightProvider, fresh = false): Promise<InsightAuth | null> {
   const { apiKey, customBaseUrl } = getProviderSettings(provider);
   const { auth } = config.insights;
   const viaKey = apiKey === null ? null : 'api_key';
   if (provider === 'gemini' || auth === 'api_key') return viaKey;
   if (auth === 'auto' && viaKey && customBaseUrl) return viaKey;
-  if (await subscriptionProblem(provider) === null) return 'subscription';
+  if (await subscriptionProblem(provider, fresh) === null) return 'subscription';
   return auth === 'auto' ? viaKey : null;
 }
 
@@ -260,11 +259,19 @@ const ACCESS_OPTIONS: Record<InsightProvider, { signIn: string | null; keys: str
   gemini: { signIn: null, keys: 'AGENTMONITOR_GEMINI_API_KEY, GEMINI_API_KEY, or GOOGLE_API_KEY' },
 };
 
-function missingAccess(provider: InsightProvider): Error {
+/** What generation needs before it can reach this provider, under the active setting. */
+export function requiredAccess(provider: InsightProvider): string {
   const { signIn, keys } = ACCESS_OPTIONS[provider];
   const { auth } = config.insights;
   const options = [auth === 'api_key' ? null : signIn, auth === 'subscription' && signIn ? null : keys];
-  return new Error(`Insight generation requires ${options.filter(Boolean).join(', or ')}.`);
+  return `Insight generation requires ${options.filter(Boolean).join(', or ')}.`;
+}
+
+/** The provider would now be reached differently from what the caller was shown. */
+export class InsightAccessChangedError extends Error {
+  constructor(current: InsightAuth) {
+    super(`Nothing was sent: this insight would now use ${current === 'api_key' ? 'an API key' : 'your plan'}. Generate again to accept that.`);
+  }
 }
 
 function stoppedEarly(reason: string): Error {
@@ -421,7 +428,13 @@ async function askGemini(
   return extractGeminiText(payload);
 }
 
-const API_REQUESTS = { openai: askOpenAI, anthropic: askAnthropic, gemini: askGemini };
+function askApi(provider: InsightProvider, settings: ApiSettings, model: string, system: string, prompt: string): Promise<string> {
+  switch (provider) {
+    case 'openai': return askOpenAI(settings, model, system, prompt);
+    case 'anthropic': return askAnthropic(settings, model, system, prompt);
+    case 'gemini': return askGemini(settings, model, system, prompt);
+  }
+}
 
 async function generateWithProvider(
   params: GenerateInsightParams,
@@ -434,14 +447,15 @@ async function generateWithProvider(
   const system = buildSystemInstructions(params.kind);
   const prompt = buildPrompt(params, packet);
 
-  const auth = await resolveInsightAuth(provider);
+  const auth = await resolveInsightAuth(provider, true);
+  if (auth && params.auth && auth !== params.auth) throw new InsightAccessChangedError(auth);
   let content: string;
   if (auth === 'subscription' && provider !== 'gemini') {
     content = await completeOnSubscription(provider, { system, prompt, model });
   } else if (settings.apiKey !== null && auth === 'api_key') {
-    content = await API_REQUESTS[provider]({ ...settings, apiKey: settings.apiKey }, model, system, prompt);
+    content = await askApi(provider, { ...settings, apiKey: settings.apiKey }, model, system, prompt);
   } else {
-    throw missingAccess(provider);
+    throw new Error(requiredAccess(provider));
   }
   if (!content) throw new Error('Insight generation returned no text output.');
 

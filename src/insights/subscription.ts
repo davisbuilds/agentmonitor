@@ -25,7 +25,7 @@ interface ProviderCli {
   statusArgs: string[];
   statusProblem(run: CliRun): string | null;
   helpArgs: string[];
-  requiredFlags: string[];
+  hiddenFlags: string[];
   buildArgs(request: SubscriptionRequest, directory: string): Promise<string[]>;
   readReply(run: CliRun): string;
 }
@@ -35,23 +35,24 @@ const STATUS_TTL_MS = 60_000;
 const REPLY_TIMEOUT_MS = 5 * 60_000;
 const KILL_GRACE_MS = 5_000;
 const BASE_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR'];
-const CODEX_DISABLED_FEATURES = [
+const CODEX_FEATURES_OFF = [
   'shell_tool', 'unified_exec', 'apps', 'hooks', 'memories', 'plugins', 'multi_agent',
   'image_generation', 'view_image', 'browser_use', 'computer_use', 'goals',
-];
+].flatMap(feature => ['--disable', feature]);
 
 const codexCli: ProviderCli = {
   command: 'codex',
   label: 'Codex CLI',
   env: ['CODEX_HOME'],
   containment: {},
-  statusArgs: ['login', 'status'],
+  statusArgs: ['login', 'status', ...CODEX_FEATURES_OFF],
   statusProblem(run) {
-    if (run.code !== 0) return 'Codex CLI is not signed in';
+    if (/not logged in/i.test(run.stdout + run.stderr)) return 'Codex CLI is not signed in';
+    if (run.code !== 0) return `Codex CLI could not report its sign-in: ${run.stderr.trim() || `status ${run.code}`}`;
     return /chatgpt/i.test(run.stdout + run.stderr) ? null : 'Codex CLI is signed in, but not with ChatGPT';
   },
   helpArgs: ['exec', '--help'],
-  requiredFlags: ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--web-search'],
+  hiddenFlags: [],
   async buildArgs({ system, model }, directory) {
     const instructions = path.join(directory, 'instructions.md');
     await fs.writeFile(instructions, system, { mode: 0o600 });
@@ -65,7 +66,7 @@ const codexCli: ProviderCli = {
       'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
       '--sandbox', 'read-only', '--web-search', 'disabled', '--color', 'never', '-C', directory, '-m', model,
       ...settings.flatMap(setting => ['-c', setting]),
-      ...CODEX_DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
+      ...CODEX_FEATURES_OFF,
       '-',
     ];
   },
@@ -112,7 +113,7 @@ const claudeCli: ProviderCli = {
       : 'Claude Code is signed in, but not with a Claude plan';
   },
   helpArgs: ['--help'],
-  requiredFlags: ['--no-session-persistence', '--setting-sources', '--restricted', '--permission-prompts'],
+  hiddenFlags: ['--max-turns'],
   async buildArgs({ system, model }) {
     return [
       '-p', '--output-format', 'json', '--model', model, '--system-prompt', system,
@@ -129,6 +130,9 @@ const claudeCli: ProviderCli = {
       throw new Error(`Claude Code failed: ${text || result?.subtype || `exited with status ${run.code}`}`);
     }
     if (result?.stop_reason === 'refusal') throw new Error('Claude Code refused the request.');
+    if (result?.stop_reason && result.stop_reason !== 'end_turn') {
+      throw new Error(`Claude Code stopped early (${result.stop_reason}).`);
+    }
     return text;
   },
 };
@@ -161,15 +165,24 @@ function runCli(cli: ProviderCli, args: string[], cwd: string, input: string, ti
     if (process.env[name]) env[name] = process.env[name];
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(cli.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cli.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    // WHY: `codex` or `claude` can be a launcher script. Its own process group lets a timeout stop the
+    // CLI it started, which would otherwise keep running and hold the output open.
+    const stop = (signal: NodeJS.Signals): void => {
+      try {
+        if (child.pid) process.kill(-child.pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    };
     let stdout = '';
     let stderr = '';
     let timedOut = false;
     let forceKill: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
-      forceKill = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+      stop('SIGTERM');
+      forceKill = setTimeout(() => stop('SIGKILL'), KILL_GRACE_MS);
     }, timeoutMs);
     const settle = (finish: () => void): void => {
       clearTimeout(timer);
@@ -196,19 +209,26 @@ async function checkStatus(cli: ProviderCli): Promise<string | null> {
       const [status, help] = await Promise.all([cli.statusArgs, cli.helpArgs].map(
         args => runCli(cli, args, directory, '', STATUS_TIMEOUT_MS),
       ));
-      const missing = cli.requiredFlags.filter(flag => !help!.stdout.includes(flag));
+      const callArgs = await cli.buildArgs({ system: '', prompt: '', model: '' }, directory);
+      const supported = new Set([...cli.hiddenFlags, ...help!.stdout.match(/--[\w-]+/g) ?? []]);
+      const missing = [...new Set(callArgs)].filter(arg => (
+        arg.startsWith('--') && !supported.has(arg)
+      ));
       return cli.statusProblem(status!)
-        ?? (missing.length > 0 ? `${cli.label} is too old: it does not support ${missing.join(', ')}` : null);
+        ?? (missing.length > 0 ? `This ${cli.label} version does not support ${missing.join(', ')}` : null);
     });
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
 }
 
-/** Why the provider's signed-in CLI cannot be used, or null when it can. Sends no content. */
-export function subscriptionProblem(provider: SubscriptionProvider): Promise<string | null> {
+/**
+ * Why the provider's signed-in CLI cannot be used, or null when it can. Sends no
+ * content. `fresh` skips the shared recent answer.
+ */
+export function subscriptionProblem(provider: SubscriptionProvider, fresh = false): Promise<string | null> {
   const cached = statusChecks.get(provider);
-  if (cached && Date.now() - cached.checkedAt < STATUS_TTL_MS) return cached.problem;
+  if (!fresh && cached && Date.now() - cached.checkedAt < STATUS_TTL_MS) return cached.problem;
   const problem = checkStatus(PROVIDER_CLIS[provider]);
   statusChecks.set(provider, { checkedAt: Date.now(), problem });
   return problem;

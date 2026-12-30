@@ -48,13 +48,6 @@
     return provider === 'anthropic' ? 'Claude plan' : 'ChatGPT plan';
   }
 
-  function setupHint(provider: string): string {
-    if (provider === 'gemini') return 'Set a Gemini API key in the server environment.';
-    return provider === 'anthropic'
-      ? 'Sign in to Claude Code with a Claude plan, or set an Anthropic API key in the server environment.'
-      : 'Sign in to Codex CLI with a ChatGPT plan, or set an OpenAI API key in the server environment.';
-  }
-
   onMount(() => {
     void insights.initialize();
     const timer = window.setInterval(() => {
@@ -136,7 +129,7 @@
   {#if !insights.selectedProviderConfigured}
     <div class="flex items-start gap-2 text-meta text-text-muted">
       <span class="mt-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-warn" aria-hidden="true"></span>
-      <p>{formatProvider(insights.provider)} insight generation is not configured. {setupHint(insights.provider)}</p>
+      <p>{insights.generation.providers[insights.provider].setup ?? `${formatProvider(insights.provider)} insight generation is not configured.`}</p>
     </div>
   {/if}
 

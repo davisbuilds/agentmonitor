@@ -6,6 +6,8 @@ export interface StubReply {
   stderr?: string;
   code?: number;
   sleepMs?: number;
+  /** Leave the waiting to a child that keeps this process's output open, like a launcher script. */
+  inChild?: boolean;
 }
 
 export interface StubCall {
@@ -35,6 +37,10 @@ const call = {
   instructions: setting ? fs.readFileSync(JSON.parse(setting.slice(setting.indexOf('=') + 1)), 'utf8') : null,
 };
 fs.appendFileSync(path.join(__dirname, path.basename(__filename) + '.calls'), JSON.stringify(call) + '\\n');
+if (reply.inChild) {
+  const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ' + reply.sleepMs + ')'], { stdio: 'inherit' });
+  fs.writeFileSync(path.join(__dirname, path.basename(__filename) + '.worker'), String(worker.pid));
+}
 setTimeout(() => {
   process.stdout.write(reply.stdout ?? '');
   process.stderr.write(reply.stderr ?? '');
@@ -43,9 +49,17 @@ setTimeout(() => {
 `;
 
 const CURRENT_HELP = [
-  '--ephemeral', '--ignore-user-config', '--ignore-rules', '--web-search <MODE>',
-  '--no-session-persistence', '--setting-sources <sources>', '--restricted', '--permission-prompts <target>',
+  '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--sandbox <MODE>',
+  '--web-search <MODE>', '--color <COLOR>', '--disable <FEATURE>',
+  '--output-format <format>', '--model <model>', '--system-prompt <prompt>', '--tools <tools...>',
+  '--disallowedTools <tools...>', '--strict-mcp-config', '--setting-sources <sources>', '--settings <file-or-json>',
+  '--disable-slash-commands', '--no-session-persistence', '--restricted', '--permission-mode <mode>',
+  '--permission-prompts <target>',
 ].join('\n');
+
+export function helpWithout(...flags: string[]): StubReply {
+  return { stdout: CURRENT_HELP.split('\n').filter(line => !flags.includes(line.split(' ')[0]!)).join('\n') };
+}
 
 /** A stand-in provider CLI that records each call and prints a scripted reply. */
 export class ProviderCliStub {
@@ -60,6 +74,10 @@ export class ProviderCliStub {
   script(replies: { status?: StubReply; help?: StubReply; run?: StubReply }): void {
     fs.writeFileSync(`${this.file}.json`, JSON.stringify({ status: {}, help: { stdout: CURRENT_HELP }, run: {}, ...replies }));
     fs.rmSync(`${this.file}.calls`, { force: true });
+  }
+
+  workerPid(): number {
+    return Number(fs.readFileSync(`${this.file}.worker`, 'utf8'));
   }
 
   calls(kind: StubCall['kind']): StubCall[] {

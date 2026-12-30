@@ -47,9 +47,9 @@ class InsightsStore {
   generation = $state<InsightGenerationStatus>({
     default_provider: 'openai',
     providers: {
-      openai: { configured: false, auth: null, default_model: '' },
-      anthropic: { configured: false, auth: null, default_model: '' },
-      gemini: { configured: false, auth: null, default_model: '' },
+      openai: { configured: false, auth: null, setup: null, default_model: '' },
+      anthropic: { configured: false, auth: null, setup: null, default_model: '' },
+      gemini: { configured: false, auth: null, setup: null, default_model: '' },
     },
   });
 
@@ -248,6 +248,7 @@ class InsightsStore {
         prompt: this.prompt.trim() || undefined,
         provider: this.provider,
         model: this.model.trim() || undefined,
+        auth: this.selectedProviderAuth ?? undefined,
       });
       if (
         sameInsightListFilters(requestFilters, this.listFilters)
@@ -259,6 +260,10 @@ class InsightsStore {
     } catch (err) {
       console.error('Failed to generate insight:', err);
       this.error = err instanceof Error ? err.message : 'Failed to generate insight.';
+      // WHY: The provider's access may have changed since the page loaded. Show the current one before
+      // the user tries again.
+      const status = await fetchInsights({ limit: 1 }).catch(() => null);
+      if (status) this.generation = status.generation;
     } finally {
       this.generating = false;
     }

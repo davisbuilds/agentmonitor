@@ -1,13 +1,14 @@
 import { config } from '../config.js';
 import { listInsights } from '../db/v2-queries.js';
-import { resolveInsightAuth, type InsightAuth } from './service.js';
-import type { InsightProvider, InsightRow, InsightsListParams } from '../api/v2/types.js';
+import { requiredAccess, resolveInsightAuth } from './service.js';
+import type { InsightAuth, InsightProvider, InsightRow, InsightsListParams } from '../api/v2/types.js';
 
 export interface InsightGenerationStatus {
   default_provider: InsightProvider;
   providers: Record<InsightProvider, {
     configured: boolean;
     auth: InsightAuth | null;
+    setup: string | null;
     default_model: string;
   }>;
 }
@@ -19,7 +20,12 @@ export interface InsightsListResponse {
 
 async function providerStatus(provider: InsightProvider): Promise<InsightGenerationStatus['providers'][InsightProvider]> {
   const auth = await resolveInsightAuth(provider);
-  return { configured: auth !== null, auth, default_model: config.insights.providers[provider].model };
+  return {
+    configured: auth !== null,
+    auth,
+    setup: auth === null ? requiredAccess(provider) : null,
+    default_model: config.insights.providers[provider].model,
+  };
 }
 
 /** Canonical response shared by the HTTP and CLI read surfaces. */

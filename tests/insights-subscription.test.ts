@@ -11,7 +11,7 @@ import type * as serviceModule from '../src/insights/service.js';
 import type * as subscriptionModule from '../src/insights/subscription.js';
 import {
   CLAUDE_SIGNED_IN, CLAUDE_SIGNED_OUT, CODEX_SIGNED_IN, CODEX_SIGNED_OUT,
-  ProviderCliStub, claudeReply, codexEvents, codexReply,
+  ProviderCliStub, claudeReply, codexEvents, codexReply, helpWithout,
 } from './helpers/provider-cli-stub.js';
 
 const SECRETS = [
@@ -191,12 +191,54 @@ test('an unusable sign-in is explained', async () => {
   }
 });
 
-test('auto uses the API key when a signed-in CLI is too old to be contained', async () => {
-  codex.script({ status: CODEX_SIGNED_IN, help: { stdout: '--ephemeral\n--ignore-user-config\n--ignore-rules\n' } });
-  claude.script({ status: CLAUDE_SIGNED_IN, help: { stdout: '--no-session-persistence\n--setting-sources <sources>\n' } });
-  assert.match(await subscription.subscriptionProblem('openai') ?? '', /too old.*--web-search/);
-  assert.match(await subscription.subscriptionProblem('anthropic') ?? '', /too old.*--restricted, --permission-prompts/);
+test('auto uses the API key when a signed-in CLI cannot be contained', async () => {
+  codex.script({ status: CODEX_SIGNED_IN, help: helpWithout('--web-search', '--disable') });
+  claude.script({ status: CLAUDE_SIGNED_IN, help: helpWithout('--restricted', '--permission-prompts') });
+  assert.match(await subscription.subscriptionProblem('openai') ?? '', /does not support --web-search, --disable/);
+  assert.match(await subscription.subscriptionProblem('anthropic') ?? '', /does not support --restricted, --permission-prompts/);
   assert.deepEqual(await auths(), { openai: 'api_key', anthropic: 'api_key', gemini: null });
+});
+
+test('the sign-in check covers every Codex feature the call turns off', async () => {
+  await service.generateInsight({ ...RANGE, provider: 'openai' });
+  const disabled = (argv: string[]) => argv.filter((_, index) => argv[index - 1] === '--disable');
+  assert.deepEqual(disabled(codex.calls('status')[0]!.argv), disabled(codex.calls('run')[0]!.argv));
+
+  codex.script({ status: { stderr: 'Error: Unknown feature flag: goals\n', code: 1 } });
+  subscription.resetSubscriptionStatusForTests();
+  assert.match(await subscription.subscriptionProblem('openai') ?? '', /Unknown feature flag: goals/);
+});
+
+test('generation checks sign-in again instead of trusting the list', async () => {
+  assert.equal((await auths()).openai, 'subscription');
+  codex.script({ status: { stderr: 'Logged in using an API key - sk-***\n' }, run: codexReply('# Paid') });
+  config.insights.auth = 'subscription';
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), /requires Codex CLI signed in/);
+  assert.equal(codex.calls('run').length, 0);
+});
+
+test('generation refuses when the access differs from what was shown', async () => {
+  codex.script({ status: CODEX_SIGNED_OUT });
+  await assert.rejects(
+    service.generateInsight({ ...RANGE, provider: 'openai', auth: 'subscription' }),
+    (error: Error) => error instanceof service.InsightAccessChangedError && /API key/.test(error.message),
+  );
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai', auth: 'api_key' }), /the paid API was called/);
+});
+
+test('the list says what an unreachable provider needs under the active setting', async () => {
+  codex.script({ status: CODEX_SIGNED_OUT });
+  service.setInsightProviderConfigForTests({ openai: { apiKey: null } });
+  const setup = async () => {
+    subscription.resetSubscriptionStatusForTests();
+    return (await getInsightsListResponse({ limit: 1 })).generation.providers;
+  };
+  assert.match((await setup()).openai.setup ?? '', /codex login.*OPENAI_API_KEY/);
+  assert.equal((await setup()).anthropic.setup, null);
+  config.insights.auth = 'subscription';
+  assert.doesNotMatch((await setup()).openai.setup ?? '', /OPENAI_API_KEY/);
+  config.insights.auth = 'api_key';
+  assert.doesNotMatch((await setup()).openai.setup ?? '', /codex login/);
 });
 
 test('without any access, generation names both options', async () => {
@@ -226,6 +268,8 @@ test('a failed subscription call is reported and never retried on the paid API',
   await assert.rejects(service.generateInsight({ ...RANGE, provider: 'anthropic' }), /usage limit reached/);
   claude.script({ status: CLAUDE_SIGNED_IN, run: claudeReply({ stop_reason: 'refusal', result: 'partial' }) });
   await assert.rejects(service.generateInsight({ ...RANGE, provider: 'anthropic' }), /refus/);
+  claude.script({ status: CLAUDE_SIGNED_IN, run: claudeReply({ stop_reason: 'max_tokens', result: '# Half' }) });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'anthropic' }), /stopped early \(max_tokens\)/);
 });
 
 test('a retry notice before a completed Codex turn is not a failure', async () => {
@@ -240,4 +284,15 @@ test('a CLI that hangs is stopped', async () => {
     subscription.completeOnSubscription('openai', { system: 's', prompt: 'p', model: 'm' }, 300),
     /timed out/,
   );
+});
+
+test('stopping a launcher also stops the process it started', async () => {
+  codex.script({ run: { sleepMs: 20_000, inChild: true } });
+  const started = Date.now();
+  await assert.rejects(
+    subscription.completeOnSubscription('openai', { system: 's', prompt: 'p', model: 'm' }, 1_000),
+    /timed out/,
+  );
+  assert.ok(Date.now() - started < 10_000, 'the call waited for the launched process');
+  assert.throws(() => process.kill(codex.workerPid(), 0), /ESRCH/);
 });

@@ -11,9 +11,9 @@ function generation(configured: Partial<Record<'openai' | 'anthropic' | 'gemini'
   return {
     default_provider: 'openai',
     providers: {
-      openai: { configured: configured.openai ?? false, auth: configured.openai ? 'api_key' : null, default_model: 'gpt-6-luna' },
-      anthropic: { configured: configured.anthropic ?? false, auth: configured.anthropic ? 'api_key' : null, default_model: 'claude-sonnet-5-6' },
-      gemini: { configured: configured.gemini ?? false, auth: configured.gemini ? 'api_key' : null, default_model: 'gemini-3.5-flash-lite' },
+      openai: { configured: configured.openai ?? false, auth: configured.openai ? 'api_key' : null, setup: null, default_model: 'gpt-6-luna' },
+      anthropic: { configured: configured.anthropic ?? false, auth: configured.anthropic ? 'api_key' : null, setup: null, default_model: 'claude-sonnet-5-6' },
+      gemini: { configured: configured.gemini ?? false, auth: configured.gemini ? 'api_key' : null, setup: null, default_model: 'gemini-3.5-flash-lite' },
     },
   };
 }

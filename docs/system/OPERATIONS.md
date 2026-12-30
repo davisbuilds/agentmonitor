@@ -444,9 +444,11 @@ than the monitoring runtime.
 - `api_key` never runs either CLI.
 
 Gemini always uses its API key. Sign-in is checked with `codex login status` and
-`claude auth status`, which send no content; a result is reused for a minute. A CLI too
-old for the isolation described below counts as unavailable. A plan call that fails
-is reported and not retried on the API key.
+`claude auth status`, which send no content; the page reuses a result for a minute, and
+generation always checks again. A CLI that does not support the isolation described
+below counts as unavailable. If a provider would now be reached differently from what
+the page showed, nothing is sent and the page shows the new access. A plan call that
+fails is reported and not retried on the API key.
 
 AgentMonitor runs the unmodified CLI and never reads its credentials for this. Each
 call gets an empty private directory, and tools, hooks, user settings, project
