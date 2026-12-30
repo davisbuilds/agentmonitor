@@ -159,8 +159,8 @@ test('detailed storage reports the locked snapshot, including physical pages and
   seedSession.run(rollout, 'codex-jsonl', 'full', 1, 1);
   db.prepare(`
     INSERT INTO messages (session_id, ordinal, role, content, timestamp)
-    VALUES (?, 0, 'user', 'fixture search token', ?)
-  `).run(rollout, at);
+    VALUES (?, 0, 'user', ?, ?)
+  `).run(rollout, JSON.stringify([{ type: 'text', text: 'fixture search token' }]), at);
 
   const turn = db.prepare("INSERT INTO session_turns (session_id, agent_type, source_turn_id, created_at) VALUES (?, 'codex', ?, ?)");
   const item = db.prepare('INSERT INTO session_items (session_id, turn_id, kind, payload_json) VALUES (?, ?, ?, ?)');
