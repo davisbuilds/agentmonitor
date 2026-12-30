@@ -211,7 +211,7 @@ export const claudeHarnessAdapter: HarnessAdapter = {
   eventAgentType: 'claude_code',
   importSource: 'claude-code',
   importParserVersion: 3,
-  watcherParserVersion: 2,
+  watcherParserVersion: 3,
   watcherImportsEvents: false,
   defaultIntegrationMode: 'claude-jsonl',
   defaultFidelity: 'full',

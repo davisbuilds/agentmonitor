@@ -353,6 +353,9 @@ printed output, interruption markers, and every message in a subagent or one
 of Codex's own threads. The same rule sets a session's count, the Analytics
 totals, hour-of-week and the session activity map. All of these messages stay
 in the transcript and in message totals.
+A message typed while Claude Code is still working counts too. It sits where
+Claude received it, after a tool result, and keeps the time it was typed, so it
+can show an earlier time than the turn above it.
 Active hours are inferred from message times on one timeline across sessions,
 each gap counting up to 15 minutes, so parallel sessions add no time. Below
 them, Overview covers activity over time, projects, agents, tools,

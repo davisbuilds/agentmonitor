@@ -93,6 +93,7 @@ interface ClaudeCodeLine {
   cwd?: string;
   timestamp?: string;
   toolUseResult?: unknown;
+  attachment?: { type?: unknown; prompt?: unknown; origin?: { kind?: unknown } | null } | null;
   message?: {
     role?: string;
     content?: unknown;
@@ -195,6 +196,18 @@ function isRecordedAsInjected(line: ClaudeCodeLine): boolean {
   const sender = line.origin?.kind;
   return line.isMeta === true || line.isCompactSummary === true || line.isSidechain === true
     || (typeof sender === 'string' && sender !== 'human');
+}
+
+/**
+ * The message a line stores. Claude Code records one typed while it was working
+ * as an attachment rather than a user line, after the tool result it was
+ * delivered with, so its timestamp can be earlier than the line before it.
+ */
+function storedMessage(line: ClaudeCodeLine): ClaudeCodeLine['message'] {
+  if (line.type === 'user' || line.type === 'assistant') return line.message;
+  const { attachment } = line;
+  if (attachment?.type !== 'queued_command' || attachment.origin?.kind !== 'human') return undefined;
+  return { role: 'user', content: attachment.prompt };
 }
 
 function previewTextFromBlocks(blocks: ContentBlock[], isMeta: boolean): string | null {
@@ -568,9 +581,7 @@ export function parseSessionChunk(
 
     observeClaudeModeLine(modeState, line);
 
-    if (lineType !== 'user' && lineType !== 'assistant') continue;
-
-    const msg = line.message;
+    const msg = storedMessage(line);
     if (!msg || !msg.role) continue;
 
     const rawContent = msg.content;
