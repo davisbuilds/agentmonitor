@@ -266,11 +266,14 @@ describe('PricingRegistry', () => {
       assert.equal(cost, 3);
     });
 
-    test('finds Claude Opus 4 by alias', () => {
-      const pricing = registry.lookup('opus');
-      assert.ok(pricing);
-      assert.equal(pricing.provider, 'anthropic');
-      assert.equal(pricing.deprecated, true);
+    test('a bare Claude family name is priced as the newest model of that family', () => {
+      const version = (id: string) => /^claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id)?.slice(1).map(part => Number(part ?? 0)) ?? [];
+      const listed: string[] = Object.keys(JSON.parse(fs.readFileSync(new URL('../src/pricing/data/claude.json', import.meta.url), 'utf8')).models);
+      for (const family of ['fable', 'opus', 'sonnet', 'haiku']) {
+        const newest = listed.filter(id => id.startsWith(`claude-${family}-`))
+          .sort((a, b) => version(b)[0] - version(a)[0] || version(b)[1] - version(a)[1])[0];
+        assert.equal(registry.resolve(family)?.canonicalModel, newest, family);
+      }
     });
 
     test('finds OpenAI o3 model', () => {

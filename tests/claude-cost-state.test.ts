@@ -67,14 +67,14 @@ describe('checkClaudeTranscriptCosts', () => {
   before(() => {
     initSchema();
     assert.equal(fs.realpathSync(getDb().name), fs.realpathSync(process.env.AGENTMONITOR_DB_PATH!));
-    fs.mkdirSync(projectDir, { recursive: true });
   });
   beforeEach(() => {
     const db = getDb();
     // WHY: Check the disposable handle before any table-wide delete.
     assert.equal(fs.realpathSync(db.name), fs.realpathSync(process.env.AGENTMONITOR_DB_PATH!));
     db.exec('DELETE FROM events; DELETE FROM sessions; DELETE FROM agents;');
-    for (const entry of fs.readdirSync(projectDir)) fs.rmSync(path.join(projectDir, entry), { recursive: true, force: true });
+    fs.rmSync(path.join(claudeDir, 'projects'), { recursive: true, force: true });
+    fs.mkdirSync(projectDir, { recursive: true });
   });
   after(() => {
     closeDb();
@@ -237,6 +237,25 @@ describe('checkClaudeTranscriptCosts', () => {
     assert.ok(close(check.models.find(m => m.model === 'claude-sonnet-5-5')!.coverage, 1));
     assert.equal(check.coverage, null, 'the priced model alone is not the session');
     assert.equal(check.rate_ratio, null);
+  });
+
+  test('a workflow agent counts toward its session, and a journal or a connector download does not', () => {
+    const workflow = path.join(projectDir, SESSION, 'subagents', 'workflows', 'wf_1');
+    fs.mkdirSync(workflow, { recursive: true });
+    fs.writeFileSync(path.join(projectDir, `${SESSION}.jsonl`), text([assistant('2026-10-21T10:00:00.000Z'), costState(4, 0.5)]));
+    fs.writeFileSync(path.join(workflow, 'agent-a1.jsonl'), text([assistant('2026-10-21T09:30:00.000Z', 'claude-opus-5-5')]));
+    const other = text([assistant('2026-10-21T09:30:00.000Z', 'claude-haiku-4-5-20251001')]);
+    fs.writeFileSync(path.join(workflow, 'journal.jsonl'), other);
+    fs.mkdirSync(path.join(workflow, 'connector-downloads'));
+    fs.writeFileSync(path.join(workflow, 'connector-downloads', 'agent-a2.jsonl'), other);
+    const downloads = path.join(claudeDir, 'projects', 'connector-downloads');
+    fs.mkdirSync(downloads, { recursive: true });
+    fs.writeFileSync(path.join(downloads, `${BARE}.jsonl`), other);
+    const checks = checkClaudeTranscriptCosts({ claudeDir });
+    assert.deepEqual(checks.map(row => row.session_id), [SESSION]);
+    const [check] = checks;
+    assert.deepEqual(check.unimported_models, ['claude-opus-5-5']);
+    assert.deepEqual(check.missing_models, ['claude-haiku-4-5-20251001']);
   });
 
   test('subagent transcripts are not sessions of their own', () => {
