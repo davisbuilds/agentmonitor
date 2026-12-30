@@ -48,7 +48,7 @@ function inferTier(model: string, provider: string): string {
   }
 
   if (provider === 'google') {
-    for (const tier of ['flash', 'pro', 'ultra', 'carbon', 'argon', 'neon', 'hydrogen', 'orchestrator']) {
+    for (const tier of ['flash', 'pro', 'ultra', 'carbon', 'argon', 'neon', 'hydrogen', 'helium', 'orchestrator']) {
       if (lower.includes(tier)) return tier;
     }
     return 'unknown';

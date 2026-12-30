@@ -11,7 +11,7 @@ struct PopoverView: View {
     @State private var showSettings = false
     @State private var isHoveringHarnessNotice = false
     @State private var scrollContentHeight: CGFloat = 340
-    @State private var headerHeight: CGFloat = 56
+    @State private var headerHeight: CGFloat = 46
     @State private var footerHeight: CGFloat = 44
 
     private var store: MonitorStore { controller.store }
@@ -111,7 +111,6 @@ struct PopoverView: View {
                             footerHeight = newHeight
                         }
                     }
-                    .zIndex(1)
             }
             .frame(width: InstrumentConsoleTheme.popoverWidth)
             .fixedSize(horizontal: false, vertical: true)
@@ -130,20 +129,9 @@ struct PopoverView: View {
         HStack(spacing: 10) {
             AmonMarkView(size: 20)
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("AgentMonitor")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(InstrumentConsoleTheme.text)
-
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(InstrumentConsoleTheme.connectionColor(store.connectionState))
-                        .frame(width: 6, height: 6)
-                    Text(connectionLabel)
-                        .font(.system(size: 11))
-                        .foregroundStyle(InstrumentConsoleTheme.textMuted)
-                }
-            }
+            Text("AgentMonitor")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(InstrumentConsoleTheme.text)
 
             Spacer()
 
@@ -217,21 +205,30 @@ struct PopoverView: View {
 
     private func footerView(now: Date) -> some View {
         HStack(spacing: 10) {
-            if store.isRefreshing {
-                Text("Refreshing…")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(InstrumentConsoleTheme.textMuted)
-            } else if let updated = store.lastUpdatedAt {
-                Text("Updated \(relativeSince(updated, now: now))")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(InstrumentConsoleTheme.textFaint)
+            if isHoveringHarnessNotice, let harnessNotice = harnessDriftNotice {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(InstrumentConsoleTheme.warn)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(harnessNotice.summary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(InstrumentConsoleTheme.textMuted)
+                        .lineLimit(1)
+                }
             } else {
-                Text("Waiting for server")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(InstrumentConsoleTheme.textFaint)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(InstrumentConsoleTheme.connectionColor(store.connectionState))
+                        .frame(width: 5.5, height: 5.5)
+                        .opacity(store.connectionState == .connected ? 0.75 : 1.0)
+                    Text(footerStatusText(now: now))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(footerStatusColor)
+                        .lineLimit(1)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if let harnessNotice = harnessDriftNotice {
                 Button {
@@ -251,32 +248,12 @@ struct PopoverView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(harnessNotice.summary)
                 .accessibilityLabel(harnessNotice.summary)
                 .onHover { hovering in
                     isHoveringHarnessNotice = hovering
                 }
                 .onDisappear {
                     isHoveringHarnessNotice = false
-                }
-                .overlay(alignment: .topTrailing) {
-                    if isHoveringHarnessNotice {
-                        Text(harnessNotice.summary)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(InstrumentConsoleTheme.warn)
-                            .fixedSize()
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(InstrumentConsoleTheme.canvas.opacity(0.96))
-                            .clipShape(RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusSmall))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: InstrumentConsoleTheme.radiusSmall)
-                                    .stroke(InstrumentConsoleTheme.warn.opacity(0.5), lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
-                            .offset(y: -30)
-                            .allowsHitTesting(false)
-                    }
                 }
             }
 
@@ -321,12 +298,38 @@ struct PopoverView: View {
         }
     }
 
-    private var connectionLabel: String {
+    private func footerStatusText(now: Date) -> String {
+        if store.isRefreshing {
+            return "Refreshing…"
+        }
         switch store.connectionState {
-        case .connected: "Connected"
-        case .connecting: "Connecting…"
-        case .reconnecting: "Reconnecting…"
-        case .disconnected: "Offline"
+        case .disconnected:
+            return "Offline"
+        case .reconnecting:
+            return "Reconnecting…"
+        case .connecting where store.lastUpdatedAt == nil:
+            return "Connecting…"
+        case .connected, .connecting:
+            if let updated = store.lastUpdatedAt {
+                return "Updated \(relativeSince(updated, now: now))"
+            }
+            return "Waiting for server"
+        }
+    }
+
+    private var footerStatusColor: Color {
+        if store.isRefreshing {
+            return InstrumentConsoleTheme.textMuted
+        }
+        switch store.connectionState {
+        case .disconnected:
+            return InstrumentConsoleTheme.danger
+        case .reconnecting:
+            return InstrumentConsoleTheme.warn
+        case .connecting where store.lastUpdatedAt == nil:
+            return InstrumentConsoleTheme.textMuted
+        case .connected, .connecting:
+            return InstrumentConsoleTheme.textFaint
         }
     }
 

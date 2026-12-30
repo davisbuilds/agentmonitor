@@ -113,3 +113,26 @@ test('Antigravity Gemini 4 ids and display strings resolve and price', () => {
     assert.ok(promo !== null && Math.abs(promo - (0.2 + 0.1 + 0.005)) < 1e-9, `${id} got ${promo}`);
   }
 });
+
+test('Antigravity Gemini 4 Helium ids and display strings resolve and price', () => {
+  for (const id of [
+    'gemini-4-helium',
+    'gemini-helium',
+    'gemini-4-helium-tiered-xhigh',
+    'gemini-4-helium-xhigh',
+    'gemini-4-helium-high',
+    'gemini-4-helium-minimal',
+    'Gemini 4 Helium (XHigh)',
+    'Gemini Helium (XHigh)',
+    'Gemini Helium (High)',
+  ]) {
+    const c = classifyModel(id);
+    assert.equal(c.provider, 'google', id);
+    assert.equal(c.family, 'gemini', id);
+    assert.equal(c.tier, 'helium', id);
+    assert.equal(c.canonical_model, 'gemini-4-helium', id);
+    assert.equal(c.pricing_status, 'known', id);
+    const cost = pricingRegistry.calculate(id, { input: 100_000, output: 10_000, cacheRead: 50_000, cacheWrite: 0 });
+    assert.ok(cost !== null && Math.abs(cost - (0.15 + 0.075 + 0.00375)) < 1e-9, `${id} got ${cost}`);
+  }
+});
