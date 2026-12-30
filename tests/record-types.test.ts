@@ -49,6 +49,14 @@ test('a new record type is reported as unknown, apart from read and known-unused
   });
 });
 
+test('a Claude queued command is kinded apart from the attachments amon does not read', () => {
+  const tally = tallyRecordTypes(jsonl([
+    { type: 'attachment', attachment: { type: 'queued_command' } }, { type: 'attachment', attachment: { type: 'hook_success' } },
+    { type: 'attachment', attachment: null }, { type: 'attachment' },
+  ]), claudeRecordKind, CLAUDE_RECORD_TYPES, emptyRecordTypeTally());
+  assert.deepEqual(tally, { lines: 4, untyped: 0, read: { 'attachment/queued_command': 1 }, known_unused: { attachment: 3 }, unknown: {} });
+});
+
 test('Codex lines are kinded by payload type, and an older role-only response item is a message', () => {
   const tally = tallyRecordTypes(jsonl([
     { type: 'event_msg', payload: { type: 'token_count' } },
@@ -84,7 +92,8 @@ function branchedTypes(file: string, patterns: RegExp[]): string[] {
 
 test('every record type a parser branches on is listed as read', () => {
   const claude = [
-    ...branchedTypes('src/parser/claude-code.ts', [/lineType [!=]== '([a-z-]+)'/g]),
+    ...branchedTypes('src/parser/claude-code.ts', [/\bline(?:Type|\.type) [!=]== '([a-z-]+)'/g]),
+    ...branchedTypes('src/parser/claude-code.ts', [/\battachment\?\.type [!=]== '([a-z_]+)'/g]).map(type => `attachment/${type}`),
     ...branchedTypes('src/import/claude-code.ts', [/\bline\.type [!=]== '([a-z_-]+)'/g]),
   ];
   const codexPatterns = [
@@ -105,6 +114,7 @@ test('every record type a parser branches on is listed as read', () => {
     ...contextRecords,
     ...contextEvents,
   ];
+  assert.ok(claude.includes('attachment/queued_command') && claude.includes('user'), 'the patterns must find the Claude parser\'s branches');
   assert.ok(claude.length >= 4 && codex.length >= 6, 'the patterns must find the parsers\' branches');
   assert.deepEqual([...new Set(claude)].filter(type => !Object.hasOwn(CLAUDE_RECORD_TYPES.read, type)), []);
   assert.deepEqual([...new Set(codex)].filter(type => !Object.hasOwn(CODEX_RECORD_TYPES.read, type)), []);

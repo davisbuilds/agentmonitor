@@ -2178,6 +2178,19 @@ Check `/api/health` and the totals, then delete the copy. To hand the store back
 to a v43 build, restore that copy, or set `PRAGMA user_version = 43` while no
 server runs; the corrected counts then stay.
 
+The release that stores messages typed while Claude Code is working raises the
+Claude watcher parser version. The first start re-reads every Claude transcript,
+and stored sessions gain the messages they were missing. A session whose
+transcript is gone keeps what it has. On a store of about 3.8 GB the start took
+three to three and a half minutes. Health answers after about 5 seconds, then
+not for 40 to 70 seconds while `data/backups/rollback.db` is written and
+checked, and then pauses for up to 8 seconds at a time until the sync ends.
+Messages after an added one move down, and pins move with them. A saved
+`#sessions` link to a message that moved opens an earlier message. An earlier
+build reads the transcripts again and drops the added messages, so handing the
+store back needs no restore. Check `/api/health` and a few sessions, then delete
+the copy.
+
 Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
 `amon import` finds session files recorded under an older watcher or import
 parser version that the run will re-parse, `ensureParserUpgradeRollback` first

@@ -181,19 +181,6 @@ so later readers know what still needs checking.
   `buildAnalyticsSkillsHealth` assesses only `explicit_skill_tool`
   occurrences, so Codex reads stay misfire-ineligible.
 
-### Claude messages typed while the agent works are missing
-
-- **What**: a message typed while Claude Code is mid-turn is stored as an
-  `attachment` line (`queued_command` with `origin.kind: human`), not as a user
-  message. The parser does not read those lines, so the session browser, search
-  and the user-message counts all leave it out.
-- **Why or evidence**: on one host on 2026-12-30 they came to about 8% on top of
-  the typed messages, and none was also stored as a user message.
-- **Next**: store a `human` one as a user message at its place in the
-  transcript. That moves later ordinals: pins follow their message on a re-sync,
-  but a saved link to a later message in that session would point one off.
-  Task notifications use the same attachment and are not user messages.
-
 ### The context chart counts some harness text as the user's
 
 - **What**: Context Size splits a session's growth into the user's messages and
