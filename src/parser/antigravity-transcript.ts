@@ -15,6 +15,7 @@ import {
 import { stripInlineImages } from '../util/inline-images.js';
 import { categorizeToolName, type ContentBlock, type ParsedMessage, type ParsedToolCall } from './claude-code.js';
 import { promptTitleFromTexts } from './session-title.js';
+import { isStoredUserMessage } from './user-message.js';
 import { truncateToolOutputHeadTail } from './tool-output.js';
 
 interface AntigravityToolCallEntry {
@@ -862,7 +863,7 @@ export function parseAntigravityTranscript(
       const text = appendTruncationNote(rawText, truncatedFields);
       if (!text) continue;
       const content = stripInlineImages(JSON.stringify([{ type: 'text', text } satisfies ContentBlock]));
-      userMessageCount++;
+      if (isStoredUserMessage(content)) userMessageCount++;
       if (rawText) firstUserMessage ??= promptTitleFromTexts([rawText]);
       messages.push({
         session_id: sessionId,

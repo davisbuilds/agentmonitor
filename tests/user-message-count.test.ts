@@ -8,6 +8,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-claude-user-
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
 const { insertParsedSession, parseSessionMessages } = await import('../src/parser/claude-code.js');
 const { parseCodexSessionMessages } = await import('../src/parser/codex-sessions.js');
+const { parseAntigravityTranscript } = await import('../src/parser/antigravity-transcript.js');
 const { syncClaudeHookLiveEvent } = await import('../src/live/claude-adapter.js');
 const { syncCodexSummaryLiveEvent } = await import('../src/live/codex-adapter.js');
 const { recountProjectedSummaryMessages } = await import('../src/live/projector.js');
@@ -158,6 +159,17 @@ test('Codex writes the prompts of its own reviews and of subagents', () => {
   assert.equal(child.metadata.user_message_count, 0);
 });
 
+test('Antigravity text wrapped in its own system tags is not a message the user sent', () => {
+  const file = path.join(tempDir, 'antigravity.jsonl');
+  fs.writeFileSync(file, ['<USER_REQUEST>Fix the build</USER_REQUEST>', '<EPHEMERAL_MESSAGE>Stay brief.</EPHEMERAL_MESSAGE>']
+    .map((content, index) => JSON.stringify({
+      step_index: index, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: `2026-07-10T10:00:0${index}Z`, content,
+    })).join('\n'));
+  const parsed = parseAntigravityTranscript(file, 'ag1');
+  assert.equal(parsed?.messages.length, 2);
+  assert.equal(parsed?.userMessageCount, 1);
+});
+
 const heatmapTotal = (day: string): number => getAnalyticsHourOfWeek({ date_from: day, date_to: day })
   .reduce((sum, cell) => sum + cell.user_message_count, 0);
 const minimapTotal = (id: string): number => getSessionActivity(id).data
@@ -233,6 +245,8 @@ test('the data migration recounts sessions stored before the rule', () => {
   store('old-codex', codexPrompts.map(texts => texts.flatMap(text)));
   addSession.run('old-review', 'codex', 'codex-jsonl', 'internal');
   store('old-review', ['Review this action']);
+  addSession.run('old-antigravity', 'antigravity', 'antigravity-transcript', null);
+  store('old-antigravity', ['Fix the build', '<EPHEMERAL_MESSAGE>Stay brief.</EPHEMERAL_MESSAGE>']);
   addSession.run('no-messages', 'claude', 'claude-jsonl', null);
   addSession.run('old-otel-review', 'codex', 'codex-otel', 'internal');
   db.prepare("UPDATE browsing_sessions SET user_message_count = 7 WHERE id = 'live-codex'").run();
@@ -243,7 +257,7 @@ test('the data migration recounts sessions stored before the rule', () => {
   const counts = Object.fromEntries((db.prepare("SELECT id, user_message_count AS count FROM browsing_sessions WHERE id LIKE 'old-%' OR id IN ('no-messages', 'live-codex')")
     .all() as Array<{ id: string; count: number }>).map(row => [row.id, row.count]));
   assert.deepEqual(counts, {
-    'old-claude': expected(byTextAlone), 'old-child': 0, 'old-codex': 3, 'old-review': 0,
+    'old-claude': expected(byTextAlone), 'old-child': 0, 'old-codex': 3, 'old-review': 0, 'old-antigravity': 1,
     'no-messages': 0, 'old-otel-review': 0, 'live-codex': 7,
   });
 });

@@ -1,6 +1,8 @@
 import type { Database } from 'better-sqlite3';
 import { isStoredUserMessage, takesUserMessages } from '../parser/user-message.js';
 
+const TRANSCRIPT_MODES = new Set(['claude-jsonl', 'codex-jsonl', 'antigravity-transcript', 'antigravity-sqlite']);
+
 /** SQL: a user-role message with something besides tool results, which `isStoredUserMessage` then judges. */
 export function mayBeUserMessage(alias: string): string {
   return `${alias}.role = 'user' AND json_valid(${alias}.content) AND EXISTS (
@@ -32,9 +34,8 @@ export function recountUserMessages(db: Database): void {
   const update = db.prepare('UPDATE browsing_sessions SET user_message_count = ? WHERE id = ?');
   let changed = 0;
   for (const session of sessions) {
-    const fromMessages = session.integration_mode === 'claude-jsonl' || session.integration_mode === 'codex-jsonl';
-    const count = !takesUserMessages(session.relationship_type) ? 0
-      : fromMessages ? counts.get(session.id) ?? 0 : session.user_message_count;
+    const recounted = TRANSCRIPT_MODES.has(session.integration_mode ?? '') ? counts.get(session.id) ?? 0 : session.user_message_count;
+    const count = takesUserMessages(session.relationship_type) ? recounted : 0;
     if (count === session.user_message_count) continue;
     update.run(count, session.id);
     changed++;
