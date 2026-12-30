@@ -229,6 +229,11 @@ test('the report takes Antigravity versions from the quota readings, since its t
       { harness: 'claude', read_through: '2.1.100', versions: [] },
       { harness: 'antigravity', read_through: '1.6.6', versions: ['1.6.9', '1.6.10'] },
     ]);
+
+    db.exec('DELETE FROM harness_observations; DELETE FROM harness_observation_sources;');
+    assert.deepEqual(readDriftTriage(db, { releaseNotesRead: { antigravity: '1.6.6' } }).new_versions, [
+      { harness: 'antigravity', read_through: '1.6.6', versions: ['1.6.9', '1.6.10'] },
+    ], 'an installed version is listed before any conversation is tallied');
   } finally {
     db.exec('DELETE FROM provider_quota_bucket_history');
   }

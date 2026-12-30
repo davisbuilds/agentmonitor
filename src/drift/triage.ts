@@ -427,13 +427,15 @@ export function readDriftTriage(db: Database, options: DriftTriageOptions = {}):
     known_unused: hasHarnessObservationTables(db) ? report.harnesses.map(harness => reviewKnownUnused(db, harness.harness, catalogs, nowMs)) : [],
     discards: report.discards,
     discards_unjudged: countUnjudgedIngestRecords(db, nowMs),
-    new_versions: report.harnesses.flatMap((harness): NewVersions[] => {
-      const read = (options.releaseNotesRead ?? RELEASE_NOTES_READ)[harness.harness] ?? null;
-      const named = harness.versions.flatMap(entry => (entry.version === null ? [] : [entry.version]));
-      const seen = harness.harness === 'antigravity' ? quotaReadingVersions(db, 'antigravity') : named;
+    new_versions: (Object.keys(catalogs) as HarnessId[]).flatMap((harness): NewVersions[] => {
+      const read = (options.releaseNotesRead ?? RELEASE_NOTES_READ)[harness] ?? null;
+      const tallied = report.harnesses.find(entry => entry.harness === harness)?.versions ?? [];
+      const seen = harness === 'antigravity'
+        ? quotaReadingVersions(db, harness)
+        : tallied.flatMap(entry => (entry.version === null ? [] : [entry.version]));
       if (seen.length === 0) return [];
       const versions = seen.filter(version => read === null || compareHarnessVersions(version, read) > 0).sort(compareHarnessVersions);
-      return [{ harness: harness.harness, read_through: read, versions }];
+      return [{ harness, read_through: read, versions }];
     }),
   };
 }
