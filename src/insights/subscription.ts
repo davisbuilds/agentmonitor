@@ -28,6 +28,7 @@ interface ProviderCli {
   helpArgs: string[];
   hiddenFlags: string[];
   buildArgs(request: SubscriptionRequest, directory: string): Promise<string[]>;
+  formatPrompt(prompt: string): string;
   readReply(run: CliRun): string;
 }
 
@@ -45,6 +46,10 @@ const CODEX_FEATURES_OFF = [
 // sign-in check must read the same store. `auto` is unsafe here: saving a refreshed login to the
 // keyring deletes the file the user's own Codex reads.
 const CODEX_CREDENTIALS = ['-c', 'cli_auth_credentials_store="file"'];
+
+// WHY: Codex loads the full instructions of any installed skill a prompt names as `$skill`, and has
+// no switch for it. An invisible joiner after the `$` keeps the text readable and unmatched.
+const JOINER = '\u2060';
 
 const codexCli: ProviderCli = {
   command: 'codex',
@@ -79,6 +84,7 @@ const codexCli: ProviderCli = {
       '-',
     ];
   },
+  formatPrompt: prompt => prompt.replace(/\$(?=[\w:-])/g, `$$${JOINER}`),
   readReply(run) {
     let text = '';
     let failure = '';
@@ -98,7 +104,7 @@ const codexCli: ProviderCli = {
     }
     if (run.code !== 0) throw new Error(`Codex CLI failed: ${failure || `exited with status ${run.code}`}`);
     if (!completed && failure) throw new Error(`Codex CLI failed: ${failure}`);
-    return completed ? text.trim() : '';
+    return completed ? text.replaceAll(JOINER, '').trim() : '';
   },
 };
 
@@ -133,6 +139,7 @@ const claudeCli: ProviderCli = {
       '--permission-prompts', 'none', '--max-turns', '1',
     ];
   },
+  formatPrompt: prompt => prompt,
   readReply(run) {
     const result = parseObject(run.stdout);
     const text = typeof result?.result === 'string' ? result.result.trim() : '';
@@ -269,6 +276,6 @@ export function completeOnSubscription(
 ): Promise<string> {
   const cli = PROVIDER_CLIS[provider];
   return withPrivateDirectory(async directory => cli.readReply(
-    await runCli(cli, await cli.buildArgs(request, directory), directory, request.prompt, timeoutMs),
+    await runCli(cli, await cli.buildArgs(request, directory), directory, cli.formatPrompt(request.prompt), timeoutMs),
   ));
 }

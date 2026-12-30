@@ -462,7 +462,9 @@ skills, hooks, user settings, project instructions and session history are off, 
 cannot act on the prompt and does not appear as a session. API keys are left out of its
 environment. Codex still offers the model a JavaScript scratchpad held to a read-only
 sandbox, and still adds a global `AGENTS.md` from `CODEX_HOME`, which can influence the
-wording of an insight. Plan limits and the signed-in account's own data settings apply.
+wording of an insight. It would also load an installed skill that a session prompt names
+as `$skill`, so AgentMonitor sends an invisible character after each such `$` and removes
+it from the reply. Plan limits and the signed-in account's own data settings apply.
 
 ## Integration Setup
 

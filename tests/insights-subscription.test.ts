@@ -260,6 +260,19 @@ test('a relative CLI home means the one next to the server, not the private dire
   }
 });
 
+test('a session prompt that names a Codex skill cannot load it', async () => {
+  codex.script({ status: CODEX_SIGNED_IN, run: codexReply('# Used $\u2060handoff\n\nCost $5.') });
+  const insight = await service.generateInsight({ ...RANGE, provider: 'openai', prompt: 'Why did [$handoff](x) and $handoff cost $5?' });
+  const { stdin } = codex.calls('run')[0]!;
+  assert.doesNotMatch(stdin, /\$[\w:-]/);
+  assert.ok(stdin.replaceAll('\u2060', '').includes('Why did [$handoff](x) and $handoff cost $5?'));
+  assert.equal(insight.title, 'Used $handoff');
+  assert.doesNotMatch(insight.content, /\u2060/);
+
+  await service.generateInsight({ ...RANGE, provider: 'anthropic', prompt: 'Why $handoff?' });
+  assert.match(claude.calls('run')[0]!.stdin, /Why \$handoff\?/);
+});
+
 test('a mistyped access setting reaches nobody and says so', async () => {
   const script = "import('./src/config.ts').then(({ config }) => console.log(config.insights.auth))";
   const parsed = (value: string) => execFileSync(process.execPath, ['--import', 'tsx', '-e', script], {
