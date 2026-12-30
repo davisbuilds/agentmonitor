@@ -16,7 +16,7 @@ import { syncClaudeLiveSession, type ClaudeLiveSyncResult } from '../live/claude
 import { syncCodexLiveSession } from '../live/codex-adapter.js';
 import { syncAntigravityLiveSession } from '../live/antigravity-adapter.js';
 import { clearProjectedSessionStream, type ProjectionFidelity } from '../live/projector.js';
-import { discoverAntigravityLogs, ingestAntigravitySnapshot } from '../import/antigravity.js';
+import { discoverAntigravityLogs, ingestAntigravitySnapshot, upsertAntigravityImportState } from '../import/antigravity.js';
 import {
   computeAntigravityHashes,
   hashAntigravityWatcher,
@@ -1148,6 +1148,14 @@ export function syncAntigravitySessionFileDetailed(
       return { result: 'skipped' };
     }
 
+    // WHY: An older import record left as it is reads as an unfinished parser upgrade, so every start
+    // would copy or re-check the whole store.
+    const refreshEmptyImport = () => {
+      if (existingImport && !importUpToDate) {
+        upsertAntigravityImportState(db, filePath, importHash, 0, expectedImportVersion);
+      }
+    };
+
     const summarySnapshotOption = hashes.summaryLoaded
       ? { preloadedSummary: hashes.summary }
       : { summaryLoader: options.antigravitySummaryLoader };
@@ -1163,6 +1171,7 @@ export function syncAntigravitySessionFileDetailed(
       });
       const hasEvents = snapshot.steps.length > 0 || snapshot.generations.length > 0;
       if (!hasEvents && existing!.status === 'skipped') {
+        refreshEmptyImport();
         updateVerifiedStamp(db, filePath, existing!, stamp);
         return {
           result: 'skipped',
@@ -1201,6 +1210,7 @@ export function syncAntigravitySessionFileDetailed(
         const didClear = (watchedVersionMismatch || existing?.status === 'parsed' || sessionPointsElsewhere)
           ? clearWatchedSessionProjection(db, sessionId)
           : false;
+        refreshEmptyImport();
         upsertWatchedFile(db, filePath, watcherHash, stamp, 'skipped', expectedWatcherVersion);
         deleteStaleAntigravityWatchedFiles(db, filePath, sessionId);
         return didClear;
