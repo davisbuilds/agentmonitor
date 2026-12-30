@@ -28,7 +28,7 @@ struct AppSettingsTests {
 
         #expect(first.serverURL == ServerDefaults.baseURL)
         #expect(first.showActiveIndicator == true)
-        #expect(first.maxVisibleSessions == 6)
+        #expect(first.maxVisibleSessions == 4)
 
         #expect(first.updateServerURL("http://127.0.0.1:4141/") == true)
         #expect(first.updateServerURL("javascript:alert(1)") == false)

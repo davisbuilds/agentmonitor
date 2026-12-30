@@ -50,7 +50,7 @@ public final class AppSettings {
         if defaults.object(forKey: maxSessionsKey) != nil {
             self.maxVisibleSessions = Self.clampSessionLimit(defaults.integer(forKey: maxSessionsKey))
         } else {
-            self.maxVisibleSessions = 6
+            self.maxVisibleSessions = 4
         }
     }
 
