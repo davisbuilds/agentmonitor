@@ -626,12 +626,12 @@ const asUsage = ([input, cached, output]: Usage3) => ({
   reasoning_output_tokens: 0, total_tokens: input + output,
 });
 /** Codex's per-request usage line: the request's usage and the thread's running total after it. */
-const record = (minute: number, responseId: string, own: Usage3, thread: Usage3, threadId = SESSION): Line => ({
+const record = (minute: number, responseId: string, own: Usage3, thread: Usage3, threadId = SESSION, model?: string): Line => ({
   type: 'token_usage_record',
   timestamp: `2026-07-12T10:${String(minute).padStart(2, '0')}:10Z`,
   payload: {
     session_id: threadId, thread_id: threadId, turn_id: 'turn', root_turn_id: 'turn', response_id: responseId,
-    usage: asUsage(own), turn_token_usage: asUsage(own), thread_token_usage: asUsage(thread),
+    model, usage: asUsage(own), turn_token_usage: asUsage(own), thread_token_usage: asUsage(thread),
   },
 });
 const compacted = (minute: number, responseId: string): Line => ({
@@ -673,6 +673,14 @@ describe('on the counter path, a compaction request is billed once', () => {
     assert.equal(billed(), 8_400 + 430, 'the rows add up to Codex\'s own thread total');
     assert.deepEqual(sessionEnd().total_thread_tokens, { input_tokens: 8_400, cached_input_tokens: 6_300, output_tokens: 430 });
     assert.equal(sessionEnd()._usage_instrument, 'counter');
+  });
+
+  test('a compaction on the counter path keeps its request model', () => {
+    writeRollout(compactionRollout({
+      compactRecord: record(2, 'resp-compact', [5_000, 4_000, 300], [6_400, 4_800, 360], SESSION, 'gpt-5.6-sol'),
+    }));
+    assert.equal(llmRows().find(e => e.event_id === compactionId('resp-compact'))?.model, 'gpt-5.6-sol');
+    assert.equal(billed(), 8_400 + 430);
   });
 
   test('counter rows keep the ids they had before compactions were billed', () => {
@@ -801,6 +809,20 @@ describe('a rollout recorded per request from its first request is billed per re
   test('each request is priced with the model of its own turn', () => {
     writeRollout(requestRollout());
     assert.deepEqual(llmRows().map(e => e.model), ['gpt-5.6-terra', 'gpt-5.6-terra', 'gpt-5.6-terra', 'gpt-5.6-sol']);
+  });
+
+  test('a request model overrides its turn only for that response', () => {
+    writeRollout([
+      meta(), turn(),
+      record(1, 'resp-1', [1_000, 800, 50], [1_000, 800, 50], SESSION, 'gpt-5.6-sol'),
+      record(2, 'resp-2', [700, 600, 20], [1_700, 1_400, 70]),
+      record(3, 'resp-3', [300, 200, 10], [2_000, 1_600, 80], SESSION, 'gpt-5.6-terra'),
+    ]);
+    const rows = llmRows();
+    assert.deepEqual(rows.map(row => row.model), ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-terra']);
+    assert.deepEqual(rows.map(row => (row.metadata as Record<string, unknown>)._model_source), ['token_usage_record', 'turn_context', 'turn_context']);
+    assert.equal(rows[0].cost_usd, (200 * 5 + 800 * 0.5 + 50 * 30) / 1_000_000);
+    assert.equal(billed(), 2_000 + 80);
   });
 
   test('a compaction keeps the id and the source it had on the counter path', () => {

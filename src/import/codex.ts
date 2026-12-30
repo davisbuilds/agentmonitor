@@ -66,7 +66,7 @@ interface CodexUsageRecord {
   usage: CodexUsage3;
   thread: CodexUsage3;
   model?: string;
-  model_source?: 'turn_context' | 'config';
+  model_source?: 'token_usage_record' | 'turn_context' | 'config';
   speed?: UsageSpeed;
 }
 
@@ -83,7 +83,11 @@ function asUsageRecord(line: CodexLogLine): CodexUsageRecord | null {
   const usage = usage3(payload.usage);
   const thread = usage3(payload.thread_token_usage);
   if (typeof payload.response_id !== 'string' || typeof payload.thread_id !== 'string' || !usage || !thread) return null;
-  return { response_id: payload.response_id, thread_id: payload.thread_id, timestamp: line.timestamp, usage, thread };
+  const model = typeof payload.model === 'string' ? payload.model.trim() : '';
+  return {
+    response_id: payload.response_id, thread_id: payload.thread_id, timestamp: line.timestamp, usage, thread,
+    ...(model ? { model } : {}),
+  };
 }
 
 const addUsage = (a: CodexUsage3, b: CodexUsage3): CodexUsage3 => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output });
@@ -272,6 +276,18 @@ export function parseCodexFile(
   let currentModelSource: 'turn_context' | 'config' | undefined = defaultModel ? 'config' : undefined;
   let currentSpeed: UsageSpeed | undefined;
 
+  function withPricingContext(record: CodexUsageRecord): CodexUsageRecord {
+    // WHY: A record that agrees with its turn keeps the turn's label, so rows stored before the
+    // record was read do not change for a label alone.
+    const agrees = currentModelSource === 'turn_context' && record.model === currentModel;
+    return {
+      ...record,
+      model: record.model ?? currentModel,
+      model_source: record.model && !agrees ? 'token_usage_record' : currentModelSource,
+      speed: currentSpeed,
+    };
+  }
+
   /**
    * Bill the held compactions when the counter's gap to the thread total grew
    * by exactly their usage since the last counter; otherwise none of them, and
@@ -392,7 +408,7 @@ export function parseCodexFile(
       if (!inherited && instrument === 'request' && !billedResponses.has(record.response_id)) {
         billedResponses.add(record.response_id);
         pushRequest(
-          { ...record, model: currentModel, model_source: currentModelSource, speed: currentSpeed },
+          withPricingContext(record),
           namedCompactions.has(record.response_id) ? 'compaction' : 'request',
         );
       }
@@ -405,7 +421,7 @@ export function parseCodexFile(
       const responseId = typeof line.payload.compaction_response_id === 'string' ? line.payload.compaction_response_id : undefined;
       if (!responseId || billedResponses.has(responseId) || pendingCompactions.some(r => r.response_id === responseId)) continue;
       const record = usageRecords.get(responseId);
-      if (record) pendingCompactions.push({ ...record, model: currentModel, model_source: currentModelSource, speed: currentSpeed });
+      if (record) pendingCompactions.push(withPricingContext(record));
       else compactionsUnbilled++;
       continue;
     }

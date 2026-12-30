@@ -535,7 +535,8 @@ per assistant message. A continuation's first request can therefore be billed
 before its next cumulative counter arrives:
 
 - each row is keyed by the request's `response_id`;
-- it is priced with its own turn's model, one request at a time;
+- it is priced one request at a time with the model its own record names
+  (Codex 0.174+), or its turn's model when the record names none;
 - its `_usage_source` is `compaction` when a `compacted` line names it by
   `compaction_response_id`, and `request` otherwise.
 

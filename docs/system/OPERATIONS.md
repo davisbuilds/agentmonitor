@@ -1383,7 +1383,7 @@ carries:
 | `copied_history` | a parent's row, dropped from a subagent |
 | `orphaned` | an id the rewritten rollout no longer produces |
 | `refresh_drift` | stale tokens under a cost that already matches the file |
-| `repriced` | same tokens, cost from older rates |
+| `repriced` | same tokens, cost from older rates, or from the turn's model where the request names its own |
 | `subagent_model` | a subagent's session model, moved from its parent's first turn to its own |
 | `annotated` | only non-usage fields differ |
 | `compaction` | a compaction request Codex recorded but left out of its counter |

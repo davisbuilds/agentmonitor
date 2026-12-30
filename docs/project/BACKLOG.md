@@ -500,7 +500,7 @@ credential fields.
   host. Until it is decided the header notice is the only prompt.
 
 #### Codex changes seen in its source and not yet in any rollout
-- **What**: three changes found by reading Codex's source from 0.172.0 to
+- **What**: two changes found by reading Codex's source from 0.172.0 to
   0.180.0, ahead of the data.
   1. **A reviewer's usage in the parent's rollout (0.175.0).** Codex persists
      `event_msg/raw_response_completed` when it carries a `guardian` value:
@@ -513,17 +513,12 @@ credential fields.
      `src/skills/codex-catalog.ts` does not accept. It is off by default and
      a model's catalog entry can turn it on. Until it is read, those
      catalogs report as an unsupported format, not as wrong data.
-  3. **Each usage record names its model (0.174.0).** The import prices a
-     request with the turn's model and drops the record's own. They agreed on
-     every record one host holds, so nothing is wrong today. They could
-     differ if Codex switches models inside a turn, which is off by default.
 - **Why or evidence**: read from the source at the release tags. On
-  2026-12-28 neither of two hosts' rollouts held a record of the first two.
+  2026-12-28 neither of two hosts' rollouts held a record of either.
 - **Next**: for 1, import the usage under the reviewer's model. A reviewer
   that keeps its own rollout writes the same request there under the same
   `response_id`, and an import's event id includes the session, so match on
-  the response id or both are counted. For 3, take the record's model and
-  fall back to the turn's.
+  the response id or both are counted.
 - **Revisit when**: the header notice names the kind in 1, or a skill catalog
   reports an unsupported format.
 
