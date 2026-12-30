@@ -836,13 +836,12 @@ the diff.
 - **The coverage band (D3).** Set from the per-version spread measured on a
   real store. D2's margins and pool sizes were set the same way and are
   stated under D2.
-- **Who schedules triage (D6).** This repository provides the report. Whether
-  a weekly task consumes it, and where that task lives, is the maintainer's
-  decision. Each host has its own store and transcripts, so the task runs on
-  each. The task is also where the release notes for the newly seen versions
-  are read. The first read (see D6) says what to expect of it: changes in
-  what a value means and in where files are written, and for Codex the source
-  diff in place of the notes.
+- **Who schedules triage (D6).** Decided 2026-12-30: this repository provides
+  the report, and the maintainer runs a weekly unattended task outside it. The
+  task reads every host's report, since each has its own store and transcripts,
+  and the release notes for the newly seen versions. The first read (see D6)
+  says what to expect of it: changes in what a value means and in where files
+  are written, and for Codex the source diff in place of the notes.
 - **Canary trigger and quota (D7).** Each run spends provider quota. Whether
   it runs when a version is first seen or only on request is the maintainer's
   decision.

@@ -524,37 +524,24 @@ credential fields.
   Antigravity storage move, new Antigravity transcript keys, a collapse in
   Antigravity subagent-link coverage, and unknown record types on all three
   harnesses. Two more unknown Claude record types appeared in the two days
-  after it. Detectors exist (`verify probe ingestion`, `subagent-links`,
-  `costs check-sessions`), but nothing runs them, keeps their history, or
-  ties a result to a harness version.
-- **Next**: work the spec's slices in its stated order. Its open questions
-  say which slice each one blocks and which are the maintainer's to decide.
-- **Decision needed**: who runs `amon drift report` each week, and where
-  that task lives. The report explains each finding and proposes nothing on
-  its own; a finding is closed by a commit (a catalog entry, a parser fix, or
-  an accepted fall). Each host has its own store, so the task runs on every
-  host. Until it is decided the header notice is the only prompt.
+  after it.
+- **Status**: the spec's "Order" section lists the slices that are done. Since
+  2026-12-30 the maintainer runs triage weekly as an unattended task that reads
+  every host's report and the release notes, and opens a pull request.
+- **Next**: work the spec's remaining slices in its stated order. Its open
+  questions say which slice each one blocks and which are the maintainer's to
+  decide.
 
 #### Codex changes seen in its source and not yet in any rollout
-- **What**: two remaining changes found by reading Codex's source from 0.172.0
-  to 0.180.0, ahead of the data.
-  1. **A grouped skill catalog (0.178.0).** A second layout, with the heading
-     `### Available plugins and skills` and bracketed paths, which
-     `src/skills/codex-catalog.ts` does not accept. It is off by default and
-     a model's catalog entry can turn it on. Until it is read, those
-     catalogs report as an unsupported format, not as wrong data.
-  2. **Each usage record names its model (0.174.0).** The import prices a
-     request with the turn's model and drops the record's own. They agreed on
-     every record one host holds, so nothing is wrong today. They could
-     differ if Codex switches models inside a turn, which is off by default.
-- **Why or evidence**: read from the source at the release tags. On
-  2026-12-28 neither of two hosts' rollouts held a record of the grouped skill
-  catalog (`event_msg/raw_response_completed` guardian reviews subsequently
-  appeared in 0.180.0 rollouts and are now imported and deduplicated by
-  `response_id`).
-- **Next**: for 2, take the record's model and fall back to the turn's.
-- **Revisit when**: a skill catalog reports an unsupported format or a rollout
-  records mid-turn model switches.
+- **What**: a grouped skill catalog (0.178.0), found by reading Codex's source
+  from 0.172.0 to 0.180.0. It is a second layout, with the heading
+  `### Available plugins and skills` and bracketed paths, which
+  `src/skills/codex-catalog.ts` does not accept. It is off by default and a
+  model's catalog entry can turn it on. Until it is read, those catalogs report
+  as an unsupported format, not as wrong data.
+- **Why or evidence**: read from the source at the release tags. On 2026-12-28
+  neither of two hosts' rollouts held one.
+- **Revisit when**: a skill catalog reports an unsupported format.
 
 #### Antigravity data seen in 1.6 and not read
 - **What**: three things found by reading the 1.5.31 to 1.6.6 release notes

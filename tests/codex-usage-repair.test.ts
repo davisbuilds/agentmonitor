@@ -564,6 +564,31 @@ describe('Codex usage repair bills compactions', () => {
     assert.equal(repair(true).sessions_changed, 0, 'a second apply changes nothing');
   });
 
+  test('preview identifies a request repriced from the turn model to its recorded model', () => {
+    const id = plain('000000000e5b');
+    const request = record(1, id, 'resp-1', [1000, 0, 10], [1000, 0, 10]);
+    const lines = [meta(id), turnAt('2026-07-25T20:53:40Z'), request, count(1, 1000, 0, 10)];
+    write(id, lines);
+    importAll();
+    (request.payload as Record<string, unknown>).model = 'gpt-5.6-terra';
+    write(id, lines);
+
+    const before = snapshot();
+    const preview = repair(false);
+    assert.equal(preview.rows_by_class.repriced, 1);
+    assert.equal(preview.rows_by_class.unclassified, 0);
+    assert.equal(preview.tokens_after, preview.tokens_before);
+    assert.ok(preview.cost_after_usd < preview.cost_before_usd);
+    assert.deepEqual(snapshot(), before);
+    const applied = repair(true);
+    assert.equal(applied.cost_after_usd, preview.cost_after_usd);
+    assert.equal(repair(false).rows_updated, 0);
+
+    (request.payload as Record<string, unknown>).model = 'gpt-5.6-sol';
+    write(id, lines);
+    assert.equal(repair(false).rows_by_class.unclassified, 1);
+  });
+
   test('a request appended to a session already billed per request is appended, not a switch', () => {
     const id = plain('000000000d5f');
     const lines: Line[] = [

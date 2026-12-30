@@ -8,7 +8,7 @@ import {
   type ImportedCodexRow,
 } from '../db/queries.js';
 import { discoverCodexLogs, parseCodexFile } from './codex.js';
-import { importedRowMatches, isCounterUsageRow, reconciledEvent, sameCost } from './codex-reconcile.js';
+import { importedRowMatches, isCounterUsageRow, reconciledEvent, sameCost, storedMetadata } from './codex-reconcile.js';
 import { readCodexRollout, reconcileCodexRollout, type CodexRolloutRead } from './index.js';
 import { codexHarnessAdapter } from '../harnesses/codex.js';
 import { acquireRuntimeOwnership } from '../runtime-ownership.js';
@@ -103,8 +103,14 @@ function classifyUpdate(row: ImportedCodexRow, event: NormalizedIngestEvent): Ro
   // counts.
   if (!tokens && cost) return 'refresh_drift';
   if (tokens && cost && !model && metadataOf(event)._subagent_boundary === 'resolved') return 'subagent_model';
+  if (tokens && !model && namesItsModel(metadataOf(event)) && !namesItsModel(storedMetadata(row))) return 'repriced';
   if (tokens && cost && model) return 'annotated';
   return 'unclassified';
+}
+
+/** Whether a row was priced with the model its own request names, not its turn's or the config's. */
+function namesItsModel(metadata: Record<string, unknown>): boolean {
+  return metadata._model_source === 'token_usage_record';
 }
 
 function sessionIdOf(filePath: string, read: CodexRolloutRead, codexDir: string | undefined): string | null {

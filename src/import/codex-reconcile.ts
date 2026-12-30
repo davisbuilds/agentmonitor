@@ -49,26 +49,24 @@ export interface CodexReconcileOptions {
   onCommit?: (counts: CodexReconcileCounts) => void;
 }
 
-/** A stored usage row billed from one per-request record (not a compaction the counter path billed). */
-export function isRequestUsageRow(row: Pick<ImportedCodexRow, 'event_type' | 'metadata'>): boolean {
-  if (row.event_type !== 'llm_response') return false;
+/** A stored row's metadata; empty when it holds no readable object. */
+export function storedMetadata(row: Pick<ImportedCodexRow, 'metadata'>): Record<string, unknown> {
   try {
     const metadata: unknown = JSON.parse(row.metadata);
-    return !!metadata && typeof metadata === 'object' && (metadata as Record<string, unknown>)._usage_source === 'request';
+    return metadata && typeof metadata === 'object' ? metadata as Record<string, unknown> : {};
   } catch {
-    return false;
+    return {};
   }
+}
+
+/** A stored usage row billed from one per-request record (not a compaction the counter path billed). */
+export function isRequestUsageRow(row: Pick<ImportedCodexRow, 'event_type' | 'metadata'>): boolean {
+  return row.event_type === 'llm_response' && storedMetadata(row)._usage_source === 'request';
 }
 
 /** A stored usage row billed from the cumulative counter, not from a per-request record. */
 export function isCounterUsageRow(row: Pick<ImportedCodexRow, 'event_type' | 'metadata'>): boolean {
-  if (row.event_type !== 'llm_response') return false;
-  try {
-    const metadata: unknown = JSON.parse(row.metadata);
-    return !(metadata && typeof metadata === 'object' && '_usage_source' in metadata);
-  } catch {
-    return true;
-  }
+  return row.event_type === 'llm_response' && !('_usage_source' in storedMetadata(row));
 }
 const OWN_ID_PREFIX = 'import-cdx-';
 // WHY: Full transcript projections can share the summary ID and must survive a summary-only repair.

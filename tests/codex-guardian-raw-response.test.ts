@@ -401,6 +401,22 @@ describe('Codex guardian raw_response_completed usage import', () => {
     }
   });
 
+  test('a review billed on the counter path is priced with the model on its own record', () => {
+    const childId = '01a2be90-db77-7640-8008-6a63deac79f6';
+    const lines = guardianChildRolloutLines('01a2be90-db57-7ca0-89fa-1a3155a9cc82', childId, 'resp_named') as Array<{ type: string; payload: Record<string, unknown> }>;
+    lines.find(line => line.type === 'token_usage_record')!.payload.model = 'gpt-6.2-sol';
+    const usage = { input_tokens: 30_000, cached_input_tokens: 6_000, output_tokens: 250 };
+    const filePath = path.join(tempDir, 'named-review', `rollout-2026-12-28T21-48-40-${childId}.jsonl`);
+    writeJsonl(filePath, [...lines, {
+      timestamp: '2026-12-28T21:48:45.000Z', type: 'event_msg',
+      payload: { type: 'token_count', info: { total_token_usage: usage, last_token_usage: usage } },
+    }]);
+    const rows = parseCodexFile(filePath).filter(event => event.event_type === 'llm_response');
+    assert.deepEqual(rows.map(row => row.model), ['gpt-6.2-sol', 'codex-auto-review']);
+    assert.ok((rows[0].cost_usd ?? 0) > 0);
+    assert.equal('_usage_source' in (rows[0].metadata as Record<string, unknown>), false);
+  });
+
   test('deduplicates parent raw_response_completed against cross-session guardian OTEL usage when child has only a stub rollout', () => {
     const guardianOtelPayload = (childId: string, timestamp: string, inputTokens = 24_521, cachedTokens = 5_888, outputTokens = 195) => ({
       resourceLogs: [{
