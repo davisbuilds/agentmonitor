@@ -243,8 +243,13 @@ explicit:
   partial vs unrecorded tool outcomes.
 
 Context occupancy is absent when the source cannot support it. Its numerator is
-the latest request's prompt size, so compaction can lower the displayed value; the
-product never substitutes a misleading `0%` for missing evidence.
+the latest request's prompt size, so compaction can lower the displayed value,
+and its denominator aligns with each harness's active compaction ceiling when
+reported (Codex `model_context_window`, and Claude Code / Antigravity
+statusline `used_percentage`), falling back to the full model window when no
+statusline ceiling is available. Percentages cap at `100%` if a turn briefly
+overshoots before compaction fires; the product never substitutes a misleading
+`0%` for missing evidence.
 
 ## Sessions, Search, And Pins
 

@@ -1,6 +1,7 @@
 export const INTEGRATION_MODES = [
   'claude-jsonl',
   'claude-hook',
+  'claude-statusline',
   'codex-jsonl',
   'codex-otel',
   'codex-summary',

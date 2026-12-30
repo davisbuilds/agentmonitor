@@ -1252,27 +1252,6 @@ Follow-ups deferred from skill trigger health's first phase.
   projected. For Antigravity memory, revisit if `CortexTrajectoryMetadata.memory_snapshot`
   or memory steps begin appearing in local databases.
 
-#### Claude Code compacts well below the window occupancy is measured against
-- **What**: decide whether context occupancy for Claude Code should be
-  measured against the point where it compacts, not the model's full window.
-- **Why or evidence**: Claude Code 2.1.334's release notes move automatic
-  compaction to near 400K tokens on most models with a 1M window. On one
-  host's transcripts, under 1% of the compactions before 2.1.334 were
-  automatic. Since 2.1.345, 94% are, and 93% of those began between 300K and
-  400K tokens. Occupancy divides by the 1M window, so a session about to
-  compact reads 30 to 40%. The number is right and its meaning changed.
-  Session depth reads a compaction as a session that outgrew its context, so
-  its counts rise for the same reason. No drift check sees this: the record
-  kept its shape.
-- **Next**: read `context_window` from the Claude Code status line payload,
-  which the server already receives and takes only quota from. Since 2.1.336
-  its `used_percentage` counts against the compaction window, and
-  `total_input_tokens / context_window_size` against the full one, so the two
-  give the compaction point even when `/autocompact` moved it. Then either
-  draw that point on the meter or divide by it. Without the status line
-  bridge there is no source for it.
-- **Decision needed**: which of the two the meter should show.
-
 #### Context composition at the peak request
 - **What**: Estimate what filled the context at a session's largest request
   from the messages in the window before it, not from the whole session.

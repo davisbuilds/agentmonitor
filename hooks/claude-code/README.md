@@ -83,8 +83,9 @@ How it works:
 Claude Code statusline payload
   -> hooks/claude-code/statusline_bridge.sh
   -> POST /api/provider-quotas/claude/statusline
-  -> AgentMonitor stores native quota snapshot
-  -> and the session's running cost (for `amon costs check-claude-sessions`)
+  -> AgentMonitor stores native quota snapshot,
+     live context occupancy (aligned to the active auto-compaction ceiling),
+     and the session's running cost (for `amon costs check-claude-sessions`)
   -> existing statusline command still renders normally
 ```
 
