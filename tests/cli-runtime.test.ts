@@ -267,8 +267,13 @@ test('serve starts a runtime that health and status can inspect', async () => {
 
     const health = runCli(['--url', baseUrl, 'health', '--json'], env);
     assert.equal(health.status, 0, health.stderr);
-    const healthJson = JSON.parse(health.stdout) as { status?: string };
+    const healthJson = JSON.parse(health.stdout) as { status?: string; version?: string };
     assert.equal(healthJson.status, 'ok');
+    assert.match(healthJson.version ?? '', /^\d+\.\d+\.\d+/);
+
+    const healthHuman = runCli(['--url', baseUrl, 'health'], env);
+    assert.equal(healthHuman.status, 0, healthHuman.stderr);
+    assert.match(healthHuman.stdout, new RegExp(`v${(healthJson.version ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
 
     const status = runCli(['--db-path', dbPath, '--url', baseUrl, 'status', '--json'], env);
     assert.equal(status.status, 0, status.stderr);

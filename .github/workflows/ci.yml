@@ -15,6 +15,38 @@ permissions:
   contents: read
 
 jobs:
+  release-commits:
+    name: Release commit categories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Test commit category validator
+        run: node --test scripts/release-commits.test.mjs
+
+      - name: Validate Conventional Commit subjects
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const path = require('node:path');
+            const { pathToFileURL } = require('node:url');
+            const { invalidCommits, commitsForEvent } = await import(
+              pathToFileURL(path.resolve('scripts/release-commits.mjs')).href
+            );
+            const commits = await commitsForEvent(context, github);
+            const invalid = invalidCommits(commits);
+            if (invalid.length) {
+              core.setFailed(`${invalid.length} non-merge commit(s) need Conventional Commit subjects. See docs/project/GIT_HISTORY_POLICY.md.`);
+            }
+
   # Lint and the node tests run side by side. `checks` is the required
   # `Lint, Build, Test` check and passes only when both did.
   lint:
@@ -118,7 +150,7 @@ jobs:
   checks:
     name: Lint, Build, Test
     if: ${{ always() }}
-    needs: [lint, node-tests]
+    needs: [lint, node-tests, release-commits]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
 
@@ -128,10 +160,12 @@ jobs:
         env:
           LINT_RESULT: ${{ needs.lint.result }}
           TESTS_RESULT: ${{ needs.node-tests.result }}
+          COMMITS_RESULT: ${{ needs.release-commits.result }}
         run: |
-          echo "lint=$LINT_RESULT node-tests=$TESTS_RESULT"
+          echo "lint=$LINT_RESULT node-tests=$TESTS_RESULT release-commits=$COMMITS_RESULT"
           test "$LINT_RESULT" = success
           test "$TESTS_RESULT" = success
+          test "$COMMITS_RESULT" = success
 
   # The Playwright suite and the verification scenarios run side by side.
   # `e2e` is the required `E2E (Playwright)` check and passes only when both did.

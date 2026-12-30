@@ -129,9 +129,12 @@ remote settings. These references hold intent, boundaries, and procedures:
 - **TDD:** red/green for features, major refactors and large changes; the red
   test must fail on the behavior, not on a missing symbol. For smaller edits, run
   the relevant existing checks.
-- **Commit and push.** Commit coherent chunks, staging by explicit path. Push
-  your task branch and open a PR once the work is complete and the local gate
-  passes; don't push directly to `main`.
+- **Commit and push.** Commit coherent chunks, staging by explicit path, using
+  Conventional Commit subjects (`feat:`, `fix:`, `perf:`, `docs:`, `test:`,
+  `chore:`, `build:`, `ci:`, `style:`, `refactor:`, `revert:`; see
+  `docs/project/GIT_HISTORY_POLICY.md#release-classification`). Push your task
+  branch and open a PR once the work is complete and the local gate passes;
+  don't push directly to `main`.
 - **Merge** only under the standing merge authority in the maintainer's workspace
   instructions, or when the maintainer asks. Without those instructions in
   context, leave the PR for the maintainer.

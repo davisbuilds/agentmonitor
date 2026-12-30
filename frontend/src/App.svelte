@@ -9,6 +9,8 @@
     type Tab,
   } from './lib/stores/router.svelte';
   import { initializeLiveSettings } from './lib/stores/live.svelte';
+  import { getServerVersion } from './lib/stores/monitor.svelte';
+  import { ensureHealthChecked } from './lib/stores/startup';
   import { connectSSE, disconnectSSE } from './lib/stores/sse';
   import ConnectionStatus from './lib/components/monitor/ConnectionStatus.svelte';
   import StaleBuildNotice from './lib/components/monitor/StaleBuildNotice.svelte';
@@ -23,6 +25,7 @@
 
   const tab = $derived(getTab());
   const commandPaletteOpen = $derived(isCommandPaletteOpen());
+  const serverVersion = $derived(getServerVersion());
 
   const tabs: Array<{ id: Tab; label: string }> = [
     { id: 'monitor', label: 'Monitor' },
@@ -41,6 +44,7 @@
 
   onMount(() => {
     window.addEventListener('keydown', handleGlobalKeydown);
+    void ensureHealthChecked();
 
     void (async () => {
       await initializeLiveSettings();
@@ -57,7 +61,16 @@
 <div class="min-h-full h-screen flex flex-col bg-canvas text-text">
   <header class="flex h-14 shrink-0 items-center gap-4 border-b border-line px-4 sm:px-6">
     <div class="flex min-w-0 flex-1 items-center gap-5">
-      <h1 class="shrink-0 text-h3 font-semibold tracking-tight">AgentMonitor</h1>
+      <div class="flex shrink-0 items-baseline gap-2">
+        <h1 class="text-h3 font-semibold tracking-tight">AgentMonitor</h1>
+        {#if serverVersion}
+          <span
+            class="hidden font-mono text-meta text-text-muted sm:inline"
+            data-testid="app-version"
+            title="Running AgentMonitor server version"
+          >v{serverVersion}</span>
+        {/if}
+      </div>
       <nav class="flex min-w-0 items-center gap-1 overflow-x-auto">
         {#each tabs as t}
           <button

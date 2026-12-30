@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import { useIsolatedDb } from './isolated-db.js';
+import { packageVersion } from '../src/cli/package.js';
 
 let tempDir = '';
 let baseUrl = '';
@@ -44,6 +45,11 @@ test.afterAll(async () => {
 const push = (stale: boolean) => broadcaster.broadcast('stats', {
   ...getStats(), server_build: { tracked: true, stale },
 } as unknown as Record<string, unknown>);
+
+test('the header shows the running package version', async ({ page }) => {
+  await page.goto(`${baseUrl}/app/`);
+  await expect(page.getByTestId('app-version')).toHaveText(`v${packageVersion()}`);
+});
 
 test('the header asks for a restart while the server runs an older build', async ({ page }) => {
   await page.goto(`${baseUrl}/app/`);

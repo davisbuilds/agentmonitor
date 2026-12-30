@@ -4,9 +4,8 @@ This document records the intended history policy. GitHub is authoritative for t
 current remote settings; verify it before a merge-policy decision that depends on
 the exact configuration.
 
-Merge settings verified against `davisbuilds/agentmonitor`: 2026-09-27.
-The main-protection snapshot below remains dated 2026-09-14; query it before
-relying on current remote enforcement.
+Merge settings and main protection verified against `davisbuilds/agentmonitor`:
+2026-12-30. Query GitHub live before relying on current remote enforcement.
 
 ## Intended Policy
 
@@ -54,7 +53,62 @@ gh api repos/davisbuilds/agentmonitor/branches/main/protection \
 
 Workflow source remains authoritative for what each job executes. The primary CI
 workflow is [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml); security
-and workflow-analysis jobs are defined separately.
+and workflow-analysis jobs are defined separately. `Lint, Build, Test` aggregates
+`Lint and build`, `Node tests`, and `Release commit categories`.
+
+## Release Classification
+
+CI checks the subject of every non-merge PR commit rather than only the PR title,
+because individual commits are preserved on `main`. Main-push and manual
+`workflow_dispatch` CI runs fetch complete Git history and validate every
+unreleased non-merge commit from the real `v<manifest version>` tag to the tested
+head (falling back to the configured `bootstrap-sha` when that tag does not yet
+exist). Earlier failed pushes remain covered; a later valid push cannot mask an
+unclassified commit. Pushes must preserve existing ancestry, and missing
+references or a baseline outside the tested head's ancestry fail closed.
+Pull requests above 250 commits must be split because GitHub's PR commit list
+endpoint caps at 250; accumulated release history on `main` has no such cap.
+
+Use `type(scope): description` (scope optional) on every non-merge commit.
+Reword Git-generated revert subjects to `revert: ...`. The CI check enforces
+syntax, not whether a category truthfully describes the diff; reviewers own that
+judgment.
+
+| Commit | Release effect |
+| --- | --- |
+| `fix:` or `perf:` | Patch (`0.x.Y`) |
+| `feat:` | Minor (`0.X.0`) |
+| Any category with `!` or a `BREAKING CHANGE:` footer | Minor before `1.0.0`; major from `1.0.0` onward |
+| `revert:` | Patch, with a Reverts section (`revert!:` if incompatible) |
+| `docs:`, `test:`, `chore:`, `build:`, `ci:`, `style:`, `refactor:` without a breaking marker | No release by themselves |
+
+Pre-1.0 releases use minor bumps for both features and explicitly breaking
+changes; graduation to `1.0.0` is a deliberate maintainer decision. Plain commit
+subjects are rejected rather than silently omitted from release consideration.
+Neither squash merging nor conventional merge-commit subjects are required.
+
+Product SemVer applies to the whole `@davisbuilds/agentmonitor` release unit
+(server, `amon` CLI, `/app/` SPA, `hooks/`, and macOS menu bar bundle). Keep it
+distinct from internal monotonic versions: SQLite `user_version` schema numbers,
+per-harness `importParserVersion`/`watcherParserVersion`, the `/api/v2/*` route
+prefix, and `build.stale` content fingerprints.
+
+- Use `feat:` for user-visible capabilities across `/app/`, `amon`, the macOS
+  menu bar companion, `/api/v2/*`, or new harness/provider support.
+- Use `fix:` for user-visible bug fixes, pricing-table updates
+  (`src/pricing/data/*.json`), cost/usage/deduplication accuracy fixes, harness
+  drift adaptations for upstream format changes, and runtime dependency fixes
+  (`fix(deps):`).
+- Use `perf:` for user-visible latency or memory improvements.
+- Reserve `chore(deps):` and `build:` for dev-only tooling or maintenance without
+  a consumer-facing fix, and `chore(drift):` for catalog entries that silence
+  unconsumed records without fixing a user-facing defect.
+
+Release Please maintains version and changelog updates in a dedicated PR. Review
+its proposed version and consumer-facing notes, verify CI, then merge using the
+existing merge-commit or rebase policy. See
+[Operations → Releases](../system/OPERATIONS.md#releases) for the workflow
+boundary and version surfaces.
 
 ## Working Hygiene
 

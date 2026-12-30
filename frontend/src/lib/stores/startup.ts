@@ -1,5 +1,8 @@
+import { setServerVersion } from './monitor.svelte';
+
 let ready: boolean | undefined;
 let initialCheck: Promise<void> | undefined;
+let healthCheckSeq = 0;
 const listeners = new Set<() => void>();
 
 export function signalStartupReady(): void {
@@ -9,10 +12,12 @@ export function signalStartupReady(): void {
 }
 
 async function checkStartupReadiness(notifyOnReady = false): Promise<void> {
+  const seq = ++healthCheckSeq;
   try {
     const response = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(1_000) });
     if (!response.ok) return;
-    const health = await response.json() as { startup?: { ready?: boolean } } | null;
+    const health = await response.json() as { version?: unknown; startup?: { ready?: boolean } } | null;
+    if (seq === healthCheckSeq && typeof health?.version === 'string') setServerVersion(health.version);
     if (ready === true) return;
     if (health?.startup?.ready === true) {
       if (notifyOnReady) signalStartupReady();
@@ -31,6 +36,14 @@ export function reconcileStartupReadiness(): void {
   });
 }
 
+export function refreshHealthOnReconnect(): void {
+  void (initialCheck ?? Promise.resolve()).then(() => checkStartupReadiness(true));
+}
+
+export function ensureHealthChecked(): Promise<void> {
+  return (initialCheck ??= checkStartupReadiness());
+}
+
 export function loadWithStartupRefresh(
   load: () => void | Promise<void>,
   refresh: () => void = load,
@@ -42,7 +55,7 @@ export function loadWithStartupRefresh(
   listeners.add(listener);
   // WHY: Read the baseline before the first snapshot so a late SSE connection can distinguish
   // a missed transition from a server that was already ready.
-  const loaded = (initialCheck ??= checkStartupReadiness()).then(() => {
+  const loaded = ensureHealthChecked().then(() => {
     if (!listeners.has(listener)) return;
     started = true;
     return load();

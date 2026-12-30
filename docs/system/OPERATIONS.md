@@ -2439,6 +2439,47 @@ the bundled `AgentMonitor.app` (not when launched unbundled via `swift run`).
 The Server URL, active-session dot preference, and Launch at Login toggle are
 configured from the gear button in the popover footer.
 
+`macos/scripts/bundle.sh` reads the package SemVer from root `package.json` for
+`CFBundleShortVersionString` (and its core `X.Y.Z` for `CFBundleVersion`),
+rather than hardcoding a separate menu bar version. Pass `--print-version` to
+inspect the resolved version without building.
+
+## Releases
+
+`@davisbuilds/agentmonitor` versions the whole product as one SemVer release
+unit: the Node server, `amon` CLI, `/app/` Svelte SPA (`frontend/package.json`
+is kept in lockstep), `hooks/`, and the macOS menu bar bundle.
+
+Runtime version surfaces that read root `package.json`:
+
+- `amon --version` and `amon doctor`
+- `GET /api/health` (`version` field) and `amon health`
+- `/app/` header version label (populated from `/api/health`)
+- `macos/scripts/bundle.sh` (`CFBundleShortVersionString`)
+- Warehouse runs export (`amon_version`)
+
+[`.github/workflows/release-please.yml`](../../.github/workflows/release-please.yml)
+runs Release Please after a successful `push` to `main` in
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml). Before requesting
+a release token, it checks that `heads/main` still matches the validated CI
+commit (a point-in-time preflight, not an atomic lock against subsequent pushes).
+The workflow uses repository Actions variable `RELEASE_APP_CLIENT_ID` and secret
+`RELEASE_APP_PRIVATE_KEY` scoped to Contents, Issues, and Pull requests write
+with no repository checkout in the privileged job.
+
+Release Please proposes a release PR updating `package.json`,
+`frontend/package.json`, `.release-please-manifest.json`, and `CHANGELOG.md`.
+Review the generated release notes and PR body alongside normal CI, then merge
+through the standard merge-commit or rebase policy (no auto-merge is configured).
+After the merged release PR passes `main` CI, Release Please creates the `vX.Y.Z`
+tag and GitHub Release. npm publication remains a separate maintainer action.
+
+`.release-please-manifest.json` starts at `0.5.0` with `bootstrap-sha` pinned to
+`360d9842c384021829eac29cdc8521f1794cb03c` (the pre-rollout `main` commit)
+rather than manufacturing historical tags. See
+[Git history policy](../project/GIT_HISTORY_POLICY.md#release-classification)
+for commit categories and pre-1.0 bump rules.
+
 ## Browser runtime
 
 macOS Chromium projects use installed Google Chrome with a separate temporary
