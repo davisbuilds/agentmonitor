@@ -443,7 +443,10 @@ than the monitoring runtime.
   login service) it is unavailable.
 - `subscription` never uses an API key for them, or a custom base URL.
 - `api_key` never runs either CLI.
-- Any other value makes OpenAI and Anthropic unavailable, and the page says why.
+- Any other value makes OpenAI and Anthropic unavailable.
+
+When a provider is unavailable, `setup` in `amon insights list --json` says why. The page
+shows the same text while Insights is offered.
 
 Gemini always uses its API key. Sign-in is checked with `codex login status` and
 `claude auth status`, which send no content; the page reuses a result for a minute, and

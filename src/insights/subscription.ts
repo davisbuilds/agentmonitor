@@ -175,7 +175,9 @@ function runCli(cli: ProviderCli, args: string[], cwd: string, input: string, ti
     if (process.env[name]) env[name] = process.env[name];
   }
   const home = process.env[cli.homeVariable];
-  if (home) env[cli.homeVariable] = path.resolve(home);
+  // WHY: Claude Code names its Keychain entry after the exact CLAUDE_CONFIG_DIR text, so even a dropped
+  // trailing slash looks signed out.
+  if (home) env[cli.homeVariable] = path.isAbsolute(home) ? home : path.resolve(home);
   return new Promise((resolve, reject) => {
     const child = spawn(cli.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     // WHY: `codex` or `claude` can be a launcher script. Its own process group lets a timeout stop the

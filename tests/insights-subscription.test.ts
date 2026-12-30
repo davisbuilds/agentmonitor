@@ -232,6 +232,17 @@ test('the Claude sign-in check ignores user settings, as the call does', async (
   assert.equal(argv[argv.indexOf('--setting-sources') + 1], '');
 });
 
+test('an absolute CLI home is passed on exactly as written', async () => {
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = '/synthetic/claude/';
+  try {
+    await auths();
+    assert.equal(claude.calls('status')[0]!.env.CLAUDE_CONFIG_DIR, '/synthetic/claude/');
+  } finally {
+    process.env.CLAUDE_CONFIG_DIR = saved;
+  }
+});
+
 test('a relative CLI home means the one next to the server, not the private directory', async () => {
   const saved = { codex: process.env.CODEX_HOME, claude: process.env.CLAUDE_CONFIG_DIR };
   process.env.CODEX_HOME = 'codex-home';

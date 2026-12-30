@@ -28,7 +28,9 @@ export const PATH_LIST_SETTINGS = new Set(['AGENTMONITOR_SKILL_CATALOG_DIRS', 'A
 
 function absolutePath(value: string, cwd: string, home: string): string {
   const expanded = value === '~' ? home : value.startsWith('~/') ? path.join(home, value.slice(2)) : value;
-  return path.resolve(cwd, expanded);
+  // WHY: Claude Code names its Keychain entry after the exact CLAUDE_CONFIG_DIR text, so an absolute
+  // path is recorded as written.
+  return path.isAbsolute(expanded) ? expanded : path.resolve(cwd, expanded);
 }
 
 function recordedName(name: string): boolean {

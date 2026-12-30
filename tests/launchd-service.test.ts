@@ -169,6 +169,14 @@ describe('amon service (launchd)', () => {
     assert.equal(built.environment.AGENTMONITOR_GIT_EXCLUDE_DIRS, [path.join(root, 'reference'), path.join(home, 'mirrors')].join(path.delimiter));
   });
 
+  test('records an absolute CLAUDE_CONFIG_DIR exactly as written', () => {
+    const { host, entryScript, root, env } = fixture();
+    const built = buildServiceSpec({
+      host, nodePath: 'node', entryScript, cwd: root, env: { ...env, CLAUDE_CONFIG_DIR: '/abs/claude-home/' },
+    });
+    assert.equal(built.environment.CLAUDE_CONFIG_DIR, '/abs/claude-home/');
+  });
+
   test('records the Claude sign-in file path in the installed plist, pinned like other paths', { skip: !onMac }, async () => {
     const { host, entryScript, root, env, home, plistJson } = fixture();
     const built = buildServiceSpec({

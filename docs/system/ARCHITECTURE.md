@@ -159,7 +159,7 @@ SQLite runs in WAL mode. The schema and compatible migrations live in
   demand; the removed trace/observation/score/prompt warehouse is not recreated.
 - **Persisted insight output:** generated insights retain the scope and coverage
   evidence used to create them.
-- **Insight provider access:** `resolveInsightAuth` (`src/insights/service.ts`) decides
+- **Insight provider access:** `resolveInsightAccess` (`src/insights/service.ts`) decides
   between a signed-in provider CLI and an API key for both generation and the status the
   app reads. `src/insights/subscription.ts` runs the CLIs so that they leave no session
   behind for the importers to pick up.
