@@ -256,6 +256,59 @@ describe('PricingRegistry', () => {
       }
     });
 
+    test('finds Gemini 4 Helium by canonical name, gemini-helium API id, prefixes, and Antigravity aliases', () => {
+      const pricing = registry.lookup('gemini-4-helium');
+      assert.ok(pricing, 'gemini-4-helium missing');
+      assert.equal(pricing.provider, 'google');
+      assert.equal(pricing.deprecated, false);
+      assert.equal(pricing.inputCostPerToken, 1.5 / 1_000_000);
+      assert.equal(pricing.outputCostPerToken, 7.5 / 1_000_000);
+      assert.equal(pricing.cacheReadCostPerToken, 0.075 / 1_000_000);
+      assert.equal(pricing.cacheWriteCostPerToken, 0);
+
+      for (const alias of [
+        'gemini-4-helium',
+        'google/gemini-4-helium',
+        'models/gemini-4-helium',
+        'google/models/gemini-4-helium',
+        'gemini-helium',
+        'google/gemini-helium',
+        'models/gemini-helium',
+        'gemini-helium-xhigh',
+        'gemini-helium-high',
+        'gemini-helium-minimal',
+        'gemini-4-helium-xhigh',
+        'gemini-4-helium-high',
+        'gemini-4-helium-medium',
+        'gemini-4-helium-low',
+        'gemini-4-helium-minimal',
+        'gemini-4-helium-tiered-xhigh',
+        'gemini-4-helium-tiered-high',
+        'gemini-4-helium-tiered-medium',
+        'gemini-4-helium-tiered-low',
+        'Gemini 4 Helium (XHigh)',
+        'Gemini 4 Helium (High)',
+        'Gemini 4 Helium (Medium)',
+        'Gemini 4 Helium (Low)',
+        'Gemini 4 Helium (Tiered XHigh)',
+        'Gemini 4 Helium (Tiered High)',
+        'Gemini 4 Helium (Tiered Medium)',
+        'Gemini 4 Helium (Tiered Low)',
+        'Gemini Helium',
+        'Gemini Helium (XHigh)',
+        'Gemini Helium (High)',
+        'Gemini Helium (Medium)',
+        'Gemini Helium (Low)',
+        'Gemini Helium (Minimal)',
+        'Gemini Helium (Tiered XHigh)',
+        'Gemini Helium (Tiered High)',
+        'Gemini Helium (Tiered Medium)',
+        'Gemini Helium (Tiered Low)',
+      ] as const) {
+        assert.equal(registry.resolve(alias)?.canonicalModel, 'gemini-4-helium', alias);
+      }
+    });
+
     test('strips Google API models/ prefix in normalizeModelId and resolve', () => {
       assert.equal(normalizeModelId('models/gemini-4-neon'), 'gemini-4-neon');
       assert.equal(normalizeModelId('google/models/gemini-4-neon'), 'gemini-4-neon');
@@ -582,6 +635,25 @@ describe('PricingRegistry', () => {
       }
     });
 
+    test('classifies Gemini 4 Helium under the google/gemini helium tier', () => {
+      for (const id of [
+        'gemini-4-helium',
+        'gemini-helium',
+        'google/gemini-4-helium',
+        'gemini-4-helium-tiered-xhigh',
+        'Gemini 4 Helium (XHigh)',
+        'Gemini Helium (High)',
+      ] as const) {
+        const c = classifyModel(id);
+        assert.equal(c.provider, 'google', id);
+        assert.equal(c.family, 'gemini', id);
+        assert.equal(c.canonical_model, 'gemini-4-helium', id);
+        assert.equal(c.tier, 'helium', id);
+        assert.equal(c.known, true, id);
+        assert.equal(c.pricing_status, 'known', id);
+      }
+    });
+
     test('marks pruned legacy models as deprecated without pricing', () => {
       const classification = classifyModel('claude-3-opus-20240229');
       assert.equal(classification.canonical_model, 'claude-3-opus-20240229');
@@ -680,6 +752,22 @@ describe('PricingRegistry', () => {
       for (const id of ['gemini-4-hydrogen', 'gemini-4-hydrogen-tiered-xhigh', 'Gemini 4 Hydrogen (XHigh)']) {
         const cost = registry.calculate(id, tokens);
         assert.ok(cost !== null && Math.abs(cost - hydrogenExpected) < 1e-9, `${id} got ${cost}`);
+      }
+    });
+
+    test('calculates flat cost for Gemini 4 Helium across the full 1M context window', () => {
+      const tokens = { input: 400_000, output: 100_000, cacheRead: 200_000, cacheWrite: 50_000 };
+      const expected = 0.4 * 1.5 + 0.1 * 7.5 + 0.2 * 0.075;
+      for (const id of [
+        'gemini-4-helium',
+        'gemini-helium',
+        'google/gemini-4-helium',
+        'gemini-4-helium-tiered-xhigh',
+        'Gemini 4 Helium (XHigh)',
+        'Gemini Helium (High)',
+      ]) {
+        const cost = registry.calculate(id, tokens);
+        assert.ok(cost !== null && Math.abs(cost - expected) < 1e-9, `${id} got ${cost}`);
       }
     });
 

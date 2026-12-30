@@ -1,6 +1,6 @@
 {
   "provider": "google",
-  "lastUpdated": "2026-12-24T00:00:00Z",
+  "lastUpdated": "2026-12-30T00:00:00Z",
   "models": {
     "gemini-4-carbon": {
       "aliases": [
@@ -151,6 +151,42 @@
         "Gemini Hydrogen (Tiered High)",
         "Gemini Hydrogen (Tiered Medium)",
         "Gemini Hydrogen (Tiered Low)"
+      ],
+      "inputCostPerMTok": 1.5,
+      "outputCostPerMTok": 7.5,
+      "cacheReadCostPerMTok": 0.075,
+      "cacheWriteCostPerMTok": 0,
+      "deprecated": false
+    },
+    "gemini-4-helium": {
+      "aliases": [
+        "gemini-helium",
+        "gemini-4-helium-xhigh",
+        "gemini-4-helium-high",
+        "gemini-4-helium-medium",
+        "gemini-4-helium-low",
+        "gemini-4-helium-minimal",
+        "gemini-4-helium-tiered-xhigh",
+        "gemini-4-helium-tiered-high",
+        "gemini-4-helium-tiered-medium",
+        "gemini-4-helium-tiered-low",
+        "Gemini 4 Helium (XHigh)",
+        "Gemini 4 Helium (High)",
+        "Gemini 4 Helium (Medium)",
+        "Gemini 4 Helium (Low)",
+        "Gemini 4 Helium (Tiered XHigh)",
+        "Gemini 4 Helium (Tiered High)",
+        "Gemini 4 Helium (Tiered Medium)",
+        "Gemini 4 Helium (Tiered Low)",
+        "Gemini Helium",
+        "Gemini Helium (XHigh)",
+        "Gemini Helium (High)",
+        "Gemini Helium (Medium)",
+        "Gemini Helium (Low)",
+        "Gemini Helium (Tiered XHigh)",
+        "Gemini Helium (Tiered High)",
+        "Gemini Helium (Tiered Medium)",
+        "Gemini Helium (Tiered Low)"
       ],
       "inputCostPerMTok": 1.5,
       "outputCostPerMTok": 7.5,

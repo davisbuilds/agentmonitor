@@ -427,3 +427,24 @@ test('decodes newly recovered CLI step oneofs directory_rules (156) and tool_sea
     assert.ok(typeof llm.cost_usd === 'number' && llm.cost_usd > 0, `expected priced fallback for ${llm.model}, got ${llm.cost_usd}`);
   }
 });
+
+test('prices Antigravity Gemini 4 Helium generation records from both model id and display-name fallback', () => {
+  const ts = Date.UTC(2026, 11, 30, 15, 0, 0) / 1000;
+  const heliumDb = makeDb(
+    'agr-model-helium-0007',
+    [
+      { idx: 0, type: 15, payload: plannerStepBlob({ messageId: 'm-he-id' }), meta: stepMetaBlob(ts) },
+      { idx: 1, type: 15, payload: plannerStepBlob({ messageId: 'm-he-disp' }), meta: stepMetaBlob(ts + 1) },
+    ],
+    [
+      genMetaBlob({ modelFull: 'gemini-4-helium', usage: { modelEnum: 1531, input: 100_000, output: 10_000, cacheRead: 50_000, messageId: 'm-he-id' } }),
+      genMetaBlob({ modelDisplay: 'Gemini Helium (High)', usage: { modelEnum: 1531, input: 100_000, output: 10_000, cacheRead: 50_000, messageId: 'm-he-disp' } }),
+    ],
+  );
+  const llms = parseAntigravityFile(heliumDb).filter(e => e.event_type === 'llm_response');
+  assert.deepEqual(llms.map(e => e.model), ['gemini-4-helium', 'Gemini Helium (High)']);
+  const expected = 0.15 + 0.075 + 0.00375;
+  for (const llm of llms) {
+    assert.ok(typeof llm.cost_usd === 'number' && Math.abs(llm.cost_usd - expected) < 1e-9, `expected ${expected} for ${llm.model}, got ${llm.cost_usd}`);
+  }
+});
