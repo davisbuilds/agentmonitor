@@ -3,7 +3,6 @@ import SwiftUI
 
 enum InstrumentConsoleTheme {
     static let canvas = Color(red: 0.0318, green: 0.0452, blue: 0.0599)
-    static let glassTint = Color(red: 0.0318, green: 0.0452, blue: 0.0599).opacity(0.36)
     static let tileFill = Color(red: 0.0318, green: 0.0452, blue: 0.0599).opacity(0.78)
     static let inputFill = Color.black.opacity(0.28)
     static let surface = Color.white.opacity(0.06)
@@ -26,6 +25,7 @@ enum InstrumentConsoleTheme {
     static let antigravity = Color(red: 0.6424, green: 0.5862, blue: 0.9414)
 
     static let popoverWidth: CGFloat = 380
+    static let panelCornerRadius: CGFloat = 18
     static let radiusSmall: CGFloat = 6
     static let radiusLarge: CGFloat = 10
 
