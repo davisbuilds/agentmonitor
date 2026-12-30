@@ -513,4 +513,128 @@ describe('Codex guardian raw_response_completed usage import', () => {
     assert.doesNotMatch(plan, /idx_events_agent_created_order/, `cross-session guardian overlap must seek by timestamp range, got: ${plan}`);
     assert.match(plan, /idx_events_usage_(?:matching_)?covering \(<expr>>\? AND <expr><\?\)/, `expected timestamp range seek, got: ${plan}`);
   });
+
+  test('does not let a parent guardian_review row suppress uncovered parent OTEL tail usage or skew incremental trace-summary windows', () => {
+    const db = getDb();
+    const parentId = '01a2be90-db57-7ca0-89fa-1a3155a9cc82';
+    const parentOtelPayload = {
+      resourceLogs: [{
+        resource: {
+          attributes: [
+            { key: 'service.name', value: { stringValue: 'codex_cli_rs' } },
+            { key: 'conversation.id', value: { stringValue: parentId } },
+          ],
+        },
+        scopeLogs: [{
+          logRecords: [{
+            timeUnixNano: '0',
+            body: { stringValue: '{}' },
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.sse_event' } },
+              { key: 'event.kind', value: { stringValue: 'response.completed' } },
+              { key: 'event.timestamp', value: { stringValue: '2026-12-28T21:48:40.000Z' } },
+              { key: 'model', value: { stringValue: 'gpt-6.2-sol' } },
+              { key: 'input_token_count', value: { intValue: 10_000 } },
+              { key: 'cached_token_count', value: { intValue: 2_000 } },
+              { key: 'output_token_count', value: { intValue: 500 } },
+            ],
+          }],
+        }],
+      }],
+    };
+
+    const otelEvents = parseOtelLogs(parentOtelPayload);
+    assert.equal(otelEvents.length, 1);
+    const parentOtelRow = insertEvent(otelEvents[0], { db });
+    assert.ok(parentOtelRow);
+    bumpSessionTraceSummaryForEvent(parentOtelRow.id, db);
+
+    const guardianInserted = insertEvent({
+      event_id: 'import-cdx-guardian-only-tail-test',
+      session_id: parentId,
+      agent_type: 'codex',
+      event_type: 'llm_response',
+      status: 'success',
+      tokens_in: 18_633,
+      tokens_out: 195,
+      cache_read_tokens: 5_888,
+      model: 'codex-auto-review',
+      client_timestamp: '2026-12-28T21:48:41.097Z',
+      source: 'import',
+      metadata: {
+        _synthetic: true,
+        _source: 'codex_session_jsonl',
+        _model_source: 'guardian',
+        _usage_source: 'guardian_review',
+        _response_id: 'resp_tail_guardian_1',
+        usage_observed: true,
+      },
+    }, { db });
+    assert.ok(guardianInserted);
+    bumpSessionTraceSummaryForEvent(guardianInserted.id, db);
+
+    const expectedTotal = 10_500 + 24_716;
+    const legacyStats = getStats({ agentType: 'codex' });
+    assert.equal(
+      legacyStats.total_tokens_in + legacyStats.total_tokens_out + legacyStats.total_cache_read_tokens + legacyStats.total_cache_write_tokens,
+      expectedTotal,
+      'legacy Monitor stats must keep uncovered parent OTEL usage when only guardian_review is imported',
+    );
+
+    const monitorStats = getMonitorStats({ agent: 'codex' });
+    assert.equal(
+      monitorStats.total_tokens_in + monitorStats.total_tokens_out + monitorStats.total_cache_read_tokens + monitorStats.total_cache_write_tokens,
+      expectedTotal,
+      'v2 Monitor stats must keep uncovered parent OTEL usage when only guardian_review is imported',
+    );
+
+    const usageSummary = getUsageSummary({ agent: 'codex' });
+    assert.equal(
+      usageSummary.total_input_tokens + usageSummary.total_output_tokens + usageSummary.total_cache_read_tokens + usageSummary.total_cache_write_tokens,
+      expectedTotal,
+      'v2 Usage summary must keep uncovered parent OTEL usage when only guardian_review is imported',
+    );
+
+    const traceAfterGuardian = db.prepare(
+      'SELECT tokens_in, tokens_out, cache_read_tokens, cache_write_tokens FROM session_trace_summary WHERE session_id = ?',
+    ).get(parentId) as { tokens_in: number; tokens_out: number; cache_read_tokens: number; cache_write_tokens: number };
+    assert.equal(
+      traceAfterGuardian.tokens_in + traceAfterGuardian.tokens_out + traceAfterGuardian.cache_read_tokens + traceAfterGuardian.cache_write_tokens,
+      expectedTotal,
+      'incremental session_trace_summary must not subtract parent OTEL usage when a guardian_review row arrives',
+    );
+
+    const parentImportInserted = insertEvent({
+      event_id: 'import-cdx-parent-own-after-guardian',
+      session_id: parentId,
+      agent_type: 'codex',
+      event_type: 'llm_response',
+      status: 'success',
+      tokens_in: 8_000,
+      tokens_out: 500,
+      cache_read_tokens: 2_000,
+      model: 'gpt-6.2-sol',
+      client_timestamp: '2026-12-28T21:48:42.000Z',
+      source: 'import',
+      metadata: {
+        _synthetic: true,
+        _source: 'codex_session_jsonl',
+        _model_source: 'turn_context',
+        _usage_source: 'request',
+        _response_id: 'resp_parent_own_1',
+        usage_observed: true,
+      },
+    }, { db });
+    assert.ok(parentImportInserted);
+    bumpSessionTraceSummaryForEvent(parentImportInserted.id, db);
+
+    const traceAfterOwnImport = db.prepare(
+      'SELECT tokens_in, tokens_out, cache_read_tokens, cache_write_tokens FROM session_trace_summary WHERE session_id = ?',
+    ).get(parentId) as { tokens_in: number; tokens_out: number; cache_read_tokens: number; cache_write_tokens: number };
+    assert.equal(
+      traceAfterOwnImport.tokens_in + traceAfterOwnImport.tokens_out + traceAfterOwnImport.cache_read_tokens + traceAfterOwnImport.cache_write_tokens,
+      expectedTotal,
+      'subsequent parent own-usage import must still subtract the earlier parent OTEL row across the guardian_review timestamp',
+    );
+  });
 });

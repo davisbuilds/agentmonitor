@@ -48,15 +48,10 @@ export function hasReliableUsageTimestampCondition(alias = ''): string {
   return `(${column('client_timestamp')} IS NOT NULL OR ${column('source')} IS NULL OR ${column('source')} != 'import')`;
 }
 
-/**
- * An OTEL usage row the session's import already covers: the import holds
- * usage for the same session and agent at or after the row's time. Import is
- * authoritative for every source that has one (Claude transcripts, Codex
- * rollouts); OTEL fills the live tail the import has not reached yet. A Codex
- * OTEL row is dated at its request, and a metric row at the start of the
- * interval it covers, so a point exported after the last imported request is
- * still covered when its interval began before it.
- */
+export function nonGuardianReviewUsageCondition(alias: string): string {
+  return `(${alias}.agent_type != 'codex' OR COALESCE(CASE WHEN json_valid(${alias}.metadata) THEN json_extract(${alias}.metadata, '$._usage_source') END, '') != 'guardian_review')`;
+}
+
 export function crossSessionGuardianOverlapCondition(alias: string): string {
   const window = `${GUARDIAN_OTEL_WINDOW_SECONDS} seconds`;
   return `(
@@ -85,6 +80,17 @@ export function crossSessionGuardianOverlapCondition(alias: string): string {
   )`;
 }
 
+/**
+ * An OTEL usage row the session's import already covers: the import holds
+ * usage for the same session and agent at or after the row's time (excluding
+ * parent-attached guardian sidecar rows, which never cover the parent's own
+ * thread requests), or a cross-session parent guardian_review row matches this
+ * Codex OTEL row. Import is authoritative for every source that has one
+ * (Claude transcripts, Codex rollouts); OTEL fills the live tail the import
+ * has not reached yet. A Codex OTEL row is dated at its request, and a metric
+ * row at the start of the interval it covers, so a point exported after the
+ * last imported request is still covered when its interval began before it.
+ */
 export function overlappingOtelUsageCondition(alias: string): string {
   return `(
     ${alias}.source = 'otel'
@@ -99,6 +105,7 @@ export function overlappingOtelUsageCondition(alias: string): string {
           AND imported_usage.client_timestamp IS NOT NULL
           AND ${usageMetricPresenceCondition('imported_usage')}
           AND ${usageTimestampExpression('imported_usage')} >= ${usageTimestampExpression(alias)}
+          AND ${nonGuardianReviewUsageCondition('imported_usage')}
       )
       OR ${crossSessionGuardianOverlapCondition(alias)}
     )

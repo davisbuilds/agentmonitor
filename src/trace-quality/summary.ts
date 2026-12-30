@@ -18,6 +18,7 @@ import {
   crossSessionGuardianOverlapCondition,
   findCrossSessionGuardianOtelSessions,
   isGuardianReviewMetadata,
+  nonGuardianReviewUsageCondition,
   overlappingOtelUsageCondition,
   usageMetricPresenceCondition,
   usageTimestampExpression,
@@ -647,6 +648,7 @@ function countedUsageDelta(db: Database, eventId: number, event: EventRowForSumm
     cost_usd: event.cost_usd ?? 0,
   };
   if (event.source !== 'import' || event.client_timestamp == null) return own;
+  if (event.agent_type === 'codex' && isGuardianReviewMetadata(event.metadata)) return own;
   const window = db.prepare(`
     SELECT ${usageTimestampExpression('e')} AS upper,
            (SELECT ${usageTimestampExpression('i')} FROM events i
@@ -655,6 +657,7 @@ function countedUsageDelta(db: Database, eventId: number, event: EventRowForSumm
               AND i.source = 'import'
               AND i.client_timestamp IS NOT NULL
               AND ${usageMetricPresenceCondition('i')}
+              AND ${nonGuardianReviewUsageCondition('i')}
               AND i.id != e.id
             ORDER BY ${usageTimestampExpression('i')} DESC
             LIMIT 1) AS lower
