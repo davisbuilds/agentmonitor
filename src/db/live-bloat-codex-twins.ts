@@ -7,6 +7,7 @@ import { parseStoredTimestamp } from '../util/local-day.js';
 import { extractCodexRolloutUuid, isCodexUuid } from '../util/codex-session-id.js';
 import type { EventRow } from './queries.js';
 import { itemReferenceSelect, resolveItemRows } from './item-references.js';
+import { isStoredUserMessage, takesUserMessages } from '../parser/user-message.js';
 
 type BrowserRow = BrowsingSessionDbRow & {
   cwd: string | null;
@@ -106,13 +107,18 @@ function hasSearchText(messages: readonly TwinMessage[], payload: unknown, kind:
     message.role === role && sameTime(at, message.timestamp) && exactSearchBlock(message, text));
 }
 
+function sentMessages(rollout: BrowserRow, messages: readonly TwinMessage[]): number {
+  if (!takesUserMessages(rollout.relationship_type)) return 0;
+  return messages.filter(message => message.role === 'user' && isStoredUserMessage(message.content)).length;
+}
+
 function transcriptCovers(
   rollout: BrowserRow, messages: readonly TwinMessage[], nativeItems: readonly TwinItem[], rolloutItems: readonly TwinItem[],
   eventForProjection: (source: string | null) => EventRow | undefined,
 ): boolean {
   if (messages.length === 0 || messages.length !== rollout.message_count || rolloutItems.length === 0 ||
       !messages.some(message => message.search_text?.trim()) || messages.some(message => message.indexed !== 1) ||
-      messages.filter(message => message.role === 'user').length !== rollout.user_message_count) return false;
+      sentMessages(rollout, messages) !== rollout.user_message_count) return false;
 
   let previousMatch = -1;
   for (const native of nativeItems) {

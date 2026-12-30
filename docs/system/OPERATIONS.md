@@ -2168,6 +2168,13 @@ and a few linked subagents, then delete the copy. To hand the store back to a
 v37 build, restore that copy, or set `PRAGMA user_version = 37` while no server
 runs; the filled links then stay, and a v37 build reads them like any other link.
 
+Schema version 44 recounts each session's user messages from its stored
+messages, by the rule in FEATURES.md → Analytics And Skill Evidence. Prompt
+totals can drop sharply: to 0.6 of the earlier figure on one host. It took
+about seven seconds on a store of about 3.8 GB, re-parses nothing, and takes no
+rollback copy because it changes only that derived count. To hand the store
+back to a v43 build, set `PRAGMA user_version = 43` while no server runs.
+
 Whenever a start (with or without `--no-watch`), `amon sync sessions`, or
 `amon import` finds session files recorded under an older watcher or import
 parser version that the run will re-parse, `ensureParserUpgradeRollback` first

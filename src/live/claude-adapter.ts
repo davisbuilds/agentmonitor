@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import type { EventRow } from '../db/queries.js';
 import type { ContentBlock, ParsedMessage, ParsedSession } from '../parser/claude-code.js';
 import { promptTitleFromTexts } from '../parser/session-title.js';
+import { isSentByUser } from '../parser/user-message.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import {
   applyLivePrivacyPolicy,
@@ -244,7 +245,8 @@ export function syncClaudeHookLiveEvent(
   const prompt = row.event_type === 'user_prompt' ? hookPromptText(metadata) : null;
   const firstMessage = prompt === null ? null : promptTitleFromTexts([prompt]);
   const messageCount = item && (item.kind === 'user_message' || item.kind === 'assistant_message') ? 1 : 0;
-  const userMessageCount = item?.kind === 'user_message' ? 1 : 0;
+  const sent = prompt === null || isSentByUser([{ type: 'text', text: prompt }]);
+  const userMessageCount = item?.kind === 'user_message' && sent ? 1 : 0;
 
   const existing = db.prepare(`
     SELECT integration_mode, fidelity, file_path

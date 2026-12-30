@@ -97,8 +97,8 @@ toolCall.run(claudeSkill[0], 'cl-skill', JSON.stringify({ skill: 'claude-probe' 
 
 const range = { date_from: '2026-04-01', date_to: '2026-04-30' };
 const promptsPerSession: Record<string, number> = {
-  'cx-both': 2, 'cx-developer': 2, 'cx-only-aborted': 0, 'cx-mixed': 2, 'cl-tagged': 1,
-  'cx-skill': 1, 'cx-skill-notice': 1, 'cl-skill': 2,
+  'cx-both': 2, 'cx-developer': 2, 'cx-only-aborted': 0, 'cx-mixed': 2, 'cl-tagged': 0,
+  'cx-skill': 1, 'cx-skill-notice': 1, 'cl-skill': 1,
 };
 
 test('a Codex interruption counts once in friction, opening at its message, from either form', () => {

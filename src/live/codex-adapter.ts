@@ -28,6 +28,7 @@ import { messageFinder } from '../db/item-references.js';
 import type { ClaudeLiveSyncResult, LiveSyncOptions } from './claude-adapter.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import { CODEX_AUTO_REVIEW_MODEL, isCodexAppJobPrompt, promptTitleFromTexts } from '../parser/session-title.js';
+import { isSentByUser } from '../parser/user-message.js';
 import { liveStatusFromActivity } from './live-status.js';
 
 export interface CodexSummaryLiveSyncResult {
@@ -366,7 +367,8 @@ export function syncCodexSummaryLiveEvent(
     : null;
   const firstMessage = prompt === null ? null : promptTitleFromTexts([prompt]);
   const messageCount = item && (item.kind === 'user_message' || item.kind === 'assistant_message') ? 1 : 0;
-  const userMessageCount = item?.kind === 'user_message' ? 1 : 0;
+  const sent = prompt === null || isSentByUser([{ type: 'text', text: prompt }]);
+  const userMessageCount = item?.kind === 'user_message' && sent ? 1 : 0;
   const existing = db.prepare(`
     SELECT integration_mode, fidelity, file_path
     FROM browsing_sessions

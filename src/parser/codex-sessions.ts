@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { findSubagentBoundary } from './codex-subagent-boundary.js';
 import { decodeCodexTokenCount } from './shared-decoders.js';
 import { codexSubagentTitle, promptTitleFromTexts } from './session-title.js';
+import { isSentByUser, takesUserMessages } from './user-message.js';
 import { codexInvocationMode } from '../util/invocation-mode.js';
 import { projectIdentityFromCwd } from '../skills/context-observations.js';
 import { CODEX_CONTEXT_EVIDENCE_VERSION } from '../skills/codex-evidence-version.js';
@@ -525,7 +526,7 @@ export function parseCodexSessionChunk(
     lastReasoningText = null;
 
     if (role === 'user') {
-      userMessageCount++;
+      if (isSentByUser(blocks)) userMessageCount++;
       firstUserMessage ??= promptTitleFromTexts(blocks.flatMap(block => block.text ? [block.text] : []));
     }
 
@@ -564,7 +565,7 @@ export function parseCodexSessionChunk(
       started_at: startedAt,
       ended_at: endedAt,
       message_count: ordinalBase + messages.length,
-      user_message_count: userMessageCount,
+      user_message_count: takesUserMessages(relationshipType) ? userMessageCount : 0,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
       agent_handle: agentHandle,

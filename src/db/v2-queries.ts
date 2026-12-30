@@ -115,6 +115,8 @@ import { normalizeModelId, pricingRegistry, UNPRICEABLE_MODELS, type UsageSpeed 
 import { eventSpeedExpr } from './event-speed.js';
 import { activityEventInstant, observedInstant } from './activity-evidence.js';
 import { codexInterruptionCondition } from './codex-interruption.js';
+import { mayBeUserMessage } from './user-messages.js';
+import { INTERRUPT_MARKER, isSentByUser, isStoredUserMessage, takesUserMessages } from '../parser/user-message.js';
 import { computeOccupancy } from '../pricing/context-windows.js';
 import { classifyModelForUsage, type ModelClassification } from '../pricing/model-classification.js';
 import { getProviderQuotas, getStatsForBroadcast, monitorUsageSql, sumMonitorUsage, updateIdleSessions } from './queries.js';
@@ -871,13 +873,13 @@ export function getSessionActivity(sessionId: string): SessionActivity {
   }
 
   const bucketCount = Math.min(40, Math.max(8, summary.total_messages));
-  const rows = db.prepare(`
+  const bucketed = `
     WITH ordered AS (
       SELECT
+        id,
         ordinal,
         role,
         timestamp,
-        ${codexInterruptionCondition('m')} as codex_interruption,
         ROW_NUMBER() OVER (ORDER BY ordinal) - 1 as seq,
         COUNT(*) OVER () as total_count
       FROM messages m
@@ -886,18 +888,21 @@ export function getSessionActivity(sessionId: string): SessionActivity {
     bucketed AS (
       SELECT
         MIN(CAST((seq * ?) / total_count AS INTEGER), ? - 1) as bucket_index,
+        id,
         ordinal,
         role,
-        timestamp,
-        codex_interruption
+        timestamp
       FROM ordered
     )
+  `;
+  const rows = db.prepare(`
+    ${bucketed}
     SELECT
       bucket_index,
       MIN(ordinal) as start_ordinal,
       MAX(ordinal) as end_ordinal,
       COUNT(*) as message_count,
-      COALESCE(SUM(CASE WHEN role = 'user' AND NOT codex_interruption THEN 1 ELSE 0 END), 0) as user_message_count,
+      0 as user_message_count,
       COALESCE(SUM(CASE WHEN role != 'user' THEN 1 ELSE 0 END), 0) as assistant_message_count,
       MIN(timestamp) as first_timestamp,
       MAX(timestamp) as last_timestamp
@@ -907,6 +912,17 @@ export function getSessionActivity(sessionId: string): SessionActivity {
   `).all(sessionId, bucketCount, bucketCount) as SessionActivityBucket[];
 
   const rowByIndex = new Map(rows.map(row => [row.bucket_index, row]));
+  const relationship = db.prepare('SELECT relationship_type FROM browsing_sessions WHERE id = ?').pluck().get(sessionId) as string | null | undefined;
+  if (takesUserMessages(relationship)) {
+    const candidates = db.prepare(`
+      ${bucketed}
+      SELECT b.bucket_index, m.content FROM bucketed b JOIN messages m ON m.id = b.id WHERE ${mayBeUserMessage('m')}
+    `).all(sessionId, bucketCount, bucketCount) as Array<{ bucket_index: number; content: string }>;
+    for (const candidate of candidates) {
+      const bucket = rowByIndex.get(candidate.bucket_index);
+      if (bucket && isStoredUserMessage(candidate.content)) bucket.user_message_count += 1;
+    }
+  }
   const data: SessionActivityBucket[] = [];
   for (let bucketIndex = 0; bucketIndex < bucketCount; bucketIndex++) {
     data.push(rowByIndex.get(bucketIndex) ?? {
@@ -2165,40 +2181,22 @@ export function getAnalyticsSkillsDaily(params: AnalyticsParams = {}): SkillUsag
     }));
 }
 
-const INTERRUPT_MARKER = '[Request interrupted by user';
-
 type UserMessageKind = 'interrupt' | 'prompt';
 
 /**
- * Classify a stored user-message content payload for misfire detection. Only
- * `text` blocks count: an interrupt is a text block starting with the interrupt
- * marker; any other non-empty text block is a genuine prompt. Tool-result-only
- * messages (the mechanical returns that also arrive in user-role messages) are
- * not turn boundaries and resolve to null. This deliberately ignores the marker
- * when it appears inside a quoted tool_result rather than as the user's own text.
+ * Classify a stored user-message content payload for misfire detection: an
+ * interrupt is a text block starting with the interrupt marker, a prompt is a
+ * message the user sent. Anything else under the user role is no turn
+ * boundary, such as a tool result or the skill's own instructions, which
+ * follow every Skill call. A marker quoted inside a tool result is ignored.
  */
 function classifyUserMessage(contentJson: string | null): UserMessageKind | null {
-  const parsed = parseJsonString(contentJson);
-
-  const texts: string[] = [];
-  if (typeof parsed === 'string') {
-    texts.push(parsed);
-  } else if (Array.isArray(parsed)) {
-    for (const block of parsed) {
-      if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
-        const text = (block as { text?: unknown }).text;
-        if (typeof text === 'string') texts.push(text);
-      }
-    }
-  }
-
-  let hasPrompt = false;
-  for (const text of texts) {
-    const trimmed = text.trimStart();
-    if (trimmed.startsWith(INTERRUPT_MARKER)) return 'interrupt';
-    if (trimmed.length > 0) hasPrompt = true;
-  }
-  return hasPrompt ? 'prompt' : null;
+  const blocks = parseJsonString(contentJson);
+  if (!Array.isArray(blocks)) return null;
+  const interrupted = (blocks as Array<{ type?: unknown; text?: unknown } | null>).some(block =>
+    block?.type === 'text' && typeof block.text === 'string' && block.text.trimStart().startsWith(INTERRUPT_MARKER));
+  if (interrupted) return 'interrupt';
+  return isSentByUser(blocks) ? 'prompt' : null;
 }
 
 interface UserTurnBoundary {
@@ -2472,19 +2470,9 @@ export function getAnalyticsHourOfWeek(params: AnalyticsParams = {}): HourOfWeek
     WHERE ${windowConditions.join(' AND ')}
     GROUP BY m.session_id, slot
   `).all(...windowValues) as Array<{ session_id: string; slot: string; message_count: number }>;
-  const promptSlots = db.prepare(`
-    SELECT m.session_id, ${slot} AS slot
-    FROM messages m INDEXED BY idx_messages_daily_activity
-    WHERE ${windowConditions.join(' AND ')} AND m.role = 'user'
-      AND ${codexInterruptionCondition('m')} = 0
-      AND json_valid(m.content) AND EXISTS (
-        SELECT 1 FROM json_each(m.content) block
-        WHERE COALESCE(json_extract(block.value, '$.type'), '') != 'tool_result'
-      )
-  `).all(...windowValues) as Array<{ session_id: string; slot: string }>;
-  const inScope = new Set((db.prepare(`
-    SELECT id FROM browsing_sessions ${scope.where}
-  `).all(...scope.values) as Array<{ id: string }>).map(row => row.id));
+  const inScope = new Map((db.prepare(`
+    SELECT id, relationship_type FROM browsing_sessions ${scope.where}
+  `).all(...scope.values) as Array<{ id: string; relationship_type: string | null }>).map(row => [row.id, row.relationship_type]));
   // WHY: Summary-only sessions have no timestamped messages from which to derive their active hour.
   const untimed = db.prepare(`
     SELECT id, started_at, message_count, user_message_count
@@ -2516,8 +2504,14 @@ export function getAnalyticsHourOfWeek(params: AnalyticsParams = {}): HourOfWeek
   for (const row of slots) {
     if (inScope.has(row.session_id)) add(row.session_id, row.slot, row.message_count, 0);
   }
-  for (const row of promptSlots) {
-    if (inScope.has(row.session_id)) add(row.session_id, row.slot, 0, 1);
+  const promptSlots = db.prepare(`
+    SELECT m.session_id, ${slot} AS slot, m.content
+    FROM messages m INDEXED BY idx_messages_daily_activity
+    WHERE ${windowConditions.join(' AND ')} AND ${mayBeUserMessage('m')}
+  `);
+  for (const row of promptSlots.iterate(...windowValues) as IterableIterator<{ session_id: string; slot: string; content: string }>) {
+    if (!inScope.has(row.session_id) || !takesUserMessages(inScope.get(row.session_id))) continue;
+    if (isStoredUserMessage(row.content)) add(row.session_id, row.slot, 0, 1);
   }
   for (const session of untimed) {
     if (session.started_at) add(session.id, session.started_at, session.message_count ?? 0, session.user_message_count ?? 0);

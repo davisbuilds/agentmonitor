@@ -10,6 +10,7 @@ import {
 } from '../skills/context-observations.js';
 import { extractExplicitSkillName } from '../skills/invocation-detection.js';
 import { promptTitleFromTexts } from './session-title.js';
+import { isSentByUser, takesUserMessages } from './user-message.js';
 import {
   decodeClaudeChildAgent,
   observeClaudeModeLine,
@@ -64,6 +65,8 @@ export interface ContentBlock {
   message_type?: string;
   /** The harness encrypted this content, so no text of it is kept. */
   encrypted?: boolean;
+  /** The transcript records that nobody sent this user-role content: the harness or another agent added it. */
+  injected?: boolean;
 }
 
 /**
@@ -84,6 +87,8 @@ interface ClaudeCodeLine {
   customTitle?: string;
   isSidechain?: boolean;
   isMeta?: boolean;
+  isCompactSummary?: boolean;
+  origin?: { kind?: unknown } | null;
   cwd?: string;
   timestamp?: string;
   toolUseResult?: unknown;
@@ -183,6 +188,12 @@ export interface ParsedSubagentLink {
 function cleanPreviewText(text: string): string {
   // eslint-disable-next-line no-control-regex
   return text.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function isRecordedAsInjected(line: ClaudeCodeLine): boolean {
+  const sender = line.origin?.kind;
+  return line.isMeta === true || line.isCompactSummary === true || line.isSidechain === true
+    || (typeof sender === 'string' && sender !== 'human');
 }
 
 function previewTextFromBlocks(blocks: ContentBlock[], isMeta: boolean): string | null {
@@ -647,6 +658,12 @@ export function parseSessionChunk(
       }
     }
 
+    if (msg.role === 'user' && isRecordedAsInjected(line)) {
+      for (const block of normalizedBlocks) {
+        if (block.type !== 'tool_result') block.injected = true;
+      }
+    }
+
     const contentJson = stripInlineImages(JSON.stringify(normalizedBlocks));
     const timestamp = line.timestamp ?? null;
 
@@ -658,7 +675,7 @@ export function parseSessionChunk(
     // WHY: Claude returns tool results in user-role messages; those must not become the user's first
     // prompt.
     if (msg.role === 'user') {
-      if (normalizedBlocks.some(block => block.type !== 'tool_result')) userMessageCount++;
+      if (isSentByUser(normalizedBlocks)) userMessageCount++;
       if (firstUserMessage === null) {
         firstUserMessage = previewTextFromBlocks(normalizedBlocks, line.isMeta === true);
       }
@@ -716,7 +733,7 @@ export function parseSessionChunk(
       started_at: startedAt,
       ended_at: endedAt,
       message_count: ordinalBase + messages.length,
-      user_message_count: userMessageCount,
+      user_message_count: takesUserMessages(relationshipType) ? userMessageCount : 0,
       parent_session_id: parentSessionId,
       relationship_type: relationshipType,
       agent_handle: childAgent?.handle ?? null,

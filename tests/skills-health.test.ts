@@ -280,6 +280,23 @@ test('counts an interrupted invocation as a misfire and attributes the installed
   assert.equal(row.neverFired, false);
 });
 
+test('an interrupt after the skill instructions Claude adds is still a misfire', () => {
+  const bodies = [
+    userText('Base directory for this skill: /skills/write-plan\n\nPlan the work.'),
+    JSON.stringify([{ type: 'text', text: 'Plan the work.', injected: true }]),
+  ];
+  bodies.forEach((body, index) => {
+    const session = `s-body-${index}`;
+    const skill = `body-skill-${index}`;
+    seedInvocation(session, skill, body);
+    insertMessage(session, 3, 'user', userText('[Request interrupted by user]'), '2026-07-01T10:00:05Z');
+    assert.equal(getAnalyticsSkillsHealth().find(row => row.name === skill)?.misfires, 1);
+    db.prepare('DELETE FROM tool_calls WHERE session_id = ?').run(session);
+    db.prepare('DELETE FROM messages WHERE session_id = ?').run(session);
+    db.prepare('DELETE FROM browsing_sessions WHERE id = ?').run(session);
+  });
+});
+
 test('does not count a clean invocation as a misfire', () => {
   const row = rowsByName().get('test-strategy');
   assert.ok(row);

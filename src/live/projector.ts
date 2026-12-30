@@ -6,6 +6,7 @@ import { sqlStringList } from '../util/sql-literals.js';
 import type { CanonicalLiveItem } from './normalize.js';
 import { messageFinder, planItemReference } from '../db/item-references.js';
 import { REFERENCE_ROWS_SCHEMA_VERSION } from '../db/schema-version.js';
+import { isSentByUser, takesUserMessages } from '../parser/user-message.js';
 
 export type ProjectionFidelity = 'summary' | 'full';
 export type ProjectionCapabilityLevel = 'none' | 'summary' | 'full';
@@ -201,17 +202,24 @@ export function removeProjectedSourceEvent(db: Database.Database, sessionId: str
  * removed or projected again.
  */
 export function recountProjectedSummaryMessages(db: Database.Database, sessionId: string): void {
-  db.prepare(`
-    UPDATE browsing_sessions
-    SET message_count = (
-          SELECT COUNT(*) FROM session_items
-          WHERE session_id = @id AND kind IN ('user_message', 'assistant_message')
-        ),
-        user_message_count = (
-          SELECT COUNT(*) FROM session_items WHERE session_id = @id AND kind = 'user_message'
-        )
-    WHERE id = @id AND integration_mode IN ('codex-import', 'codex-otel', 'codex-summary')
-  `).run({ id: sessionId });
+  const session = db.prepare(`
+    SELECT relationship_type FROM browsing_sessions
+    WHERE id = ? AND integration_mode IN ('codex-import', 'codex-otel', 'codex-summary')
+  `).get(sessionId) as { relationship_type: string | null } | undefined;
+  if (!session) return;
+  const items = db.prepare(`
+    SELECT kind, payload_json FROM session_items
+    WHERE session_id = ? AND kind IN ('user_message', 'assistant_message')
+  `).all(sessionId) as Array<{ kind: string; payload_json: string }>;
+  const sent = takesUserMessages(session.relationship_type)
+    ? items.filter(item => item.kind === 'user_message' && isSentItem(item.payload_json)).length : 0;
+  db.prepare('UPDATE browsing_sessions SET message_count = ?, user_message_count = ? WHERE id = ?')
+    .run(items.length, sent, sessionId);
+}
+
+function isSentItem(payloadJson: string): boolean {
+  const { text } = JSON.parse(payloadJson) as { text?: unknown };
+  return typeof text !== 'string' || isSentByUser([{ type: 'text', text }]);
 }
 
 /**
@@ -490,6 +498,7 @@ export function upsertProjectedSessionIncrement(
       END,
       user_message_count = CASE
         WHEN ${isTranscriptBacked} THEN browsing_sessions.user_message_count
+        WHEN COALESCE(browsing_sessions.relationship_type, excluded.relationship_type) IN ('subagent', 'internal') THEN 0
         ELSE browsing_sessions.user_message_count + excluded.user_message_count
       END,
       live_status = CASE
@@ -534,7 +543,7 @@ export function upsertProjectedSessionIncrement(
     session.started_at,
     session.ended_at,
     session.message_count_delta,
-    session.user_message_count_delta,
+    takesUserMessages(session.relationship_type) ? session.user_message_count_delta : 0,
     session.live_status,
     session.last_item_at,
     encoded.integration_mode,

@@ -60,7 +60,7 @@
     <div class="flex flex-col gap-1 bg-surface p-4" data-testid="headline-prompts">
       <div class="flex items-center gap-1.5 text-meta text-text-muted">
         Prompts
-        <InfoTip label="Prompts"><p>Messages you sent. Tool results the agent reads back are not prompts.</p></InfoTip>
+        <InfoTip label="Prompts"><p>Messages you sent, typed commands included. Tool results, notifications and other text an agent or its tool adds are not prompts.</p></InfoTip>
       </div>
       <div class="flex items-baseline gap-2">
         <span class="tabular font-mono text-h2 text-text">{formatNumber(headlines.prompts.value)}</span>
