@@ -12,11 +12,12 @@ export interface RecordTypeCatalog {
   reviewedKinds?: Readonly<Record<string, string>>;
 }
 
-/** Claude Code transcripts, by the line's top-level `type`. */
+/** Claude Code transcripts, by the line's top-level `type`. A queued command is `attachment/queued_command`. */
 export const CLAUDE_RECORD_TYPES: RecordTypeCatalog = {
   read: {
     user: 'session browser, import',
     assistant: 'session browser, import (usage and cost)',
+    'attachment/queued_command': 'session browser, when a person typed it mid-turn; the rest are notices and other agents\' messages',
     system: 'session browser (compaction boundaries)',
     'ai-title': 'session title',
     'custom-title': 'session title (a rename, over ai-title)',
@@ -26,7 +27,7 @@ export const CLAUDE_RECORD_TYPES: RecordTypeCatalog = {
     tool_result: 'import (legacy event-style lines)',
   },
   knownUnused: {
-    attachment: 'harness context attachments; no transcript or usage content amon shows',
+    attachment: 'every other attachment: context the harness adds; no transcript or usage content amon shows',
     'agent-name': 'mirrors the custom-title or ai-title beside it',
     'last-prompt': 'harness UI state',
     'permission-mode': 'harness UI state',
@@ -54,7 +55,7 @@ export const CLAUDE_RECORD_TYPES: RecordTypeCatalog = {
     'data-flow-incomplete': 'harness data-flow bookkeeping',
   },
   reviewed: '2026-12-24',
-  reviewedKinds: { 'agent-name': '2026-12-28', 'api-request-route': '2026-12-28', 'derived-from': '2026-12-30' },
+  reviewedKinds: { attachment: '2026-12-30', 'agent-name': '2026-12-28', 'api-request-route': '2026-12-28', 'derived-from': '2026-12-30' },
 };
 
 /**
@@ -104,8 +105,9 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
 
 export function claudeRecordKind(line: unknown): string | null {
   if (typeof line !== 'object' || line === null) return null;
-  const type = (line as { type?: unknown }).type;
-  return typeof type === 'string' ? type : null;
+  const { type, attachment } = line as { type?: unknown; attachment?: { type?: unknown } | null };
+  if (typeof type !== 'string') return null;
+  return type === 'attachment' && attachment?.type === 'queued_command' ? 'attachment/queued_command' : type;
 }
 
 export function codexRecordKind(line: unknown): string | null {
