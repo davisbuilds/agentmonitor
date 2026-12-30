@@ -2482,14 +2482,29 @@ a release token, it checks that `heads/main` still matches the validated CI
 commit (a point-in-time preflight, not an atomic lock against subsequent pushes).
 The workflow uses repository Actions variable `RELEASE_APP_CLIENT_ID` and secret
 `RELEASE_APP_PRIVATE_KEY` scoped to Contents, Issues, and Pull requests write
-with no repository checkout in the privileged job.
+with no repository checkout in the jobs that hold the token.
 
 Release Please proposes a release PR updating `package.json`,
 `frontend/package.json`, `.release-please-manifest.json`, and `CHANGELOG.md`.
-Review the generated release notes and PR body alongside normal CI, then merge
+Review the release notes and PR body alongside normal CI, then merge
 through the standard merge-commit or rebase policy (no auto-merge is configured).
 After the merged release PR passes `main` CI, Release Please creates the `vX.Y.Z`
 tag and GitHub Release. npm publication remains a separate maintainer action.
+
+Release notes come from the `## Release note` section of each merged pull request,
+not from commit subjects. After Release Please updates its PR, a job with read-only
+permissions builds the notes with `scripts/release_notes.py`. A second job, which runs
+no repository code, saves them to `CHANGELOG.md` and the release PR body. A change with
+no usable note is published as its commit subject and listed above the published notes
+for review.
+
+Every `main` push rebuilds the notes, so do not edit them in the release PR. Edit the
+source pull request's section and rerun the latest Release Please run. The `Release
+note` check on each PR requires a section that fits its commits and title, because the
+merge commit carries the title to Release Please. Try it locally with
+`python3 scripts/release_notes.py check --title TITLE --body-file FILE origin/main`.
+The script and its test, `python3 scripts/test_release_notes.py`, are shared unchanged
+with other repositories, so change every copy together.
 
 `.release-please-manifest.json` starts at `0.5.0` with `bootstrap-sha` pinned to
 `360d9842c384021829eac29cdc8521f1794cb03c` (the pre-rollout `main` commit)

@@ -1,0 +1,30 @@
+name: Release note
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-note:
+    name: Release note
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Test the release note script
+        run: python3 scripts/test_release_notes.py
+
+      - name: Check the note against the commits
+        run: python3 scripts/release_notes.py check --event "$GITHUB_EVENT_PATH" HEAD^1 HEAD^2

@@ -43,6 +43,8 @@ WIP/fixup commits before submission. Mark incompatible changes with `!` or a
 `BREAKING CHANGE:` footer and describe any migration or operator action. Release
 Please maintains version and changelog PRs; see
 [Operations](docs/system/OPERATIONS.md#releases).
+For changes users will notice, fill in the PR's Release note section; it becomes the
+changelog entry.
 
 Update the owning reference when its claims change and reconcile affected backlog
 entries. Roadmap tracks direction; Git and PRs hold routine delivery history.

@@ -132,7 +132,9 @@ remote settings. These references hold intent, boundaries, and procedures:
 - **Commit and push.** Commit coherent chunks, staging by explicit path, using
   Conventional Commit subjects (`feat:`, `fix:`, `perf:`, `docs:`, `test:`,
   `chore:`, `build:`, `ci:`, `style:`, `refactor:`, `revert:`; see
-  `docs/project/GIT_HISTORY_POLICY.md#release-classification`). Push your task
+  `docs/project/GIT_HISTORY_POLICY.md#release-classification`). For `feat`, `fix`,
+  `perf`, `revert` or breaking commits, write the PR's `## Release note` section for
+  users; it is published as the changelog entry. Push your task
   branch and open a PR once the work is complete and the local gate passes;
   don't push directly to `main`.
 - **Merge** only under the standing merge authority in the maintainer's workspace
