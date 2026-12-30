@@ -181,6 +181,24 @@ so later readers know what still needs checking.
   `buildAnalyticsSkillsHealth` assesses only `explicit_skill_tool`
   occurrences, so Codex reads stay misfire-ineligible.
 
+### Messages counted as the user's that nobody typed
+
+- **What**: a session's user-message count, and the Analytics totals built on
+  it, count every user-role line that is not a tool result. Claude Code also
+  uses that role for task notifications, compaction summaries, injected
+  instructions, local commands and interruption markers.
+- **Why or evidence**: on one host on 2026-12-30, about half of the lines
+  counted (51%) were one of those: 25% task notifications, 11% injected
+  instructions, 10% local commands, 4% compaction summaries, 1% interruption
+  markers. Half of the sessions held at least one other than a local command.
+- **Next**: count a line as the user's by what Claude Code records about it
+  (`origin`, `promptSource`, `isMeta`, `isCompactSummary`), with the text as a
+  fallback for older transcripts. Stored sessions need a re-sync to change, and
+  message ordinals must not move. Check the Codex and Antigravity counts for the
+  same gap.
+- **Decision needed**: whether a local command counts as a user message. The
+  visible totals would drop by about half on that host.
+
 ### Claude subagent links the transcripts cannot supply
 
 - **What:** after schema v38, every Claude subagent whose spawn the store records
@@ -298,7 +316,12 @@ credential fields.
     assumption when the account is unknown.
   - Claude `derived-from`: the sessions a transcript was derived from, and
     how. Lineage for resumed and remote-synced transcripts is inferred from
-    copied lines today.
+    copied lines today. It now also names the session that started this one
+    (`subprocess`, first seen in 2.1.330, and `launch`, in 2.1.348). On
+    2026-12-30 those were 34% of such links on one host and 65% on another.
+    amon links none of these sessions to the one that started them. Some
+    `launch` links have the type `unknown` and name an id no transcript on
+    the host has.
   - Claude `fork-context-ref`: the parent session of a forked subagent, one
     of the links [the transcripts cannot supply](#claude-subagent-links-the-transcripts-cannot-supply).
   - Claude `call-started`: when a tool call began, written before its result
@@ -315,6 +338,19 @@ credential fields.
   are missing product content, not a better source for something inferred.
 - **Revisit when**: quota attribution has to tell accounts apart, or a
   lineage or subagent-link gap is traced to inference.
+
+#### Codex skill use reported by its own log record
+- **What**: Codex logs `codex.skill_invocation` for each skill use, with the
+  turn, the skill's name and scope, and whether a person asked for it or Codex
+  inferred it from a command. Nothing reads it. Skill counts come from reads of
+  `SKILL.md`, so a skill placed directly in the prompt with no read is missed.
+- **Why or evidence**: read from the Codex source at `rust-v0.180.0`
+  (`core/src/skills.rs`); the name reached a store on 2026-12-28. Inferred uses
+  are reported once per turn. How often a requested skill has no matching read
+  is unmeasured, because the drift tally keeps names only.
+- **Next**: replay one requested skill and one repeated read on a disposable
+  store, and match on turn and skill name. Counting the record as another read
+  would count the same use twice.
 
 #### Extend native Codex tool-outcome coverage
 - **What** — Native Codex result receipts carry call linkage, a timestamp,
@@ -500,27 +536,39 @@ credential fields.
   host. Until it is decided the header notice is the only prompt.
 
 #### Codex changes seen in its source and not yet in any rollout
-- **What**: two changes found by reading Codex's source from 0.172.0 to
-  0.180.0, ahead of the data.
-  1. **A reviewer's usage in the parent's rollout (0.175.0).** Codex persists
-     `event_msg/raw_response_completed` when it carries a `guardian` value:
-     the tokens an approval review used, kept apart from the thread's own
-     totals. Nothing reads it. For a review that keeps no rollout it is the
-     only record of that usage outside OpenTelemetry. The kind is left out of
-     the catalog on purpose, so the notice reports it when it first arrives.
-  2. **A grouped skill catalog (0.178.0).** A second layout, with the heading
-     `### Available plugins and skills` and bracketed paths, which
-     `src/skills/codex-catalog.ts` does not accept. It is off by default and
-     a model's catalog entry can turn it on. Until it is read, those
-     catalogs report as an unsupported format, not as wrong data.
-- **Why or evidence**: read from the source at the release tags. On
-  2026-12-28 neither of two hosts' rollouts held a record of either.
-- **Next**: for 1, import the usage under the reviewer's model. A reviewer
-  that keeps its own rollout writes the same request there under the same
-  `response_id`, and an import's event id includes the session, so match on
-  the response id or both are counted.
-- **Revisit when**: the header notice names the kind in 1, or a skill catalog
-  reports an unsupported format.
+- **What**: a grouped skill catalog (0.178.0), found by reading Codex's source
+  from 0.172.0 to 0.180.0. It is a second layout, with the heading
+  `### Available plugins and skills` and bracketed paths, which
+  `src/skills/codex-catalog.ts` does not accept. It is off by default and a
+  model's catalog entry can turn it on. Until it is read, those catalogs report
+  as an unsupported format, not as wrong data.
+- **Why or evidence**: read from the source at the release tags. On 2026-12-28
+  neither of two hosts' rollouts held one.
+- **Revisit when**: a skill catalog reports an unsupported format.
+
+#### Antigravity data seen in 1.6 and not read
+- **What**: three things found by reading the 1.5.31 to 1.6.6 release notes
+  and the descriptors in the 1.6.6 binary.
+  1. **How a conversation was launched.** `CortexTrajectoryMetadata` field 25,
+     `interaction_mode`, is 1 for interactive and 2 for non-interactive. amon
+     sets an invocation mode for Claude Code and Codex sessions and none for
+     Antigravity.
+  2. **A `config` step.** The 1.6.0 notes say some conversations record a
+     configuration step before the first prompt. The importer files a step of
+     unknown kind as a response, so one would add a response nobody wrote. The
+     kind is left out of the catalog so the drift notice reports the first.
+  3. **The quota that governs the selected model.** Since 1.6.5 the status
+     line names it in `model.quota_bucket`. The bridge receives and ignores it.
+- **Why or evidence**: on 2026-12-30 every conversation one host kept from
+  December carried 1. On another host every one carried 2, and those whose
+  log was still there had started in print mode. No conversation on either
+  host holds a `config` step.
+- **Next**: for 1, read the field in the importer and set the session's mode;
+  stored sessions need a re-import. Check what a subagent of a non-interactive
+  run carries first. For 2, map field 160 to no event once a real one shows
+  its shape.
+- **Revisit when**: the header notice names `sqlite/field:160`, or a view
+  splits interactive from headless work.
 
 #### What the dropped-input counts left open
 - **What**: four things the drift spec's D4 slice counts or found and does
@@ -529,7 +577,10 @@ credential fields.
      exports Claude Code telemetry, so `src/otel/known-unused.ts` has no
      Claude entries and the Claude name tables were checked against fixtures
      only. The first host that turns the export on may raise findings for
-     names that are expected.
+     names that are expected. An `api_request` whose reply stopped early
+     (`request_status` of `cancelled` or `failed`, 2.1.349) is stored as a
+     success; its cost and tokens are right, though the output count can be an
+     estimate.
   2. **A token count of unknown type is still stored as input tokens.** It is
      now counted and raised as a finding, and the stored value is unchanged.
      Whether to drop it, store it untyped, or keep adding it to input is a
@@ -1071,9 +1122,15 @@ Follow-ups deferred from skill trigger health's first phase.
   that's structurally near-zero can't. `misfireEligible` now exposes the
   denominator so a min-sample guard is possible, but the signal itself needs
   validation.
+- **Who interrupted**: the signal reads the transcript text
+  `[Request interrupted by user`, which Claude Code also writes when another
+  session stopped the turn. On one host on 2026-12-30 about one marker in ten
+  was that case. Claude Code's `Interrupt` hook (2.1.335) says whether a person,
+  another session or the system did it; no hook here handles it.
 - **Next**: widen to interrupt anywhere in the invoking assistant span, or add
   lexical negation in the next prompt (both already scoped out of phase 1);
-  measure against real sessions before building ranking on top.
+  measure against real sessions before building ranking on top. Leave out
+  interruptions a person did not make, from the hook or the marker's own text.
 
 #### Windowed Codex skill-event scan still reads its candidate rows
 - **What**: the skill health/daily Codex leg (`codexSkillEventStatement`) now

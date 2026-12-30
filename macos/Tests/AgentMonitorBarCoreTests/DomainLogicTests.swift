@@ -296,19 +296,50 @@ struct DomainLogicTests {
         #expect(cycleRoot.status == .active)
     }
 
-    @Test("MenuBarAttention escalates offline and danger quota over notices and active sessions")
+    @Test("MenuBarAttention requires two constrained providers for quota badges and escalates offline over notices")
     func evaluatesMenuBarAttention() {
-        let healthyQuota = ProviderQuotaSnapshot(
+        let healthyClaude = ProviderQuotaSnapshot(
             provider: .claude,
             agentType: "claude_code",
             status: .available,
             primary: QuotaWindow(usedPercent: 30, remainingPercent: 70, windowMinutes: 300)
         )
-        let tightQuota = ProviderQuotaSnapshot(
+        let healthyAntigravity = ProviderQuotaSnapshot(
+            provider: .antigravity,
+            agentType: "antigravity",
+            status: .available,
+            primary: QuotaWindow(usedPercent: 25, remainingPercent: 75, windowMinutes: 300)
+        )
+        let warnClaude = ProviderQuotaSnapshot(
+            provider: .claude,
+            agentType: "claude_code",
+            status: .available,
+            primary: QuotaWindow(usedPercent: 70, remainingPercent: 30, windowMinutes: 300)
+        )
+        let warnCodex = ProviderQuotaSnapshot(
+            provider: .codex,
+            agentType: "codex",
+            status: .available,
+            primary: QuotaWindow(usedPercent: 65, remainingPercent: 35, windowMinutes: 300)
+        )
+        let dangerCodex = ProviderQuotaSnapshot(
             provider: .codex,
             agentType: "codex",
             status: .available,
             primary: QuotaWindow(usedPercent: 90, remainingPercent: 10, windowMinutes: 300)
+        )
+        let dangerAntigravity = ProviderQuotaSnapshot(
+            provider: .antigravity,
+            agentType: "antigravity",
+            status: .available,
+            primary: QuotaWindow(usedPercent: 95, remainingPercent: 5, windowMinutes: 300)
+        )
+        let staleErroredCodex = ProviderQuotaSnapshot(
+            provider: .codex,
+            agentType: "codex",
+            status: .error,
+            primary: QuotaWindow(usedPercent: 70, remainingPercent: 30, windowMinutes: 300),
+            stale: true
         )
         let notices = MenuBarAttention.notices(
             build: ServerBuildStatus(tracked: true, stale: true),
@@ -317,12 +348,18 @@ struct DomainLogicTests {
         )
 
         #expect(notices.map(\.kind) == [.staleBuild, .unpricedModels, .harnessDrift])
-        #expect(MenuBarAttention.evaluate(connectionState: .disconnected, quotas: [healthyQuota], notices: [], activeSessionCount: 0) == .danger)
-        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [tightQuota], notices: [], activeSessionCount: 0) == .danger)
-        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: notices, activeSessionCount: 0) == .warn)
-        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: [], activeSessionCount: 2, showActiveIndicator: true) == .active)
-        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: [], activeSessionCount: 2, showActiveIndicator: false) == .none)
-        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyQuota], notices: [], activeSessionCount: 0) == .none)
+        #expect(MenuBarAttention.evaluate(connectionState: .disconnected, quotas: [healthyClaude], notices: [], activeSessionCount: 0) == .danger)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude, dangerCodex, healthyAntigravity], notices: [], activeSessionCount: 0) == .none)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude, dangerCodex, healthyAntigravity], notices: [], activeSessionCount: 1) == .active)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude, warnCodex, healthyAntigravity], notices: [], activeSessionCount: 0) == .none)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude, staleErroredCodex, healthyAntigravity], notices: [], activeSessionCount: 0) == .none)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [warnClaude, warnCodex, healthyAntigravity], notices: [], activeSessionCount: 0) == .warn)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [warnClaude, dangerCodex, healthyAntigravity], notices: [], activeSessionCount: 0) == .warn)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude, dangerCodex, dangerAntigravity], notices: [], activeSessionCount: 0) == .danger)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude], notices: notices, activeSessionCount: 0) == .warn)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude], notices: [], activeSessionCount: 2, showActiveIndicator: true) == .active)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude], notices: [], activeSessionCount: 2, showActiveIndicator: false) == .none)
+        #expect(MenuBarAttention.evaluate(connectionState: .connected, quotas: [healthyClaude], notices: [], activeSessionCount: 0) == .none)
     }
 
     @Test("Formatters and DeepLinks match Instrument Console formatting and /app/ routes")

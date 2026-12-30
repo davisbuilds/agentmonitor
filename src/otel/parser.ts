@@ -1238,7 +1238,9 @@ export function parseOtelMetrics(payload: OtelMetricsPayload): ParsedMetrics {
               ? { ...counted, outcome: 'no_session', count: 1 }
               : untyped ? { ...counted, name: variantName(metricName, tokenType), outcome: 'untyped', count: 1 }
                 : { ...counted, outcome: 'mapped', count: 1 };
-            const cacheKey = `${sessionId}|${agentType}|${metricName}|${model ?? ''}|${tokenType ?? ''}|${seriesStart}`;
+            // WHY: A producer can split one model's usage by labels not stored here, such as a plugin.
+            // Each split is its own counter.
+            const cacheKey = `${sessionId}|${agentType}|${metricName}|${model ?? ''}|${attrsSignature(attributesToObject(dp.attributes))}|${seriesStart}`;
             const delta = isCumulative ? computeDelta(cacheKey, rawValue) : rawValue;
             const pointTime = nanoToIso(dp.timeUnixNano);
             // WHY: The first point after a collector restart cannot establish when its unseen

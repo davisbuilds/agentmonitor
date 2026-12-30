@@ -27,4 +27,4 @@ export const ACCEPTED_DROPS: readonly AcceptedDrop[] = [];
  * the range to read next. Raise it after reading them. A harness left out has
  * had none read.
  */
-export const RELEASE_NOTES_READ: Partial<Record<HarnessId, string>> = { claude: '2.1.358', codex: '0.180.0' };
+export const RELEASE_NOTES_READ: Partial<Record<HarnessId, string>> = { claude: '2.1.358', codex: '0.180.0', antigravity: '1.6.6' };

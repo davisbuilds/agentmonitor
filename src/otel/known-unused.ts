@@ -8,7 +8,7 @@ import type { IngestCatalogs } from '../drift/ingest-outcomes.js';
  */
 export const KNOWN_UNUSED_INGEST: IngestCatalogs = {
   codex: {
-    reviewed: '2026-12-25',
+    reviewed: '2026-12-30',
     entries: [
       {
         channel: 'otel_log', outcome: 'unmapped',
@@ -19,11 +19,27 @@ export const KNOWN_UNUSED_INGEST: IngestCatalogs = {
         channel: 'otel_log', outcome: 'unmapped', names: ['codex.guardian_probe_comparison'],
         note: 'The guardian comparing two of its own verdicts. It names a thread, not a conversation, and carries no usage.',
       },
+      {
+        channel: 'otel_log', outcome: 'unmapped', names: ['codex.agent_communication'],
+        note: 'One line when an agent sends another a message and one when it arrives. The session browser reads the message from the rollout.',
+      },
+      {
+        channel: 'otel_log', outcome: 'unmapped', names: ['codex.skill_invocation'],
+        note: 'A skill the prompt named, or one Codex saw being read, once per turn. Skills counts the reads themselves.',
+      },
+      {
+        channel: 'otel_log', outcome: 'unmapped', names: ['codex.sandbox_outcome'],
+        note: 'What the sandbox made of a tool call and how long each try took. How the call ended comes from its result.',
+      },
+      {
+        channel: 'otel_log', outcome: 'unmapped', names: ['codex.plugins.archive_verification'],
+        note: 'The signature check on a downloaded plugin. It names no conversation and carries no usage.',
+      },
       // WHY: Codex's events come under another scope, so one that lost its name is still raised.
       {
         channel: 'otel_log', outcome: 'unmapped',
-        names: ['(unnamed):codex_otel::auth_storage', '(unnamed):codex_otel::metrics::client'],
-        note: 'Log lines from credential storage and from the metrics client, which carry no event name. Every launch writes some.',
+        names: ['(unnamed):codex_otel::auth_storage', '(unnamed):codex_otel::metrics::client', '(unnamed):codex_otel::provider'],
+        note: 'Log lines from credential storage, the metrics client and exporter setup, which carry no event name. Every launch writes some.',
       },
       // WHY: A record nothing else maps is read as an error when its severity is error, and as an
       // item when it carries an item type, so the same log lines can be dropped for having no

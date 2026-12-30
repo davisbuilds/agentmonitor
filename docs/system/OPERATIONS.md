@@ -915,7 +915,10 @@ pasting any of it into an issue or pull request.
   server has not restarted since the last build.
 - **New versions.** The report lists, per harness, the versions the store has
   seen in transcripts that are newer than the one recorded under
-  `RELEASE_NOTES_READ` in `src/drift/dispositions.ts`. Read the harness's
+  `RELEASE_NOTES_READ` in `src/drift/dispositions.ts`. Antigravity's
+  transcripts name no version, so its versions are the installed ones its
+  quota readings recorded; a store with no such reading lists none. For
+  Antigravity, `agy changelog` prints the notes. Read the harness's
   release notes for that range, looking for changes to hooks, telemetry,
   token accounting, sessions, subagents and where files are written, then
   raise the entry to the newest version read. The data checks catch a format
@@ -1164,7 +1167,9 @@ it and read low.
 
 - **Source.** It reads the latest `cost-state` line that Claude Code writes into
   each transcript when a process exits or resumes. That line holds the
-  session's running cost and tokens per model, subagents included.
+  session's running cost and tokens per model, subagents included. To tell an
+  unimported model from one with no transcript, it searches the session's
+  transcripts, including those of agents a workflow started.
 - **Window.** A checkpoint has no timestamp. It is cut at the timestamped line
   before it, and starts at its own `startTime`:
   - a resumed process that restores the session's cost state keeps the original

@@ -198,6 +198,12 @@ additions `156: 'directory_rules'` and `157: 'tool_search'`). The **step kind is
 `oneof step` payload field that is present** inside a decoded `step_payload` — this is
 the reliable discriminator, and `decodeStepEnvelope` reads it that way.
 
+Rechecked against `agy` 1.6.6 on 2026-12-30: the field numbers above are
+unchanged. The descriptors also define `160: 'config'` (`CortexStepConfig`,
+`CORTEX_STEP_TYPE_CONFIG` = 141), which `STEP_PAYLOAD_KINDS` leaves out so the
+drift notice reports the first one a store holds. None was found in either of
+two hosts' conversations.
+
 > **Correction (PR #44 review):** an earlier draft claimed the oneof field number
 > *equals* the `steps.step_type` column. It does **not**. `step_type` is the
 > `CortexStepType` enum (its own numbering in `cortex.proto`); the
