@@ -2,12 +2,21 @@
 
 ## [0.8.0](https://github.com/davisbuilds/agentmonitor/compare/v0.7.0...v0.8.0) (2026-12-30)
 
-
 ### Features
 
-* **macos:** simplify header to single line and show drift notice inline in footer on hover ([fee644c](https://github.com/davisbuilds/agentmonitor/commit/fee644cf14fdcf1ed28542c270305226f7ba8902))
-* **macos:** simplify header to single line and show drift notice inline in footer on hover ([40986c6](https://github.com/davisbuilds/agentmonitor/commit/40986c6c0fba06e7d4a3bdaa94819471b64b6a7d))
-* **parser:** store messages typed while Claude Code is working ([6d2537b](https://github.com/davisbuilds/agentmonitor/commit/6d2537b395646498a40c4acd8b4d7ec74b0b4875))
+- The macOS menu bar panel is more compact. Connection status now sits in the footer
+  beside the last update time, and hovering over the drift dot shows its notice there. ([#506](https://github.com/davisbuilds/agentmonitor/pull/506))
+- Messages you type while Claude Code is still working now appear in the session
+  browser, search and user-message counts, so those counts will rise. ([#502](https://github.com/davisbuilds/agentmonitor/pull/502))
+- The first start after upgrading re-reads every Claude transcript. On a 3.8 GB store,
+  the server stopped responding for 40 to 70 seconds and finished in about three
+  minutes. Sessions whose transcript is gone don't gain their missing messages. ([#502](https://github.com/davisbuilds/agentmonitor/pull/502))
+
+### Bug Fixes
+
+- An empty Antigravity conversation no longer makes every server start copy or re-check
+  the whole database, which took 25 to 59 seconds on a 3.8 GB store. The first start
+  after upgrading may still do it once. ([#501](https://github.com/davisbuilds/agentmonitor/pull/501))
 
 ## [0.7.0](https://github.com/davisbuilds/agentmonitor/compare/v0.6.0...v0.7.0) (2026-12-30)
 
