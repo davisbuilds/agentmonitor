@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { stripInlineImages } from '../util/inline-images.js';
 import { config } from '../config.js';
+import { userMessageCountFor } from '../db/user-messages.js';
 import type { IntegrationMode } from '../contracts/integration-modes.js';
 import { resolveContextWindow } from '../pricing/context-windows.js';
 import {
@@ -274,6 +275,7 @@ function linkParsedSessionRelationships(
       UPDATE browsing_sessions
       SET parent_session_id = ?,
           relationship_type = 'subagent',
+          user_message_count = 0,
           title = COALESCE(NULLIF(title, ''), ?)
       WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
     `);
@@ -300,6 +302,7 @@ function linkParsedSessionRelationships(
       UPDATE browsing_sessions
       SET parent_session_id = ?,
           relationship_type = 'subagent',
+          user_message_count = 0,
           title = COALESCE(NULLIF(title, ''), ?)
       WHERE id = ? AND (parent_session_id IS NULL OR parent_session_id = ?)
     `).run(parent.session_id, roleTitle, sessionId, parent.session_id);
@@ -971,7 +974,7 @@ export function insertParsedSession(
         started_at = ${preserveOrReplace('started_at')},
         ended_at = ${preserveOrReplace('ended_at')},
         message_count = excluded.message_count,
-        user_message_count = excluded.user_message_count,
+        user_message_count = ${userMessageCountFor(preserveOrReplace('relationship_type'), 'excluded.user_message_count')},
         parent_session_id = ${preserveOrReplace('parent_session_id')},
         relationship_type = ${preserveOrReplace('relationship_type')},
         file_path = excluded.file_path,

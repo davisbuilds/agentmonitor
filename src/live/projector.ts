@@ -6,6 +6,7 @@ import { sqlStringList } from '../util/sql-literals.js';
 import type { CanonicalLiveItem } from './normalize.js';
 import { messageFinder, planItemReference } from '../db/item-references.js';
 import { REFERENCE_ROWS_SCHEMA_VERSION } from '../db/schema-version.js';
+import { userMessageCountFor } from '../db/user-messages.js';
 import { isSentByUser, takesUserMessages } from '../parser/user-message.js';
 
 export type ProjectionFidelity = 'summary' | 'full';
@@ -263,7 +264,7 @@ export function upsertProjectedSessionSnapshot(
       started_at = COALESCE(excluded.started_at, browsing_sessions.started_at),
       ended_at = COALESCE(excluded.ended_at, browsing_sessions.ended_at),
       message_count = excluded.message_count,
-      user_message_count = excluded.user_message_count,
+      user_message_count = ${userMessageCountFor('COALESCE(excluded.relationship_type, browsing_sessions.relationship_type)', 'excluded.user_message_count')},
       parent_session_id = COALESCE(excluded.parent_session_id, browsing_sessions.parent_session_id),
       relationship_type = COALESCE(excluded.relationship_type, browsing_sessions.relationship_type),
       live_status = CASE
@@ -499,8 +500,10 @@ export function upsertProjectedSessionIncrement(
       END,
       user_message_count = CASE
         WHEN ${isTranscriptBacked} THEN browsing_sessions.user_message_count
-        WHEN COALESCE(browsing_sessions.relationship_type, excluded.relationship_type) IN ('subagent', 'internal') THEN 0
-        ELSE browsing_sessions.user_message_count + excluded.user_message_count
+        ELSE ${userMessageCountFor(
+          'COALESCE(browsing_sessions.relationship_type, excluded.relationship_type)',
+          'browsing_sessions.user_message_count + excluded.user_message_count',
+        )}
       END,
       live_status = CASE
         WHEN ${isOlderThanStored} THEN COALESCE(browsing_sessions.live_status, excluded.live_status)

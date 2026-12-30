@@ -11,6 +11,11 @@ export function mayBeUserMessage(alias: string): string {
   )`;
 }
 
+/** SQL: a session's user message count given its relationship, zero where `takesUserMessages` is false. */
+export function userMessageCountFor(relationship: string, count: string): string {
+  return `CASE WHEN ${relationship} IN ('subagent', 'internal') THEN 0 ELSE ${count} END`;
+}
+
 /** Sessions whose stored user message count differs from the count over their own messages. */
 export function pendingUserMessageRecounts(db: Database): Array<{ id: string; count: number }> {
   const columns = new Set((db.prepare('PRAGMA table_info(browsing_sessions)').all() as Array<{ name: string }>).map(column => column.name));

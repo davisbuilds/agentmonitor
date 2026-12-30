@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import Database from 'better-sqlite3';
+import type { ParsedSession } from '../src/parser/claude-code.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-claude-user-count-'));
 process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'agentmonitor.db');
@@ -11,6 +12,7 @@ const { insertParsedSession, parseSessionMessages } = await import('../src/parse
 const { parseCodexSessionMessages } = await import('../src/parser/codex-sessions.js');
 const { parseAntigravityTranscript } = await import('../src/parser/antigravity-transcript.js');
 const { syncClaudeHookLiveEvent } = await import('../src/live/claude-adapter.js');
+const { syncAntigravityLiveSession } = await import('../src/live/antigravity-adapter.js');
 const { syncCodexSummaryLiveEvent } = await import('../src/live/codex-adapter.js');
 const { recountProjectedSummaryMessages } = await import('../src/live/projector.js');
 const { initSchema, runDataMigrations } = await import('../src/db/schema.js');
@@ -246,6 +248,37 @@ test('a recount agrees when prompt capture is off and the text was not kept', ()
     { redacted: true, reason: 'prompt_capture_disabled', injected: true },
   ]);
 });
+
+for (const order of ['parent first', 'child first']) {
+  test(`a subagent only its parent names counts no user messages after every sync, ${order}`, () => {
+    const key = order.replace(' ', '-');
+    const [parentId, childId] = [`ag-parent-${key}`, `ag-child-${key}`];
+    const session = (id: string, prompt: string): ParsedSession => {
+      const file = path.join(tempDir, `${id}.jsonl`);
+      fs.writeFileSync(file, JSON.stringify({ type: 'USER_INPUT', content: `<USER_REQUEST>${prompt}</USER_REQUEST>`, created_at: '2026-07-07T10:00:00Z' }) + '\n');
+      const { messages, userMessageCount } = parseAntigravityTranscript(file, id);
+      return { messages, toolCalls: [], metadata: {
+        session_id: id, project: null, agent: 'antigravity', first_message: prompt, started_at: null, ended_at: null,
+        message_count: messages.length, user_message_count: userMessageCount, parent_session_id: null, relationship_type: null,
+        integration_mode: 'antigravity-transcript', fidelity: 'full',
+      } };
+    };
+    const parent = session(parentId, 'Check the docs');
+    parent.toolCalls.push({ session_id: parentId, tool_name: 'invoke_subagent', category: 'Agent', tool_use_id: 'call-1',
+      input_json: '{}', subagent_session_id: childId, message_ordinal: 0 });
+    const child = session(childId, 'Search the docs');
+    assert.equal(child.metadata.user_message_count, 1, 'control: the child file alone looks like a conversation');
+    const insert = (parsed: ParsedSession) => insertParsedSession(db, parsed, path.join(tempDir, parsed.metadata.session_id), 1, 'hash');
+    const steps = order === 'parent first' ? [parent, child] : [child, parent];
+    steps.forEach(insert);
+    assert.equal(storedCount(childId), 0, 'after the first sync');
+    insert(child);
+    assert.equal(storedCount(childId), 0, 'after the child is read again');
+    syncAntigravityLiveSession(db, child);
+    assert.equal(storedCount(childId), 0, 'after the live projection');
+    assert.equal(storedCount(parentId), 1);
+  });
+}
 
 test('the data migration recounts sessions stored before the rule', () => {
   db.exec("DELETE FROM messages; DELETE FROM browsing_sessions WHERE id NOT LIKE 'live-%'");
