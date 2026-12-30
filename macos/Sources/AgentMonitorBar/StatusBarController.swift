@@ -14,16 +14,22 @@ private final class MenuBarPanel: NSPanel {
     }
 }
 
+@Observable
+@MainActor
+final class PanelLayoutState {
+    var maxPanelHeight: CGFloat = 680
+}
+
 @MainActor
 final class StatusBarController: NSObject, NSWindowDelegate {
     private let controller: AppController
+    private let layoutState = PanelLayoutState()
     private let statusItem: NSStatusItem
     private let panel: MenuBarPanel
     private var hostingView: NSHostingView<PopoverView>?
     nonisolated(unsafe) private var globalClickMonitor: Any?
     private var anchorX: CGFloat = 0
     private var anchorTopY: CGFloat = 0
-    private var maxAvailableHeight: CGFloat = 680
     private var currentPanelHeight: CGFloat = 430
     private var lastResignCloseAt: TimeInterval = 0
 
@@ -73,6 +79,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
 
         let rootView = PopoverView(
             controller: controller,
+            layoutState: layoutState,
             openURL: { [weak self] url in
                 self?.closePanel()
                 NSWorkspace.shared.open(url)
@@ -143,11 +150,12 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         anchorTopY = min(buttonOnScreen.minY - 6, visible.maxY - 4)
-        maxAvailableHeight = max(200, min(680, floor(anchorTopY - visible.minY - 8)))
+        let availableHeight = max(200, min(680, floor(anchorTopY - visible.minY - 8)))
+        layoutState.maxPanelHeight = availableHeight
         if let measured = hostingView?.fittingSize.height, measured > 0 {
-            currentPanelHeight = max(200, min(ceil(measured), maxAvailableHeight))
+            currentPanelHeight = max(200, min(ceil(measured), availableHeight))
         } else {
-            currentPanelHeight = max(200, min(currentPanelHeight, maxAvailableHeight))
+            currentPanelHeight = max(200, min(currentPanelHeight, availableHeight))
         }
         let width = InstrumentConsoleTheme.popoverWidth
         let height = currentPanelHeight
@@ -177,7 +185,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
     }
 
     private func updatePanelHeight(_ newHeight: CGFloat) {
-        let clamped = max(200, min(ceil(newHeight), maxAvailableHeight))
+        let clamped = max(200, min(ceil(newHeight), layoutState.maxPanelHeight))
         guard abs(clamped - currentPanelHeight) > 0.5 else { return }
         currentPanelHeight = clamped
         guard panel.isVisible else { return }

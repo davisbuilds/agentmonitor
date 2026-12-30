@@ -4,14 +4,20 @@ import SwiftUI
 
 struct PopoverView: View {
     let controller: AppController
+    let layoutState: PanelLayoutState
     let openURL: (URL) -> Void
     let onPreferredHeightChange: (CGFloat) -> Void
 
     @State private var showSettings = false
     @State private var isHoveringHarnessNotice = false
     @State private var scrollContentHeight: CGFloat = 340
+    @State private var headerHeight: CGFloat = 56
+    @State private var footerHeight: CGFloat = 44
 
     private var store: MonitorStore { controller.store }
+    private var maxScrollHeight: CGFloat {
+        max(80, min(540, layoutState.maxPanelHeight - headerHeight - footerHeight - 2))
+    }
     private var bannerNotices: [MenuBarNotice] {
         store.notices.filter { $0.kind != .harnessDrift }
     }
@@ -27,6 +33,13 @@ struct PopoverView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .focusEffectDisabled()
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        if newHeight > 0 {
+                            headerHeight = newHeight
+                        }
+                    }
 
                 Divider()
                     .overlay(InstrumentConsoleTheme.line)
@@ -72,7 +85,7 @@ struct PopoverView: View {
                             }
                         }
                     }
-                    .frame(height: min(max(scrollContentHeight, 160), 540))
+                    .frame(height: min(max(scrollContentHeight, min(160, maxScrollHeight)), maxScrollHeight))
                     .onChange(of: showSettings) { _, isShowing in
                         guard isShowing else { return }
                         Task { @MainActor in
@@ -91,6 +104,13 @@ struct PopoverView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .focusEffectDisabled()
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        if newHeight > 0 {
+                            footerHeight = newHeight
+                        }
+                    }
                     .zIndex(1)
             }
             .frame(width: InstrumentConsoleTheme.popoverWidth)
