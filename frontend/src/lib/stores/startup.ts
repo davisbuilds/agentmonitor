@@ -2,6 +2,7 @@ import { setServerVersion } from './monitor.svelte';
 
 let ready: boolean | undefined;
 let initialCheck: Promise<void> | undefined;
+let healthCheckSeq = 0;
 const listeners = new Set<() => void>();
 
 export function signalStartupReady(): void {
@@ -11,11 +12,12 @@ export function signalStartupReady(): void {
 }
 
 async function checkStartupReadiness(notifyOnReady = false): Promise<void> {
+  const seq = ++healthCheckSeq;
   try {
     const response = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(1_000) });
     if (!response.ok) return;
     const health = await response.json() as { version?: unknown; startup?: { ready?: boolean } } | null;
-    if (typeof health?.version === 'string') setServerVersion(health.version);
+    if (seq === healthCheckSeq && typeof health?.version === 'string') setServerVersion(health.version);
     if (ready === true) return;
     if (health?.startup?.ready === true) {
       if (notifyOnReady) signalStartupReady();
@@ -32,6 +34,10 @@ export function reconcileStartupReadiness(): void {
   void initialCheck?.then(() => {
     if (ready !== true) return checkStartupReadiness(true);
   });
+}
+
+export function refreshHealthOnReconnect(): void {
+  void (initialCheck ?? Promise.resolve()).then(() => checkStartupReadiness(true));
 }
 
 export function ensureHealthChecked(): Promise<void> {
