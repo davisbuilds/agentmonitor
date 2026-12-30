@@ -110,6 +110,17 @@ test('Insights appears once any provider has an API key', async ({ page }) => {
   await expect(fresh.getByRole('button', { name: 'Generate Insight' })).toBeVisible();
 });
 
+test('every sub-view tab stays reachable on a phone without widening the page', async ({ page }) => {
+  setInsightProviderConfigForTests({ ...NO_KEYS, gemini: { apiKey: 'test-gemini-key' } });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${baseUrl}/app/#analytics`);
+  await expect(subTab(page, 'Insights')).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBe(0);
+  await subTab(page, 'Quality').click();
+  await expect(page).toHaveURL(/view=quality/);
+});
+
 function daysAgo(days: number): string {
   const date = new Date();
   date.setDate(date.getDate() - days);
