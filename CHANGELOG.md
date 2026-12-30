@@ -2,21 +2,24 @@
 
 ## [0.7.0](https://github.com/davisbuilds/agentmonitor/compare/v0.6.0...v0.7.0) (2026-12-30)
 
+**Before upgrading:** the first start recounts stored sessions, and the server does not
+answer health checks until it finishes. That took 52 seconds on a 3.8 GB database. If any
+count changes, it first saves a copy as `data/backups/rollback.db`. Version 0.6.0 cannot
+open an upgraded database; restore that copy to go back. ([#497](https://github.com/davisbuilds/agentmonitor/pull/497))
 
 ### Features
 
-* **macos:** default sessions list to 4 visible rows ([b90b167](https://github.com/davisbuilds/agentmonitor/commit/b90b167c54cec2e8777cd4d9b7b8abc8b56ec898))
-* **macos:** default sessions list to 4 visible rows ([c8f5820](https://github.com/davisbuilds/agentmonitor/commit/c8f58203274720be8f40a787e8c51a2a67cb1be8))
-* **macos:** show version label in menu bar settings ([daf404c](https://github.com/davisbuilds/agentmonitor/commit/daf404c04b882cc8c4f392a3ebae3754c1fdcb32))
-* **macos:** show version label in menu bar settings ([8406639](https://github.com/davisbuilds/agentmonitor/commit/84066396aec568600b104eb61e0f480870ca1f1a))
-
+- The menu bar app shows 4 sessions by default instead of 6. The rest stay behind
+  the "Show all" toggle. ([#500](https://github.com/davisbuilds/agentmonitor/pull/500))
+- The menu bar app's settings show its version. ([#498](https://github.com/davisbuilds/agentmonitor/pull/498))
 
 ### Bug Fixes
 
-* **antigravity:** count user messages by the shared rule ([d1238b3](https://github.com/davisbuilds/agentmonitor/commit/d1238b3d81086a0e19fb1447e9625f0b173d2454))
-* **db:** copy the store before recounting user messages ([52ebde8](https://github.com/davisbuilds/agentmonitor/commit/52ebde8ae52e69147f7fbfca1c16ffa7a31e3294))
-* **db:** keep a linked subagent's user count at zero when it syncs again ([ffb0d16](https://github.com/davisbuilds/agentmonitor/commit/ffb0d16f21e1b86dc279b01f4e458deb448f84d8))
-* **live:** keep the injected mark when a prompt is redacted ([03273ac](https://github.com/davisbuilds/agentmonitor/commit/03273ac7bc68d0171afeb46fa8a1b82ad9bdd4d0))
+- **User message counts are lower, including for past sessions.** Only messages a person
+  sent now count. Notifications, summaries, injected instructions and subagent prompts
+  used to be included, about 4 in 10 on one machine. Total message counts are
+  unchanged. ([#497](https://github.com/davisbuilds/agentmonitor/pull/497))
+- Interrupted skill calls are now detected. That rate always read zero before. ([#497](https://github.com/davisbuilds/agentmonitor/pull/497))
 
 ## [0.6.0](https://github.com/davisbuilds/agentmonitor/compare/360d9842c384021829eac29cdc8521f1794cb03c...v0.6.0) (2026-12-30)
 
