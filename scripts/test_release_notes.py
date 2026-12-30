@@ -55,7 +55,7 @@ class History:
         self.pulls: dict[str, list[dict]] = {}
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Release test")
-        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "user.email", "test@example.com")
         self.git("config", "commit.gpgsign", "false")
         self.commit("Unclassified baseline")
         config = {
@@ -77,26 +77,36 @@ class History:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def merge(self, number: int, messages: list[str], body: str) -> str:
+    def merge(self, number: int, messages: list[str], body: str, merged_as: str = "") -> str:
         self.git("checkout", "-q", "-b", f"pr-{number}")
         for message in messages:
             self.commit(message)
         self.git("checkout", "-q", "main")
-        self.git("merge", "-q", "--no-ff", f"pr-{number}", "-m", f"Merge pull request #{number}")
+        merged_as = merged_as or f"Merge pull request #{number}"
+        self.git("merge", "-q", "--no-ff", f"pr-{number}", "-m", merged_as)
         sha = self.git("rev-parse", "HEAD")
         self.pulls[sha] = [_pull(number, body, sha)]
         return sha
 
     def check(
-        self, messages: list[str], body: str | None, event: bool = False
+        self,
+        messages: list[str],
+        body: str | None,
+        title: str = "",
+        event: bool = False,
+        setting: str = "PR_TITLE",
     ) -> subprocess.CompletedProcess[str]:
         base = self.git("rev-parse", "HEAD")
         for message in messages:
             self.commit(message)
         source = self.work / "source"
-        source.write_text(json.dumps({"pull_request": {"body": body}}) if event else body or "")
-        option = "--event" if event else "--body-file"
-        return self._run("check", option, str(source), base)
+        if event:
+            repo = {"merge_commit_message": setting}
+            pull = {"title": title, "body": body, "base": {"repo": repo}}
+            source.write_text(json.dumps({"pull_request": pull}))
+            return self._run("check", "--event", str(source), base)
+        source.write_text(body or "")
+        return self._run("check", "--title", title, "--body-file", str(source), base)
 
     def try_build(self, pr_body: str = PR_BODY) -> subprocess.CompletedProcess[str]:
         (self.work / "pulls.json").write_text(json.dumps(self.pulls))
@@ -162,6 +172,7 @@ class ReleaseNotesTest(unittest.TestCase):
             ("fix: repair output", ["<!-- Template", "- example -->", "- Output is complete."]),
             ("docs: explain", ["None"]),
             ("feat!: rename flag", ["- **Breaking:** `--old` is now `--new`."]),
+            ("feat(api:v2)!: rename flag", ["- **Breaking:** `--old` is now `--new`."]),
         ]
         for message, lines in cases:
             with self.subTest(message=message, lines=lines):
@@ -179,6 +190,24 @@ class ReleaseNotesTest(unittest.TestCase):
         result = self.history().check(["fix: repair output"], body, event=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_check_counts_the_title_because_the_merge_commit_carries_it(self):
+        for event in (True, False):
+            with self.subTest(event=event):
+                messages, title = ["refactor: move code"], "feat: export notes"
+                result = self.history().check(messages, "No section.", title, event)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("add a '## Release note' section", result.stderr)
+                body = _note("- Notes can be exported.")
+                result = self.history().check(messages, body, title, event)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_check_counts_the_body_only_where_the_merge_commit_carries_it(self):
+        body = "## Why\n\nText.\n\nBREAKING CHANGE: rebuild notes\n"
+        for setting, code in (("PR_BODY", 1), ("PR_TITLE", 0)):
+            with self.subTest(setting):
+                result = self.history().check(["docs: explain"], body, "docs: x", True, setting)
+                self.assertEqual(result.returncode, code, result.stderr)
+
     def test_check_rejects_notes_that_do_not_fit(self):
         footer = "fix: change format\n\nBREAKING CHANGE: notes need a rebuild"
         cases = [
@@ -188,6 +217,7 @@ class ReleaseNotesTest(unittest.TestCase):
             ("fix: repair output", ["- See <details>.</details>"], "details tag"),
             ("feat!: rename flag", ["- The flag has a new name."], "a breaking commit needs"),
             ("feat!: rename flag", ["None: small change."], "a breaking commit needs"),
+            ("feat(api:v2)!: rename flag", ["- It is renamed."], "a breaking commit needs"),
             (footer, ["- The format changed."], "a breaking commit needs"),
             ("fix: repair output", ["- **Breaking:** old files fail."], "needs a commit marked"),
             ("docs: explain", ["- Search is faster."], "no commit here starts a release"),
@@ -250,6 +280,27 @@ class ReleaseNotesTest(unittest.TestCase):
                 entry = "### ⚠ BREAKING CHANGES\n\n- Change storage. ([#1]"
                 self.assertIn(entry, changelog)
                 self.assertIn("Change storage", pr_body.split("\n---\n")[0])
+
+    def test_build_counts_releases_requested_by_the_merge_message(self):
+        cases = [
+            ("Merge pull request #1 from x/y\n\nfeat: export notes", "- Notes can be exported."),
+            ("feat: export notes\n\n## Why\n\nText.", "- Notes can be exported."),
+            ("refactor: move\n\nBREAKING CHANGE: rebuild", "- **Breaking:** Rebuild notes."),
+        ]
+        for message, bullet in cases:
+            with self.subTest(message):
+                history = self.history()
+                history.merge(1, ["refactor: move code"], _note(bullet), message)
+                changelog, pr_body = history.build()
+                self.assertIn(bullet.replace("**Breaking:** ", "") + " ([#1]", changelog)
+                self.assertNotIn("Check before merging", pr_body)
+
+    def test_build_falls_back_to_the_title_before_other_commits(self):
+        history = self.history()
+        message = "Merge pull request #1 from x/y\n\nfix(api:v2): keep search order"
+        history.merge(1, ["fix: sort", "fix: address review"], "No section.", message)
+        changelog, _ = history.build()
+        self.assertIn("### Bug Fixes\n\n- Keep search order. ([#1]", changelog)
 
     def test_build_keeps_every_entry_of_a_breaking_maintenance_change(self):
         history = self.history()

@@ -6,12 +6,15 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
-CONVENTIONAL_SUBJECT = re.compile(
-    r"^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)"
-    r"(?:\([^()\r\n]+\))?!?: \S.*$"
+PREFIX = (
+    r"(?P<type>feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)"
+    r"(?:\([^()\r\n]+\))?(?P<breaking>!)?: "
 )
+CONVENTIONAL_SUBJECT = re.compile(PREFIX + r"(?P<text>\S.*)")
+NEXT_MESSAGE = re.compile(rf"\r?\n\r?\n(?={PREFIX})")
 BREAKING_SECTION = "⚠ BREAKING CHANGES"
 BREAKING_FOOTER = re.compile(r"(?m)^BREAKING[ -]CHANGE: ")
 BREAKING_BULLET = re.compile(r"^\*\*Breaking:\*\*\s+")
@@ -69,11 +72,10 @@ def classify(messages: list[str], sections: dict[str, str]) -> tuple[str | None,
     types = set()
     breaking = False
     for message in messages:
-        subject = message.split("\n", 1)[0]
-        match = CONVENTIONAL_SUBJECT.fullmatch(subject)
+        match = CONVENTIONAL_SUBJECT.match(message)
         if match:
-            types.add(match[1])
-            breaking = breaking or subject.split(":", 1)[0].endswith("!")
+            types.add(match["type"])
+            breaking = breaking or bool(match["breaking"])
         breaking = breaking or bool(BREAKING_FOOTER.search(message))
     return next((name for kind, name in sections.items() if kind in types), None), breaking
 
@@ -138,7 +140,8 @@ def validate(note: Note | None, section: str | None, breaking: bool) -> None:
 def _subject_entry(messages: list[str], sections: dict[str, str]) -> str:
     released = [message for message in messages if classify([message], sections) != (None, False)]
     message = next((item for item in released if classify([item], sections)[1]), released[0])
-    text = message.split("\n", 1)[0].split(": ", 1)[1].strip().rstrip(".")
+    match = CONVENTIONAL_SUBJECT.match(message)
+    text = (match["text"] if match else message.split("\n", 1)[0]).strip().rstrip(".")
     return f"{text[0].upper()}{text[1:]}."
 
 
@@ -202,9 +205,18 @@ def replace_notes(changelog: str, pr_body: str, notes: str, warnings: list[str])
 
 def _commit_messages(revision_range: str) -> list[str]:
     output = subprocess.check_output(
-        ["git", "log", "--no-merges", "--reverse", "--format=%B%x00", revision_range], text=True
+        ["git", "log", "--reverse", "--format=%B%x00", revision_range], text=True
     )
     return [message.strip() for message in output.split("\0") if message.strip()]
+
+
+def _split_messages(messages: list[str]) -> list[str]:
+    """Separate the commit messages Release Please reads from one, such as a merged PR title."""
+    parts = []
+    for message in messages:
+        starts = [0, *(match.end() for match in NEXT_MESSAGE.finditer(message)), len(message)]
+        parts += [message[start:end].strip() for start, end in pairwise(starts)]
+    return parts
 
 
 def merged_changes(repo: str, base: str, head: str) -> list[Change]:
@@ -214,7 +226,7 @@ def merged_changes(repo: str, base: str, head: str) -> list[Change]:
         ["git", "rev-list", "--first-parent", f"{base}..{head}"], text=True
     ).split()
     for sha in commits:
-        messages = _commit_messages(f"{sha}^1..{sha}")
+        *earlier, tip = _commit_messages(f"{sha}^1..{sha}")
         response = subprocess.check_output(["gh", "api", f"repos/{repo}/commits/{sha}/pulls"])
         merged = [
             pull
@@ -229,17 +241,23 @@ def merged_changes(repo: str, base: str, head: str) -> list[Change]:
         else:
             url = f"https://github.com/{repo}/commit/{sha}"
             change = changes.setdefault(sha, Change(sha[:7], url, [], None))
-        change.messages[:0] = messages
+        change.messages[:0] = _split_messages([tip, *earlier])
     return list(changes.values())
 
 
 def _check(args: argparse.Namespace) -> int:
     base, head = _resolve_commit(args.base), _resolve_commit(args.head)
-    section, breaking = classify(_commit_messages(f"{base}..{head}"), release_sections())
+    title, merged_body = args.title, True
     if args.event:
-        body = json.loads(args.event.read_text())["pull_request"]["body"] or ""
+        pull = json.loads(args.event.read_text())["pull_request"]
+        title, body = pull["title"], pull["body"] or ""
+        settings = pull["base"]["repo"]
+        merged_body = settings.get("merge_commit_message", "PR_BODY") == "PR_BODY"
     else:
         body = args.body_file.read_text()
+    merge = f"{title}\n\n{body}" if merged_body else title
+    messages = _split_messages([merge, *_commit_messages(f"{base}..{head}")])
+    section, breaking = classify(messages, release_sections())
     try:
         validate(parse_note(body), section, breaking)
     except NoteError as error:
@@ -271,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     source = check.add_mutually_exclusive_group(required=True)
     source.add_argument("--body-file", type=Path, help="file holding the pull request body")
     source.add_argument("--event", type=Path, help="GitHub pull_request event payload")
+    check.add_argument("--title", default="", help="pull request title, with --body-file")
     check.add_argument("base")
     check.add_argument("head", nargs="?", default="HEAD")
     check.set_defaults(run=_check)
