@@ -17,8 +17,9 @@ equivalents live under `/api/v2/monitor/*`.
 ## Startup Health And Readiness
 
 `GET /api/health` returns HTTP 200 and `status: "ok"` once the listener is up,
-including during warmup and after a warmup failure. Its `startup` object reports
-progress and the first failure.
+including during warmup and after a warmup failure. Its top-level `version`
+field reports the running package SemVer read from root `package.json` at
+startup. Its `startup` object reports progress and the first failure.
 
 - `ready` becomes `true` when post-listen warmup succeeds, including the initial
   watcher sweep when enabled. It stays `false` when a warmup phase fails.
