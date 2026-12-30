@@ -709,7 +709,10 @@ that evidence, with every disposition made in the repository.
   when Codex copies older records into a newer rollout. A harness with no
   entry has had none read, and all its versions are listed. For Codex the
   source diff between those versions (D8) says more than its notes.
-  Antigravity names no version, so it has no range.
+  Antigravity's transcripts name no version, so its range comes from the
+  `agy` version stored with each quota reading. That is the installed
+  version, not the one that wrote a given conversation, so it sets what to
+  read next and attributes no record.
 - **What the first read found (2026-12-28).** It covered Claude Code 2.1.329
   to 2.1.358 and Codex 0.173.0 to 0.180.0; earlier notes were not read. One
   reader took the notes without seeing any transcript, and what it reported
@@ -774,8 +777,17 @@ all under `codex-rs/`. Two additions are needed beside them:
 `features/src/lib.rs`, which tells a change that is on by default from one
 that is not, and a search of the whole tree for new `event.name` strings,
 because some events are declared elsewhere. The skill catalog is a separate
-group of files under `ext/skills/src/`. For Antigravity feasibility is still
-unverified.
+group of files under `ext/skills/src/`.
+
+For Antigravity it is feasible too, and was done once by hand from 1.6.4 to
+1.6.6 (2026-12-30). The `agy` binary embeds its descriptors, and reading
+them takes seconds; the
+[field map baseline](baselines/antigravity-proto-fieldmap.md) names a tool.
+Two patch releases changed a handful of fields, none of which amon reads,
+and every message field number in `fieldmap.ts` still holds in 1.6.6. The
+comparison also found a step payload the map lacks, `config`. An updater may
+keep the previous binary beside the new one, which gives the older side of
+the diff.
 
 ## Scope
 

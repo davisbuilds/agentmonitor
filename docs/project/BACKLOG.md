@@ -316,7 +316,12 @@ credential fields.
     assumption when the account is unknown.
   - Claude `derived-from`: the sessions a transcript was derived from, and
     how. Lineage for resumed and remote-synced transcripts is inferred from
-    copied lines today.
+    copied lines today. It now also names the session that started this one
+    (`subprocess`, first seen in 2.1.330, and `launch`, in 2.1.348). On
+    2026-12-30 those were 34% of such links on one host and 65% on another.
+    amon links none of these sessions to the one that started them. Some
+    `launch` links have the type `unknown` and name an id no transcript on
+    the host has.
   - Claude `fork-context-ref`: the parent session of a forked subagent, one
     of the links [the transcripts cannot supply](#claude-subagent-links-the-transcripts-cannot-supply).
   - Claude `call-started`: when a tool call began, written before its result
@@ -557,6 +562,30 @@ credential fields.
   fall back to the turn's.
 - **Revisit when**: the header notice names the kind in 1, or a skill catalog
   reports an unsupported format.
+
+#### Antigravity data seen in 1.6 and not read
+- **What**: three things found by reading the 1.5.31 to 1.6.6 release notes
+  and the descriptors in the 1.6.6 binary.
+  1. **How a conversation was launched.** `CortexTrajectoryMetadata` field 25,
+     `interaction_mode`, is 1 for interactive and 2 for non-interactive. amon
+     sets an invocation mode for Claude Code and Codex sessions and none for
+     Antigravity.
+  2. **A `config` step.** The 1.6.0 notes say some conversations record a
+     configuration step before the first prompt. The importer files a step of
+     unknown kind as a response, so one would add a response nobody wrote. The
+     kind is left out of the catalog so the drift notice reports the first.
+  3. **The quota that governs the selected model.** Since 1.6.5 the status
+     line names it in `model.quota_bucket`. The bridge receives and ignores it.
+- **Why or evidence**: on 2026-12-30 every conversation one host kept from
+  December carried 1. On another host every one carried 2, and those whose
+  log was still there had started in print mode. No conversation on either
+  host holds a `config` step.
+- **Next**: for 1, read the field in the importer and set the session's mode;
+  stored sessions need a re-import. Check what a subagent of a non-interactive
+  run carries first. For 2, map field 160 to no event once a real one shows
+  its shape.
+- **Revisit when**: the header notice names `sqlite/field:160`, or a view
+  splits interactive from headless work.
 
 #### What the dropped-input counts left open
 - **What**: four things the drift spec's D4 slice counts or found and does
