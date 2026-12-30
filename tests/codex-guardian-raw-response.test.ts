@@ -637,4 +637,61 @@ describe('Codex guardian raw_response_completed usage import', () => {
       'subsequent parent own-usage import must still subtract the earlier parent OTEL row across the guardian_review timestamp',
     );
   });
+
+  test('migrates v3 guardian response IDs in place during date-scoped imports without deleting out-of-window rows', async () => {
+    const crypto = await import('node:crypto');
+    const { codexResponseSourceRef, fileSourceKey } = await import('../src/import/source-ref.js');
+    const db = getDb();
+
+    const codexHome = path.join(tempDir, 'date-scoped-v3-upgrade');
+    const parentId = '01a2be90-db57-7ca0-89fa-1a3155a9cc82';
+    const childId = '01a2be90-db77-7640-8008-6a63deac79f6';
+    const responseId = 'resp_v3_date_scoped_1';
+    const dayDir = path.join(codexHome, 'sessions', '2026', '12', '28');
+    const parentPath = path.join(dayDir, `rollout-2026-12-28T21-48-00-${parentId}.jsonl`);
+    const childPath = path.join(dayDir, `rollout-2026-12-28T21-48-40-${childId}.jsonl`);
+    writeJsonl(parentPath, parentRolloutLines(parentId, responseId));
+    writeJsonl(childPath, guardianChildRolloutLines(parentId, childId, responseId));
+
+    const legacyChildEventId = `import-cdx-${crypto.createHash('sha256').update(`codex:${childId}:response:${responseId}`).digest('hex').slice(0, 32)}`;
+    const outOfWindowEventId = 'import-cdx-out-of-window-row-keep';
+    db.prepare(`
+      INSERT INTO events (event_id, session_id, agent_type, event_type, status, tokens_in, tokens_out, cache_read_tokens, model, source, source_ref, client_timestamp, metadata)
+      VALUES (?, ?, 'codex', 'llm_response', 'success', 18633, 195, 5888, 'codex-auto-review', 'import', ?, '2026-12-28T21:48:41.097Z', ?)
+    `).run(
+      legacyChildEventId,
+      childId,
+      codexResponseSourceRef(fileSourceKey(childPath), responseId),
+      JSON.stringify({ _synthetic: true, _source: 'codex_session_jsonl', _model_source: 'turn_context', _usage_source: 'request', _response_id: responseId, usage_observed: true }),
+    );
+    db.prepare(`
+      INSERT INTO events (event_id, session_id, agent_type, event_type, status, tokens_in, tokens_out, cache_read_tokens, model, source, client_timestamp, metadata)
+      VALUES (?, ?, 'codex', 'llm_response', 'success', 100, 10, 0, 'codex-auto-review', 'import', '2026-12-20T00:00:00.000Z', ?)
+    `).run(
+      outOfWindowEventId,
+      childId,
+      JSON.stringify({ _synthetic: true, _source: 'codex_session_jsonl', _usage_source: 'request', usage_observed: true }),
+    );
+    db.prepare(`
+      INSERT INTO import_state (file_path, file_hash, file_size, file_mtime, source, events_imported, parser_version)
+      VALUES (?, 'legacy-hash', 1, '2026-12-28T00:00:00.000Z', 'codex', 1, 3)
+    `).run(path.resolve(childPath));
+
+    codexHarnessAdapter.importAll(db, {
+      codexDir: codexHome,
+      from: new Date('2026-12-28T00:00:00.000Z'),
+      to: new Date('2026-12-29T00:00:00.000Z'),
+    });
+
+    const guardianRows = db.prepare(
+      "SELECT session_id, event_id, tokens_in, cache_read_tokens, tokens_out FROM events WHERE event_type = 'llm_response' AND model = 'codex-auto-review' AND event_id != ? ORDER BY id",
+    ).all(outOfWindowEventId) as Array<{ session_id: string; event_id: string; tokens_in: number; cache_read_tokens: number; tokens_out: number }>;
+    assert.equal(guardianRows.length, 1, 'date-scoped import must migrate the v3 guardian row instead of duplicating it');
+    assert.equal(guardianRows[0].session_id, childId);
+    assert.equal(guardianRows[0].tokens_in, 18_633);
+    assert.notEqual(guardianRows[0].event_id, legacyChildEventId);
+
+    const preserved = db.prepare('SELECT event_id FROM events WHERE event_id = ?').get(outOfWindowEventId) as { event_id: string } | undefined;
+    assert.equal(preserved?.event_id, outOfWindowEventId, 'date-scoped import must not delete out-of-window rows');
+  });
 });

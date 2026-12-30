@@ -157,7 +157,7 @@ function matchCodexImportRows(
   return { matched, stale };
 }
 
-function findClaimableGuardianPlaceholder(
+export function findClaimableGuardianPlaceholder(
   db: Database,
   event: NormalizedIngestEvent,
 ): { id: number; session_id: string } | null {
