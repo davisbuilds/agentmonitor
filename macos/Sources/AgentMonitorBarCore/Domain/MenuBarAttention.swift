@@ -64,11 +64,20 @@ public enum MenuBarAttention {
             return .danger
         }
         let entries = QuotaPresentation.summaryEntries(for: quotas)
-        if entries.contains(where: { $0.tone == .danger }) {
+        let dangerProviders = Set(entries.filter { $0.tone == .danger }.map(\.provider))
+        if dangerProviders.count >= 2 {
             return .danger
         }
-        let hasQuotaWarning = entries.contains(where: { $0.tone == .warn || $0.stale })
-            || quotas.contains(where: { $0.status == .error })
+        let warningProviders = Set(
+            entries
+                .filter { $0.tone == .danger || $0.tone == .warn || $0.stale }
+                .map(\.provider)
+        ).union(
+            quotas
+                .filter { $0.status == .error }
+                .map(\.provider)
+        )
+        let hasQuotaWarning = warningProviders.count >= 2
         if connectionState == .reconnecting || !notices.isEmpty || hasQuotaWarning {
             return .warn
         }

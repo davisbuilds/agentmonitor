@@ -201,12 +201,18 @@ struct MonitorStoreTests {
             status: .available,
             primary: QuotaWindow(usedPercent: 92, remainingPercent: 8, windowMinutes: 300)
         )
+        let tightClaude = ProviderQuotaSnapshot(
+            provider: .claude,
+            agentType: "claude_code",
+            status: .available,
+            primary: QuotaWindow(usedPercent: 88, remainingPercent: 12, windowMinutes: 300)
+        )
         await store.applySSEEvent(.message(.stats(StatsBroadcastSnapshot(
-            quotaMonitor: [tightCodex],
+            quotaMonitor: [tightCodex, tightClaude],
             serverBuild: ServerBuildStatus(tracked: true, stale: false),
             unpricedModels: [UnpricedModelUsage(model: "gpt-9", usageEvents: 1, lastSeen: "2026-12-28T16:10:00Z")]
         ))))
-        #expect(store.quotas == [tightCodex])
+        #expect(store.quotas == [tightCodex, tightClaude])
         #expect(store.notices.map(\.kind) == [.unpricedModels])
         #expect(store.attention == .danger)
 
@@ -238,7 +244,7 @@ struct MonitorStoreTests {
         await api.setQuotasResult(.failure(APIClientError.httpStatus(500)))
         await store.refreshNow()
         #expect(store.lastError != nil)
-        #expect(store.quotas == [tightCodex])
+        #expect(store.quotas == [tightCodex, tightClaude])
     }
 
     @Test("Reconnect reconciles buffered events against snapshot watermark without double-counting or stale status overwrites")
