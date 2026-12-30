@@ -22,6 +22,8 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      current: ${{ steps.revision.outputs.current }}
     steps:
       # WHY: Do not release a newer main revision based on an older successful CI run.
       - name: Check validated main revision
@@ -54,3 +56,97 @@ jobs:
           target-branch: main
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  build-notes:
+    name: Build release notes
+    needs: release
+    if: needs.release.outputs.current == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.build.outputs.number }}
+      branch: ${{ steps.build.outputs.branch }}
+      changelog-sha: ${{ steps.build.outputs.changelog-sha }}
+      changelog: ${{ steps.build.outputs.changelog }}
+      body: ${{ steps.build.outputs.body }}
+    steps:
+      - name: Checkout tested main revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Build notes from merged pull requests
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh pr list --state open --base main --limit 100 \
+            --json number,body,headRefName,isCrossRepository \
+            --jq '[.[] | select((.isCrossRepository | not) and
+              (.headRefName | startswith("release-please--branches--main")))][0] // empty' \
+            > "$RUNNER_TEMP/pr.json"
+          if [ ! -s "$RUNNER_TEMP/pr.json" ]; then
+            echo "No open release PR."
+            exit 0
+          fi
+          branch=$(jq -r .headRefName "$RUNNER_TEMP/pr.json")
+          gh api "repos/$GH_REPO/contents/CHANGELOG.md?ref=$branch" > "$RUNNER_TEMP/file.json"
+          jq -r .content "$RUNNER_TEMP/file.json" | base64 -d > "$RUNNER_TEMP/CHANGELOG.md"
+          jq -r .body "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/body.md"
+          python3 scripts/release_notes.py build --repo "$GH_REPO" \
+            --changelog "$RUNNER_TEMP/CHANGELOG.md" --pr-body "$RUNNER_TEMP/body.md"
+          {
+            echo "branch=$branch"
+            echo "number=$(jq -r .number "$RUNNER_TEMP/pr.json")"
+            echo "changelog-sha=$(jq -r .sha "$RUNNER_TEMP/file.json")"
+            echo "changelog=$(gzip -c "$RUNNER_TEMP/CHANGELOG.md" | base64 -w0)"
+            echo "body=$(gzip -c "$RUNNER_TEMP/body.md" | base64 -w0)"
+          } >> "$GITHUB_OUTPUT"
+
+  save-notes:
+    name: Save release notes
+    needs: build-notes
+    if: needs.build-notes.outputs.number != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Create repository-scoped release token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Save changelog and release PR body
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.build-notes.outputs.branch }}
+          NUMBER: ${{ needs.build-notes.outputs.number }}
+          CHANGELOG_SHA: ${{ needs.build-notes.outputs.changelog-sha }}
+          CHANGELOG: ${{ needs.build-notes.outputs.changelog }}
+          BODY: ${{ needs.build-notes.outputs.body }}
+        run: |
+          printf %s "$CHANGELOG" | base64 -d | gunzip > "$RUNNER_TEMP/CHANGELOG.md"
+          printf %s "$BODY" | base64 -d | gunzip > "$RUNNER_TEMP/body.md"
+          if [ "$(git hash-object "$RUNNER_TEMP/CHANGELOG.md")" != "$CHANGELOG_SHA" ]; then
+            base64 -w0 < "$RUNNER_TEMP/CHANGELOG.md" > "$RUNNER_TEMP/content.txt"
+            jq -n --rawfile content "$RUNNER_TEMP/content.txt" --arg sha "$CHANGELOG_SHA" \
+              --arg branch "$BRANCH" \
+              '{message: "chore(release): write release notes", $branch, $sha, $content}' \
+              > "$RUNNER_TEMP/file.json"
+            gh api -X PUT "repos/$GH_REPO/contents/CHANGELOG.md" \
+              --input "$RUNNER_TEMP/file.json" --silent
+          fi
+          jq -n --rawfile body "$RUNNER_TEMP/body.md" '{$body}' > "$RUNNER_TEMP/pr.json"
+          gh api -X PATCH "repos/$GH_REPO/pulls/$NUMBER" --input "$RUNNER_TEMP/pr.json" --silent

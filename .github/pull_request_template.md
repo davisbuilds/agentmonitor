@@ -14,6 +14,13 @@ in-repo issue, spec, or plan for depth. -->
 <!-- The approach and its key decision, one level above the diff. For a large
 change: how it worked before, how it works now, and what stays compatible. -->
 
+## Release note
+
+<!-- For feat, fix, perf, revert or breaking commits. Published as written, with a
+link added. One "- " bullet per change a user would notice: what is different now,
+then any action needed. Start an incompatible change with "- **Breaking:** ".
+If users will not notice, write "None: " and the reason. -->
+
 ## Evidence
 
 <!-- What ran and what it showed: a test that failed before and passes now,
