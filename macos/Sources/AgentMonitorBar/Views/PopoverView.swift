@@ -4,10 +4,12 @@ import SwiftUI
 
 struct PopoverView: View {
     let controller: AppController
+    let openURL: (URL) -> Void
+    let onPreferredHeightChange: (CGFloat) -> Void
 
-    @Environment(\.openURL) private var openURL
     @State private var showSettings = false
     @State private var isHoveringHarnessNotice = false
+    @State private var scrollContentHeight: CGFloat = 340
 
     private var store: MonitorStore { controller.store }
     private var bannerNotices: [MenuBarNotice] {
@@ -24,6 +26,7 @@ struct PopoverView: View {
                 headerView
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
+                    .focusEffectDisabled()
 
                 Divider()
                     .overlay(InstrumentConsoleTheme.line)
@@ -33,9 +36,11 @@ struct PopoverView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             if !bannerNotices.isEmpty || store.lastError != nil {
                                 noticesView
+                                    .focusEffectDisabled()
                             }
 
                             QuotasSectionView(quotas: store.quotas, now: now)
+                                .focusEffectDisabled()
 
                             SessionsSectionView(
                                 rows: store.displaySessions,
@@ -44,12 +49,14 @@ struct PopoverView: View {
                                 now: now,
                                 openURL: openURL
                             )
+                            .focusEffectDisabled()
 
                             UsageSectionView(
                                 usage: store.usage,
                                 baseURL: controller.settings.serverURL,
                                 openURL: openURL
                             )
+                            .focusEffectDisabled()
 
                             if showSettings {
                                 SettingsPanelView(controller: controller)
@@ -57,9 +64,15 @@ struct PopoverView: View {
                             }
                         }
                         .padding(14)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height
+                        } action: { newHeight in
+                            if newHeight > 0 {
+                                scrollContentHeight = newHeight
+                            }
+                        }
                     }
-                    // WHY: Keep a constant scroll height because shrinking a MenuBarExtra(.window) drops its top edge away from the menu bar on macOS.
-                    .frame(height: 410)
+                    .frame(height: min(max(scrollContentHeight, 160), 540))
                     .onChange(of: showSettings) { _, isShowing in
                         guard isShowing else { return }
                         Task { @MainActor in
@@ -77,21 +90,19 @@ struct PopoverView: View {
                 footerView(now: now)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
+                    .focusEffectDisabled()
                     .zIndex(1)
             }
             .frame(width: InstrumentConsoleTheme.popoverWidth)
-            .background {
-                ZStack {
-                    VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow)
-                    InstrumentConsoleTheme.glassTint
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                if newHeight > 0 {
+                    onPreferredHeightChange(newHeight)
                 }
             }
             .preferredColorScheme(.dark)
-        }
-        .onAppear {
-            Task {
-                await controller.popoverDidOpen()
-            }
         }
     }
 

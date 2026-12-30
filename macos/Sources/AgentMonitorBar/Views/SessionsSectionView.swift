@@ -6,7 +6,7 @@ struct SessionsSectionView: View {
     let maxVisible: Int
     let baseURL: URL
     let now: Date
-    let openURL: OpenURLAction
+    let openURL: (URL) -> Void
 
     @State private var showAll = false
 

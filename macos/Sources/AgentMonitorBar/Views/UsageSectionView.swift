@@ -4,7 +4,7 @@ import SwiftUI
 struct UsageSectionView: View {
     let usage: UsageSnapshot
     let baseURL: URL
-    let openURL: OpenURLAction
+    let openURL: (URL) -> Void
 
     @State private var isHovered = false
 
