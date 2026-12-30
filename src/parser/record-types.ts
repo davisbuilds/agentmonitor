@@ -47,14 +47,14 @@ export const CLAUDE_RECORD_TYPES: RecordTypeCatalog = {
     'api-request-route': 'provider and credential kind of a request; cost uses the model id',
     'call-started': 'tool call start marker; tool calls and their times come from assistant lines',
     'session-owner': 'account and organization ids; sessions are not attributed to an account',
-    'derived-from': 'sessions this one was derived from; lineage is inferred from copied lines',
+    'derived-from': 'the session this one was compacted, cleared, resumed or started from; lineage is inferred from copied lines',
     'fork-context-ref': 'parent session of a forked subagent; links come from spawn results',
     relocated: 'working directory the session moved to; project comes from each line\'s cwd',
     'data-flow-records': 'harness data-flow bookkeeping',
     'data-flow-incomplete': 'harness data-flow bookkeeping',
   },
   reviewed: '2026-12-24',
-  reviewedKinds: { 'agent-name': '2026-12-28', 'api-request-route': '2026-12-28' },
+  reviewedKinds: { 'agent-name': '2026-12-28', 'api-request-route': '2026-12-28', 'derived-from': '2026-12-30' },
 };
 
 /**
@@ -89,7 +89,7 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'response_item/agent_message': 'session browser inter-agent messages',
   },
   knownUnused: {
-    'response_item/additional_tools': 'tool catalog presentation',
+    'response_item/additional_tools': 'tool catalog presentation, once per rollout',
     inter_agent_communication_metadata: 'inter-agent routing metadata',
     'event_msg/item_completed': 'structured items; their ids do not link to call ids',
     'response_item/web_search_call': 'built-in web search, open and find actions; not shown as tool calls',
@@ -99,6 +99,7 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'response_item/configuration_update': 'mid-session reasoning effort change; effort is not recorded',
   },
   reviewed: '2026-12-24',
+  reviewedKinds: { 'response_item/additional_tools': '2026-12-30' },
 };
 
 export function claudeRecordKind(line: unknown): string | null {
@@ -222,6 +223,7 @@ const ANTIGRAVITY_TRANSCRIPT_FIELDS_UNUSED: Readonly<Record<string, string>> = {
   source: 'step emitter label; role comes from entry type',
   output_tokens: 'per-step output count; usage and cost come from SQLite gen_metadata',
   exit_code: 'command exit status (agy 1.5.31+); parser currently checks result text for non-zero exit',
+  error_code: 'status code of a failed model request; the error text beside it is what is shown',
   media: 'attached media metadata (agy 1.5.31+); transcript parser keeps text only',
   response_id: 'model response id on planner responses; nothing correlates on it',
 };
