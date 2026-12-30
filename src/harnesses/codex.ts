@@ -1,12 +1,26 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
-import { listImportedCodexRows, type EventRow } from '../db/queries.js';
+import {
+  deleteImportedCodexRows,
+  eventIdExists,
+  listImportedCodexRows,
+  updateImportedCodexRow,
+  type EventRow,
+  type ImportedCodexRow,
+} from '../db/queries.js';
 import type { ParsedImportEvent } from '../import/claude-code.js';
 import { discoverCodexLogs } from '../import/codex.js';
-import { isCounterUsageRow, isRequestUsageRow } from '../import/codex-reconcile.js';
+import {
+  findClaimableGuardianPlaceholder,
+  isCounterUsageRow,
+  isRequestUsageRow,
+  reconciledEvent,
+} from '../import/codex-reconcile.js';
+import { maintainSessionTraceSummary } from '../trace-quality/summary.js';
 import {
   CODEX_LINEAGE_VERSION,
   readCodexRollout,
@@ -72,6 +86,102 @@ function normalizeReadCache(
   return normalized;
 }
 
+function legacyCodexResponseEventId(event: ParsedImportEvent): string | null {
+  if (event.event_type !== 'llm_response') return null;
+  const responseId = (event.metadata as Record<string, unknown> | undefined)?._response_id;
+  if (typeof responseId !== 'string' || responseId === '') return null;
+  return `import-cdx-${crypto.createHash('sha256').update(`codex:${event.session_id}:response:${responseId}`).digest('hex').slice(0, 32)}`;
+}
+
+function migrateAppendCodexEvents(
+  events: ParsedImportEvent[],
+  stored: readonly ImportedCodexRow[],
+  dryRun: boolean,
+  db: Database.Database,
+): { remaining: ParsedImportEvent[]; refreshed: number; duplicates: number } {
+  const storedById = new Map(stored.map(row => [row.event_id, row]));
+  const storedBySourceRef = new Map<string, ImportedCodexRow>();
+  for (const row of stored) {
+    if (row.source_ref) storedBySourceRef.set(row.source_ref, row);
+  }
+  const claimed = new Set<number>();
+  const remaining: ParsedImportEvent[] = [];
+  const refreshedSessions = new Set<string>();
+  let refreshed = 0;
+  let duplicates = 0;
+
+  const applyStep = () => {
+    for (const event of events) {
+      if (!event.event_id || storedById.has(event.event_id)) {
+        remaining.push(event);
+        continue;
+      }
+      let hit: ImportedCodexRow | undefined;
+      if (event.source_ref) {
+        const candidate = storedBySourceRef.get(event.source_ref);
+        if (
+          candidate
+          && !claimed.has(candidate.id)
+          && candidate.event_type === event.event_type
+          && (event.event_type !== 'tool_use' || candidate.tool_name === (event.tool_name ?? null))
+        ) {
+          hit = candidate;
+        }
+      }
+      if (!hit) {
+        const legacyId = legacyCodexResponseEventId(event);
+        if (legacyId && legacyId !== event.event_id) {
+          const candidate = storedById.get(legacyId);
+          if (candidate && !claimed.has(candidate.id) && candidate.event_type === event.event_type) {
+            hit = candidate;
+          }
+        }
+      }
+      if (!hit) {
+        const placeholder = findClaimableGuardianPlaceholder(db, event);
+        if (placeholder && !dryRun) {
+          deleteImportedCodexRows([placeholder.id], db);
+          refreshedSessions.add(placeholder.session_id);
+        }
+        remaining.push(event);
+        continue;
+      }
+
+      if (event.event_id !== hit.event_id && eventIdExists(event.event_id, db)) {
+        const placeholder = findClaimableGuardianPlaceholder(db, event);
+        if (!placeholder) {
+          claimed.add(hit.id);
+          duplicates++;
+          continue;
+        }
+        if (!dryRun) {
+          deleteImportedCodexRows([placeholder.id], db);
+          refreshedSessions.add(placeholder.session_id);
+        }
+      }
+
+      claimed.add(hit.id);
+      if (!dryRun) {
+        const updated = updateImportedCodexRow(hit.id, reconciledEvent(hit, event), db);
+        if (updated) {
+          refreshed++;
+          refreshedSessions.add(event.session_id);
+        }
+      } else {
+        refreshed++;
+      }
+    }
+    for (const sessionId of refreshedSessions) {
+      maintainSessionTraceSummary(sessionId, db);
+    }
+  };
+
+  if (dryRun) applyStep();
+  else db.transaction(applyStep)();
+
+  return { remaining, refreshed, duplicates };
+}
+
 function appendCodexEvents(
   filePath: string,
   events: ParsedImportEvent[],
@@ -86,7 +196,8 @@ function appendCodexEvents(
   // WHY: An insert-only import cannot remove the old instrument's rows and would bill both.
   const end = events.find(event => event.event_type === 'session_end');
   const instrument = (end?.metadata as Record<string, unknown> | undefined)?._usage_instrument;
-  const stored = end ? listImportedCodexRows(end.session_id, db) : [];
+  const sessionId = end?.session_id ?? events[0]?.session_id;
+  const stored = sessionId ? listImportedCodexRows(sessionId, db) : [];
   const history = (end?.metadata as Record<string, unknown> | undefined)?._rollout_history === true;
   const codexDir = options.codexDir ?? options.codexHome;
   if (history) {
@@ -140,9 +251,12 @@ function appendCodexEvents(
     );
     result.eventsFound = events.length;
   }
-  const { imported, duplicates } = importEvents(events, options.dryRun ?? false, false, false, db);
+  const dryRun = options.dryRun ?? false;
+  const { remaining, refreshed, duplicates: migratedDuplicates } = migrateAppendCodexEvents(events, stored, dryRun, db);
+  const { imported, duplicates } = importEvents(remaining, dryRun, false, false, db);
   result.eventsImported = imported;
-  result.skippedDuplicate = duplicates;
+  result.eventsRefreshed = refreshed;
+  result.skippedDuplicate = duplicates + migratedDuplicates;
   if (recordState) {
     recordImportState(filePath, read.hash, read.size, read.mtime, 'codex', imported, options, db);
   }
@@ -265,7 +379,7 @@ export const codexHarnessAdapter: HarnessAdapter = {
   id: 'codex',
   eventAgentType: 'codex',
   importSource: 'codex',
-  importParserVersion: 3,
+  importParserVersion: 4,
   watcherParserVersion: 5,
   watcherImportsEvents: false,
   defaultIntegrationMode: 'codex-jsonl',

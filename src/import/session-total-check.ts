@@ -189,7 +189,15 @@ function checkCodex(codexDir: string | undefined, limit: number, excludePatterns
       checks.push({ source: 'codex', session_id: sessionId, status: 'not_imported', ...empty, harness: total });
       continue;
     }
-    const amon = rows.reduce((sum, row) => sum + row.tokens_in + row.tokens_out + row.cache_read_tokens + row.cache_write_tokens, 0);
+    const ownRows = rows.filter(row => {
+      try {
+        const meta = row.metadata ? JSON.parse(row.metadata) as Record<string, unknown> : null;
+        return meta?._usage_source !== 'guardian_review';
+      } catch {
+        return true;
+      }
+    });
+    const amon = ownRows.reduce((sum, row) => sum + row.tokens_in + row.tokens_out + row.cache_read_tokens + row.cache_write_tokens, 0);
     checks.push({ source: 'codex', session_id: sessionId, status: 'checked', harness: total, amon, ratio: total > 0 ? amon / total : null });
   }
   return checks;

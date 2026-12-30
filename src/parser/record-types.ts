@@ -76,6 +76,7 @@ export const CODEX_RECORD_TYPES: RecordTypeCatalog = {
     'event_msg/turn_aborted': 'skill catalog turn boundary',
     'event_msg/user_message': 'skill catalog turn boundary',
     'event_msg/thread_rolled_back': 'skill catalog invalidation',
+    'event_msg/raw_response_completed': 'import usage (guardian approval reviews)',
     token_usage_record: 'import usage (compaction requests), thread total',
     compacted: 'compaction observations and billing',
     world_state: 'instruction-load observations',

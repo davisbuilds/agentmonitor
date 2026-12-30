@@ -12,6 +12,10 @@ import {
   type ImportedCodexRow,
 } from '../db/queries.js';
 import {
+  findCrossSessionGuardianOtelSessions,
+  isGuardianReviewMetadata,
+} from '../db/usage-reconciliation.js';
+import {
   getBrowsingIntegrationMode,
   recountProjectedSummaryMessages,
   removeProjectedSourceEvent,
@@ -153,6 +157,29 @@ function matchCodexImportRows(
   return { matched, stale };
 }
 
+export function findClaimableGuardianPlaceholder(
+  db: Database,
+  event: NormalizedIngestEvent,
+): { id: number; session_id: string } | null {
+  if (!event.event_id) return null;
+  if ((event.metadata as Record<string, unknown> | undefined)?._usage_source === 'guardian_review') {
+    return null;
+  }
+  const holder = db.prepare(`
+    SELECT id, session_id, metadata
+    FROM events
+    WHERE event_id = ? AND agent_type = 'codex' AND source = 'import'
+  `).get(event.event_id) as { id: number; session_id: string; metadata: string | null } | undefined;
+  if (!holder || holder.session_id === event.session_id) return null;
+  try {
+    const meta = holder.metadata ? JSON.parse(holder.metadata) as Record<string, unknown> : null;
+    if (meta?._usage_source !== 'guardian_review') return null;
+  } catch {
+    return null;
+  }
+  return { id: holder.id, session_id: holder.session_id };
+}
+
 function previewCodexImport(
   db: Database,
   sessionId: string,
@@ -170,7 +197,9 @@ function previewCodexImport(
     for (const [id, parsedEvent] of parsed) {
       const row = matched.get(id);
       if (!row) {
-        if (!eventIdExists(id, db)) counts.inserted++;
+        if (!eventIdExists(id, db) || findClaimableGuardianPlaceholder(db, parsedEvent) !== null) {
+          counts.inserted++;
+        }
       } else if (importedRowMatches(row, reconciledEvent(row, parsedEvent))) {
         counts.unchanged++;
       } else {
@@ -238,6 +267,25 @@ export function reconcileCodexImport(
   db.transaction(() => {
     const rows = listImportedCodexRows(sessionId, db);
     const { matched, stale } = matchCodexImportRows(parsed, rows, db);
+    const affectedGuardianOtelSessions = new Set<string>();
+    const collectGuardianOtelSessions = (row: {
+      session_id: string;
+      client_timestamp?: string | null;
+      model?: string | null;
+      tokens_in?: number | null;
+      tokens_out?: number | null;
+      cache_read_tokens?: number | null;
+      cache_write_tokens?: number | null;
+      metadata?: unknown;
+    }) => {
+      if (!isGuardianReviewMetadata(row.metadata)) return;
+      for (const otelSessionId of findCrossSessionGuardianOtelSessions(db, row)) {
+        affectedGuardianOtelSessions.add(otelSessionId);
+      }
+    };
+    for (const staleRow of stale) {
+      collectGuardianOtelSessions({ ...staleRow, session_id: sessionId });
+    }
     deleteImportedCodexRows(stale.map(row => row.id), db);
     const touched = stale.map(row => row.event_id);
     let projectionChanged = false;
@@ -249,14 +297,21 @@ export function reconcileCodexImport(
     counts.deleted = stale.length;
     options.onAfterDelete?.();
 
+    const claimedParents = new Set<string>();
     for (const parsedEvent of parsed.values()) {
       const existing = matched.get(parsedEvent.event_id!);
       const event = reconciledEvent(existing, parsedEvent);
       if (!existing) {
+        const placeholder = findClaimableGuardianPlaceholder(db, event);
+        if (placeholder) {
+          deleteImportedCodexRows([placeholder.id], db);
+          claimedParents.add(placeholder.session_id);
+        }
         const inserted = insertEvent({ ...event }, { gitBranch, db });
         if (inserted) {
           counts.inserted++;
           touched.push(event.event_id!);
+          collectGuardianOtelSessions(event);
         }
         continue;
       }
@@ -269,6 +324,8 @@ export function reconcileCodexImport(
       counts.updated++;
       touched.push(existing.event_id);
       if (event.event_id && event.event_id !== existing.event_id) touched.push(event.event_id);
+      collectGuardianOtelSessions({ ...existing, session_id: sessionId });
+      collectGuardianOtelSessions(event);
       if (canMutateSummaryProjection && removeProjectedSourceEvent(db, sessionId, existing.event_id)) {
         projectionChanged = true;
       }
@@ -278,9 +335,21 @@ export function reconcileCodexImport(
       recountProjectedSummaryMessages(db, sessionId);
       if (browsingMode === 'codex-import') restoreProjectedSessionBounds(db, sessionId);
     }
+    const refreshedSummaries = new Set<string>();
     if (touched.length > 0) {
       if (canMutateSummaryProjection) assertNoImportedProjection(db, sessionId, touched);
       maintainSessionTraceSummary(sessionId, db);
+      refreshedSummaries.add(sessionId);
+    }
+    for (const parentSessionId of claimedParents) {
+      if (refreshedSummaries.has(parentSessionId)) continue;
+      maintainSessionTraceSummary(parentSessionId, db);
+      refreshedSummaries.add(parentSessionId);
+    }
+    for (const otelSessionId of affectedGuardianOtelSessions) {
+      if (refreshedSummaries.has(otelSessionId)) continue;
+      maintainSessionTraceSummary(otelSessionId, db);
+      refreshedSummaries.add(otelSessionId);
     }
     options.onCommit?.(counts);
   })();

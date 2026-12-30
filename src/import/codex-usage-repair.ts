@@ -242,6 +242,9 @@ function repairWithin(db: Database, apply: boolean, options: CodexUsageRepairOpt
 
     const before: Usage = stored.reduce((u, row) => ({ tokens: u.tokens + tokensOf(row), cost: u.cost + (row.cost_usd ?? 0) }), { tokens: 0, cost: 0 });
     const after: Usage = [...parsed.values()].reduce((u, e) => ({ tokens: u.tokens + tokensOf(e), cost: u.cost + (e.cost_usd ?? 0) }), { tokens: 0, cost: 0 });
+    const threadTokensAfter = [...parsed.values()]
+      .filter(e => metadataOf(e)._usage_source !== 'guardian_review')
+      .reduce((sum, e) => sum + tokensOf(e), 0);
     report.tokens_before += before.tokens;
     report.tokens_after += after.tokens;
     report.cost_before_usd += before.cost;
@@ -265,7 +268,7 @@ function repairWithin(db: Database, apply: boolean, options: CodexUsageRepairOpt
       else {
         report.counter_sessions_checked++;
         if (thread) report.thread_sessions_checked++;
-        if (after.tokens !== expected) report.counter_mismatches.push(counts.session_id!);
+        if (threadTokensAfter !== expected) report.counter_mismatches.push(counts.session_id!);
       }
       continue;
     }
