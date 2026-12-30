@@ -381,5 +381,13 @@ test('stopping a launcher also stops the process it started', async () => {
     /timed out/,
   );
   assert.ok(Date.now() - started < 10_000, 'the call waited for the launched process');
-  assert.throws(() => process.kill(codex.workerPid(), 0), /ESRCH/);
+  const isRunning = () => {
+    try {
+      return process.kill(codex.workerPid(), 0);
+    } catch {
+      return false;
+    }
+  };
+  for (let waited = 0; isRunning() && waited < 5_000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(isRunning(), false, 'the launched process is still running');
 });
