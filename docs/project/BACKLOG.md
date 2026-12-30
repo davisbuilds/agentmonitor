@@ -524,16 +524,13 @@ credential fields.
   Antigravity storage move, new Antigravity transcript keys, a collapse in
   Antigravity subagent-link coverage, and unknown record types on all three
   harnesses. Two more unknown Claude record types appeared in the two days
-  after it. Detectors exist (`verify probe ingestion`, `subagent-links`,
-  `costs check-sessions`), but nothing runs them, keeps their history, or
-  ties a result to a harness version.
-- **Next**: work the spec's slices in its stated order. Its open questions
-  say which slice each one blocks and which are the maintainer's to decide.
-- **Decision needed**: who runs `amon drift report` each week, and where
-  that task lives. The report explains each finding and proposes nothing on
-  its own; a finding is closed by a commit (a catalog entry, a parser fix, or
-  an accepted fall). Each host has its own store, so the task runs on every
-  host. Until it is decided the header notice is the only prompt.
+  after it.
+- **Status**: the spec's "Order" section lists the slices that are done. Since
+  2026-12-30 the maintainer runs triage weekly as an unattended task that reads
+  every host's report and the release notes, and opens a pull request.
+- **Next**: work the spec's remaining slices in its stated order. Its open
+  questions say which slice each one blocks and which are the maintainer's to
+  decide.
 
 #### Codex changes seen in its source and not yet in any rollout
 - **What**: a grouped skill catalog (0.178.0), found by reading Codex's source
