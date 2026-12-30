@@ -111,7 +111,7 @@ export interface DriftTriageReport {
   discards: HarnessDiscards[];
   /** Records counted in the window by a server running another build's mapping, which are not judged. */
   discards_unjudged: number;
-  /** For each harness that names versions, the ones this store has seen whose release notes are unread. */
+  /** For each harness with a known version, the ones this store has seen whose release notes are unread. */
   new_versions: NewVersions[];
 }
 
@@ -393,6 +393,14 @@ function reviewKnownUnused(db: Database, harness: HarnessId, catalogs: HarnessCa
   };
 }
 
+/** The versions of a harness that quota readings name: the ones installed, whether or not a session used them. */
+function quotaReadingVersions(db: Database, provider: HarnessId): string[] {
+  const present = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'provider_quota_bucket_history'").get();
+  if (!present) return [];
+  return db.prepare('SELECT DISTINCT source_version FROM provider_quota_bucket_history WHERE provider = ? AND source_version IS NOT NULL')
+    .pluck().all(provider) as string[];
+}
+
 /** Every open finding with what explains it, the accepted falls, and the known-unused kinds that grew. Reads only. */
 export function readDriftTriage(db: Database, options: DriftTriageOptions = {}): DriftTriageReport {
   const catalogs = options.catalogs ?? HARNESS_CATALOGS;
@@ -421,7 +429,8 @@ export function readDriftTriage(db: Database, options: DriftTriageOptions = {}):
     discards_unjudged: countUnjudgedIngestRecords(db, nowMs),
     new_versions: report.harnesses.flatMap((harness): NewVersions[] => {
       const read = (options.releaseNotesRead ?? RELEASE_NOTES_READ)[harness.harness] ?? null;
-      const seen = harness.versions.flatMap(entry => (entry.version === null ? [] : [entry.version]));
+      const named = harness.versions.flatMap(entry => (entry.version === null ? [] : [entry.version]));
+      const seen = harness.harness === 'antigravity' ? quotaReadingVersions(db, 'antigravity') : named;
       if (seen.length === 0) return [];
       const versions = seen.filter(version => read === null || compareHarnessVersions(version, read) > 0).sort(compareHarnessVersions);
       return [{ harness: harness.harness, read_through: read, versions }];

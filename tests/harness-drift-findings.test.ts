@@ -206,3 +206,30 @@ test('the report lists the versions a store has seen above the one whose release
     else RELEASE_NOTES_READ.codex = recorded;
   }
 });
+
+test('the report takes Antigravity versions from the quota readings, since its transcripts name none', async () => {
+  const { readDriftTriage } = await import('../src/drift/triage.js');
+  const reading = db.prepare(`
+    INSERT INTO provider_quota_bucket_history
+      (provider, bucket_id, source, source_version, reset_raw, disabled, sampled_at, observed_until, start_reason)
+    VALUES (?, 'gemini-5h', ?, ?, 'null', 0, ?, ?, 'initial')
+  `);
+  const at = '2026-12-20T10:00:00.000Z';
+  store_('claude', 'c1', [row('user', '2.1.100', at)]);
+  store_('antigravity', 'a1', [row('transcript/USER_INPUT', '', at)]);
+  try {
+    reading.run('antigravity', 'antigravity-cli-usage', '1.6.10', at, at);
+    reading.run('antigravity', 'antigravity-statusline', '1.6.9', at, at);
+    reading.run('antigravity', 'antigravity-statusline', '1.6.10', at, at);
+    reading.run('antigravity', 'antigravity-cli-usage', '1.5.32', at, at);
+    reading.run('antigravity', 'antigravity-cli-usage', null, at, at);
+    reading.run('claude', 'claude-statusline', '9.9.9', at, at);
+
+    assert.deepEqual(readDriftTriage(db, { releaseNotesRead: { claude: '2.1.100', antigravity: '1.6.6' } }).new_versions, [
+      { harness: 'claude', read_through: '2.1.100', versions: [] },
+      { harness: 'antigravity', read_through: '1.6.6', versions: ['1.6.9', '1.6.10'] },
+    ]);
+  } finally {
+    db.exec('DELETE FROM provider_quota_bucket_history');
+  }
+});
