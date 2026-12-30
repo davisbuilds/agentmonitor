@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.0](https://github.com/davisbuilds/agentmonitor/compare/v0.7.0...v0.8.0) (2026-12-30)
+
+
+### Features
+
+* **macos:** simplify header to single line and show drift notice inline in footer on hover ([fee644c](https://github.com/davisbuilds/agentmonitor/commit/fee644cf14fdcf1ed28542c270305226f7ba8902))
+* **macos:** simplify header to single line and show drift notice inline in footer on hover ([40986c6](https://github.com/davisbuilds/agentmonitor/commit/40986c6c0fba06e7d4a3bdaa94819471b64b6a7d))
+* **parser:** store messages typed while Claude Code is working ([6d2537b](https://github.com/davisbuilds/agentmonitor/commit/6d2537b395646498a40c4acd8b4d7ec74b0b4875))
+
 ## [0.7.0](https://github.com/davisbuilds/agentmonitor/compare/v0.6.0...v0.7.0) (2026-12-30)
 
 **Before upgrading:** the first start recounts stored sessions, and the server does not
