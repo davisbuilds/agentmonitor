@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,7 +62,7 @@ const codexCli: ProviderCli = {
   statusProblem(run) {
     if (/not logged in/i.test(run.stdout + run.stderr)) return 'Codex CLI is not signed in';
     if (run.code !== 0) return `Codex CLI could not report its sign-in: ${run.stderr.trim() || `status ${run.code}`}`;
-    return /chatgpt/i.test(run.stdout + run.stderr) ? null : 'Codex CLI is signed in, but not with ChatGPT';
+    return /logged in using chatgpt/i.test(run.stdout + run.stderr) ? null : 'Codex CLI is signed in, but not with ChatGPT';
   },
   helpArgs: ['exec', '--help'],
   hiddenFlags: [],
@@ -176,6 +177,25 @@ async function withPrivateDirectory<T>(use: (directory: string) => Promise<T>): 
   }
 }
 
+const STOP_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
+
+/** Run `cleanUp` if this process is stopped before the returned function is called. */
+function onStop(cleanUp: () => void): () => void {
+  const release = (): void => {
+    process.off('exit', cleanUp);
+    for (const signal of STOP_SIGNALS) process.off(signal, onSignal);
+  };
+  const onSignal = (signal: NodeJS.Signals): void => {
+    release();
+    cleanUp();
+    // WHY: a listener replaces Node's default of exiting, so do that unless the server handles the signal.
+    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+  };
+  process.once('exit', cleanUp);
+  for (const signal of STOP_SIGNALS) process.on(signal, onSignal);
+  return release;
+}
+
 function runCli(cli: ProviderCli, args: string[], cwd: string, input: string, timeoutMs: number): Promise<CliRun> {
   const env: NodeJS.ProcessEnv = { ...cli.containment };
   for (const name of [...BASE_ENV, ...cli.env]) {
@@ -188,12 +208,14 @@ function runCli(cli: ProviderCli, args: string[], cwd: string, input: string, ti
   return new Promise((resolve, reject) => {
     const child = spawn(cli.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     // WHY: `codex` or `claude` can be a launcher script. Its own process group lets a timeout stop the
-    // CLI it started, which would otherwise keep running and hold the output open.
+    // CLI it started, which would otherwise keep running and hold the output open. The group no longer
+    // gets the signals that stop AgentMonitor, so onStop passes them on.
     const stop = (signal: NodeJS.Signals): void => {
       try {
         if (child.pid) process.kill(-child.pid, signal);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        // WHY: macOS reports EPERM instead of ESRCH for a group whose last process has just exited.
+        if (!['ESRCH', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
       }
     };
     let stdout = '';
@@ -203,11 +225,20 @@ function runCli(cli: ProviderCli, args: string[], cwd: string, input: string, ti
     const timer = setTimeout(() => {
       timedOut = true;
       stop('SIGTERM');
-      forceKill = setTimeout(() => stop('SIGKILL'), KILL_GRACE_MS);
+      forceKill = setTimeout(() => {
+        stop('SIGKILL');
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, KILL_GRACE_MS);
     }, timeoutMs);
+    const release = onStop(() => {
+      stop('SIGKILL');
+      rmSync(cwd, { recursive: true, force: true });
+    });
     const settle = (finish: () => void): void => {
       clearTimeout(timer);
       clearTimeout(forceKill);
+      release();
       finish();
     };
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });

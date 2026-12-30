@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -71,6 +71,18 @@ after(() => {
   process.env = originalEnv;
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
+
+function workerIsRunning(): boolean {
+  try {
+    return process.kill(codex.workerPid(), 0);
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  for (let waited = 0; !condition() && waited < 10_000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+}
 
 async function auths(): Promise<Record<string, string | null>> {
   const { generation } = await getInsightsListResponse({ limit: 1 });
@@ -381,13 +393,43 @@ test('stopping a launcher also stops the process it started', async () => {
     /timed out/,
   );
   assert.ok(Date.now() - started < 10_000, 'the call waited for the launched process');
-  const isRunning = () => {
-    try {
-      return process.kill(codex.workerPid(), 0);
-    } catch {
-      return false;
-    }
-  };
-  for (let waited = 0; isRunning() && waited < 5_000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(isRunning(), false, 'the launched process is still running');
+  await waitFor(() => !workerIsRunning());
+  assert.equal(workerIsRunning(), false, 'the launched process is still running');
 });
+
+test('a timeout is reported when a process outside the group holds the output', async () => {
+  codex.script({ run: { sleepMs: 20_000, inChild: true, childOutlives: true } });
+  const started = Date.now();
+  try {
+    await assert.rejects(
+      subscription.completeOnSubscription('openai', { system: 's', prompt: 'p', model: 'm' }, 1_000),
+      /timed out/,
+    );
+    assert.ok(Date.now() - started < 10_000, 'the call waited for the process that holds the output');
+  } finally {
+    process.kill(codex.workerPid(), 'SIGKILL');
+  }
+});
+
+for (const stop of ['SIGTERM', 'SIGHUP', 'SIGINT', 'SIGQUIT', 'process.exit'] as const) {
+  test(`stopping AgentMonitor with ${stop} also stops the CLI`, async () => {
+    codex.script({ run: { sleepMs: 20_000, inChild: true } });
+    const moduleUrl = new URL('../src/insights/subscription.ts', import.meta.url).href;
+    const script = `
+      const { completeOnSubscription } = await import(${JSON.stringify(moduleUrl)});
+      if (${stop === 'process.exit'}) process.once('SIGTERM', () => process.exit(3));
+      await completeOnSubscription('openai', { system: 's', prompt: 'p', model: 'm' }, 60_000);
+    `;
+    const host = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { stdio: 'ignore' });
+    const exited = new Promise<{ code: number | null; signal: string | null }>(resolve => {
+      host.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    await waitFor(() => codex.hasWorker());
+    host.kill(stop === 'process.exit' ? 'SIGTERM' : stop);
+    assert.deepEqual(await exited, stop === 'process.exit' ? { code: 3, signal: null } : { code: null, signal: stop });
+    await waitFor(() => !workerIsRunning());
+    const running = workerIsRunning();
+    if (running) process.kill(codex.workerPid(), 'SIGKILL');
+    assert.equal(running, false, 'the launched process is still running');
+  });
+}

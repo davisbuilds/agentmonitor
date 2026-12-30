@@ -8,6 +8,8 @@ export interface StubReply {
   sleepMs?: number;
   /** Leave the waiting to a child that keeps this process's output open, like a launcher script. */
   inChild?: boolean;
+  /** Put that child in its own process group and exit at once, leaving the output open. */
+  childOutlives?: boolean;
 }
 
 export interface StubCall {
@@ -38,14 +40,15 @@ const call = {
 };
 fs.appendFileSync(path.join(__dirname, path.basename(__filename) + '.calls'), JSON.stringify(call) + '\\n');
 if (reply.inChild) {
-  const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ' + reply.sleepMs + ')'], { stdio: 'inherit' });
+  const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ' + reply.sleepMs + ')'], { stdio: 'inherit', detached: Boolean(reply.childOutlives) });
   fs.writeFileSync(path.join(__dirname, path.basename(__filename) + '.worker'), String(worker.pid));
 }
 setTimeout(() => {
   process.stdout.write(reply.stdout ?? '');
   process.stderr.write(reply.stderr ?? '');
   process.exitCode = reply.code ?? 0;
-}, reply.sleepMs ?? 0);
+  if (reply.childOutlives) process.exit();
+}, reply.childOutlives ? 0 : reply.sleepMs ?? 0);
 `;
 
 const CURRENT_HELP = [
@@ -73,7 +76,11 @@ export class ProviderCliStub {
 
   script(replies: { status?: StubReply; help?: StubReply; run?: StubReply }): void {
     fs.writeFileSync(`${this.file}.json`, JSON.stringify({ status: {}, help: { stdout: CURRENT_HELP }, run: {}, ...replies }));
-    fs.rmSync(`${this.file}.calls`, { force: true });
+    for (const record of ['calls', 'worker']) fs.rmSync(`${this.file}.${record}`, { force: true });
+  }
+
+  hasWorker(): boolean {
+    return fs.existsSync(`${this.file}.worker`) && fs.readFileSync(`${this.file}.worker`, 'utf8') !== '';
   }
 
   workerPid(): number {

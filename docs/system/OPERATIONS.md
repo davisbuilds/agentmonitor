@@ -452,16 +452,19 @@ Gemini always uses its API key. Sign-in is checked with `codex login status` and
 `claude auth status`, which send no content; the page reuses a result for a minute, and
 generation always checks again. A CLI that does not support the isolation described
 below counts as unavailable, and so does a Codex login kept in the system keyring
-instead of Codex's default file. If a provider would now be reached differently from what
+instead of Codex's default file (`codex login -c 'cli_auth_credentials_store="file"'` saves
+one to the file). If a provider would now be reached differently from what
 the page showed, nothing is sent and the page shows the new access. A plan call that
 fails is reported and not retried on the API key.
 
 AgentMonitor runs the unmodified CLI and never reads its credentials for this. Each
 call gets an empty private directory, and shell, file, browser and subagent tools,
 skills, hooks, user settings, project instructions and session history are off, so it
-cannot act on the prompt and does not appear as a session. API keys are left out of its
-environment. Codex still offers the model a JavaScript scratchpad held to a read-only
-sandbox, and still adds a global `AGENTS.md` from `CODEX_HOME`, which can influence the
+cannot change anything on the machine and does not appear as a session. API keys are left out of its
+environment. Codex still offers the model a few built-in tools, including a JavaScript
+scratchpad with no file access and a patch tool. Its read-only sandbox blocks the patch
+tool's writes, but the error can confirm whether a file contains a line the model guesses.
+Codex also still adds a global `AGENTS.md` from `CODEX_HOME`, which can influence the
 wording of an insight. It would also load an installed skill that a session prompt names
 as `$skill`, so AgentMonitor sends an invisible character after each such `$` and removes
 it from the reply. Plan limits and the signed-in account's own data settings apply.
