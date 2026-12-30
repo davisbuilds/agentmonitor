@@ -13,6 +13,13 @@ let parseCodexFile: typeof import('../src/import/codex.js').parseCodexFile;
 let codexHarnessAdapter: typeof import('../src/harnesses/codex.js').codexHarnessAdapter;
 let checkSessionTotals: typeof import('../src/import/session-total-check.js').checkSessionTotals;
 let getSessionContext: typeof import('../src/db/v2-queries.js').getSessionContext;
+let getMonitorStats: typeof import('../src/db/v2-queries.js').getMonitorStats;
+let getUsageSummary: typeof import('../src/db/v2-queries.js').getUsageSummary;
+let getStats: typeof import('../src/db/queries.js').getStats;
+let insertEvent: typeof import('../src/db/queries.js').insertEvent;
+let parseOtelLogs: typeof import('../src/otel/parser.js').parseOtelLogs;
+let bumpSessionTraceSummaryForEvent: typeof import('../src/trace-quality/summary.js').bumpSessionTraceSummaryForEvent;
+let overlappingOtelUsageCondition: typeof import('../src/db/usage-reconciliation.js').overlappingOtelUsageCondition;
 let CODEX_RECORD_TYPES: typeof import('../src/parser/record-types.js').CODEX_RECORD_TYPES;
 let tallyRecordTypes: typeof import('../src/parser/record-types.js').tallyRecordTypes;
 let codexRecordKind: typeof import('../src/parser/record-types.js').codexRecordKind;
@@ -147,7 +154,11 @@ describe('Codex guardian raw_response_completed usage import', () => {
     ({ parseCodexFile } = await import('../src/import/codex.js'));
     ({ codexHarnessAdapter } = await import('../src/harnesses/codex.js'));
     ({ checkSessionTotals } = await import('../src/import/session-total-check.js'));
-    ({ getSessionContext } = await import('../src/db/v2-queries.js'));
+    ({ getSessionContext, getMonitorStats, getUsageSummary } = await import('../src/db/v2-queries.js'));
+    ({ getStats, insertEvent } = await import('../src/db/queries.js'));
+    ({ parseOtelLogs } = await import('../src/otel/parser.js'));
+    ({ bumpSessionTraceSummaryForEvent } = await import('../src/trace-quality/summary.js'));
+    ({ overlappingOtelUsageCondition } = await import('../src/db/usage-reconciliation.js'));
     ({ CODEX_RECORD_TYPES, tallyRecordTypes, codexRecordKind, emptyRecordTypeTally } = await import('../src/parser/record-types.js'));
     ({ repairCodexImportUsage } = await import('../src/import/codex-usage-repair.js'));
 
@@ -388,5 +399,118 @@ describe('Codex guardian raw_response_completed usage import', () => {
       assert.equal(totalTokens, 30_250, `${order}: must not double-count the 24,716 tokens from R1`);
       assert.ok(guardianRows.every(r => r.session_id === childId), `${order}: child rollout should own all guardian rows`);
     }
+  });
+
+  test('deduplicates parent raw_response_completed against cross-session guardian OTEL usage when child has only a stub rollout', () => {
+    const guardianOtelPayload = (childId: string, timestamp: string, inputTokens = 24_521, cachedTokens = 5_888, outputTokens = 195) => ({
+      resourceLogs: [{
+        resource: {
+          attributes: [
+            { key: 'service.name', value: { stringValue: 'codex_cli_rs' } },
+            { key: 'conversation.id', value: { stringValue: childId } },
+          ],
+        },
+        scopeLogs: [{
+          logRecords: [{
+            timeUnixNano: '0',
+            body: { stringValue: '{}' },
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'codex.sse_event' } },
+              { key: 'event.kind', value: { stringValue: 'response.completed' } },
+              { key: 'event.timestamp', value: { stringValue: timestamp } },
+              { key: 'model', value: { stringValue: 'codex-auto-review' } },
+              { key: 'input_token_count', value: { intValue: inputTokens } },
+              { key: 'cached_token_count', value: { intValue: cachedTokens } },
+              { key: 'output_token_count', value: { intValue: outputTokens } },
+            ],
+          }],
+        }],
+      }],
+    });
+
+    const ingestChildOtel = (childId: string, timestamp: string, inputTokens = 24_521, cachedTokens = 5_888, outputTokens = 195) => {
+      const db = getDb();
+      const otelEvents = parseOtelLogs(guardianOtelPayload(childId, timestamp, inputTokens, cachedTokens, outputTokens));
+      assert.equal(otelEvents.length, 1);
+      const inserted = insertEvent(otelEvents[0], { db });
+      assert.ok(inserted);
+      bumpSessionTraceSummaryForEvent(inserted.id, db);
+    };
+
+    for (const order of ['otel-first', 'import-first'] as const) {
+      const db = getDb();
+      db.exec('DELETE FROM events; DELETE FROM import_state; DELETE FROM browsing_sessions; DELETE FROM session_trace_summary; DELETE FROM sessions;');
+
+      const parentId = '01a2be90-db57-7ca0-89fa-1a3155a9cc82';
+      const stubChildId = '01a2be90-db77-7640-8008-6a63deac79f6';
+      const responseId = `resp_stub_otel_${order}`;
+      const codexHome = path.join(tempDir, `stub-otel-${order}`);
+      const dayDir = path.join(codexHome, 'sessions', '2026', '12', '28');
+      const parentPath = path.join(dayDir, `rollout-2026-12-28T21-48-00-${parentId}.jsonl`);
+      const stubChildPath = path.join(dayDir, `rollout-2026-12-28T21-48-40-${stubChildId}.jsonl`);
+
+      writeJsonl(parentPath, parentRolloutLines(parentId, responseId));
+      writeJsonl(stubChildPath, guardianChildRolloutLines(parentId, stubChildId, responseId).slice(0, 2));
+
+      if (order === 'otel-first') {
+        ingestChildOtel(stubChildId, '2026-12-28T21:48:41.095Z');
+        codexHarnessAdapter.importAll(db, { codexDir: codexHome });
+      } else {
+        codexHarnessAdapter.importAll(db, { codexDir: codexHome });
+        ingestChildOtel(stubChildId, '2026-12-28T21:48:41.095Z');
+      }
+
+      const expectedTotalTokens = 10_500 + 24_716;
+      const legacyStats = getStats({ agentType: 'codex' });
+      assert.equal(
+        legacyStats.total_tokens_in + legacyStats.total_tokens_out + legacyStats.total_cache_read_tokens + legacyStats.total_cache_write_tokens,
+        expectedTotalTokens,
+        `${order}: legacy Monitor stats must count the guardian review once`,
+      );
+
+      const monitorStats = getMonitorStats({ agent: 'codex' });
+      assert.equal(
+        monitorStats.total_tokens_in + monitorStats.total_tokens_out + monitorStats.total_cache_read_tokens + monitorStats.total_cache_write_tokens,
+        expectedTotalTokens,
+        `${order}: v2 Monitor stats must count the guardian review once`,
+      );
+
+      const usageSummary = getUsageSummary({ agent: 'codex' });
+      assert.equal(
+        usageSummary.total_input_tokens + usageSummary.total_output_tokens + usageSummary.total_cache_read_tokens + usageSummary.total_cache_write_tokens,
+        expectedTotalTokens,
+        `${order}: v2 Usage summary must count the guardian review once`,
+      );
+
+      const traceRows = db.prepare(
+        'SELECT session_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens FROM session_trace_summary',
+      ).all() as Array<{ session_id: string; tokens_in: number; tokens_out: number; cache_read_tokens: number; cache_write_tokens: number }>;
+      const traceTotal = traceRows.reduce(
+        (sum, r) => sum + r.tokens_in + r.tokens_out + r.cache_read_tokens + r.cache_write_tokens,
+        0,
+      );
+      assert.equal(traceTotal, expectedTotalTokens, `${order}: session_trace_summary must count the guardian review once`);
+      const childTrace = traceRows.find(r => r.session_id === stubChildId);
+      assert.equal(
+        (childTrace?.tokens_in ?? 0) + (childTrace?.tokens_out ?? 0) + (childTrace?.cache_read_tokens ?? 0),
+        0,
+        `${order}: overlapped guardian child OTEL must not add tokens to child trace summary`,
+      );
+    }
+
+    const unmatchedChildId = '01a2be90-db77-7640-8008-000000000099';
+    ingestChildOtel(unmatchedChildId, '2026-12-28T22:15:00.000Z', 12_000, 2_000, 100);
+    const afterUnmatched = getMonitorStats({ agent: 'codex' });
+    assert.equal(
+      afterUnmatched.total_tokens_in + afterUnmatched.total_tokens_out + afterUnmatched.total_cache_read_tokens + afterUnmatched.total_cache_write_tokens,
+      10_500 + 24_716 + 12_100,
+      'unmatched guardian OTEL usage without a parent raw_response_completed must still be counted',
+    );
+
+    const plan = (getDb().prepare(
+      `EXPLAIN QUERY PLAN SELECT e.id FROM events e WHERE e.session_id = ? AND ${overlappingOtelUsageCondition('e')}`,
+    ).all('01a2be90-db77-7640-8008-6a63deac79f6') as Array<{ detail: string }>).map(r => r.detail).join(' | ');
+    assert.doesNotMatch(plan, /idx_events_agent_created_order/, `cross-session guardian overlap must seek by timestamp range, got: ${plan}`);
+    assert.match(plan, /idx_events_usage_(?:matching_)?covering \(<expr>>\? AND <expr><\?\)/, `expected timestamp range seek, got: ${plan}`);
   });
 });

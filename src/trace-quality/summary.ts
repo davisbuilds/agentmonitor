@@ -15,6 +15,9 @@ import type { Database } from 'better-sqlite3';
 import { getDb } from '../db/connection.js';
 import { browserAgentName } from '../util/agent-identity.js';
 import {
+  crossSessionGuardianOverlapCondition,
+  findCrossSessionGuardianOtelSessions,
+  isGuardianReviewMetadata,
   overlappingOtelUsageCondition,
   usageMetricPresenceCondition,
   usageTimestampExpression,
@@ -671,6 +674,7 @@ function countedUsageDelta(db: Database, eventId: number, event: EventRowForSumm
       AND o.source = 'otel'
       AND o.agent_type = @agent_type
       AND ${usageMetricPresenceCondition('o')}
+      AND NOT ${crossSessionGuardianOverlapCondition('o')}
   `).get({ session_id: event.session_id, agent_type: event.agent_type, upper: window.upper, lower: window.lower ?? '' }) as UsageDelta;
   return {
     tokens_in: own.tokens_in - covered.tokens_in,
@@ -691,6 +695,16 @@ export function bumpSessionTraceSummaryForEvent(eventId: number, db: Database = 
     FROM events e WHERE id = ?
   `).get(eventId) as EventRowForSummary | undefined;
   if (!event) return;
+  if (
+    event.source === 'import'
+    && event.agent_type === 'codex'
+    && event.client_timestamp != null
+    && isGuardianReviewMetadata(event.metadata)
+  ) {
+    for (const otelSessionId of findCrossSessionGuardianOtelSessions(db, event)) {
+      maintainSessionTraceSummary(otelSessionId, db);
+    }
+  }
   const usage = countedUsageDelta(db, eventId, event);
 
   const eventInput: EventCoverageInput = {
