@@ -500,32 +500,25 @@ credential fields.
   host. Until it is decided the header notice is the only prompt.
 
 #### Codex changes seen in its source and not yet in any rollout
-- **What**: three changes found by reading Codex's source from 0.172.0 to
-  0.180.0, ahead of the data.
-  1. **A reviewer's usage in the parent's rollout (0.175.0).** Codex persists
-     `event_msg/raw_response_completed` when it carries a `guardian` value:
-     the tokens an approval review used, kept apart from the thread's own
-     totals. Nothing reads it. For a review that keeps no rollout it is the
-     only record of that usage outside OpenTelemetry. The kind is left out of
-     the catalog on purpose, so the notice reports it when it first arrives.
-  2. **A grouped skill catalog (0.178.0).** A second layout, with the heading
+- **What**: two remaining changes found by reading Codex's source from 0.172.0
+  to 0.180.0, ahead of the data.
+  1. **A grouped skill catalog (0.178.0).** A second layout, with the heading
      `### Available plugins and skills` and bracketed paths, which
      `src/skills/codex-catalog.ts` does not accept. It is off by default and
      a model's catalog entry can turn it on. Until it is read, those
      catalogs report as an unsupported format, not as wrong data.
-  3. **Each usage record names its model (0.174.0).** The import prices a
+  2. **Each usage record names its model (0.174.0).** The import prices a
      request with the turn's model and drops the record's own. They agreed on
      every record one host holds, so nothing is wrong today. They could
      differ if Codex switches models inside a turn, which is off by default.
 - **Why or evidence**: read from the source at the release tags. On
-  2026-12-28 neither of two hosts' rollouts held a record of the first two.
-- **Next**: for 1, import the usage under the reviewer's model. A reviewer
-  that keeps its own rollout writes the same request there under the same
-  `response_id`, and an import's event id includes the session, so match on
-  the response id or both are counted. For 3, take the record's model and
-  fall back to the turn's.
-- **Revisit when**: the header notice names the kind in 1, or a skill catalog
-  reports an unsupported format.
+  2026-12-28 neither of two hosts' rollouts held a record of the grouped skill
+  catalog (`event_msg/raw_response_completed` guardian reviews subsequently
+  appeared in 0.180.0 rollouts and are now imported and deduplicated by
+  `response_id`).
+- **Next**: for 2, take the record's model and fall back to the turn's.
+- **Revisit when**: a skill catalog reports an unsupported format or a rollout
+  records mid-turn model switches.
 
 #### What the dropped-input counts left open
 - **What**: four things the drift spec's D4 slice counts or found and does

@@ -4476,7 +4476,7 @@ const OWN_REQUEST_CONDITION = `e.source = 'import'
   AND +e.event_type = 'llm_response'
   AND ${REQUEST_PROMPT_TOKENS} > 0
   AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.agent_id') END IS NULL
-  AND COALESCE(CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$._usage_source') END, '') != 'compaction'`;
+  AND COALESCE(CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$._usage_source') END, '') NOT IN ('compaction', 'guardian_review')`;
 
 const SESSION_CONTEXT_MAX_BUCKETS = 90;
 

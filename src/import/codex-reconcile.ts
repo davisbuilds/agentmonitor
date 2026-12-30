@@ -153,6 +153,29 @@ function matchCodexImportRows(
   return { matched, stale };
 }
 
+function findClaimableGuardianPlaceholder(
+  db: Database,
+  event: NormalizedIngestEvent,
+): { id: number; session_id: string } | null {
+  if (!event.event_id) return null;
+  if ((event.metadata as Record<string, unknown> | undefined)?._usage_source === 'guardian_review') {
+    return null;
+  }
+  const holder = db.prepare(`
+    SELECT id, session_id, metadata
+    FROM events
+    WHERE event_id = ? AND agent_type = 'codex' AND source = 'import'
+  `).get(event.event_id) as { id: number; session_id: string; metadata: string | null } | undefined;
+  if (!holder || holder.session_id === event.session_id) return null;
+  try {
+    const meta = holder.metadata ? JSON.parse(holder.metadata) as Record<string, unknown> : null;
+    if (meta?._usage_source !== 'guardian_review') return null;
+  } catch {
+    return null;
+  }
+  return { id: holder.id, session_id: holder.session_id };
+}
+
 function previewCodexImport(
   db: Database,
   sessionId: string,
@@ -170,7 +193,9 @@ function previewCodexImport(
     for (const [id, parsedEvent] of parsed) {
       const row = matched.get(id);
       if (!row) {
-        if (!eventIdExists(id, db)) counts.inserted++;
+        if (!eventIdExists(id, db) || findClaimableGuardianPlaceholder(db, parsedEvent) !== null) {
+          counts.inserted++;
+        }
       } else if (importedRowMatches(row, reconciledEvent(row, parsedEvent))) {
         counts.unchanged++;
       } else {
@@ -249,10 +274,16 @@ export function reconcileCodexImport(
     counts.deleted = stale.length;
     options.onAfterDelete?.();
 
+    const claimedParents = new Set<string>();
     for (const parsedEvent of parsed.values()) {
       const existing = matched.get(parsedEvent.event_id!);
       const event = reconciledEvent(existing, parsedEvent);
       if (!existing) {
+        const placeholder = findClaimableGuardianPlaceholder(db, event);
+        if (placeholder) {
+          deleteImportedCodexRows([placeholder.id], db);
+          claimedParents.add(placeholder.session_id);
+        }
         const inserted = insertEvent({ ...event }, { gitBranch, db });
         if (inserted) {
           counts.inserted++;
@@ -281,6 +312,9 @@ export function reconcileCodexImport(
     if (touched.length > 0) {
       if (canMutateSummaryProjection) assertNoImportedProjection(db, sessionId, touched);
       maintainSessionTraceSummary(sessionId, db);
+    }
+    for (const parentSessionId of claimedParents) {
+      maintainSessionTraceSummary(parentSessionId, db);
     }
     options.onCommit?.(counts);
   })();

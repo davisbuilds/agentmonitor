@@ -86,6 +86,41 @@ function asUsageRecord(line: CodexLogLine): CodexUsageRecord | null {
   return { response_id: payload.response_id, thread_id: payload.thread_id, timestamp: line.timestamp, usage, thread };
 }
 
+function asGuardianReviewRecord(line: CodexLogLine): {
+  response_id: string;
+  timestamp: string;
+  usage: CodexUsage3;
+  model?: string;
+  parent_turn_id?: string;
+} | null {
+  if (line.type !== 'event_msg' || line.payload?.type !== 'raw_response_completed') return null;
+  const guardian = line.payload.guardian;
+  if (typeof guardian !== 'object' || guardian === null || Array.isArray(guardian)) return null;
+  const responseId = line.payload.response_id;
+  if (typeof responseId !== 'string' || responseId.trim() === '') return null;
+  const usage = usage3(line.payload.token_usage);
+  if (!usage || (usage.input <= 0 && usage.output <= 0)) return null;
+  const guardianObj = guardian as Record<string, unknown>;
+  const model = typeof guardianObj.model === 'string' && guardianObj.model.trim() !== ''
+    ? guardianObj.model.trim()
+    : undefined;
+  const parentTurnId = typeof guardianObj.parent_turn_id === 'string' && guardianObj.parent_turn_id.trim() !== ''
+    ? guardianObj.parent_turn_id.trim()
+    : undefined;
+  return { response_id: responseId, timestamp: line.timestamp, usage, model, parent_turn_id: parentTurnId };
+}
+
+function isGuardianSessionMeta(payload: CodexLogLine['payload']): boolean {
+  const source = payload.source;
+  const subagent = typeof source === 'object' && source !== null
+    ? (source as Record<string, unknown>).subagent
+    : undefined;
+  const other = typeof subagent === 'object' && subagent !== null
+    ? (subagent as Record<string, unknown>).other
+    : undefined;
+  return other === 'guardian' || payload.thread_source === 'guardian_review';
+}
+
 const addUsage = (a: CodexUsage3, b: CodexUsage3): CodexUsage3 => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output });
 const subtractUsage = (a: CodexUsage3, b: CodexUsage3): CodexUsage3 => ({ input: a.input - b.input, cached: a.cached - b.cached, output: a.output - b.output });
 const sameUsage = (a: CodexUsage3, b: CodexUsage3): boolean => a.input === b.input && a.cached === b.cached && a.output === b.output;
@@ -162,6 +197,7 @@ export function parseCodexFile(
 
   let metaSessionId: string | undefined;
   let sawSessionMeta = false;
+  let isGuardianRollout = false;
   let cwd: string | undefined;
   let sessionTimestamp: string | undefined;
   let originator: string | undefined;
@@ -172,6 +208,7 @@ export function parseCodexFile(
 
     if (line.type === 'session_meta' && !sawSessionMeta) {
       sawSessionMeta = true;
+      isGuardianRollout = isGuardianSessionMeta(line.payload);
       metaSessionId = line.payload.id;
       cwd = line.payload.cwd;
       sessionTimestamp = line.payload.timestamp ?? line.timestamp;
@@ -301,9 +338,14 @@ export function parseCodexFile(
           input: uncached, output: record.usage.output, cacheRead: record.usage.cached, speed: record.speed,
         }, record.timestamp)
       : undefined;
+    // WHY: Guardian reviews appear in both child rollouts and parent raw_response_completed; keying
+    // both on response_id prevents double-counting regardless of import order.
+    const eventKey = isGuardianRollout
+      ? `codex:guardian:${record.response_id}`
+      : `codex:${sessionId}:response:${record.response_id}`;
     const eventId = crypto
       .createHash('sha256')
-      .update(`codex:${sessionId}:response:${record.response_id}`)
+      .update(eventKey)
       .digest('hex')
       .slice(0, 32);
     events.push({
@@ -331,6 +373,47 @@ export function parseCodexFile(
       },
       source: 'import',
       source_ref: codexResponseSourceRef(fileKey, record.response_id),
+    });
+  }
+
+  function pushGuardianReview(review: NonNullable<ReturnType<typeof asGuardianReviewRecord>>): void {
+    const model = review.model ?? currentModel;
+    const uncached = Math.max(0, review.usage.input - review.usage.cached);
+    const costUsd = model
+      ? pricingRegistry.calculate(model, {
+          input: uncached, output: review.usage.output, cacheRead: review.usage.cached,
+        }, review.timestamp)
+      : undefined;
+    const eventId = crypto
+      .createHash('sha256')
+      .update(`codex:guardian:${review.response_id}`)
+      .digest('hex')
+      .slice(0, 32);
+    events.push({
+      event_id: `import-cdx-${eventId}`,
+      session_id: sessionId!,
+      agent_type: 'codex',
+      event_type: 'llm_response',
+      status: 'success',
+      tokens_in: uncached,
+      tokens_out: review.usage.output,
+      cache_read_tokens: review.usage.cached,
+      model,
+      cost_usd: costUsd ?? undefined,
+      cost_source: costUsd != null ? 'estimated' : undefined,
+      project,
+      client_timestamp: review.timestamp,
+      metadata: {
+        _synthetic: true,
+        _source: 'codex_session_jsonl',
+        _model_source: review.model ? 'guardian' : currentModelSource,
+        _usage_source: 'guardian_review',
+        _response_id: review.response_id,
+        ...(review.parent_turn_id ? { _guardian_parent_turn_id: review.parent_turn_id } : {}),
+        usage_observed: true,
+      },
+      source: 'import',
+      source_ref: codexResponseSourceRef(fileKey, review.response_id),
     });
   }
 
@@ -407,6 +490,15 @@ export function parseCodexFile(
       const record = usageRecords.get(responseId);
       if (record) pendingCompactions.push({ ...record, model: currentModel, model_source: currentModelSource, speed: currentSpeed });
       else compactionsUnbilled++;
+      continue;
+    }
+
+    const guardianReview = asGuardianReviewRecord(line);
+    if (guardianReview) {
+      if (!inherited && !billedResponses.has(guardianReview.response_id)) {
+        billedResponses.add(guardianReview.response_id);
+        pushGuardianReview(guardianReview);
+      }
       continue;
     }
 
