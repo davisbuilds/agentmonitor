@@ -9,6 +9,7 @@ struct ModelDecodingTests {
         let json = """
         {
           "status": "ok",
+          "version": "0.6.0",
           "uptime": 4215,
           "db_size_bytes": 1048576,
           "sse_clients": 2,
@@ -55,6 +56,7 @@ struct ModelDecodingTests {
         )
 
         #expect(decoded.status == "ok")
+        #expect(decoded.version == "0.6.0")
         #expect(decoded.uptime == 4215)
         #expect(decoded.dbSizeBytes == 1_048_576)
         #expect(decoded.sseClients == 2)

@@ -9,12 +9,33 @@ struct SettingsPanelView: View {
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var launchError: String?
 
+    private var appBundleVersion: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+
+    private var versionLabel: String {
+        Formatters.versionSummary(
+            appVersion: appBundleVersion,
+            serverVersion: controller.store.health?.version
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("SETTINGS")
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(InstrumentConsoleTheme.textFaint)
+            HStack {
+                Text("SETTINGS")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(InstrumentConsoleTheme.textFaint)
+
+                Spacer()
+
+                Text(versionLabel)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(InstrumentConsoleTheme.textFaint)
+                    .textSelection(.enabled)
+                    .help("AgentMonitor version")
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Server URL")

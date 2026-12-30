@@ -2458,7 +2458,8 @@ Runtime version surfaces that read root `package.json`:
 - `amon --version` and `amon doctor`
 - `GET /api/health` (`version` field) and `amon health`
 - `/app/` header version label (populated from `/api/health`)
-- `macos/scripts/bundle.sh` (`CFBundleShortVersionString`)
+- `macos/scripts/bundle.sh` (`CFBundleShortVersionString`) and the macOS menu bar
+  Settings panel (app bundle version alongside server version from `/api/health`)
 - Warehouse runs export (`amon_version`)
 
 [`.github/workflows/release-please.yml`](../../.github/workflows/release-please.yml)
