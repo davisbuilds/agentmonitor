@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, before, beforeEach } from 'node:test';
+
+import type { config as configType } from '../src/config.js';
+import type { closeDb as closeDbType } from '../src/db/connection.js';
+import type { getInsightsListResponse as getInsightsListResponseType } from '../src/insights/responses.js';
+import type * as serviceModule from '../src/insights/service.js';
+import type * as subscriptionModule from '../src/insights/subscription.js';
+import {
+  CLAUDE_SIGNED_IN, CLAUDE_SIGNED_OUT, CODEX_SIGNED_IN, CODEX_SIGNED_OUT,
+  ProviderCliStub, claudeReply, codexEvents, codexReply,
+} from './helpers/provider-cli-stub.js';
+
+const SECRETS = [
+  'OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
+  'AGENTMONITOR_OPENAI_API_KEY', 'AGENTMONITOR_ANTHROPIC_API_KEY',
+];
+const RANGE = { kind: 'overview' as const, date_from: '2026-03-01', date_to: '2026-03-01' };
+
+let tempDir = '';
+let codex: ProviderCliStub;
+let claude: ProviderCliStub;
+let config: typeof configType;
+let closeDb: typeof closeDbType;
+let service: typeof serviceModule;
+let subscription: typeof subscriptionModule;
+let getInsightsListResponse: typeof getInsightsListResponseType;
+const originalFetch = globalThis.fetch;
+const originalEnv = { ...process.env };
+
+before(async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmonitor-insights-subscription-'));
+  const bin = path.join(tempDir, 'bin');
+  codex = new ProviderCliStub(bin, 'codex');
+  claude = new ProviderCliStub(bin, 'claude');
+  for (const name of SECRETS) process.env[name] = `synthetic-${name}`;
+  for (const name of ['AGENTMONITOR_GEMINI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) delete process.env[name];
+  for (const name of Object.keys(process.env)) {
+    if (/^AGENTMONITOR_(INSIGHTS_|\w+_INSIGHTS_|OPENAI_BASE|ANTHROPIC_BASE)/.test(name)) delete process.env[name];
+  }
+  process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+  process.env.CODEX_HOME = '/synthetic/codex';
+  process.env.CLAUDE_CONFIG_DIR = '/synthetic/claude';
+  process.env.AGENTMONITOR_DB_PATH = path.join(tempDir, 'test.db');
+
+  const { initSchema } = await import('../src/db/schema.js');
+  ({ closeDb } = await import('../src/db/connection.js'));
+  ({ config } = await import('../src/config.js'));
+  service = await import('../src/insights/service.js');
+  subscription = await import('../src/insights/subscription.js');
+  ({ getInsightsListResponse } = await import('../src/insights/responses.js'));
+  initSchema();
+});
+
+beforeEach(() => {
+  codex.script({ status: CODEX_SIGNED_IN, run: codexReply('# Codex\n\nReply.') });
+  claude.script({ status: CLAUDE_SIGNED_IN, run: claudeReply() });
+  config.insights.auth = 'auto';
+  subscription.resetSubscriptionStatusForTests();
+  service.setInsightProviderConfigForTests(null);
+  globalThis.fetch = (async () => { throw new Error('the paid API was called'); }) as typeof fetch;
+});
+
+after(() => {
+  globalThis.fetch = originalFetch;
+  closeDb();
+  process.env = originalEnv;
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+async function auths(): Promise<Record<string, string | null>> {
+  const { generation } = await getInsightsListResponse({ limit: 1 });
+  return Object.fromEntries(Object.entries(generation.providers).map(([name, entry]) => {
+    assert.equal(entry.configured, entry.auth !== null);
+    return [name, entry.auth];
+  }));
+}
+
+test('auto generates on the signed-in ChatGPT plan even when an API key is set', async () => {
+  const insight = await service.generateInsight({ ...RANGE, provider: 'openai', prompt: 'Watch cost.' });
+  assert.equal(insight.title, 'Codex');
+  assert.equal(insight.provider, 'openai');
+  assert.equal(insight.model, 'gpt-6-luna');
+
+  const [call] = codex.calls('run');
+  assert.match(call!.stdin, /Additional user steering: Watch cost\./);
+  assert.match(call!.stdin, /"analytics_summary"/);
+  assert.match(call!.instructions ?? '', /operational summary/i);
+  assert.equal(call!.argv[call!.argv.indexOf('-m') + 1], 'gpt-6-luna');
+});
+
+test('auto generates on the signed-in Claude plan', async () => {
+  const insight = await service.generateInsight({ ...RANGE, provider: 'anthropic', model: 'claude-test' });
+  assert.equal(insight.title, 'Claude');
+  assert.equal(insight.model, 'claude-test');
+  const [call] = claude.calls('run');
+  assert.match(call!.stdin, /"analytics_summary"/);
+  assert.match(call!.argv[call!.argv.indexOf('--system-prompt') + 1]!, /operational summary/i);
+  assert.equal(call!.argv[call!.argv.indexOf('--model') + 1], 'claude-test');
+});
+
+test('subscription calls are contained and leave no session for AgentMonitor to import', async () => {
+  await service.generateInsight({ ...RANGE, provider: 'openai' });
+  await service.generateInsight({ ...RANGE, provider: 'anthropic' });
+  const [codexCall] = codex.calls('run');
+  const [claudeCall] = claude.calls('run');
+
+  for (const call of [codexCall!, claudeCall!]) {
+    for (const name of SECRETS) assert.equal(call.env[name], undefined, `${name} reached the CLI`);
+    assert.equal(call.env.AGENTMONITOR_DB_PATH, undefined);
+    assert.equal(fs.realpathSync(path.dirname(call.cwd)), fs.realpathSync(os.tmpdir()));
+    assert.equal(fs.existsSync(call.cwd), false);
+  }
+  assert.equal(codexCall!.env.CODEX_HOME, '/synthetic/codex');
+  assert.equal(claudeCall!.env.CLAUDE_CONFIG_DIR, '/synthetic/claude');
+  assert.deepEqual(claudeCall!.listing, []);
+
+  const codexArgs = codexCall!.argv.join(' ');
+  for (const flag of ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--sandbox read-only', '--web-search disabled', '--disable shell_tool', '--disable hooks', 'history.persistence="none"']) {
+    assert.ok(codexArgs.includes(flag), `codex is missing ${flag}`);
+  }
+  const claudeArgs = claudeCall!.argv;
+  for (const flag of ['--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--restricted']) {
+    assert.ok(claudeArgs.includes(flag), `claude is missing ${flag}`);
+  }
+  assert.equal(claudeArgs[claudeArgs.indexOf('--tools') + 1], '');
+  assert.equal(claudeArgs[claudeArgs.indexOf('--setting-sources') + 1], '');
+  assert.deepEqual(JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]!), { disableAllHooks: true });
+});
+
+test('the list reports how each provider would be reached', async () => {
+  assert.deepEqual(await auths(), { openai: 'subscription', anthropic: 'subscription', gemini: null });
+
+  codex.script({ status: CODEX_SIGNED_OUT });
+  claude.script({ status: CLAUDE_SIGNED_OUT });
+  subscription.resetSubscriptionStatusForTests();
+  assert.deepEqual(await auths(), { openai: 'api_key', anthropic: 'api_key', gemini: null });
+
+  service.setInsightProviderConfigForTests({ openai: { apiKey: null }, anthropic: { apiKey: null } });
+  assert.deepEqual(await auths(), { openai: null, anthropic: null, gemini: null });
+
+  config.insights.auth = 'subscription';
+  service.setInsightProviderConfigForTests(null);
+  assert.deepEqual(await auths(), { openai: null, anthropic: null, gemini: null });
+});
+
+test('api_key never runs a provider CLI', async () => {
+  config.insights.auth = 'api_key';
+  assert.deepEqual(await auths(), { openai: 'api_key', anthropic: 'api_key', gemini: null });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), /the paid API was called/);
+  assert.equal(codex.calls('status').length + codex.calls('run').length + claude.calls('status').length, 0);
+});
+
+test('auto keeps a configured endpoint on its API key', async () => {
+  const openai = config.insights.providers.openai;
+  openai.customBaseUrl = true;
+  try {
+    assert.equal((await auths()).openai, 'api_key');
+    assert.equal(codex.calls('status').length, 0);
+  } finally {
+    openai.customBaseUrl = false;
+  }
+});
+
+test('sign-in checks are shared between list reads', async () => {
+  await Promise.all([auths(), auths(), auths()]);
+  await auths();
+  assert.equal(codex.calls('status').length, 1);
+  assert.equal(claude.calls('status').length, 1);
+});
+
+test('an unusable sign-in is explained', async () => {
+  codex.script({ status: CODEX_SIGNED_OUT });
+  assert.match(await subscription.subscriptionProblem('openai') ?? '', /not signed in/);
+  codex.script({ status: { stderr: 'Logged in using an API key - sk-***\n' } });
+  subscription.resetSubscriptionStatusForTests();
+  assert.match(await subscription.subscriptionProblem('openai') ?? '', /not with ChatGPT/);
+  claude.script({ status: { stdout: JSON.stringify({ loggedIn: true, authMethod: 'api_key' }) } });
+  assert.match(await subscription.subscriptionProblem('anthropic') ?? '', /not with a Claude plan/);
+
+  subscription.resetSubscriptionStatusForTests();
+  const savedPath = process.env.PATH;
+  process.env.PATH = path.join(tempDir, 'nowhere');
+  try {
+    assert.match(await subscription.subscriptionProblem('openai') ?? '', /not installed/);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
+
+test('auto uses the API key when a signed-in CLI is too old to be contained', async () => {
+  codex.script({ status: CODEX_SIGNED_IN, help: { stdout: '--ephemeral\n--ignore-user-config\n--ignore-rules\n' } });
+  claude.script({ status: CLAUDE_SIGNED_IN, help: { stdout: '--no-session-persistence\n--setting-sources <sources>\n' } });
+  assert.match(await subscription.subscriptionProblem('openai') ?? '', /too old.*--web-search/);
+  assert.match(await subscription.subscriptionProblem('anthropic') ?? '', /too old.*--restricted, --permission-prompts/);
+  assert.deepEqual(await auths(), { openai: 'api_key', anthropic: 'api_key', gemini: null });
+});
+
+test('without any access, generation names both options', async () => {
+  codex.script({ status: CODEX_SIGNED_OUT });
+  service.setInsightProviderConfigForTests({ openai: { apiKey: null } });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), (error: Error) => {
+    assert.match(error.message, /codex login/);
+    assert.match(error.message, /OPENAI_API_KEY/);
+    return true;
+  });
+});
+
+test('a failed subscription call is reported and never retried on the paid API', async () => {
+  const message = "The 'gpt-old' model is not supported when using Codex with a ChatGPT account.";
+  codex.script({
+    status: CODEX_SIGNED_IN,
+    run: { stdout: codexEvents({ type: 'turn.failed', error: { message } }), code: 1 },
+  });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai', model: 'gpt-old' }), /gpt-old' model is not supported/);
+
+  codex.script({ status: CODEX_SIGNED_IN, run: { code: 3 } });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), /status 3/);
+  codex.script({ status: CODEX_SIGNED_IN, run: { stdout: 'not json\n' } });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), /no text output/);
+
+  claude.script({ status: CLAUDE_SIGNED_IN, run: { ...claudeReply({ is_error: true, result: 'usage limit reached' }), code: 1 } });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'anthropic' }), /usage limit reached/);
+  claude.script({ status: CLAUDE_SIGNED_IN, run: claudeReply({ stop_reason: 'refusal', result: 'partial' }) });
+  await assert.rejects(service.generateInsight({ ...RANGE, provider: 'anthropic' }), /refus/);
+});
+
+test('a retry notice before a completed Codex turn is not a failure', async () => {
+  const notice = codexEvents({ type: 'error', message: 'stream disconnected, retrying' });
+  codex.script({ status: CODEX_SIGNED_IN, run: { stdout: notice + codexReply('# Fine').stdout } });
+  assert.equal((await service.generateInsight({ ...RANGE, provider: 'openai' })).title, 'Fine');
+});
+
+test('a CLI that hangs is stopped', async () => {
+  codex.script({ run: { sleepMs: 10_000 } });
+  await assert.rejects(
+    subscription.completeOnSubscription('openai', { system: 's', prompt: 'p', model: 'm' }, 300),
+    /timed out/,
+  );
+});

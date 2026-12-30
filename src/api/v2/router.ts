@@ -1242,7 +1242,7 @@ v2Router.get('/trace-quality/traces/:id', (req: Request, res: Response) => {
 });
 
 
-v2Router.get('/insights', (req: Request, res: Response) => {
+v2Router.get('/insights', async (req: Request, res: Response) => {
   try {
     const kindQuery = safeString(req.query.kind as string | string[] | undefined);
     let kind: 'overview' | 'workflow' | 'usage' | undefined;
@@ -1254,7 +1254,7 @@ v2Router.get('/insights', (req: Request, res: Response) => {
       kind = kindQuery;
     }
 
-    res.json(getInsightsListResponse({
+    res.json(await getInsightsListResponse({
       date_from: req.query.date_from as string | undefined,
       date_to: req.query.date_to as string | undefined,
       project: req.query.project as string | undefined,

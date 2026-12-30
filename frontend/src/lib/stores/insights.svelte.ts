@@ -47,13 +47,13 @@ class InsightsStore {
   generation = $state<InsightGenerationStatus>({
     default_provider: 'openai',
     providers: {
-      openai: { configured: false, default_model: 'gpt-5-mini' },
-      anthropic: { configured: false, default_model: 'claude-sonnet-4-5' },
-      gemini: { configured: false, default_model: 'gemini-2.5-flash' },
+      openai: { configured: false, auth: null, default_model: '' },
+      anthropic: { configured: false, auth: null, default_model: '' },
+      gemini: { configured: false, auth: null, default_model: '' },
     },
   });
 
-  /** Whether a provider has a key or an insight is saved; null until the status first loads. */
+  /** Whether a provider is usable or an insight is saved; null until the status first loads. */
   availability = $state<InsightsAvailability>(null);
 
   loading = $state(false);
@@ -67,6 +67,10 @@ class InsightsStore {
 
   get selectedProviderConfigured(): boolean {
     return this.generation.providers[this.provider]?.configured ?? false;
+  }
+
+  get selectedProviderAuth(): 'subscription' | 'api_key' | null {
+    return this.generation.providers[this.provider]?.auth ?? null;
   }
 
   get queryParams(): Record<string, string> {
@@ -116,7 +120,7 @@ class InsightsStore {
       this.availability = insightsViewAvailable(result.generation, this.hasSavedInsights);
     } catch (err) {
       if (version !== this.availabilityVersion) return;
-      // WHY: An unsuccessful status request cannot disprove a previously observed key or saved insight.
+      // WHY: An unsuccessful status request cannot disprove previously observed access or a saved insight.
       // Fall back only when there was no prior answer.
       console.error('Failed to load insight provider status:', err);
       if (this.availability === null) this.availability = false;
@@ -124,7 +128,7 @@ class InsightsStore {
   }
 
   /**
-   * Without a key, Insights stays offered only while an insight is saved. An
+   * Without provider access, Insights stays offered only while an insight is saved. An
    * empty slice can't tell whether any remain elsewhere, so ask unfiltered.
    */
   private needsAvailabilityCheck(): boolean {
@@ -227,7 +231,7 @@ class InsightsStore {
   }
 
   async generate(): Promise<void> {
-    // WHY: Keep existing insights readable when a provider key is removed. Require the key only for
+    // WHY: Keep existing insights readable when provider access is removed. Require access only for
     // generation.
     if (!this.selectedProviderConfigured) return;
     const requestFilters = this.listFilters;

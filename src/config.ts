@@ -41,6 +41,7 @@ function parseEnvList(value: string | undefined): string[] {
 
 export type CodexLiveMode = 'otel-only' | 'exporter';
 export type InsightsProvider = 'openai' | 'anthropic' | 'gemini';
+type InsightsAuth = 'auto' | 'subscription' | 'api_key';
 
 interface QuotaConfig {
   codexPollIntervalMs: number;
@@ -83,10 +84,12 @@ interface InsightProviderConfig {
   apiKey: string | null;
   model: string;
   baseUrl: string;
+  customBaseUrl: boolean;
 }
 
 interface InsightsConfig {
   provider: InsightsProvider;
+  auth: InsightsAuth;
   providers: Record<InsightsProvider, InsightProviderConfig>;
 }
 
@@ -183,23 +186,28 @@ function parseInsightsConfig(env: EnvMap): InsightsConfig {
     return raw === 'anthropic' || raw === 'gemini' ? raw : 'openai';
   })();
 
+  const rawAuth = env.AGENTMONITOR_INSIGHTS_AUTH?.trim().toLowerCase();
+
   return {
     provider,
+    auth: rawAuth === 'subscription' || rawAuth === 'api_key' ? rawAuth : 'auto',
     providers: {
       openai: {
         apiKey: env.AGENTMONITOR_OPENAI_API_KEY?.trim() || env.OPENAI_API_KEY?.trim() || null,
         model: env.AGENTMONITOR_OPENAI_INSIGHTS_MODEL?.trim()
           || env.AGENTMONITOR_INSIGHTS_OPENAI_MODEL?.trim()
           || env.AGENTMONITOR_INSIGHTS_MODEL?.trim()
-          || 'gpt-5-mini',
+          || 'gpt-6-luna',
         baseUrl: (env.AGENTMONITOR_OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+        customBaseUrl: Boolean(env.AGENTMONITOR_OPENAI_BASE_URL?.trim()),
       },
       anthropic: {
         apiKey: env.AGENTMONITOR_ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_API_KEY?.trim() || null,
         model: env.AGENTMONITOR_ANTHROPIC_INSIGHTS_MODEL?.trim()
           || env.AGENTMONITOR_INSIGHTS_ANTHROPIC_MODEL?.trim()
-          || 'claude-sonnet-4-5',
+          || 'claude-sonnet-5-6',
         baseUrl: (env.AGENTMONITOR_ANTHROPIC_BASE_URL?.trim() || 'https://api.anthropic.com/v1').replace(/\/+$/, ''),
+        customBaseUrl: Boolean(env.AGENTMONITOR_ANTHROPIC_BASE_URL?.trim()),
       },
       gemini: {
         apiKey: env.AGENTMONITOR_GEMINI_API_KEY?.trim()
@@ -208,8 +216,9 @@ function parseInsightsConfig(env: EnvMap): InsightsConfig {
           || null,
         model: env.AGENTMONITOR_GEMINI_INSIGHTS_MODEL?.trim()
           || env.AGENTMONITOR_INSIGHTS_GEMINI_MODEL?.trim()
-          || 'gemini-2.5-flash',
+          || 'gemini-3.5-flash-lite',
         baseUrl: (env.AGENTMONITOR_GEMINI_BASE_URL?.trim() || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, ''),
+        customBaseUrl: Boolean(env.AGENTMONITOR_GEMINI_BASE_URL?.trim()),
       },
     },
   };

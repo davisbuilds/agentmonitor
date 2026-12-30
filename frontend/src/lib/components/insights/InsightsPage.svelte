@@ -42,6 +42,19 @@
     return 'OpenAI';
   }
 
+  function formatAuth(provider: string, auth: 'subscription' | 'api_key' | null): string {
+    if (auth === 'api_key') return 'API key';
+    if (auth === null) return 'not configured';
+    return provider === 'anthropic' ? 'Claude plan' : 'ChatGPT plan';
+  }
+
+  function setupHint(provider: string): string {
+    if (provider === 'gemini') return 'Set a Gemini API key in the server environment.';
+    return provider === 'anthropic'
+      ? 'Sign in to Claude Code with a Claude plan, or set an Anthropic API key in the server environment.'
+      : 'Sign in to Codex CLI with a ChatGPT plan, or set an OpenAI API key in the server environment.';
+  }
+
   onMount(() => {
     void insights.initialize();
     const timer = window.setInterval(() => {
@@ -99,6 +112,8 @@
         <div class="text-meta text-text-faint">
           Provider: <span class="text-text-muted">{formatProvider(insights.provider)}</span>
           <span class="mx-2 text-line-strong">•</span>
+          Access: <span class="text-text-muted">{formatAuth(insights.provider, insights.selectedProviderAuth)}</span>
+          <span class="mx-2 text-line-strong">•</span>
           Model: <span class="text-text-muted">{insights.model}</span>
         </div>
 
@@ -121,7 +136,7 @@
   {#if !insights.selectedProviderConfigured}
     <div class="flex items-start gap-2 text-meta text-text-muted">
       <span class="mt-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-warn" aria-hidden="true"></span>
-      <p>{formatProvider(insights.provider)} insight generation is not configured. Set the matching provider API key in the environment before generating new insights.</p>
+      <p>{formatProvider(insights.provider)} insight generation is not configured. {setupHint(insights.provider)}</p>
     </div>
   {/if}
 

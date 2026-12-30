@@ -152,7 +152,7 @@ test('generateInsight sends an Anthropic messages request and extracts text cont
   assert.equal(requestUrl, 'https://anthropic.test/v1/messages');
   assert.equal(requestHeaders!.get('x-api-key'), 'anthropic-test-key');
   assert.equal(requestHeaders!.get('anthropic-version'), '2023-06-01');
-  assert.equal(requestBody.model, 'claude-sonnet-4-5');
+  assert.equal(requestBody.model, 'claude-sonnet-5-6');
   assert.match(String(requestBody.system), /workflow review/i);
   assert.equal(insight.title, 'Workflow review');
   assert.equal(insight.provider, 'anthropic');
@@ -189,7 +189,7 @@ test('generateInsight normalizes Gemini model paths and falls back to a date-ran
   assert.equal(requestUrl, 'https://gemini.test/v1beta/models/gemini-test:generateContent');
   assert.equal(requestHeaders!.get('x-goog-api-key'), 'gemini-test-key');
   assert.equal(requestHeaders!.get('x-goog-api-client'), 'agentmonitor-insights/1.0');
-  assert.deepEqual(requestBody.generationConfig, { maxOutputTokens: 1800 });
+  assert.deepEqual(requestBody.generationConfig, { maxOutputTokens: 16_000 });
   assert.match(JSON.stringify(requestBody.systemInstruction), /operational summary/i);
   assert.match(insight.title, /^Overview/);
   assert.match(insight.title, /2026-03-03/);
@@ -217,6 +217,22 @@ test('generateInsight reports invalid ranges and provider response failures', as
     }),
     /Insight generation failed \(429\): rate limited/,
   );
+});
+
+test('generateInsight rejects a reply the provider cut short', async () => {
+  const cases = [
+    { provider: 'openai', payload: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: '# Half' } },
+    { provider: 'anthropic', payload: { stop_reason: 'max_tokens', content: [{ type: 'text', text: '# Half' }] } },
+    { provider: 'gemini', payload: { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '# Half' }] } }] } },
+  ] as const;
+  for (const { provider, payload } of cases) {
+    installFetch(() => jsonResponse(payload));
+    await assert.rejects(
+      () => generateInsight({ kind: 'overview', date_from: '2026-03-01', date_to: '2026-03-01', provider }),
+      /stopped early \(max/i,
+      provider,
+    );
+  }
 });
 
 test('generateInsight reuses a single usageRows scan across all six usage breakdowns with identical results', async () => {

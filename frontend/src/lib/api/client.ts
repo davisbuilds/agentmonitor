@@ -1152,6 +1152,8 @@ export interface InsightGenerationStatus {
   default_provider: InsightProvider;
   providers: Record<InsightProvider, {
     configured: boolean;
+    /** How a new insight would be generated: the user's own plan, a paid API key, or neither. */
+    auth: 'subscription' | 'api_key' | null;
     default_model: string;
   }>;
 }

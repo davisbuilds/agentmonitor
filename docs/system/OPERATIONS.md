@@ -302,9 +302,10 @@ runs from the install root, so relative and `~` paths in those settings are
 recorded as the absolute paths they meant where the install ran. A setting whose
 name marks a secret (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `DSN`)
 is left out and named as skipped, and generic provider keys such as
-`OPENAI_API_KEY` are never read, so insights that need a provider key are
-unavailable under the service: the app hides its Insights view unless insights
-are already saved, which stay readable but cannot be regenerated. After
+`OPENAI_API_KEY` are never read. Under the service, insights therefore run only on
+a signed-in Codex CLI or Claude Code found on the recorded `PATH`. Without one the
+app hides its Insights view unless insights are already saved, which stay readable
+but cannot be regenerated. After
 changing a setting, rerun the install: it stops the service's own server, waits
 for that process to exit, and starts the new one. It refuses while a server it does not run owns the database;
 stop that one first.
@@ -426,10 +427,32 @@ working directory. `AGENTMONITOR_CLAUDE_DIR` and `AGENTMONITOR_ANTIGRAVITY_DIR`
 expand a leading `~` and resolve relative paths against the working directory, the
 same way for the server, `amon import`, and `amon doctor`.
 
-Insight generation additionally uses `AGENTMONITOR_INSIGHTS_PROVIDER` and the
-selected provider's API-key, model, and optional base-URL variables. The accepted
-aliases and defaults are intentionally source-owned because provider configuration
-changes more frequently than the monitoring runtime.
+### Insight generation
+
+Insight generation uses `AGENTMONITOR_INSIGHTS_PROVIDER`,
+`AGENTMONITOR_INSIGHTS_AUTH`, and the selected provider's API-key, model, and
+optional base-URL variables. The accepted aliases and default models are
+intentionally source-owned because provider configuration changes more frequently
+than the monitoring runtime.
+
+`AGENTMONITOR_INSIGHTS_AUTH` picks how OpenAI and Anthropic are reached:
+
+- `auto` (default) uses a ChatGPT plan through Codex CLI or a Claude plan through
+  Claude Code when that CLI is signed in, and the API key otherwise. A provider with
+  both an API key and a custom base URL stays on that endpoint.
+- `subscription` never uses an API key for them.
+- `api_key` never runs either CLI.
+
+Gemini always uses its API key. Sign-in is checked with `codex login status` and
+`claude auth status`, which send no content; a result is reused for a minute. A CLI too
+old for the isolation described below counts as unavailable. A plan call that fails
+is reported and not retried on the API key.
+
+AgentMonitor runs the unmodified CLI and never reads its credentials for this. Each
+call gets an empty private directory, and tools, hooks, user settings, project
+instructions and session history are off, so it cannot act on the prompt and does not
+appear as a session. API keys are left out of its environment. Plan limits and the
+signed-in account's own data settings apply.
 
 ## Integration Setup
 

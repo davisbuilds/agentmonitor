@@ -1,0 +1,99 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface StubReply {
+  stdout?: string;
+  stderr?: string;
+  code?: number;
+  sleepMs?: number;
+}
+
+export interface StubCall {
+  kind: 'status' | 'help' | 'run';
+  argv: string[];
+  cwd: string;
+  listing: string[];
+  env: Record<string, string>;
+  stdin: string;
+  instructions: string | null;
+}
+
+const SCRIPT = `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const argv = process.argv.slice(2);
+const kind = argv.includes('--help') ? 'help' : ['login status', 'auth status'].includes(argv.slice(0, 2).join(' ')) ? 'status' : 'run';
+const reply = JSON.parse(fs.readFileSync(path.join(__dirname, path.basename(__filename) + '.json'), 'utf8'))[kind];
+const setting = argv.find(arg => arg.startsWith('model_instructions_file='));
+const call = {
+  argv,
+  cwd: process.cwd(),
+  listing: fs.readdirSync('.'),
+  env: process.env,
+  kind,
+  stdin: kind === 'run' ? fs.readFileSync(0, 'utf8') : '',
+  instructions: setting ? fs.readFileSync(JSON.parse(setting.slice(setting.indexOf('=') + 1)), 'utf8') : null,
+};
+fs.appendFileSync(path.join(__dirname, path.basename(__filename) + '.calls'), JSON.stringify(call) + '\\n');
+setTimeout(() => {
+  process.stdout.write(reply.stdout ?? '');
+  process.stderr.write(reply.stderr ?? '');
+  process.exitCode = reply.code ?? 0;
+}, reply.sleepMs ?? 0);
+`;
+
+const CURRENT_HELP = [
+  '--ephemeral', '--ignore-user-config', '--ignore-rules', '--web-search <MODE>',
+  '--no-session-persistence', '--setting-sources <sources>', '--restricted', '--permission-prompts <target>',
+].join('\n');
+
+/** A stand-in provider CLI that records each call and prints a scripted reply. */
+export class ProviderCliStub {
+  readonly file: string;
+
+  constructor(directory: string, name: 'codex' | 'claude') {
+    fs.mkdirSync(directory, { recursive: true });
+    this.file = path.join(directory, name);
+    fs.writeFileSync(this.file, SCRIPT, { mode: 0o755 });
+  }
+
+  script(replies: { status?: StubReply; help?: StubReply; run?: StubReply }): void {
+    fs.writeFileSync(`${this.file}.json`, JSON.stringify({ status: {}, help: { stdout: CURRENT_HELP }, run: {}, ...replies }));
+    fs.rmSync(`${this.file}.calls`, { force: true });
+  }
+
+  calls(kind: StubCall['kind']): StubCall[] {
+    if (!fs.existsSync(`${this.file}.calls`)) return [];
+    return fs.readFileSync(`${this.file}.calls`, 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line) as StubCall)
+      .filter(call => call.kind === kind);
+  }
+}
+
+export const CODEX_SIGNED_IN: StubReply = { stderr: 'Logged in using ChatGPT\n' };
+export const CODEX_SIGNED_OUT: StubReply = { stderr: 'Not logged in\n', code: 1 };
+export const CLAUDE_SIGNED_IN: StubReply = { stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) };
+export const CLAUDE_SIGNED_OUT: StubReply = { stdout: JSON.stringify({ loggedIn: false, authMethod: 'none' }), code: 1 };
+
+export function codexEvents(...events: Array<Record<string, unknown>>): string {
+  return events.map(event => `${JSON.stringify(event)}\n`).join('');
+}
+
+export function codexReply(text: string): StubReply {
+  return {
+    stdout: codexEvents(
+      { type: 'thread.started', thread_id: 't' },
+      { type: 'item.completed', item: { type: 'agent_message', text } },
+      { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } },
+    ),
+  };
+}
+
+export function claudeReply(overrides: Record<string, unknown> = {}): StubReply {
+  return {
+    stdout: JSON.stringify({
+      type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', result: '# Claude\n\nReply.',
+      ...overrides,
+    }),
+  };
+}

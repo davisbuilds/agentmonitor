@@ -125,7 +125,7 @@ export function registerArtifactCommands(): void {
       const { closeDb } = await initReadDb();
       try {
         const { getInsightsListResponse } = await import('../../insights/responses.js');
-        const result = getInsightsListResponse(params);
+        const result = await getInsightsListResponse(params);
         writeRead(ctx, result, formatInsights(result.data));
       } finally {
         closeDb();

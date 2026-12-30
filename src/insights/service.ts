@@ -28,6 +28,7 @@ import type {
   InsightRow,
 } from '../api/v2/types.js';
 import { browserAgentName, eventAgentType } from '../util/agent-identity.js';
+import { completeOnSubscription, subscriptionProblem } from './subscription.js';
 
 interface InsightDatasetPacket {
   analytics_summary: InsightRow['analytics_summary'];
@@ -59,6 +60,7 @@ export function setInsightProviderConfigForTests(override: InsightProviderConfig
   providerConfigOverride = override;
 }
 
+const MAX_OUTPUT_TOKENS = 16_000;
 const MAX_ACTIVITY_POINTS = 31;
 const MAX_BREAKDOWN_ROWS = 8;
 const MAX_TOP_SESSIONS = 8;
@@ -212,55 +214,69 @@ function extractTitle(content: string, kind: InsightKind, params: GenerateInsigh
   return `${kindLabel(kind)} • ${range}`;
 }
 
-function getProviderConfig(provider: InsightProvider): {
-  provider: InsightProvider;
+interface ProviderSettings {
   apiKey: string | null;
   model: string;
   baseUrl: string;
-} {
-  const resolved = config.insights.providers[provider];
+  customBaseUrl: boolean;
+}
+
+interface ApiSettings extends ProviderSettings {
+  apiKey: string;
+}
+
+export type InsightAuth = 'subscription' | 'api_key';
+
+function getProviderSettings(provider: InsightProvider): ProviderSettings {
+  const settings = config.insights.providers[provider];
   const override = providerConfigOverride?.[provider];
-  return {
-    provider,
-    apiKey: override && 'apiKey' in override ? override.apiKey ?? null : resolved.apiKey,
-    model: resolved.model,
-    baseUrl: resolved.baseUrl,
-  };
+  return override && 'apiKey' in override ? { ...settings, apiKey: override.apiKey ?? null } : settings;
 }
 
 /**
- * Whether generation could find an API key for this provider. The list
- * response reports this so the app can hide Insights until a key exists; it
- * shares the resolver with generation so the two can never disagree.
+ * How generation would reach this provider now, or null when it cannot. The list
+ * response reports this so the app can hide Insights until one exists; it shares the
+ * resolver with generation so the two can never disagree.
  */
-export function isInsightProviderConfigured(provider: InsightProvider): boolean {
-  return getProviderConfig(provider).apiKey != null;
+export async function resolveInsightAuth(provider: InsightProvider): Promise<InsightAuth | null> {
+  const { apiKey, customBaseUrl } = getProviderSettings(provider);
+  const { auth } = config.insights;
+  const viaKey = apiKey === null ? null : 'api_key';
+  if (provider === 'gemini' || auth === 'api_key') return viaKey;
+  if (auth === 'auto' && viaKey && customBaseUrl) return viaKey;
+  if (await subscriptionProblem(provider) === null) return 'subscription';
+  return auth === 'auto' ? viaKey : null;
 }
 
-function resolveRequestedProvider(params: GenerateInsightParams): {
-  provider: InsightProvider;
-  apiKey: string | null;
-  model: string;
-  baseUrl: string;
-} {
-  const provider = params.provider ?? config.insights.provider;
-  const configForProvider = getProviderConfig(provider);
-  return {
-    ...configForProvider,
-    model: params.model?.trim() || configForProvider.model,
-  };
+const ACCESS_OPTIONS: Record<InsightProvider, { signIn: string | null; keys: string }> = {
+  openai: {
+    signIn: 'Codex CLI signed in with a ChatGPT plan (`codex login`)',
+    keys: 'AGENTMONITOR_OPENAI_API_KEY or OPENAI_API_KEY',
+  },
+  anthropic: {
+    signIn: 'Claude Code signed in with a Claude plan (`claude auth login`)',
+    keys: 'AGENTMONITOR_ANTHROPIC_API_KEY or ANTHROPIC_API_KEY',
+  },
+  gemini: { signIn: null, keys: 'AGENTMONITOR_GEMINI_API_KEY, GEMINI_API_KEY, or GOOGLE_API_KEY' },
+};
+
+function missingAccess(provider: InsightProvider): Error {
+  const { signIn, keys } = ACCESS_OPTIONS[provider];
+  const { auth } = config.insights;
+  const options = [auth === 'api_key' ? null : signIn, auth === 'subscription' && signIn ? null : keys];
+  return new Error(`Insight generation requires ${options.filter(Boolean).join(', or ')}.`);
 }
 
-async function generateWithOpenAI(
-  params: GenerateInsightParams,
-  packet: InsightDatasetPacket,
-): Promise<GeneratedInsightContent> {
-  const provider = resolveRequestedProvider(params);
-  if (!provider.apiKey) {
-    throw new Error('Insight generation requires AGENTMONITOR_OPENAI_API_KEY or OPENAI_API_KEY.');
-  }
+function stoppedEarly(reason: string): Error {
+  return new Error(`Insight generation stopped early (${reason}).`);
+}
 
-  const prompt = buildPrompt(params, packet);
+async function askOpenAI(
+  provider: ApiSettings,
+  model: string,
+  system: string,
+  prompt: string,
+): Promise<string> {
   const response = await fetch(`${provider.baseUrl}/responses`, {
     method: 'POST',
     headers: {
@@ -268,18 +284,18 @@ async function generateWithOpenAI(
       'Authorization': `Bearer ${provider.apiKey}`,
     },
     body: JSON.stringify({
-      model: provider.model,
+      model,
       input: [
         {
           role: 'developer',
-          content: buildSystemInstructions(params.kind),
+          content: system,
         },
         {
           role: 'user',
           content: prompt,
         },
       ],
-      max_output_tokens: 1800,
+      max_output_tokens: MAX_OUTPUT_TOKENS,
     }),
   });
 
@@ -288,19 +304,9 @@ async function generateWithOpenAI(
     throw new Error(`Insight generation failed (${response.status}): ${body}`);
   }
 
-  const payload = await response.json();
-  const content = extractOutputText(payload);
-  if (!content) {
-    throw new Error('Insight generation returned no text output.');
-  }
-
-  return {
-    title: extractTitle(content, params.kind, params),
-    content,
-    prompt,
-    provider: 'openai',
-    model: provider.model,
-  };
+  const payload = await response.json() as { status?: string; incomplete_details?: { reason?: string } | null };
+  if (payload.status === 'incomplete') throw stoppedEarly(payload.incomplete_details?.reason ?? 'incomplete');
+  return extractOutputText(payload);
 }
 
 function extractAnthropicText(payload: unknown): string {
@@ -316,16 +322,12 @@ function extractAnthropicText(payload: unknown): string {
     .trim();
 }
 
-async function generateWithAnthropic(
-  params: GenerateInsightParams,
-  packet: InsightDatasetPacket,
-): Promise<GeneratedInsightContent> {
-  const provider = resolveRequestedProvider(params);
-  if (!provider.apiKey) {
-    throw new Error('Insight generation requires AGENTMONITOR_ANTHROPIC_API_KEY or ANTHROPIC_API_KEY.');
-  }
-
-  const prompt = buildPrompt(params, packet);
+async function askAnthropic(
+  provider: ApiSettings,
+  model: string,
+  system: string,
+  prompt: string,
+): Promise<string> {
   const response = await fetch(`${provider.baseUrl}/messages`, {
     method: 'POST',
     headers: {
@@ -334,9 +336,9 @@ async function generateWithAnthropic(
       'anthropic-version': '2023-06-01',
     },
     body: JSON.stringify({
-      model: provider.model,
-      max_tokens: 1800,
-      system: buildSystemInstructions(params.kind),
+      model,
+      max_tokens: MAX_OUTPUT_TOKENS,
+      system,
       messages: [
         {
           role: 'user',
@@ -351,19 +353,9 @@ async function generateWithAnthropic(
     throw new Error(`Insight generation failed (${response.status}): ${body}`);
   }
 
-  const payload = await response.json();
-  const content = extractAnthropicText(payload);
-  if (!content) {
-    throw new Error('Insight generation returned no text output.');
-  }
-
-  return {
-    title: extractTitle(content, params.kind, params),
-    content,
-    prompt,
-    provider: 'anthropic',
-    model: provider.model,
-  };
+  const payload = await response.json() as { stop_reason?: string | null };
+  if (payload.stop_reason && payload.stop_reason !== 'end_turn') throw stoppedEarly(payload.stop_reason);
+  return extractAnthropicText(payload);
 }
 
 function extractGeminiText(payload: unknown): string {
@@ -389,17 +381,12 @@ function normalizeGeminiModel(model: string): string {
   return model.replace(/^models\//, '');
 }
 
-async function generateWithGemini(
-  params: GenerateInsightParams,
-  packet: InsightDatasetPacket,
-): Promise<GeneratedInsightContent> {
-  const provider = resolveRequestedProvider(params);
-  if (!provider.apiKey) {
-    throw new Error('Insight generation requires AGENTMONITOR_GEMINI_API_KEY, GEMINI_API_KEY, or GOOGLE_API_KEY.');
-  }
-
-  const prompt = buildPrompt(params, packet);
-  const model = normalizeGeminiModel(provider.model);
+async function askGemini(
+  provider: ApiSettings,
+  model: string,
+  system: string,
+  prompt: string,
+): Promise<string> {
   const response = await fetch(`${provider.baseUrl}/models/${model}:generateContent`, {
     method: 'POST',
     headers: {
@@ -409,7 +396,7 @@ async function generateWithGemini(
     },
     body: JSON.stringify({
       systemInstruction: {
-        parts: [{ text: buildSystemInstructions(params.kind) }],
+        parts: [{ text: system }],
       },
       contents: [
         {
@@ -418,7 +405,7 @@ async function generateWithGemini(
         },
       ],
       generationConfig: {
-        maxOutputTokens: 1800,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
       },
     }),
   });
@@ -428,34 +415,37 @@ async function generateWithGemini(
     throw new Error(`Insight generation failed (${response.status}): ${body}`);
   }
 
-  const payload = await response.json();
-  const content = extractGeminiText(payload);
-  if (!content) {
-    throw new Error('Insight generation returned no text output.');
-  }
-
-  return {
-    title: extractTitle(content, params.kind, params),
-    content,
-    prompt,
-    provider: 'gemini',
-    model,
-  };
+  const payload = await response.json() as { candidates?: Array<{ finishReason?: string }> };
+  const finishReason = payload.candidates?.[0]?.finishReason;
+  if (finishReason && finishReason !== 'STOP') throw stoppedEarly(finishReason);
+  return extractGeminiText(payload);
 }
+
+const API_REQUESTS = { openai: askOpenAI, anthropic: askAnthropic, gemini: askGemini };
 
 async function generateWithProvider(
   params: GenerateInsightParams,
   packet: InsightDatasetPacket,
 ): Promise<GeneratedInsightContent> {
   const provider = params.provider ?? config.insights.provider;
-  switch (provider) {
-    case 'anthropic':
-      return generateWithAnthropic(params, packet);
-    case 'gemini':
-      return generateWithGemini(params, packet);
-    default:
-      return generateWithOpenAI(params, packet);
+  const settings = getProviderSettings(provider);
+  const requestedModel = params.model?.trim() || settings.model;
+  const model = provider === 'gemini' ? normalizeGeminiModel(requestedModel) : requestedModel;
+  const system = buildSystemInstructions(params.kind);
+  const prompt = buildPrompt(params, packet);
+
+  const auth = await resolveInsightAuth(provider);
+  let content: string;
+  if (auth === 'subscription' && provider !== 'gemini') {
+    content = await completeOnSubscription(provider, { system, prompt, model });
+  } else if (settings.apiKey !== null && auth === 'api_key') {
+    content = await API_REQUESTS[provider]({ ...settings, apiKey: settings.apiKey }, model, system, prompt);
+  } else {
+    throw missingAccess(provider);
   }
+  if (!content) throw new Error('Insight generation returned no text output.');
+
+  return { title: extractTitle(content, params.kind, params), content, prompt, provider, model };
 }
 
 export function setInsightGeneratorForTests(generator: InsightGenerator | null): void {

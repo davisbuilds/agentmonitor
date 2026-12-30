@@ -41,6 +41,7 @@ for (const dir of [projects, path.join(codexHome, 'sessions'), antigravityDir, p
 Object.assign(process.env, {
   AGENTMONITOR_DB_PATH: dbPath,
   AGENTMONITOR_HOST: '127.0.0.1',
+  AGENTMONITOR_INSIGHTS_AUTH: 'api_key',
   AGENTMONITOR_CLAUDE_DIR: claudeDir,
   AGENTMONITOR_ANTIGRAVITY_DIR: antigravityDir,
   AGENTMONITOR_PROJECTS_DIR: path.join(directory, 'projects'),

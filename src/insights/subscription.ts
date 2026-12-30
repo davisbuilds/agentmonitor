@@ -1,0 +1,238 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+export type SubscriptionProvider = 'openai' | 'anthropic';
+
+interface SubscriptionRequest {
+  system: string;
+  prompt: string;
+  model: string;
+}
+
+interface CliRun {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+interface ProviderCli {
+  command: string;
+  label: string;
+  env: string[];
+  containment: Record<string, string>;
+  statusArgs: string[];
+  statusProblem(run: CliRun): string | null;
+  helpArgs: string[];
+  requiredFlags: string[];
+  buildArgs(request: SubscriptionRequest, directory: string): Promise<string[]>;
+  readReply(run: CliRun): string;
+}
+
+const STATUS_TIMEOUT_MS = 10_000;
+const STATUS_TTL_MS = 60_000;
+const REPLY_TIMEOUT_MS = 5 * 60_000;
+const KILL_GRACE_MS = 5_000;
+const BASE_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR'];
+const CODEX_DISABLED_FEATURES = [
+  'shell_tool', 'unified_exec', 'apps', 'hooks', 'memories', 'plugins', 'multi_agent',
+  'image_generation', 'view_image', 'browser_use', 'computer_use', 'goals',
+];
+
+const codexCli: ProviderCli = {
+  command: 'codex',
+  label: 'Codex CLI',
+  env: ['CODEX_HOME'],
+  containment: {},
+  statusArgs: ['login', 'status'],
+  statusProblem(run) {
+    if (run.code !== 0) return 'Codex CLI is not signed in';
+    return /chatgpt/i.test(run.stdout + run.stderr) ? null : 'Codex CLI is signed in, but not with ChatGPT';
+  },
+  helpArgs: ['exec', '--help'],
+  requiredFlags: ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--web-search'],
+  async buildArgs({ system, model }, directory) {
+    const instructions = path.join(directory, 'instructions.md');
+    await fs.writeFile(instructions, system, { mode: 0o600 });
+    const settings = [
+      `model_instructions_file=${JSON.stringify(instructions)}`,
+      'project_doc_max_bytes=0',
+      'history.persistence="none"',
+      'approval_policy="never"',
+    ];
+    return [
+      'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
+      '--sandbox', 'read-only', '--web-search', 'disabled', '--color', 'never', '-C', directory, '-m', model,
+      ...settings.flatMap(setting => ['-c', setting]),
+      ...CODEX_DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
+      '-',
+    ];
+  },
+  readReply(run) {
+    let text = '';
+    let failure = '';
+    let completed = false;
+    for (const line of run.stdout.split('\n')) {
+      const event = parseObject(line);
+      const item = event?.item as { type?: unknown; text?: unknown } | undefined;
+      if (event?.type === 'item.completed' && item?.type === 'agent_message' && typeof item.text === 'string') {
+        text = item.text;
+      } else if (event?.type === 'turn.completed') {
+        completed = true;
+      } else if (event?.type === 'turn.failed') {
+        failure = String((event.error as { message?: unknown } | undefined)?.message ?? 'turn failed');
+      } else if (event?.type === 'error' && typeof event.message === 'string') {
+        failure = event.message;
+      }
+    }
+    if (run.code !== 0) throw new Error(`Codex CLI failed: ${failure || `exited with status ${run.code}`}`);
+    if (!completed && failure) throw new Error(`Codex CLI failed: ${failure}`);
+    return completed ? text.trim() : '';
+  },
+};
+
+const claudeCli: ProviderCli = {
+  command: 'claude',
+  label: 'Claude Code',
+  env: ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'],
+  containment: {
+    CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+  },
+  statusArgs: ['auth', 'status'],
+  statusProblem(run) {
+    const status = parseObject(run.stdout);
+    if (!status?.loggedIn || run.code !== 0) return 'Claude Code is not signed in';
+    return status.authMethod === 'claude.ai' || status.authMethod === 'oauth_token'
+      ? null
+      : 'Claude Code is signed in, but not with a Claude plan';
+  },
+  helpArgs: ['--help'],
+  requiredFlags: ['--no-session-persistence', '--setting-sources', '--restricted', '--permission-prompts'],
+  async buildArgs({ system, model }) {
+    return [
+      '-p', '--output-format', 'json', '--model', model, '--system-prompt', system,
+      '--tools', '', '--disallowedTools', '*', '--strict-mcp-config', '--setting-sources', '',
+      '--settings', JSON.stringify({ disableAllHooks: true }), '--disable-slash-commands',
+      '--no-session-persistence', '--restricted', '--permission-mode', 'dontAsk',
+      '--permission-prompts', 'none', '--max-turns', '1',
+    ];
+  },
+  readReply(run) {
+    const result = parseObject(run.stdout);
+    const text = typeof result?.result === 'string' ? result.result.trim() : '';
+    if (run.code !== 0 || result?.is_error || (result && result.subtype !== 'success')) {
+      throw new Error(`Claude Code failed: ${text || result?.subtype || `exited with status ${run.code}`}`);
+    }
+    if (result?.stop_reason === 'refusal') throw new Error('Claude Code refused the request.');
+    return text;
+  },
+};
+
+const PROVIDER_CLIS: Record<SubscriptionProvider, ProviderCli> = { openai: codexCli, anthropic: claudeCli };
+
+const statusChecks = new Map<SubscriptionProvider, { checkedAt: number; problem: Promise<string | null> }>();
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+async function withPrivateDirectory<T>(use: (directory: string) => Promise<T>): Promise<T> {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'agentmonitor-insight-'));
+  try {
+    return await use(directory);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
+function runCli(cli: ProviderCli, args: string[], cwd: string, input: string, timeoutMs: number): Promise<CliRun> {
+  const env: NodeJS.ProcessEnv = { ...cli.containment };
+  for (const name of [...BASE_ENV, ...cli.env]) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(cli.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let forceKill: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      forceKill = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+    }, timeoutMs);
+    const settle = (finish: () => void): void => {
+      clearTimeout(timer);
+      clearTimeout(forceKill);
+      finish();
+    };
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+    child.stdin.on('error', () => {});
+    child.on('error', (error: NodeJS.ErrnoException) => settle(() => reject(new Error(
+      error.code === 'ENOENT' ? `${cli.label} is not installed or not on PATH` : `could not start ${cli.label}: ${error.message}`,
+    ))));
+    child.on('close', code => settle(() => {
+      if (timedOut) reject(new Error(`${cli.label} timed out after ${timeoutMs / 1000}s`));
+      else resolve({ code, stdout, stderr });
+    }));
+    child.stdin.end(input);
+  });
+}
+
+async function checkStatus(cli: ProviderCli): Promise<string | null> {
+  try {
+    return await withPrivateDirectory(async directory => {
+      const [status, help] = await Promise.all([cli.statusArgs, cli.helpArgs].map(
+        args => runCli(cli, args, directory, '', STATUS_TIMEOUT_MS),
+      ));
+      const missing = cli.requiredFlags.filter(flag => !help!.stdout.includes(flag));
+      return cli.statusProblem(status!)
+        ?? (missing.length > 0 ? `${cli.label} is too old: it does not support ${missing.join(', ')}` : null);
+    });
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** Why the provider's signed-in CLI cannot be used, or null when it can. Sends no content. */
+export function subscriptionProblem(provider: SubscriptionProvider): Promise<string | null> {
+  const cached = statusChecks.get(provider);
+  if (cached && Date.now() - cached.checkedAt < STATUS_TTL_MS) return cached.problem;
+  const problem = checkStatus(PROVIDER_CLIS[provider]);
+  statusChecks.set(provider, { checkedAt: Date.now(), problem });
+  return problem;
+}
+
+/** Forget cached sign-in checks. */
+export function resetSubscriptionStatusForTests(): void {
+  statusChecks.clear();
+}
+
+/**
+ * Ask the provider's official CLI for one reply on the user's own plan.
+ *
+ * AgentMonitor never reads the CLI's credentials. The call runs in an empty private
+ * directory with tools, hooks, user settings and session history off, so it cannot act on
+ * the prompt or appear as a session, and API keys are left out of its environment.
+ */
+export function completeOnSubscription(
+  provider: SubscriptionProvider,
+  request: SubscriptionRequest,
+  timeoutMs = REPLY_TIMEOUT_MS,
+): Promise<string> {
+  const cli = PROVIDER_CLIS[provider];
+  return withPrivateDirectory(async directory => cli.readReply(
+    await runCli(cli, await cli.buildArgs(request, directory), directory, request.prompt, timeoutMs),
+  ));
+}

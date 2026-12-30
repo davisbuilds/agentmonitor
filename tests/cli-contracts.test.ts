@@ -515,7 +515,7 @@ test('insight reads preserve the exact UI query contracts', async () => {
 
   const { getInsight } = await import('../src/db/v2-queries.js');
   const { getInsightsListResponse } = await import('../src/insights/responses.js');
-  const expectedList = getInsightsListResponse(params);
+  const expectedList = await getInsightsListResponse(params);
   assert.deepEqual(JSON.parse(list.stdout), expectedList);
   assert.equal(expectedList.data.length, 1);
 
