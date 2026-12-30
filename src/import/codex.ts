@@ -303,6 +303,9 @@ export function parseCodexFile(
   let threadTotal: CodexUsage3 | undefined;
   let counterGap: CodexUsage3 | undefined;
   let pendingCompactions: CodexUsageRecord[] = [];
+  const pendingGuardianRecords: CodexUsageRecord[] = isGuardianRollout && instrument === 'counter'
+    ? [...ownRecords.values()]
+    : [];
   const billedResponses = new Set<string>();
   let compactionsUnbilled = 0;
   let currentModel = defaultModel;
@@ -538,6 +541,68 @@ export function parseCodexFile(
         if (inherited) inheritedCountersSkipped++;
         eventIndex++;
         continue;
+      }
+
+      if (pendingGuardianRecords.length > 0) {
+        const deltaUsage: CodexUsage3 = { input: deltaIn, cached: deltaCacheRead, output: deltaOut };
+        let sum: CodexUsage3 = { input: 0, cached: 0, output: 0 };
+        let matchedCount = 0;
+        for (let i = 0; i < pendingGuardianRecords.length; i++) {
+          sum = addUsage(sum, pendingGuardianRecords[i].usage);
+          if (sameUsage(sum, deltaUsage)) {
+            matchedCount = i + 1;
+            break;
+          }
+          if (sum.input > deltaUsage.input || sum.output > deltaUsage.output) break;
+        }
+        if (matchedCount > 0) {
+          const matched = pendingGuardianRecords.splice(0, matchedCount);
+          for (const record of matched) {
+            if (billedResponses.has(record.response_id)) continue;
+            billedResponses.add(record.response_id);
+            const recUncached = Math.max(0, record.usage.input - record.usage.cached);
+            const recCost = currentModel
+              ? pricingRegistry.calculate(currentModel, {
+                  input: recUncached,
+                  output: record.usage.output,
+                  cacheRead: record.usage.cached,
+                  speed: currentSpeed,
+                }, record.timestamp)
+              : undefined;
+            const recEventId = crypto
+              .createHash('sha256')
+              .update(`codex:guardian:${record.response_id}`)
+              .digest('hex')
+              .slice(0, 32);
+            events.push({
+              event_id: `import-cdx-${recEventId}`,
+              session_id: sessionId,
+              agent_type: 'codex',
+              event_type: 'llm_response',
+              status: 'success',
+              tokens_in: recUncached,
+              tokens_out: record.usage.output,
+              cache_read_tokens: record.usage.cached,
+              speed: currentSpeed,
+              model: currentModel,
+              cost_usd: recCost ?? undefined,
+              cost_source: recCost != null ? 'estimated' : undefined,
+              project,
+              client_timestamp: record.timestamp,
+              metadata: {
+                _synthetic: true,
+                _source: 'codex_session_jsonl',
+                _model_source: currentModelSource,
+                _response_id: record.response_id,
+                usage_observed: true,
+              },
+              source: 'import',
+              source_ref: codexResponseSourceRef(fileKey, record.response_id),
+            });
+          }
+          eventIndex++;
+          continue;
+        }
       }
 
       const eventId = crypto

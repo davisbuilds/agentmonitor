@@ -339,4 +339,54 @@ describe('Codex guardian raw_response_completed usage import', () => {
       false,
     );
   });
+
+  test('deduplicates guardian usage when the child rollout falls back to counter accounting', () => {
+    for (const order of ['child-first', 'parent-first'] as const) {
+      const db = getDb();
+      db.exec('DELETE FROM events; DELETE FROM import_state; DELETE FROM browsing_sessions; DELETE FROM session_trace_summary;');
+
+      const parentId = '01a2be90-db57-7ca0-89fa-1a3155a9cc82';
+      const childId = '01a2be90-db77-7640-8008-6a63deac79f6';
+      const responseId = `resp_counter_fallback_${order}`;
+      const stagedCodex = path.join(tempDir, `counter-fallback-${order}`);
+      const dayDir = path.join(stagedCodex, 'sessions', '2026', '12', '28');
+      const parentPath = path.join(dayDir, `rollout-2026-12-28T21-48-00-${parentId}.jsonl`);
+      const childPath = path.join(dayDir, `rollout-2026-12-28T21-48-40-${childId}.jsonl`);
+
+      const childLinesWithUncoveredGrowth = [
+        ...guardianChildRolloutLines(parentId, childId, responseId),
+        {
+          timestamp: '2026-12-28T21:48:45.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { input_tokens: 30_000, cached_input_tokens: 6_000, output_tokens: 250 },
+              last_token_usage: { input_tokens: 5_479, cached_input_tokens: 112, output_tokens: 55 },
+              model_context_window: 258_400,
+            },
+          },
+        },
+      ];
+
+      if (order === 'child-first') {
+        writeJsonl(childPath, childLinesWithUncoveredGrowth);
+        codexHarnessAdapter.importAll(db, { codexDir: stagedCodex });
+        writeJsonl(parentPath, parentRolloutLines(parentId, responseId));
+        codexHarnessAdapter.importAll(db, { codexDir: stagedCodex });
+      } else {
+        writeJsonl(parentPath, parentRolloutLines(parentId, responseId));
+        codexHarnessAdapter.importAll(db, { codexDir: stagedCodex });
+        writeJsonl(childPath, childLinesWithUncoveredGrowth);
+        codexHarnessAdapter.importAll(db, { codexDir: stagedCodex });
+      }
+
+      const guardianRows = db.prepare(
+        "SELECT session_id, tokens_in, cache_read_tokens, tokens_out FROM events WHERE event_type = 'llm_response' AND model = 'codex-auto-review' ORDER BY id",
+      ).all() as Array<{ session_id: string; tokens_in: number; cache_read_tokens: number; tokens_out: number }>;
+      const totalTokens = guardianRows.reduce((sum, r) => sum + r.tokens_in + r.cache_read_tokens + r.tokens_out, 0);
+      assert.equal(totalTokens, 30_250, `${order}: must not double-count the 24,716 tokens from R1`);
+      assert.ok(guardianRows.every(r => r.session_id === childId), `${order}: child rollout should own all guardian rows`);
+    }
+  });
 });
