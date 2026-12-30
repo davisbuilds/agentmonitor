@@ -399,6 +399,26 @@ test('the list shipped covers what a Codex run drops, and not a mapped name that
   ]);
 });
 
+test('Codex diagnostics are known only by the exact log name and outcome observed', async () => {
+  const { KNOWN_UNUSED_INGEST } = await import('../src/otel/known-unused.js');
+  await post('/api/otel/v1/logs', logs(CODEX, [
+    { 'event.name': 'codex.agent_communication', state: 'receive' },
+    { 'event.name': 'codex.plugins.archive_verification', outcome: 'verified' },
+    { 'event.name': 'codex.sandbox_outcome', 'conversation.id': 'c1', call_id: 'call', outcome: 'allowed' },
+    { 'event.name': 'codex.skill_invocation', 'conversation.id': 'c1', 'skill.invocation_type': 'explicit' },
+    { 'event.name': 'codex.plugins.future_event' },
+  ]));
+  await post('/api/otel/v1/logs', logs(CODEX, [{}], 'codex_otel::provider'));
+  outcomes.flushIngestOutcomes();
+  const entries = outcomes.readIngestDiscards(db, KNOWN_UNUSED_INGEST).flatMap(group => group.discards);
+  assert.deepEqual(entries.filter(entry => entry.known).map(entry => entry.name).sort(), [
+    '(unnamed):codex_otel::provider', 'codex.agent_communication', 'codex.plugins.archive_verification',
+    'codex.sandbox_outcome', 'codex.skill_invocation',
+  ]);
+  assert.deepEqual(entries.filter(entry => !entry.known).map(entry => entry.name), ['codex.plugins.future_event']);
+  assert.equal(events(), 0);
+});
+
 test('what Codex sends when it is only launched raises nothing, and the same records from the component its events come from do', async () => {
   const { readIngestDiscards } = outcomes;
   const { KNOWN_UNUSED_INGEST } = await import('../src/otel/known-unused.js');
