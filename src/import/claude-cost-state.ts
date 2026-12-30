@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { importedClaudeCostByModel } from '../db/queries.js';
 import { pricingRegistry } from '../pricing/index.js';
+import { discoverClaudeTranscriptFiles, isClaudeTranscriptFile } from '../util/file-discovery.js';
 
 export interface ClaudeCostStateModel {
   cost_usd: number;
@@ -89,16 +90,16 @@ function scanTranscript(content: string): { checkpoint: ClaudeCostStateCheckpoin
   return { checkpoint: latest, sightings };
 }
 
-/** A session's subagent transcripts, which the checkpoint's totals include. */
+/** A session's subagent transcripts, workflow agents' included, which the checkpoint's totals include. */
 function subagentSightings(sessionFile: string): ModelSighting[] {
   const dir = path.join(path.dirname(sessionFile), path.basename(sessionFile, '.jsonl'), 'subagents');
-  let names: string[];
+  let files: string[];
   try {
-    names = fs.readdirSync(dir).filter(name => name.endsWith('.jsonl'));
+    files = discoverClaudeTranscriptFiles(dir);
   } catch {
     return [];
   }
-  return names.flatMap(name => scanTranscript(fs.readFileSync(path.join(dir, name), 'utf-8')).sightings);
+  return files.flatMap(file => scanTranscript(fs.readFileSync(file, 'utf-8')).sightings);
 }
 
 export interface ClaudeModelCostCheck {
@@ -163,7 +164,7 @@ function recentSessionFiles(claudeDir: string, limit: number): string[] {
     for (const entry of entries) {
       if (!entry.isFile() || !SESSION_FILE.test(entry.name)) continue;
       const file = path.join(projectsDir, project, entry.name);
-      files.push({ file, mtime: fs.statSync(file).mtimeMs });
+      if (isClaudeTranscriptFile(file)) files.push({ file, mtime: fs.statSync(file).mtimeMs });
     }
   }
   return files.sort((a, b) => b.mtime - a.mtime).slice(0, limit).map(entry => entry.file);
