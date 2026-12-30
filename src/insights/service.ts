@@ -242,7 +242,7 @@ export async function resolveInsightAuth(provider: InsightProvider, fresh = fals
   const { auth } = config.insights;
   const viaKey = apiKey === null ? null : 'api_key';
   if (provider === 'gemini' || auth === 'api_key') return viaKey;
-  if (auth === 'auto' && viaKey && customBaseUrl) return viaKey;
+  if (auth === 'auto' && customBaseUrl) return viaKey;
   if (await subscriptionProblem(provider, fresh) === null) return 'subscription';
   return auth === 'auto' ? viaKey : null;
 }
@@ -263,6 +263,9 @@ const ACCESS_OPTIONS: Record<InsightProvider, { signIn: string | null; keys: str
 export function requiredAccess(provider: InsightProvider): string {
   const { signIn, keys } = ACCESS_OPTIONS[provider];
   const { auth } = config.insights;
+  if (signIn && auth === 'auto' && getProviderSettings(provider).customBaseUrl) {
+    return `Insight generation requires ${keys} for the configured base URL, or AGENTMONITOR_INSIGHTS_AUTH=subscription to use your plan instead.`;
+  }
   const options = [auth === 'api_key' ? null : signIn, auth === 'subscription' && signIn ? null : keys];
   return `Insight generation requires ${options.filter(Boolean).join(', or ')}.`;
 }

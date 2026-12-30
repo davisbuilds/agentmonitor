@@ -40,12 +40,17 @@ const CODEX_FEATURES_OFF = [
   'image_generation', 'view_image', 'browser_use', 'computer_use', 'goals',
 ].flatMap(feature => ['--disable', feature]);
 
+// WHY: The call ignores user config, so it reads credentials from Codex's default file store. The
+// sign-in check must read the same store. `auto` is unsafe here: saving a refreshed login to the
+// keyring deletes the file the user's own Codex reads.
+const CODEX_CREDENTIALS = ['-c', 'cli_auth_credentials_store="file"'];
+
 const codexCli: ProviderCli = {
   command: 'codex',
   label: 'Codex CLI',
   env: ['CODEX_HOME'],
   containment: {},
-  statusArgs: ['login', 'status', ...CODEX_FEATURES_OFF],
+  statusArgs: ['login', 'status', ...CODEX_CREDENTIALS, ...CODEX_FEATURES_OFF],
   statusProblem(run) {
     if (/not logged in/i.test(run.stdout + run.stderr)) return 'Codex CLI is not signed in';
     if (run.code !== 0) return `Codex CLI could not report its sign-in: ${run.stderr.trim() || `status ${run.code}`}`;
@@ -66,6 +71,7 @@ const codexCli: ProviderCli = {
       'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
       '--sandbox', 'read-only', '--web-search', 'disabled', '--color', 'never', '-C', directory, '-m', model,
       ...settings.flatMap(setting => ['-c', setting]),
+      ...CODEX_CREDENTIALS,
       ...CODEX_FEATURES_OFF,
       '-',
     ];

@@ -154,12 +154,23 @@ test('api_key never runs a provider CLI', async () => {
   assert.equal(codex.calls('status').length + codex.calls('run').length + claude.calls('status').length, 0);
 });
 
-test('auto keeps a configured endpoint on its API key', async () => {
+test('auto never sends around a configured endpoint, with or without its key', async () => {
   const openai = config.insights.providers.openai;
   openai.customBaseUrl = true;
   try {
     assert.equal((await auths()).openai, 'api_key');
     assert.equal(codex.calls('status').length, 0);
+
+    service.setInsightProviderConfigForTests({ openai: { apiKey: null } });
+    const { providers } = (await getInsightsListResponse({ limit: 1 })).generation;
+    assert.equal(providers.openai.auth, null);
+    assert.match(providers.openai.setup ?? '', /OPENAI_API_KEY for the configured base URL/);
+    assert.match(providers.openai.setup ?? '', /AGENTMONITOR_INSIGHTS_AUTH=subscription/);
+    await assert.rejects(service.generateInsight({ ...RANGE, provider: 'openai' }), /configured base URL/);
+    assert.equal(codex.calls('status').length + codex.calls('run').length, 0);
+
+    config.insights.auth = 'subscription';
+    assert.equal((await auths()).openai, 'subscription');
   } finally {
     openai.customBaseUrl = false;
   }
@@ -199,10 +210,15 @@ test('auto uses the API key when a signed-in CLI cannot be contained', async () 
   assert.deepEqual(await auths(), { openai: 'api_key', anthropic: 'api_key', gemini: null });
 });
 
-test('the sign-in check covers every Codex feature the call turns off', async () => {
+test('the sign-in check uses the credentials and features the call uses', async () => {
   await service.generateInsight({ ...RANGE, provider: 'openai' });
   const disabled = (argv: string[]) => argv.filter((_, index) => argv[index - 1] === '--disable');
   assert.deepEqual(disabled(codex.calls('status')[0]!.argv), disabled(codex.calls('run')[0]!.argv));
+
+  for (const kind of ['status', 'run'] as const) {
+    const { argv } = codex.calls(kind)[0]!;
+    assert.ok(argv.includes('cli_auth_credentials_store="file"'), `${kind} may read another credential store`);
+  }
 
   codex.script({ status: { stderr: 'Error: Unknown feature flag: goals\n', code: 1 } });
   subscription.resetSubscriptionStatusForTests();

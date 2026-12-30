@@ -137,6 +137,42 @@ describe('insights saved while no provider key is configured', () => {
   });
 });
 
+describe('access status from overlapping reads', () => {
+  it('keeps the newer list status when the read after a failure answers late', async () => {
+    fetchInsights.mockResolvedValue({ data: [], generation: generation({ openai: true }) });
+    await store.insights.load();
+    generateInsight.mockRejectedValue(new Error('Nothing was sent'));
+    let answerLate!: (value: unknown) => void;
+    fetchInsights.mockReturnValueOnce(new Promise(resolve => { answerLate = resolve; }));
+
+    const generating = store.insights.generate();
+    await vi.waitFor(() => expect(fetchInsights).toHaveBeenCalledTimes(2));
+    await store.insights.load();
+    answerLate({ data: [], generation: generation({}) });
+    await generating;
+    expect(store.insights.selectedProviderAuth).toBe('api_key');
+  });
+
+  it('keeps the read after a failure when an earlier list answers late', async () => {
+    fetchInsights.mockResolvedValue({ data: [], generation: generation({ openai: true }) });
+    await store.insights.load();
+    let answerLate!: (value: unknown) => void;
+    fetchInsights.mockReturnValueOnce(new Promise(resolve => { answerLate = resolve; }));
+    const loading = store.insights.load();
+
+    const current = generation({ openai: true });
+    current.providers.openai.auth = 'subscription';
+    fetchInsights.mockResolvedValue({ data: [], generation: current });
+    generateInsight.mockRejectedValue(new Error('Nothing was sent'));
+    await store.insights.generate();
+    answerLate({ data: [savedInsight], generation: generation({ openai: true }) });
+    await loading;
+    expect(store.insights.selectedProviderAuth).toBe('subscription');
+    expect(store.insights.items).toEqual([savedInsight]);
+    expect(store.insights.loading).toBe(false);
+  });
+});
+
 describe('insights availability once saved insights are gone', () => {
   it('drops the view after the final saved insight is deleted without a key', async () => {
     fetchInsights.mockResolvedValue({ data: [savedInsight], generation: generation({}) });

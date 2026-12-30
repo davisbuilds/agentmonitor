@@ -438,15 +438,17 @@ than the monitoring runtime.
 `AGENTMONITOR_INSIGHTS_AUTH` picks how OpenAI and Anthropic are reached:
 
 - `auto` (default) uses a ChatGPT plan through Codex CLI or a Claude plan through
-  Claude Code when that CLI is signed in, and the API key otherwise. A provider with
-  both an API key and a custom base URL stays on that endpoint.
-- `subscription` never uses an API key for them.
+  Claude Code when that CLI is signed in, and the API key otherwise. A provider with a
+  custom base URL uses only that endpoint and its key, so without the key (as under the
+  login service) it is unavailable.
+- `subscription` never uses an API key for them, or a custom base URL.
 - `api_key` never runs either CLI.
 
 Gemini always uses its API key. Sign-in is checked with `codex login status` and
 `claude auth status`, which send no content; the page reuses a result for a minute, and
 generation always checks again. A CLI that does not support the isolation described
-below counts as unavailable. If a provider would now be reached differently from what
+below counts as unavailable, and so does a Codex login kept in the system keyring
+instead of Codex's default file. If a provider would now be reached differently from what
 the page showed, nothing is sent and the page shows the new access. A plan call that
 fails is reported and not retried on the API key.
 

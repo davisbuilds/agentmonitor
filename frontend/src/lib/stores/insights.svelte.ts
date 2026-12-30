@@ -12,6 +12,7 @@ import {
   sameInsightListFilters,
   type InsightListFilters,
 } from '../insights-state';
+import { latestRequest } from './latest-request';
 import { analyticsFilters } from './analytics-filters.svelte';
 import {
   anyInsightProviderConfigured,
@@ -21,6 +22,7 @@ import {
 
 class InsightsStore {
   private listVersion = 0;
+  private accessRequest = latestRequest();
   private availabilityVersion = 0;
   private initialized = false;
   private unsubscribe: (() => void) | null = null;
@@ -144,6 +146,7 @@ class InsightsStore {
 
   async load(): Promise<void> {
     const version = ++this.listVersion;
+    const isCurrentAccess = this.accessRequest.begin();
     this.loading = true;
     this.error = null;
     let recheck = false;
@@ -152,14 +155,14 @@ class InsightsStore {
       const result = await fetchInsights(this.queryParams);
       if (version !== this.listVersion) return;
       this.items = result.data;
-      this.generation = result.generation;
+      if (isCurrentAccess()) this.generation = result.generation;
       // WHY: An empty filtered list cannot tell us whether other saved insights keep the view available
       // without a key.
       if (result.data.length > 0) this.hasSavedInsights = true;
       recheck = this.needsAvailabilityCheck();
       // WHY: Prefer a known key or saved row to an older availability response still in flight.
       if (!recheck) this.availabilityVersion++;
-      this.availability = insightsViewAvailable(result.generation, this.hasSavedInsights);
+      this.availability = insightsViewAvailable(this.generation, this.hasSavedInsights);
       if (!analyticsFilters.insightModel) {
         const defaultProvider = result.generation.default_provider;
         analyticsFilters.setInsightProvider(defaultProvider);
@@ -262,8 +265,9 @@ class InsightsStore {
       this.error = err instanceof Error ? err.message : 'Failed to generate insight.';
       // WHY: The provider's access may have changed since the page loaded. Show the current one before
       // the user tries again.
+      const isCurrentAccess = this.accessRequest.begin();
       const status = await fetchInsights({ limit: 1 }).catch(() => null);
-      if (status) this.generation = status.generation;
+      if (status && isCurrentAccess()) this.generation = status.generation;
     } finally {
       this.generating = false;
     }
