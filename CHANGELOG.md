@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/davisbuilds/agentmonitor/compare/v0.8.0...v0.9.0) (2026-12-31)
+
+### Features
+
+- Insights can be generated on your ChatGPT or Claude plan through a signed-in Codex CLI or Claude Code, including under the login service. This is preferred over an API key when both are available; set `AGENTMONITOR_INSIGHTS_AUTH=api_key` to keep using only API keys. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
+- The default insight models are now `gpt-6-luna`, `claude-sonnet-5-6` and `gemini-3.5-flash-lite`, replacing models their providers have shut down. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
+- An insight the provider cut short is reported as an error instead of being saved. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
+- The Analytics tabs no longer make the page wider than a phone screen. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
+
+### Bug Fixes
+
+- Added `gemini-4-helium` (`gemini-helium`) pricing and `helium` tier classification so Antigravity and Gemini API usage for Gemini Helium is priced and categorized instead of reporting as unpriced ($0). Restart `amon` after updating to backfill existing unpriced rows. ([#507](https://github.com/davisbuilds/agentmonitor/pull/507))
+
 ## [0.8.0](https://github.com/davisbuilds/agentmonitor/compare/v0.7.0...v0.8.0) (2026-12-30)
 
 ### Features
