@@ -58,8 +58,11 @@ remote settings. These references hold intent, boundaries, and procedures:
 
 - **Local gate** (the required `Lint, Build, Test` check):
   `python3 scripts/check_comments.py && pnpm lint && pnpm frontend:check && pnpm frontend:test && pnpm build && pnpm test && pnpm test:parity:ts && pnpm test:v2:contract:ts`.
-- **Toolchain:** the root package uses TypeScript 7. `frontend/` stays on TypeScript 6
-  until `svelte-check` supports 7, which removed the JavaScript API it uses.
+- **Toolchain:** the root package and `frontend/` use TypeScript 7. `svelte-check` reads
+  `.svelte` files through `@sveltejs/ts-content-mapper`, registered under `contentMappers`
+  in `frontend/tsconfig.json`; without that entry the check fails. This `svelte-check` mode
+  is experimental upstream, so after upgrading any of the three, confirm that a planted type
+  error in a `.ts` and a `.svelte` file still fails `pnpm frontend:check`.
 - The required `E2E (Playwright)` check also runs, after `pnpm build`:
   `pnpm test:browser-runtime`, `pnpm exec playwright test --project=chromium`,
   `pnpm verify:skill-context-built`, and `pnpm test:verify`. Run them locally when a
