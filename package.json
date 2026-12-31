@@ -1,6 +1,6 @@
 {
   "name": "@davisbuilds/agentmonitor",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Real-time localhost dashboard for monitoring AI agent activity",
   "author": "davisbuilds",
   "repository": {

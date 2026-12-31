@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.1](https://github.com/davisbuilds/agentmonitor/compare/v0.9.0...v0.9.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **database:** copy a live store in one pass ([04be7f9](https://github.com/davisbuilds/agentmonitor/commit/04be7f9c34a6f2fcffde859b924756c30f376273))
+* **database:** copy a live store in one pass ([7700d64](https://github.com/davisbuilds/agentmonitor/commit/7700d647b08bf5ef77893983dfd99671c5ce4424))
+
 ## [0.9.0](https://github.com/davisbuilds/agentmonitor/compare/v0.8.0...v0.9.0) (2026-12-31)
 
 ### Features
