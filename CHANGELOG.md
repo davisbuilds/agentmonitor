@@ -2,20 +2,16 @@
 
 ## [0.9.0](https://github.com/davisbuilds/agentmonitor/compare/v0.8.0...v0.9.0) (2026-12-31)
 
-
 ### Features
 
-* **insights:** generate on a ChatGPT or Claude plan ([09870c1](https://github.com/davisbuilds/agentmonitor/commit/09870c1e8b091f971c7f1f8ba6c58c533809cfb9))
-
+- Insights can be generated on your ChatGPT or Claude plan through a signed-in Codex CLI or Claude Code, including under the login service. This is preferred over an API key when both are available; set `AGENTMONITOR_INSIGHTS_AUTH=api_key` to keep using only API keys. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
+- The default insight models are now `gpt-6-luna`, `claude-sonnet-5-6` and `gemini-3.5-flash-lite`, replacing models their providers have shut down. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
+- An insight the provider cut short is reported as an error instead of being saved. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
+- The Analytics tabs no longer make the page wider than a phone screen. ([#505](https://github.com/davisbuilds/agentmonitor/pull/505))
 
 ### Bug Fixes
 
-* **insights:** close the remaining gaps in plan access ([80354a6](https://github.com/davisbuilds/agentmonitor/commit/80354a6bd72dce2e62cba7a90c85721139265795))
-* **insights:** keep session prompts from loading Codex skills ([68cf0c1](https://github.com/davisbuilds/agentmonitor/commit/68cf0c1c1cd13c0e7bf000ff4d8ea88cba47f1aa))
-* **insights:** pass an absolute CLAUDE_CONFIG_DIR through unchanged ([a54c95e](https://github.com/davisbuilds/agentmonitor/commit/a54c95e3a3b19ee184a40a7a06d7e39673092500))
-* **insights:** stop the provider CLI when AgentMonitor is stopped ([1cf5a05](https://github.com/davisbuilds/agentmonitor/commit/1cf5a05a2c0891e68088c53b4abb954e892ecaf0))
-* **pricing:** add Gemini 4 Helium rate card and tier classification ([d231269](https://github.com/davisbuilds/agentmonitor/commit/d23126905997bddd01a0258872023b00a9f9ae7b))
-* **pricing:** add Gemini 4 Helium rate card and tier classification ([375e504](https://github.com/davisbuilds/agentmonitor/commit/375e50486cf8e588074db6a0f52b465c3a8b1988))
+- Added `gemini-4-helium` (`gemini-helium`) pricing and `helium` tier classification so Antigravity and Gemini API usage for Gemini Helium is priced and categorized instead of reporting as unpriced ($0). Restart `amon` after updating to backfill existing unpriced rows. ([#507](https://github.com/davisbuilds/agentmonitor/pull/507))
 
 ## [0.8.0](https://github.com/davisbuilds/agentmonitor/compare/v0.7.0...v0.8.0) (2026-12-30)
 
