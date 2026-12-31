@@ -147,6 +147,19 @@ function validateClosedBackup(
   }
 }
 
+export async function copyDatabase(source: Database.Database, destination: string): Promise<Database.BackupMetadata> {
+  // WHY: SQLite restarts an online backup when another connection commits between its steps, so a
+  // busy store can be recopied indefinitely. An open read transaction holds one snapshot for every
+  // step.
+  source.exec('BEGIN');
+  try {
+    source.prepare('SELECT COUNT(*) FROM sqlite_schema').get();
+    return await source.backup(destination);
+  } finally {
+    if (source.inTransaction) source.exec('ROLLBACK');
+  }
+}
+
 export async function createValidatedDatabaseBackup(options: DatabaseBackupOptions): Promise<DatabaseBackupResult> {
   const source = resolveSource(options.source);
   const output = resolveOutput(source, options.output);
@@ -163,7 +176,7 @@ export async function createValidatedDatabaseBackup(options: DatabaseBackupOptio
     const sourceDb = new Database(source, { readonly: true, fileMustExist: true });
     let metadata: Database.BackupMetadata;
     try {
-      metadata = await sourceDb.backup(tempOutput);
+      metadata = await copyDatabase(sourceDb, tempOutput);
     } finally {
       sourceDb.close();
     }

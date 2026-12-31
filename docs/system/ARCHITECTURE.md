@@ -272,7 +272,10 @@ be rebuildable and must never silently replace their inputs.
   fixtures before a schema migration retires any index.
 - `amon database backup` uses SQLite's online backup API through a separate
   connection, validates the staged database, and publishes it atomically. Copying
-  the live main/WAL/SHM files is not a supported backup procedure.
+  the live main/WAL/SHM files is not a supported backup procedure. Every online
+  copy goes through `copyDatabase` (`src/db/backup.ts`), which holds one read
+  transaction for the whole copy: without it SQLite starts the copy again after
+  each commit from another connection. The WAL can grow until the copy ends.
 - Growth is bounded without rewriting the live file: connections cap the WAL a
   checkpoint leaves behind, and the server merges the FTS index in short steps so
   dead entries from deleted messages do not accumulate. Reclaiming free pages

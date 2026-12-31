@@ -6,6 +6,7 @@ import { Writable } from 'node:stream';
 import test from 'node:test';
 import Database from 'better-sqlite3';
 import { main } from '../src/cli.js';
+import { createValidatedDatabaseBackup } from '../src/db/backup.js';
 
 class CaptureStream extends Writable {
   output = '';
@@ -132,6 +133,52 @@ test('database backup creates a private validated copy while the source remains 
       beforeCount + 2,
     );
   } finally {
+    cleanupFixture(fixture);
+  }
+});
+
+test('database backup copies one snapshot in a single pass while another connection keeps committing', async () => {
+  const fixture = newFixture('concurrent-writes');
+  const writeLimit = 500;
+  let writes = 0;
+  let copying = true;
+  let writing: Promise<void> | undefined;
+  try {
+    fixture.writer.exec('CREATE TABLE padding (value BLOB NOT NULL)');
+    const pad = fixture.writer.prepare('INSERT INTO padding (value) VALUES (randomblob(1000000))');
+    for (let i = 0; i < 4; i += 1) pad.run();
+    const insert = fixture.writer.prepare('INSERT INTO backup_canary (value) VALUES (?)');
+
+    const backup = createValidatedDatabaseBackup({
+      source: fixture.source,
+      output: fixture.output,
+      replace: false,
+    }).finally(() => { copying = false; });
+    writing = (async () => {
+      while (copying && writes < writeLimit) {
+        insert.run(`written-during-copy-${writes}`);
+        writes += 1;
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    })();
+    const result = await backup;
+    await writing;
+
+    assert.ok(result.total_pages > 900, 'the copy needs several steps, so commits land between them');
+    assert.ok(writes > 5, 'the source accepted commits during the copy');
+    const exported = new Database(fixture.output, { readonly: true, fileMustExist: true });
+    try {
+      assert.deepEqual(
+        exported.prepare('SELECT value FROM backup_canary').pluck().all(),
+        ['captured-before-backup'],
+        'a copy that restarts on each commit also picks up the later rows',
+      );
+    } finally {
+      exported.close();
+    }
+  } finally {
+    copying = false;
+    await writing;
     cleanupFixture(fixture);
   }
 });
