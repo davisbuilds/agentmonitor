@@ -41,6 +41,7 @@ import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import Database from 'better-sqlite3';
 import { openReadOnly } from './readonly.js';
+import { copyDatabase } from '../../src/db/backup.js';
 import { analyzeQuotaDatabase } from './quota-analysis.js';
 import { analyzePlanYield, HARNESS_BY_PROVIDER, PLAN_YIELD_USAGE_COLUMNS, type UsageEvent } from '../../src/usage/plan-yield.js';
 import { loadPlanPrices } from '../../src/usage/plan-prices.js';
@@ -350,7 +351,7 @@ async function snapshot() {
   const destination = path.join(request.snapshot_dir!, SNAPSHOT_FILE);
   const db = openReadOnly(source);
   const start = performance.now();
-  await db.backup(destination);
+  await copyDatabase(db, destination);
   const ms = elapsed(start);
   db.close();
   return {
@@ -417,7 +418,7 @@ async function copySqliteReadOnlySnapshot(srcPath: string, dstPath: string): Pro
   fs.mkdirSync(path.dirname(dstPath), { recursive: true });
   const reader = openReadOnly(srcPath);
   try {
-    await reader.backup(dstPath);
+    await copyDatabase(reader, dstPath);
   } finally {
     reader.close();
   }
@@ -1213,7 +1214,7 @@ async function reclaim() {
   const copy = path.join(request.evidence, RECLAIM_COPY);
   const reader = openReadOnly(source);
   let start = performance.now();
-  await reader.backup(copy);
+  await copyDatabase(reader, copy);
   const copyMs = elapsed(start);
   reader.close();
 
