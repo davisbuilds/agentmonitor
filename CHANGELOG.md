@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.1](https://github.com/davisbuilds/agentmonitor/compare/v0.9.0...v0.9.1) (2026-12-31)
+
+### Bug Fixes
+
+- `amon database backup` now finishes in one pass while the server is writing. Before, each write could restart the copy, causing heavy disk use on large stores. The backup holds the data as it was when the copy started. ([#513](https://github.com/davisbuilds/agentmonitor/pull/513))
+
 ## [0.9.0](https://github.com/davisbuilds/agentmonitor/compare/v0.8.0...v0.9.0) (2026-12-31)
 
 ### Features
